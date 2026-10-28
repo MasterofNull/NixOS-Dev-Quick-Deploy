@@ -6218,3 +6218,8 @@ File: scripts/ai/lib/worktree-isolation.sh; scripts/automation/prsi-orchestrator
 [DONE] rsi-b14a56f02e72228dea7c852b — resolved 2026-10-26: phase-0 check 0.10.2 passing in health-monitor JSON run 2026-10-26T06:44:01Z — ledger status=resolved
 
 [DONE] rsi-6e45c88de3ad4e164a6da6cb — resolved 2026-10-26: fixed timestamp parsing in ContinuousLearningPipeline._parse_event_timestamp to handle +00:00Z and trailing Z ISO variants — ledger status=resolved
+
+[OPEN] rsi-ea4ab34023d5ffc878b4d707 — LocalAgentExecutor failure in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.agents/delegation/outputs/local-20261028-154133-g0xkmw.log. Root cause evidence: producer=LocalAgentExecutor; path=/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.agents/delegation/outputs/local-20261028-154133-g0xkmw.log; authority=aq-agent-loop; os_error=LLM no-progress timeout: server silent for >420s (first_token_timeout=420, chunk_timeout=14400; context may be too large or the inference slot may be wedged) Not retrying: a first-token [REDACTED] is prompt-bound, and a smaller max_tokens re-processes the same prompt. Shrink the prompt or raise LLAMA_FIRST_TOKEN_CAP.. Detected=2026-10-28T22:55:59.210150Z.
+  Severity: medium
+  Action: inspect executor/provider evidence before selecting a fallback
+  File: /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.agents/delegation/outputs/local-20261028-154133-g0xkmw.log
