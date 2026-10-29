@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "doc": "One entry per scripts/governance/tier0.d script. canary = script that exits 0 only if the gate failed for the right reason on a known-bad fixture; exempt = specific reason it cannot be canaried. Enforced by tier0.d/check-gate-canaries.sh.",
+  "entries": [
+    {"check": "check-agent-auth-policy.sh", "canary": "scripts/testing/gate-canaries/check-agent-auth-policy.sh"},
+    {"check": "check-agent-instruction-parity.sh", "canary": "scripts/testing/gate-canaries/check-agent-instruction-parity.sh"},
+    {"check": "check-anti-fabrication.sh", "canary": "scripts/testing/gate-canaries/check-anti-fabrication.sh"},
+    {"check": "check-canon-drift.sh", "canary": "scripts/testing/gate-canaries/check-canon-drift.sh"},
+    {"check": "check-ci-manifest-coverage.sh", "canary": "scripts/testing/gate-canaries/check-ci-manifest-coverage.sh"},
+    {"check": "check-color-echo.sh", "canary": "scripts/testing/gate-canaries/check-color-echo.sh"},
+    {"check": "check-commit-evidence-warn.sh", "exempt": "Advisory by design (DEC-S9): the script has no failing path and always exits 0, only printing a WARN; it cannot fail so no canary can exist until it is promoted to blocking."},
+    {"check": "check-config-contracts.sh", "canary": "scripts/testing/gate-canaries/check-config-contracts.sh"},
+    {"check": "check-deleted-links.sh", "canary": "scripts/testing/gate-canaries/check-deleted-links.sh"},
+    {"check": "check-dependency-cve.sh", "exempt": "Failing requires `npm audit` against the live npm registry with a vulnerable lockfile; a hermetic offline fixture cannot produce a high/critical finding, and the check passes silently when npm or network is unavailable."},
+    {"check": "check-frontier-fold", "canary": "scripts/testing/gate-canaries/check-frontier-fold.sh"},
+    {"check": "check-gitleaks-ci-parity.sh", "canary": "scripts/testing/gate-canaries/check-gitleaks-ci-parity.sh"},
+    {"check": "check-gate-canaries.sh", "exempt": "This is the meta-check itself; a canary run from inside it would recurse, so its failure modes are proven by scripts/testing/test-gate-canaries.py (missing entry, always-pass check, blank exemption)."},
+    {"check": "check-grype-ignore-expiry.sh", "canary": "scripts/testing/gate-canaries/check-grype-ignore-expiry.sh"},
+    {"check": "check-instruction-budget.sh", "canary": "scripts/testing/gate-canaries/check-instruction-budget.sh"},
+    {"check": "check-lane-hook-parity.sh", "exempt": "Report-only by design (FT-7): every path ends in `exit 0` and GAP lines are visibility, so the script cannot fail; promoting it to blocking is a separate owner decision."},
+    {"check": "check-owned-scope.sh", "canary": "scripts/testing/gate-canaries/check-owned-scope.sh"},
+    {"check": "check-pm-tracker.sh", "canary": "scripts/testing/gate-canaries/check-pm-tracker.sh"},
+    {"check": "check-shallow-repo.sh", "exempt": "WARN-only by design (Rule 19 gate hygiene): a shallow clone is an environmental condition, the script exits 0 in both branches, and the hard block lives in .githooks/pre-merge-commit instead."},
+    {"check": "check-sops-sync.sh", "canary": "scripts/testing/gate-canaries/check-sops-sync.sh"},
+    {"check": "check-suspend-resume-contract.sh", "canary": "scripts/testing/gate-canaries/check-suspend-resume-contract.sh"},
+    {"check": "check-tool-pins-skew.sh", "canary": "scripts/testing/gate-canaries/check-tool-pins-skew.sh"}
+  ]
+}

@@ -217,6 +217,21 @@
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },
     {
+      "id": "gate-canaries-tests",
+      "cmd": "scripts/testing/test-gate-canaries.py",
+      "paths": [
+        "config/gate-canaries.json",
+        "scripts/governance/tier0.d/**",
+        "scripts/testing/gate-canaries/**",
+        "scripts/testing/test-gate-canaries.py"
+      ],
+      "needs": [
+        "git",
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#syntax"
+    },
+    {
       "id": "rea-sandbox-tests",
       "cmd": "scripts/testing/test-rea-sandbox.py",
       "paths": [
