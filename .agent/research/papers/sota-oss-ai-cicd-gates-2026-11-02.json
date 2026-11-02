@@ -1,0 +1,36 @@
+{
+  "arxiv_id": "sota-oss-ai-cicd-gates-2026-11-02",
+  "title": "SOTA AI Team Open-Source Repositories: Posted CI/CD Workflows, AST Checks, Security Hardening, and Verification Gates",
+  "url": "https://github.com/openai/codex/tree/main/.github/workflows",
+  "summary": "Comparative analysis of live .github/workflows, .github/scripts, Makefiles, and .pre-commit-config.yaml across 12 SOTA AI open-source repositories: (1) openai/codex: blocking-ci.yml single merge gate, verify_tui_core_boundary.py architectural import linter, check_blob_size.py 512KB blob cap, openai/fence network sandbox, check-clean-worktree; (2) openai/openai-agents-python: check_optional_truthiness.py custom Python AST checker for Optional[Callable|Class] truthiness bugs, run-asyncio-teardown-stability.sh 5x flake loop, repo-skills.yml skill unit tests, update_released_api_contract.py API surface lock; (3) All-Hands-AI/OpenHands: verify-skill-isolation.yml enforcing that a PR/commit cannot simultaneously modify product code and the verify-* skill/gate that checks it, plus mock-llm-e2e.yml deterministic E2E harness; (4) anthropics/claude-code: workflow-hardening.yml and check_workflow_hardening.py enforcing ubuntu-24.04-firewall egress allowlists (mode: enforce), --permission-mode auto safety classifier on claude-opus-4-6+, and explicit exemption tables; (5) pydantic/pydantic-ai: protect-github-dir.yml supply-chain guard with zero contents:read token scope, pr-gates.yml griffe breaking-API check, and pre-agent queue noop short-circuit (hasNoopInSafeOutputs) when PR head moves; (6) google-gemini/gemini-cli: agent-session-drift-check.yml coupled-file PAIRS drift detector and eval-pr.yml steering/prompt change detector (changed_prompt.js --steering-only); (7) block/goose: mcp-conformance.yml multi-spec-version baseline ratchet, cargo-machete unused-dep check, and decoupling network model-toolcall-conformance.yml from PR gates; (8) modelcontextprotocol/python-sdk & stanfordnlp/dspy: zizmor static GitHub Actions security scanner, ruff + Astral ty check in pre-commit.",
+  "authors": [
+    "OpenAI",
+    "Anthropic",
+    "Google DeepMind",
+    "All-Hands AI",
+    "Pydantic",
+    "Block",
+    "Stanford NLP"
+  ],
+  "published": "2026-11-02T21:00:00Z",
+  "relevance_score": 1.0,
+  "matched_keywords": [
+    "ci/cd",
+    "quality gate",
+    "verification loop",
+    "pre-commit",
+    "static analysis",
+    "workflow",
+    "guardrail",
+    "eval harness",
+    "sandboxing"
+  ],
+  "matched_domains": [
+    "agentic_cicd_gates",
+    "agentic_architecture",
+    "testing_verification",
+    "os_systems_confinement"
+  ],
+  "source_id": "sota-oss-ai-cicd-benchmark",
+  "ingested_at": "2026-11-02T21:01:54.175921+00:00"
+}

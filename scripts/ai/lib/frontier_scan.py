@@ -126,7 +126,7 @@ def scan_due(catalog: dict[str, Any], *, state_path: str, store: str,
                 res["outcome"] = "candidate_filed" if cand.get("added") else "candidate_duplicate"
                 res["candidate"] = cand.get("id")
         except Exception as exc:  # recorded, never fatal
-            entry.update({"last_scan": _iso(now), "last_error": f"{type(exc).__name__}: {exc}"[:300]})
+            entry.update({"last_attempt": _iso(now), "last_error": f"{type(exc).__name__}: {exc}"[:300]})
             res["outcome"] = "error"; res["error"] = entry["last_error"]
         state[sid] = entry
         results.append(res)

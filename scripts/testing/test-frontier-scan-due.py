@@ -77,7 +77,12 @@ class T(unittest.TestCase):
         out, _ = self.run_scan(cat(("a",), ("b",)), {"a": OSError("boom"), "b": "ok"})
         o = {r["id"]: r for r in out["results"]}
         self.assertEqual(o["a"]["outcome"], "error"); self.assertEqual(o["b"]["outcome"], "baseline")
-        self.assertIn("boom", fsc.load_state(self.state)["a"]["last_error"])
+        state_a = fsc.load_state(self.state)["a"]
+        self.assertIn("boom", state_a["last_error"])
+        self.assertIsNone(state_a.get("last_scan"))
+        self.assertIsNotNone(state_a.get("last_attempt"))
+        src_a = next(s for s in out["sources"] if s["id"] == "a")
+        self.assertTrue(src_a["due"])
 
     def test_caps(self):
         pages = {k: "t" for k in "abcd"}

@@ -37,13 +37,18 @@ DOMAIN_KEYWORDS = {
         "self-improvement", "recursive", "token efficiency", "process reward",
         "prm", "graph diffusion", "long-term memory", "memory layer", "retrieval",
         "speculative decoding", "quantization", "kv cache", "context compression",
-        "durable agent", "subagent", "prompt injection", "owasp"
+        "durable agent", "subagent", "prompt injection", "owasp",
+        "mcp", "software factory", "coding agent", "claude code", "indydevdan", "context window"
     ],
     "os_systems_confinement": [
         "landlock", "ebpf", "sandbox", "microarchitecture", "formal verification",
         "bubblewrap", "bwrap", "cgroups", "apparmor", "firecracker", "microvm",
         "cloud-hypervisor", "virtio", "qemu", "kernel patch", "seccomp",
-        "nixos", "nixpkgs", "declarative", "flock", "linux kernel"
+        "nixos", "nixpkgs", "declarative", "flock", "linux kernel",
+        "cve", "vulnerability", "advisory", "bypass", "overflow", "injection", "rce",
+        "privilege escalation", "denial of service", "memory corruption",
+        "authentication", "cryptographic", "pypdf", "filelock", "jwt", "brotli",
+        "kubeflow", "linux", "kernel"
     ],
     "frontend_cockpit_ux": [
         "design system", "human-computer interaction", "cockpit", "hud", "telemetry",
@@ -59,6 +64,15 @@ DOMAIN_KEYWORDS = {
         "fuzzing", "property-based testing", "mutation testing", "invariant",
         "smt solver", "sat solver", "model checking", "flake elimination",
         "regression test", "concolic"
+    ],
+    "agentic_cicd_gates": [
+        "ci/cd", "continuous integration", "continuous ai", "pre-commit", "quality gate",
+        "verification loop", "pr gate", "merge gate", "code review", "linter", "typecheck",
+        "static analysis", "semgrep", "codeql", "sonarqube", "dagger", "container-use",
+        "github actions", "workflow gate", "agentic monitoring", "post-tool-use",
+        "hook", "guardrail", "eval harness", "patch verification", "tla+", "lean 4",
+        "workflow", "skill", "validation", "verify", "audit", "pipeline", "check",
+        "test suite", "cloudflare", "workers", "sandboxing"
     ]
 }
 
@@ -70,6 +84,32 @@ def load_registry() -> dict:
         data = {"version": "2.1.0", "sources": []}
     else:
         data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+
+    # Uniform Cross-Catalog Federation: if using default registry, merge feeds from sources.yaml
+    if not os.getenv("AQ_RADAR_REGISTRY_PATH"):
+        sources_yaml = ROOT / ".agents/plans/frontier-evidence-intake/sources.yaml"
+        if sources_yaml.is_file():
+            try:
+                import yaml  # type: ignore
+                ydata = yaml.safe_load(sources_yaml.read_text(encoding="utf-8")) or {}
+                existing_ids = {s.get("id") for s in data.get("sources", [])}
+                for s in ydata.get("sources", []):
+                    sid = s.get("id")
+                    kind = s.get("kind")
+                    if sid and sid not in existing_ids and kind in ("rss", "arxiv-feed"):
+                        data.setdefault("sources", []).append({
+                            "id": sid,
+                            "name": s.get("name", sid),
+                            "category": "frontier_labs",
+                            "url": s.get("url", ""),
+                            "type": "rss",
+                            "trust_tier": "tier1_authoritative" if s.get("trust_tier") == "primary" else "tier2_peer_reviewed",
+                            "active": True
+                        })
+                        existing_ids.add(sid)
+            except Exception:
+                pass
+
     try:  # state wins; an in-file updated_at is a legacy value
         state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
         if isinstance(state, dict) and state.get("updated_at"):
@@ -140,7 +180,7 @@ def cmd_discover(args: argparse.Namespace) -> int:
 
 
 def fetch_arxiv_papers(feed_url: str, limit: int = 5) -> list[dict]:
-    """Fetches and parses arXiv preprints from RSS/Atom endpoint or API."""
+    """Fetches and parses arXiv preprints or YouTube video feeds from RSS/Atom endpoint or API."""
     papers = []
     m = re.search(r"/rss/([^/?&]+)", feed_url)
     if m:
@@ -154,36 +194,101 @@ def fetch_arxiv_papers(feed_url: str, limit: int = 5) -> list[dict]:
         with urllib.request.urlopen(req, timeout=8) as resp:
             data = resp.read()
         root = ET.fromstring(data)
-        ns = {"atom": "http://www.w3.org/2005/Atom"}
-        for entry in root.findall("atom:entry", ns):
-            title = entry.find("atom:title", ns).text.strip().replace("\n", " ")
-            id_val = entry.find("atom:id", ns).text.strip()
-            summary = entry.find("atom:summary", ns).text.strip().replace("\n", " ")
-            authors = [a.find("atom:name", ns).text for a in entry.findall("atom:author", ns) if a.find("atom:name", ns) is not None]
-            published = entry.find("atom:published", ns).text.strip() if entry.find("atom:published", ns) is not None else ""
-            arxiv_id = id_val.split("/")[-1]
-            papers.append({
-                "arxiv_id": arxiv_id,
-                "title": title,
-                "url": id_val,
-                "summary": summary,
-                "authors": authors,
-                "published": published
-            })
+        ns = {
+            "atom": "http://www.w3.org/2005/Atom",
+            "yt": "http://www.youtube.com/xml/schemas/2015",
+            "media": "http://search.yahoo.com/mrss/"
+        }
+        entries = root.findall("atom:entry", ns)
+        if entries:
+            for entry in entries[:limit]:
+                title_node = entry.find("atom:title", ns)
+                title = title_node.text.strip().replace("\n", " ") if title_node is not None and title_node.text else ""
+                id_node = entry.find("atom:id", ns)
+                id_val = id_node.text.strip() if id_node is not None and id_node.text else ""
+
+                summary_node = entry.find("atom:summary", ns)
+                if summary_node is not None and summary_node.text:
+                    summary = summary_node.text.strip().replace("\n", " ")
+                else:
+                    desc_node = entry.find("media:group/media:description", ns)
+                    if desc_node is not None and desc_node.text:
+                        summary = desc_node.text.strip().replace("\n", " ")
+                    else:
+                        content_node = entry.find("atom:content", ns)
+                        if content_node is not None and content_node.text:
+                            clean_text = re.sub(r"<[^>]+>", " ", content_node.text)
+                            summary = re.sub(r"\s+", " ", clean_text).strip()
+                        else:
+                            summary = ""
+
+                authors = [a.find("atom:name", ns).text for a in entry.findall("atom:author", ns) if a.find("atom:name", ns) is not None and a.find("atom:name", ns).text]
+                pub_node = entry.find("atom:published", ns)
+                published = pub_node.text.strip() if pub_node is not None and pub_node.text else ""
+
+                if id_val.startswith("yt:video:"):
+                    yt_node = entry.find("yt:videoId", ns)
+                    yt_vid = yt_node.text.strip() if yt_node is not None and yt_node.text else id_val.split(":")[-1]
+                    link_node = entry.find("atom:link", ns)
+                    link_href = link_node.attrib.get("href") if link_node is not None and "href" in link_node.attrib else ""
+                    url = link_href or f"https://www.youtube.com/watch?v={yt_vid}"
+                    arxiv_id = f"yt-{yt_vid}"
+                else:
+                    link_node = entry.find("atom:link", ns)
+                    link_href = link_node.attrib.get("href") if link_node is not None and "href" in link_node.attrib else ""
+                    url = link_href or id_val
+                    last_seg = id_val.split("/")[-1] if id_val else (url.rstrip("/").split("/")[-1] if url else "entry")
+                    arxiv_id = re.sub(r"[^a-zA-Z0-9_-]", "-", last_seg)[:48]
+
+                papers.append({
+                    "arxiv_id": arxiv_id,
+                    "title": title,
+                    "url": url,
+                    "summary": summary,
+                    "authors": authors,
+                    "published": published
+                })
+        else:
+            # RSS 2.0 fallback (<rss><channel><item>)
+            items = root.findall(".//item")
+            for item in items[:limit]:
+                title_node = item.find("title")
+                title = title_node.text.strip().replace("\n", " ") if title_node is not None and title_node.text else ""
+                link_node = item.find("link")
+                url = link_node.text.strip() if link_node is not None and link_node.text else ""
+                guid_node = item.find("guid")
+                id_val = guid_node.text.strip() if guid_node is not None and guid_node.text else url
+                desc_node = item.find("description")
+                raw_desc = desc_node.text if desc_node is not None and desc_node.text else ""
+                summary = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", raw_desc)).strip()
+                pub_node = item.find("pubDate")
+                published = pub_node.text.strip() if pub_node is not None and pub_node.text else ""
+                last_part = id_val.rstrip("/").split("/")[-1] if id_val else "item"
+                arxiv_id = re.sub(r"[^a-zA-Z0-9_-]", "-", last_part)[:48]
+                author_node = item.find("author")
+                authors = [author_node.text.strip()] if author_node is not None and author_node.text else []
+                papers.append({
+                    "arxiv_id": arxiv_id,
+                    "title": title,
+                    "url": url or id_val,
+                    "summary": summary,
+                    "authors": authors,
+                    "published": published
+                })
     except Exception:
         pass
     return papers
 
 
 def fetch_security_advisories(source_id: str, feed_url: str, limit: int = 5) -> list[dict]:
-    """Fetches and normalizes CVE and security advisories from GitHub Advisories or CISA KEV."""
+    """Fetches and normalizes CVE and security advisories from GitHub Advisories, CISA KEV, or Kernel.org."""
     items = []
     try:
         req = urllib.request.Request(feed_url, headers={"User-Agent": "NixOS-Dev-Quick-Deploy-Radar/2.0"})
         with urllib.request.urlopen(req, timeout=8) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
 
-        if source_id == "github-security-advisories" and isinstance(payload, list):
+        if source_id in ("github-security-advisories", "nixos-security-advisories") and isinstance(payload, list):
             for adv in payload[:limit]:
                 ghsa_id = adv.get("ghsa_id") or adv.get("cve_id") or "GHSA-UNKNOWN"
                 summary = adv.get("summary") or ""
@@ -198,7 +303,7 @@ def fetch_security_advisories(source_id: str, feed_url: str, limit: int = 5) -> 
                 })
 
         elif source_id == "cisa-kev" and isinstance(payload, dict):
-            vulns = payload.get("vulnerabilities", [])
+            vulns = sorted(payload.get("vulnerabilities", []), key=lambda v: v.get("dateAdded", ""), reverse=True)
             for v in vulns[:limit]:
                 cve_id = v.get("cveID") or "CVE-UNKNOWN"
                 name = v.get("vulnerabilityName") or ""
@@ -210,6 +315,19 @@ def fetch_security_advisories(source_id: str, feed_url: str, limit: int = 5) -> 
                     "url": f"https://nvd.nist.gov/vuln/detail/{cve_id}",
                     "published": v.get("dateAdded") or "",
                     "severity": "critical"
+                })
+
+        elif source_id == "kernel-org-releases" and isinstance(payload, dict):
+            for r in payload.get("releases", [])[:limit]:
+                released = r.get("released", {})
+                isodate = released.get("isodate", "") if isinstance(released, dict) else ""
+                items.append({
+                    "id": f"linux-kernel-{r.get('version', 'unknown')}",
+                    "title": f"Linux Kernel {r.get('moniker', 'release')} {r.get('version', '')}",
+                    "summary": f"Linux kernel {r.get('moniker', '')} release {r.get('version', '')} (iseol={r.get('iseol')})",
+                    "url": r.get("source") or "https://www.kernel.org/",
+                    "published": isodate,
+                    "severity": "info"
                 })
     except Exception:
         pass
@@ -233,7 +351,7 @@ def auto_embed_findings(new_papers: list[Path]) -> None:
 def cmd_scan(args: argparse.Namespace) -> int:
     registry = load_registry()
     active_sources = [s for s in registry.get("sources", []) if s.get("active", True)]
-    print(f"Scanning {len(active_sources)} radar sources across 5 engineering domains...")
+    print(f"Scanning {len(active_sources)} radar sources across 6 engineering domains...")
 
     deep = getattr(args, "deep", False)
     limit = getattr(args, "limit", 3)
@@ -263,6 +381,13 @@ def cmd_scan(args: argparse.Namespace) -> int:
         matched_for_source = 0
         for item in raw_items:
             score, matches, domains = score_text_relevance(item["title"], item["summary"])
+            if s_cat == "agentic_cicd_gates":
+                if "agentic_cicd_gates" not in domains:
+                    domains.append("agentic_cicd_gates")
+                if score < 0.25:
+                    score = 0.25
+                if not matches:
+                    matches = ["source:agentic_cicd_gates"]
             if domain_filter and domain_filter not in domains:
                 continue
 
@@ -312,7 +437,7 @@ def main() -> int:
     p_disc.add_argument("--name", required=True, help="Display name")
     p_disc.add_argument("--category", required=True, choices=[
         "research_preprints", "frontier_labs", "cve_national_authorities",
-        "runtime_systems", "formal_verification", "design_ui_ux", "discovered_targets"
+        "runtime_systems", "formal_verification", "design_ui_ux", "agentic_cicd_gates", "discovered_targets"
     ])
     p_disc.add_argument("--url", required=True, help="URL or endpoint")
     p_disc.add_argument("--type", default="rss", choices=["rss", "api", "git", "web_json"])

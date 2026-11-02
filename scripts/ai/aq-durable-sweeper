@@ -33,6 +33,7 @@ LOCAL_STATE_FALLBACK = Path.home() / ".local/share/aq-durable-agent/sweeper-stat
 
 DOMAIN_CATEGORIES = [
     "agentic_architecture",
+    "agentic_cicd_gates",
     "os_systems_confinement",
     "frontend_cockpit_ux",
     "quant_financial_stochastic",
@@ -199,7 +200,25 @@ def classify_heuristic(title: str, content: str) -> Dict[str, Any]:
                 "target_rag_collection": "best-practices",
             }
 
-    # 6. Testing, Reliability & Verification
+    # 6. Agentic CI/CD Gates & Quality Filters
+    cicd_keywords = [
+        "ci/cd", "continuous integration", "continuous ai", "pre-commit", "quality gate",
+        "verification loop", "pr gate", "merge gate", "code review agent", "static analysis",
+        "semgrep", "codeql", "linter", "typecheck", "dagger", "container-use",
+        "github actions", "post-tool-use", "guardrail", "patch verification", "agent skill"
+    ]
+    for kw in cicd_keywords:
+        if kw in combined:
+            return {
+                "category": "signal",
+                "domain": "agentic_cicd_gates",
+                "confidence": 0.95,
+                "summary": f"Identified agentic CI/CD gate, check, filter, or monitoring pattern ('{kw}').",
+                "actionable_takeaways": [f"Evaluate CI/CD gate or verification filter from {title} for Tier-0 / PR gate adoption."],
+                "target_rag_collection": "best-practices",
+            }
+
+    # 7. Testing, Reliability & Verification
     test_keywords = ["fuzzing", "property-based testing", "mutation testing", "invariant", "smt solver", "sat solver", "flake elimination", "regression test"]
     for kw in test_keywords:
         if kw in combined:

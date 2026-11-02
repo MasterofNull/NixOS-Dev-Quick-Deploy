@@ -54,6 +54,15 @@
       "health_signal": "scripts/ai/aq-pm-tracker:_ACTIVATION_LOG_DIR",
       "state": "enabled-but-unpinned (see the provisioning entry: aq-activation-keygen); no grant can verify before the owner pins the key",
       "observed_by": "aq-pm-tracker chain verification and activation_stale/grants_unverified counters; test scripts/testing/test-activation-signer.py"
+    },
+    {
+      "feature": "aq-inhouse-gate In-House Software Factory & GitHub Runner Courtesy Gate",
+      "entrypoint": "scripts/ai/aq-inhouse-gate",
+      "live_caller": "scripts/governance/tier0.d/check-inhouse-ci-courtesy.sh",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-inhouse-gate:github_runner_courtesy",
+      "state": "enabled: invoked on every tier0-validation-gate.sh --pre-commit via tier0.d/check-inhouse-ci-courtesy.sh",
+      "observed_by": "aq-inhouse-gate status --json; tier0.d/check-inhouse-ci-courtesy.sh"
     }
   ]
 }

@@ -1,18 +1,7 @@
 name: Validate Shell Scripts
 
 on:
-  push:
-    branches: [ main, develop ]
-    paths:
-      - '**.sh'
-      - 'scripts/**'
-      - 'install.sh'
-  pull_request:
-    branches: [ main, develop ]
-    paths:
-      - '**.sh'
-      - 'scripts/**'
-      - 'install.sh'
+  workflow_dispatch:
 
 permissions:
   contents: read

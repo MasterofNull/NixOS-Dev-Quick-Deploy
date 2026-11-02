@@ -10,26 +10,7 @@ name: aq-confine Tests
 # reason. Follow-up: adopt the restrict-style profile once it has been run on a hosted runner. Design: .agents/plans/sota-rounding/aq-confine-DESIGN.md section 10.
 
 on:
-  push:
-    branches: [ main, develop, 'cursor/**' ]
-    paths:
-      - 'scripts/ai/lib/confine.py'
-      - 'scripts/ai/aq-confine'
-      - 'config/confine-profiles/**'
-      - 'config/confine-guidance.json'
-      - 'scripts/testing/test-aq-confine.py'
-      - 'scripts/testing/golden/aq-confine/**'
-      - '.github/workflows/confine-tests.yml'
-  pull_request:
-    branches: [ main ]
-    paths:
-      - 'scripts/ai/lib/confine.py'
-      - 'scripts/ai/aq-confine'
-      - 'config/confine-profiles/**'
-      - 'config/confine-guidance.json'
-      - 'scripts/testing/test-aq-confine.py'
-      - 'scripts/testing/golden/aq-confine/**'
-      - '.github/workflows/confine-tests.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read

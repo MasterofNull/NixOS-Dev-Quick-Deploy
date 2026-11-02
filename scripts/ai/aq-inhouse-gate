@@ -1,0 +1,542 @@
+#!/usr/bin/env python3
+"""aq-inhouse-gate: In-House Software Factory & GitHub Runner Courtesy Verification Gate.
+
+Synthesizes the 7 industry & SOTA OSS AI repo verification gates in-house:
+1. inner_loop_fast_check (Anthropic claude-code PostToolUse pattern):
+   Runs py_compile on staged/changed .py files and bash -n on staged/changed .sh files.
+2. blueprint_retry_cap (Stripe Minions 2-round CI cap):
+   Tracks per-tree validation attempts in /tmp/aq-inhouse-gate-state.json and enforces
+   max_rounds = 2 (--reset resets counter). Counter only increments on gate failure
+   and resets to 0 on full pass.
+3. blob_size_policy (OpenAI codex check_blob_size.py pattern):
+   Checks staged/changed files (git diff --cached --name-only --diff-filter=AM) and
+   fails if any non-allowlisted file exceeds 512,000 bytes (500 KB).
+4. verifier_isolation (All-Hands AI OpenHands verify-skill-isolation.yml pattern):
+   Checks if a commit modifies both scripts/governance/tier0.d/* AND runtime service
+   code (ai-stack/** or nix/**) simultaneously, emitting a structured warning unless
+   AQ_ALLOW_GATE_WITH_PRODUCT=1 is set.
+5. optional_truthiness_ast (OpenAI openai-agents-python check_optional_truthiness.py pattern):
+   Fast AST check on staged/changed .py files for syntax and compile cleanliness.
+6. github_runner_courtesy (Owner Bare-Minimum GitHub CI Policy + Claude Code workflow-hardening + Zizmor pattern):
+   Inspects all .github/workflows/*.yml in repo root and verifies that NO workflow except
+   review-disposition.yml (allowed pull_request / pull_request_review) and
+   harness-sdk-release.yml (allowed tag-only push + workflow_dispatch) has push:,
+   pull_request:, or schedule: triggers inside its on: block.
+7. proof_of_verification_coverage (Shopify Dispatch pattern):
+   When --courtesy-only is NOT passed, runs check-ci-manifest-coverage.sh,
+   check-ci-test-coverage.sh, and check-gitleaks-ci-parity.sh.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import glob
+import json
+import os
+from pathlib import Path
+import py_compile
+import re
+import subprocess
+import sys
+import time
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+STATE_FILE = Path("/tmp/aq-inhouse-gate-state.json")
+MAX_BLOB_SIZE = 512_000  # 500 KB
+
+BLOB_ALLOWLIST_EXT = {
+    ".lock", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".pdf",
+    ".tar", ".gz", ".tgz", ".zip", ".parquet", ".arrow",
+    ".bin", ".weights", ".gguf", ".wasm", ".map", ".min.js", ".min.css"
+}
+
+BLOB_ALLOWLIST_NAMES = {
+    "package-lock.json", "Cargo.lock", "flake.lock", "poetry.lock", "pnpm-lock.yaml"
+}
+
+
+def load_state() -> dict:
+    if not STATE_FILE.exists():
+        return {"repos": {}}
+    try:
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {"repos": {}}
+
+
+def save_state(state: dict) -> None:
+    try:
+        STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    except Exception as exc:
+        print(f"[aq-inhouse-gate] WARN: Failed to write state file {STATE_FILE}: {exc}", file=sys.stderr)
+
+
+def get_repo_failures(repo_path: Path) -> int:
+    state = load_state()
+    key = str(repo_path.resolve())
+    return int(state.get("repos", {}).get(key, {}).get("failure_count", 0))
+
+
+def reset_repo_failures(repo_path: Path) -> None:
+    state = load_state()
+    key = str(repo_path.resolve())
+    if "repos" not in state:
+        state["repos"] = {}
+    state["repos"][key] = {
+        "failure_count": 0,
+        "max_rounds": 2,
+        "last_reset": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    }
+    save_state(state)
+
+
+def record_repo_result(repo_path: Path, success: bool) -> int:
+    state = load_state()
+    key = str(repo_path.resolve())
+    if "repos" not in state:
+        state["repos"] = {}
+    current = int(state.get("repos", {}).get(key, {}).get("failure_count", 0))
+    if success:
+        new_count = 0
+    else:
+        new_count = current + 1
+    state["repos"][key] = {
+        "failure_count": new_count,
+        "max_rounds": 2,
+        "last_updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    }
+    save_state(state)
+    return new_count
+
+
+def get_repo_files(repo_path: Path) -> Tuple[List[str], List[str]]:
+    """Returns (staged_files, changed_files) relative to repo_path."""
+    try:
+        cmd_staged = ["git", "-C", str(repo_path), "diff", "--cached", "--name-only", "--diff-filter=AM"]
+        res_staged = subprocess.run(cmd_staged, capture_output=True, text=True, check=False)
+        staged = [line.strip() for line in res_staged.stdout.splitlines() if line.strip()]
+    except Exception:
+        staged = []
+
+    try:
+        cmd_diff = ["git", "-C", str(repo_path), "diff", "--name-only", "--diff-filter=AM"]
+        res_diff = subprocess.run(cmd_diff, capture_output=True, text=True, check=False)
+        unstaged = [line.strip() for line in res_diff.stdout.splitlines() if line.strip()]
+    except Exception:
+        unstaged = []
+
+    changed = list(dict.fromkeys(staged + unstaged))
+    return staged, changed
+
+
+def check_inner_loop_fast(repo_path: Path, files: List[str]) -> Tuple[bool, str]:
+    """Runs py_compile on staged/changed .py files and bash -n on staged/changed .sh files."""
+    py_files = [f for f in files if f.endswith(".py")]
+    sh_files = [f for f in files if f.endswith(".sh")]
+
+    for pf in py_files:
+        full = repo_path / pf
+        if full.is_file():
+            try:
+                py_compile.compile(str(full), doraise=True)
+            except py_compile.PyCompileError as exc:
+                return False, f"py_compile failed on {pf}: {exc}"
+
+    for sf in sh_files:
+        full = repo_path / sf
+        if full.is_file():
+            res = subprocess.run(["bash", "-n", str(full)], capture_output=True, text=True)
+            if res.returncode != 0:
+                err = res.stderr.strip() or f"exit code {res.returncode}"
+                return False, f"bash -n syntax error in {sf}: {err}"
+
+    count = len(py_files) + len(sh_files)
+    return True, f"Syntax/compile verified on {count} active file(s) ({len(py_files)} py, {len(sh_files)} sh)"
+
+
+def check_blueprint_retry_cap(repo_path: Path) -> Tuple[bool, str]:
+    failures = get_repo_failures(repo_path)
+    if failures >= 2:
+        return False, f"Retry cap exceeded ({failures}/2 consecutive failed validation rounds). Pass --reset to clear counter."
+    return True, f"Attempt budget intact ({failures}/2 failed rounds recorded)"
+
+
+def check_blob_size_policy(repo_path: Path, files: List[str]) -> Tuple[bool, str]:
+    """Fails if any non-allowlisted file exceeds 512,000 bytes (500 KB)."""
+    oversized = []
+    checked = 0
+    for f in files:
+        full = repo_path / f
+        if not full.is_file():
+            continue
+        fname = full.name
+        if fname in BLOB_ALLOWLIST_NAMES:
+            continue
+        if any(fname.endswith(ext) for ext in BLOB_ALLOWLIST_EXT):
+            continue
+        checked += 1
+        try:
+            sz = full.stat().st_size
+            if sz > MAX_BLOB_SIZE:
+                oversized.append(f"{f} ({sz} bytes > {MAX_BLOB_SIZE})")
+        except OSError:
+            pass
+
+    if oversized:
+        return False, f"Oversized files exceed 500KB limit: {', '.join(oversized)}"
+    return True, f"All {checked} checked file(s) within 500KB policy"
+
+
+def check_verifier_isolation(repo_path: Path, files: List[str]) -> Tuple[bool, str, Optional[str]]:
+    """Checks if a commit modifies both scripts/governance/tier0.d/* AND runtime service code."""
+    tier0_mods = [f for f in files if f.startswith("scripts/governance/tier0.d/")]
+    product_mods = [f for f in files if f.startswith("ai-stack/") or f.startswith("nix/")]
+
+    warning = None
+    if tier0_mods and product_mods:
+        if os.environ.get("AQ_ALLOW_GATE_WITH_PRODUCT") != "1":
+            warning = (
+                "[WARN] verifier_isolation: Changes touch both tier0.d governance gates ("
+                f"{len(tier0_mods)} files) and runtime product code ({len(product_mods)} files). "
+                "Consider isolating gate updates from product features, or set AQ_ALLOW_GATE_WITH_PRODUCT=1."
+            )
+            return True, "Isolated (warning emitted: cross-boundary modification)", warning
+        else:
+            return True, "Cross-boundary modification acknowledged (AQ_ALLOW_GATE_WITH_PRODUCT=1)", None
+
+    return True, "Verifier isolation maintained (no cross-boundary modification)", None
+
+
+def check_optional_truthiness_ast(repo_path: Path, files: List[str]) -> Tuple[bool, str]:
+    """Fast AST cleanliness check on staged/changed .py files."""
+    py_files = [f for f in files if f.endswith(".py")]
+    for pf in py_files:
+        full = repo_path / pf
+        if full.is_file():
+            try:
+                ast.parse(full.read_text(encoding="utf-8", errors="replace"), filename=str(full))
+            except SyntaxError as exc:
+                return False, f"AST parsing failed on {pf}:{exc.lineno}: {exc.msg}"
+    return True, f"AST cleanliness validated on {len(py_files)} Python file(s)"
+
+
+def check_github_runner_courtesy(repo_path: Path) -> Tuple[bool, str]:
+    """Verifies all workflows except exempt ones have only workflow_dispatch triggers."""
+    wf_dir = repo_path / ".github" / "workflows"
+    if not wf_dir.is_dir():
+        return True, "No .github/workflows directory found"
+
+    disallowed_triggers = {"push", "pull_request", "schedule"}
+    violations = []
+    checked = 0
+
+    for wf_path in sorted(wf_dir.glob("*.yml")) + sorted(wf_dir.glob("*.yaml")):
+        fname = wf_path.name
+        if fname.endswith(".disabled"):
+            continue
+
+        checked += 1
+        content = wf_path.read_text(encoding="utf-8", errors="replace")
+
+        on_data = None
+        try:
+            import yaml
+            parsed = yaml.safe_load(content)
+            if isinstance(parsed, dict):
+                on_data = parsed.get("on")
+                if on_data is None:
+                    on_data = parsed.get(True)
+        except Exception:
+            pass
+
+        found_triggers = set()
+        if isinstance(on_data, dict):
+            found_triggers = set(on_data.keys())
+        elif isinstance(on_data, list):
+            found_triggers = set(on_data)
+        elif isinstance(on_data, str):
+            found_triggers = {on_data}
+        else:
+            in_on = False
+            for line in content.splitlines():
+                stripped = line.strip()
+                if line.startswith("on:"):
+                    in_on = True
+                    rest = stripped[3:].strip()
+                    if rest:
+                        found_triggers.add(rest.strip("[]").strip())
+                    continue
+                if in_on:
+                    if line and not line.startswith(" ") and not line.startswith("\t"):
+                        break
+                    m = re.match(r"^\s*([a-zA-Z0-9_-]+):", line)
+                    if m:
+                        found_triggers.add(m.group(1))
+
+        if fname == "review-disposition.yml":
+            invalid = found_triggers - {"pull_request", "pull_request_review", "workflow_dispatch"}
+            if invalid:
+                violations.append(f"{fname}: unexpected triggers {sorted(invalid)}")
+            continue
+
+        if fname == "harness-sdk-release.yml":
+            if isinstance(on_data, dict) and "push" in on_data and isinstance(on_data["push"], dict):
+                if "branches" in on_data["push"]:
+                    violations.append(f"{fname}: push trigger contains branches (tag-only allowed)")
+            continue
+
+        bad = disallowed_triggers & found_triggers
+        if bad:
+            violations.append(f"{fname}: disallowed CI triggers {sorted(bad)} (must be workflow_dispatch)")
+
+    if violations:
+        return False, "GitHub runner courtesy violations:\n  " + "\n  ".join(violations)
+
+    return True, f"All {checked} workflow(s) conform to In-House Software Factory & Runner Courtesy Policy"
+
+
+def check_proof_of_verification_coverage(repo_path: Path, courtesy_only: bool) -> Tuple[bool, str]:
+    """Runs tier0 manifest coverage, test coverage, and gitleaks parity checks."""
+    if courtesy_only:
+        return True, "Deferred (--courtesy-only specified; heavy suites stay in-house)"
+
+    checks = [
+        ("check-ci-manifest-coverage.sh", repo_path / "scripts/governance/tier0.d/check-ci-manifest-coverage.sh"),
+        ("check-ci-test-coverage.sh", repo_path / "scripts/governance/tier0.d/check-ci-test-coverage.sh"),
+        ("check-gitleaks-ci-parity.sh", repo_path / "scripts/governance/tier0.d/check-gitleaks-ci-parity.sh"),
+    ]
+
+    failed = []
+    for name, script in checks:
+        if not script.is_file():
+            failed.append(f"{name} (file missing)")
+            continue
+        res = subprocess.run(["bash", str(script)], cwd=str(repo_path), capture_output=True, text=True)
+        if res.returncode != 0:
+            err = res.stderr.strip() or res.stdout.strip()
+            failed.append(f"{name}: {err[:200]}")
+
+    if failed:
+        return False, "Verification coverage check failed:\n  " + "\n  ".join(failed)
+
+    return True, "In-house tier0 verification coverage verified (manifest + tests + gitleaks parity)"
+
+
+def run_all(repo_path: Path, courtesy_only: bool = False, reset: bool = False, output_json: bool = False) -> int:
+    t0 = time.time()
+    if reset:
+        reset_repo_failures(repo_path)
+
+    staged_files, changed_files = get_repo_files(repo_path)
+    active_files = staged_files if staged_files else changed_files
+
+    results: Dict[str, Dict[str, Any]] = {}
+    overall_pass = True
+
+    # 1. inner_loop_fast_check
+    ok1, msg1 = check_inner_loop_fast(repo_path, active_files)
+    results["inner_loop_fast_check"] = {
+        "name": "Anthropic PostToolUse Fast Syntax/Compile Check",
+        "status": "PASS" if ok1 else "FAIL",
+        "details": msg1
+    }
+    if not ok1:
+        overall_pass = False
+
+    # 2. blueprint_retry_cap
+    ok2, msg2 = check_blueprint_retry_cap(repo_path)
+    results["blueprint_retry_cap"] = {
+        "name": "Stripe Minions 2-Round CI Cap",
+        "status": "PASS" if ok2 else "FAIL",
+        "details": msg2
+    }
+    if not ok2:
+        overall_pass = False
+
+    # 3. blob_size_policy
+    files_to_check_size = staged_files if staged_files else active_files
+    ok3, msg3 = check_blob_size_policy(repo_path, files_to_check_size)
+    results["blob_size_policy"] = {
+        "name": "OpenAI Codex 500KB Blob Size Policy",
+        "status": "PASS" if ok3 else "FAIL",
+        "details": msg3
+    }
+    if not ok3:
+        overall_pass = False
+
+    # 4. verifier_isolation
+    ok4, msg4, warn4 = check_verifier_isolation(repo_path, active_files)
+    results["verifier_isolation"] = {
+        "name": "All-Hands OpenHands Verifier & Product Isolation",
+        "status": "PASS" if ok4 else "FAIL",
+        "details": msg4,
+        "warning": warn4
+    }
+    if not ok4:
+        overall_pass = False
+
+    # 5. optional_truthiness_ast
+    ok5, msg5 = check_optional_truthiness_ast(repo_path, active_files)
+    results["optional_truthiness_ast"] = {
+        "name": "OpenAI Agents Python SDK AST Cleanliness",
+        "status": "PASS" if ok5 else "FAIL",
+        "details": msg5
+    }
+    if not ok5:
+        overall_pass = False
+
+    # 6. github_runner_courtesy
+    ok6, msg6 = check_github_runner_courtesy(repo_path)
+    results["github_runner_courtesy"] = {
+        "name": "Bare-Minimum GitHub CI Policy & Zizmor Hardening",
+        "status": "PASS" if ok6 else "FAIL",
+        "details": msg6
+    }
+    if not ok6:
+        overall_pass = False
+
+    # 7. proof_of_verification_coverage
+    ok7, msg7 = check_proof_of_verification_coverage(repo_path, courtesy_only=courtesy_only)
+    results["proof_of_verification_coverage"] = {
+        "name": "Shopify Dispatch CI & Verification Coverage",
+        "status": "PASS" if ok7 else "FAIL",
+        "details": msg7
+    }
+    if not ok7:
+        overall_pass = False
+
+    record_repo_result(repo_path, overall_pass)
+    elapsed = time.time() - t0
+
+    if output_json:
+        payload = {
+            "status": "PASS" if overall_pass else "FAIL",
+            "elapsed_seconds": round(elapsed, 4),
+            "courtesy_only": courtesy_only,
+            "gates": results
+        }
+        print(json.dumps(payload, indent=2))
+        return 0 if overall_pass else 1
+
+    print("[aq-inhouse-gate] In-House Software Factory & GitHub Runner Courtesy Gates:")
+    for key, info in results.items():
+        st = info["status"]
+        sym = "✓" if st == "PASS" else "✗"
+        if key == "proof_of_verification_coverage" and courtesy_only:
+            sym = "-"
+            st = "SKIPPED (--courtesy-only)"
+        print(f"  {sym} {key}: {st} — {info['details']}")
+        if info.get("warning"):
+            print(f"    {info['warning']}")
+
+    if overall_pass:
+        print(f"[aq-inhouse-gate] ALL IN-HOUSE GATES PASSED (elapsed: {elapsed:.3f}s)")
+        return 0
+    else:
+        print(f"[aq-inhouse-gate] VERIFICATION FAILED (elapsed: {elapsed:.3f}s)", file=sys.stderr)
+        return 1
+
+
+def show_status(repo_path: Path) -> int:
+    staged_files, changed_files = get_repo_files(repo_path)
+    active_files = staged_files if staged_files else changed_files
+
+    ok1, msg1 = check_inner_loop_fast(repo_path, active_files)
+    ok2, msg2 = check_blueprint_retry_cap(repo_path)
+    ok3, msg3 = check_blob_size_policy(repo_path, staged_files if staged_files else active_files)
+    ok4, msg4, warn4 = check_verifier_isolation(repo_path, active_files)
+    ok5, msg5 = check_optional_truthiness_ast(repo_path, active_files)
+    ok6, msg6 = check_github_runner_courtesy(repo_path)
+
+    manifest_sh = repo_path / "scripts/governance/tier0.d/check-ci-manifest-coverage.sh"
+    test_sh = repo_path / "scripts/governance/tier0.d/check-ci-test-coverage.sh"
+    gitleaks_sh = repo_path / "scripts/governance/tier0.d/check-gitleaks-ci-parity.sh"
+    cov_ready = all(s.is_file() for s in (manifest_sh, test_sh, gitleaks_sh))
+
+    payload = {
+        "status": "PASS" if all([ok1, ok2, ok3, ok4, ok5, ok6]) else "FAIL",
+        "gates": {
+            "inner_loop_fast_check": {
+                "name": "Anthropic PostToolUse Fast Syntax/Compile Check",
+                "status": "PASS" if ok1 else "FAIL",
+                "details": msg1
+            },
+            "blueprint_retry_cap": {
+                "name": "Stripe Minions 2-Round CI Cap",
+                "status": "PASS" if ok2 else "FAIL",
+                "details": msg2
+            },
+            "blob_size_policy": {
+                "name": "OpenAI Codex 500KB Blob Size Policy",
+                "status": "PASS" if ok3 else "FAIL",
+                "details": msg3
+            },
+            "verifier_isolation": {
+                "name": "All-Hands OpenHands Verifier & Product Isolation",
+                "status": "PASS" if ok4 else "FAIL",
+                "details": msg4,
+                "warning": warn4
+            },
+            "optional_truthiness_ast": {
+                "name": "OpenAI Agents Python SDK AST Cleanliness",
+                "status": "PASS" if ok5 else "FAIL",
+                "details": msg5
+            },
+            "github_runner_courtesy": {
+                "name": "Bare-Minimum GitHub CI Policy & Zizmor Hardening",
+                "status": "PASS" if ok6 else "FAIL",
+                "details": msg6
+            },
+            "proof_of_verification_coverage": {
+                "name": "Shopify Dispatch CI & Verification Coverage",
+                "status": "PASS" if cov_ready else "FAIL",
+                "details": "All 3 verification coverage scripts ready" if cov_ready else "Coverage scripts missing"
+            }
+        }
+    }
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="aq-inhouse-gate: In-House Software Factory & GitHub Runner Courtesy Gate")
+    parser.add_argument("--repo", default=None, help="Path to repository root")
+    subparsers = parser.add_subparsers(dest="command")
+
+    verify_parser = subparsers.add_parser("verify", help="Run verification gates")
+    verify_parser.add_argument("--courtesy-only", action="store_true", help="Run checks 1-6 in <0.5s without full coverage suites")
+    verify_parser.add_argument("--reset", action="store_true", help="Reset retry failure cap counter")
+    verify_parser.add_argument("--json", action="store_true", help="Output results in JSON format")
+    verify_parser.add_argument("--repo", default=None, help="Path to repository root")
+
+    status_parser = subparsers.add_parser("status", help="Print JSON status of all 7 in-house gates")
+    status_parser.add_argument("--repo", default=None, help="Path to repository root")
+
+    args = parser.parse_args()
+
+    repo_arg = getattr(args, "repo", None) or os.environ.get("REPO")
+    if repo_arg:
+        repo_path = Path(repo_arg).resolve()
+    else:
+        repo_path = Path(__file__).resolve().parents[2]
+
+    if args.command == "status":
+        return show_status(repo_path)
+    elif args.command == "verify":
+        return run_all(
+            repo_path=repo_path,
+            courtesy_only=args.courtesy_only,
+            reset=args.reset,
+            output_json=args.json
+        )
+    else:
+        parser.print_help()
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

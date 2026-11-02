@@ -1,10 +1,7 @@
 name: Test & Quality Assurance
 
 on:
-  push:
-    branches: [ main, develop, cursor/* ]
-  pull_request:
-    branches: [ main ]
+  workflow_dispatch:
 
 permissions:
   contents: read

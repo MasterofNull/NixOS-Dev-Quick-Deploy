@@ -83,16 +83,6 @@ fi
 is_url=0
 [[ "$INPUT" =~ ^https?:// ]] && is_url=1
 
-# Resolve an id + output dir.
-if [[ $is_url -eq 1 ]]; then
-  vid="$(yt-dlp --no-warnings --get-id "$INPUT" 2>/dev/null || true)"
-  [[ -n "$vid" ]] || vid="video"
-else
-  [[ -f "$INPUT" ]] || die "local file not found: $INPUT"
-  vid="$(basename "${INPUT%.*}")"
-fi
-OUT="${OUT:-transcripts/${vid}}"
-mkdir -p "$OUT"
 work="$(mktemp -d)"
 cleanup() { [[ $KEEP_AUDIO -eq 0 ]] && rm -rf "$work" 2>/dev/null || true; }
 trap cleanup EXIT
@@ -100,10 +90,16 @@ trap cleanup EXIT
 audio=""
 source_kind=""
 
+# Resolve an id + output dir.
 if [[ $is_url -eq 1 ]]; then
   echo "[aq-transcribe] fetching metadata + captions: $INPUT"
-  yt-dlp --no-warnings --dump-json "$INPUT" > "$OUT/metadata.json" 2>/dev/null \
-    || echo '{}' > "$OUT/metadata.json"
+  yt-dlp --no-warnings --dump-json "$INPUT" > "$work/metadata.json" 2>/dev/null \
+    || echo '{}' > "$work/metadata.json"
+  vid="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("id") or "video")' "$work/metadata.json" 2>/dev/null || echo "video")"
+  [[ -n "$vid" ]] || vid="video"
+  OUT="${OUT:-transcripts/${vid}}"
+  mkdir -p "$OUT"
+  mv "$work/metadata.json" "$OUT/metadata.json"
 
   # Prefer a creator/auto caption track unless --force-whisper.
   if [[ $FORCE_WHISPER -eq 0 ]]; then
@@ -116,7 +112,7 @@ if [[ $is_url -eq 1 ]]; then
       # Strip WEBVTT header, cue timings, and de-duplicate rolling caption lines.
       awk '
         /-->/ {next} /^WEBVTT/ {next} /^NOTE/ {next} /^[0-9]+$/ {next}
-        { gsub(/<[^>]*>/,""); sub(/\r$/,""); if ($0 != "" && $0 != prev) { print; prev=$0 } }
+        { gsub(/<[^>]*>/,""); sub(/\r$/,""); gsub(/^[ \t]+|[ \t]+$/, ""); if ($0 != "" && $0 != prev) { print; prev=$0 } }
       ' "$sub" > "$OUT/transcript.txt"
       cp "$sub" "$OUT/transcript.vtt" 2>/dev/null || true
       source_kind="creator-or-auto-subtitles"
@@ -131,6 +127,10 @@ if [[ $is_url -eq 1 ]]; then
     audio="$(find "$work" -name 'audio.*' | head -n1)"
   fi
 else
+  [[ -f "$INPUT" ]] || die "local file not found: $INPUT"
+  vid="$(basename "${INPUT%.*}")"
+  OUT="${OUT:-transcripts/${vid}}"
+  mkdir -p "$OUT"
   printf '{"local_file":"%s"}\n' "$INPUT" > "$OUT/metadata.json"
   echo "[aq-transcribe] extracting audio from local file"
   # Hardening (WR-SEC-3): a local file can be a playlist/manifest that makes ffmpeg open

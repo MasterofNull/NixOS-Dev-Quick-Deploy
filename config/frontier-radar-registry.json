@@ -155,6 +155,42 @@
       "active": true
     },
     {
+      "id": "indydevdan-youtube",
+      "name": "IndyDevDan YouTube Channel Feed",
+      "category": "frontier_labs",
+      "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_x36zCEGilGpB1m-V4gmjg",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "simonscrapes-youtube",
+      "name": "Simon Scrapes (@simonscrapes)",
+      "category": "frontier_labs",
+      "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCdCR4-uYOg5ju-IUuDnfnQA",
+      "type": "rss",
+      "trust_tier": "tier2_peer_reviewed",
+      "active": true
+    },
+    {
+      "id": "sharbel-youtube",
+      "name": "Sharbel A. (@sharbelxyz)",
+      "category": "frontier_labs",
+      "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCxLzvFAUbpdNUIh0hGsEH0w",
+      "type": "rss",
+      "trust_tier": "tier2_peer_reviewed",
+      "active": true
+    },
+    {
+      "id": "colemedin-youtube",
+      "name": "Cole Medin (@ColeMedin)",
+      "category": "frontier_labs",
+      "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCMwVTLZIRRUyyVrkjDpn4pA",
+      "type": "rss",
+      "trust_tier": "tier2_peer_reviewed",
+      "active": true
+    },
+    {
       "id": "vercel-geist-design",
       "name": "Vercel & Geist Design Systems",
       "category": "design_ui_ux",
@@ -185,7 +221,7 @@
       "id": "nixos-security-advisories",
       "name": "NixOS Security Disclosures",
       "category": "runtime_systems",
-      "url": "https://github.com/NixOS/nixpkgs/security/advisories",
+      "url": "https://api.github.com/repos/NixOS/nixpkgs/security-advisories",
       "type": "api",
       "trust_tier": "tier1_authoritative",
       "active": true
@@ -665,6 +701,177 @@
       "url": "https://export.arxiv.org/rss/econ.TH",
       "type": "rss",
       "trust_tier": "tier2_peer_reviewed",
+      "active": true
+    },
+    {
+      "id": "githubnext-gh-aw",
+      "name": "GitHub Next Agentic Workflows (gh-aw)",
+      "category": "agentic_cicd_gates",
+      "url": "https://github.com/githubnext/gh-aw/commits/main.atom",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "githubnext-continuous-ai",
+      "name": "GitHub Next Awesome Continuous AI",
+      "category": "agentic_cicd_gates",
+      "url": "https://github.com/githubnext/awesome-continuous-ai/commits/main.atom",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "addyosmani-agent-skills",
+      "name": "Addy Osmani Production Agent Skills & Gates",
+      "category": "agentic_cicd_gates",
+      "url": "https://github.com/addyosmani/agent-skills/commits/main.atom",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "trailofbits-skills",
+      "name": "Trail of Bits Agentic Security Skills & Verification",
+      "category": "agentic_cicd_gates",
+      "url": "https://github.com/trailofbits/skills/commits/main.atom",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "trailofbits-blog",
+      "name": "Trail of Bits Security & CI Verification Blog",
+      "category": "agentic_cicd_gates",
+      "url": "https://blog.trailofbits.com/feed/",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "semgrep-releases",
+      "name": "Semgrep Agentic SAST & CI Gate Releases",
+      "category": "agentic_cicd_gates",
+      "url": "https://github.com/semgrep/semgrep/releases.atom",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "dagger-container-use",
+      "name": "Dagger Container-Use Sandbox for Coding Agents",
+      "category": "agentic_cicd_gates",
+      "url": "https://github.com/dagger/container-use/commits/main.atom",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "cloudflare-blog-rss",
+      "name": "Cloudflare Engineering Blog (iMARS & Workflows CI)",
+      "category": "agentic_cicd_gates",
+      "url": "https://blog.cloudflare.com/rss/",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "simonwillison-atom",
+      "name": "Simon Willison Continuous AI & Verification Feed",
+      "category": "agentic_cicd_gates",
+      "url": "https://simonwillison.net/atom/everything/",
+      "type": "rss",
+      "trust_tier": "tier2_peer_reviewed",
+      "active": true
+    },
+    {
+      "id": "openai-codex-commits",
+      "name": "OpenAI Codex CLI & Repo Checks (blocking-ci, blob-size-policy, fence)",
+      "category": "agentic_cicd_gates",
+      "url": "https://github.com/openai/codex/commits/main.atom",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "openai-agents-python-commits",
+      "name": "OpenAI Agents Python SDK & AST/Skill Gates",
+      "category": "agentic_cicd_gates",
+      "url": "https://github.com/openai/openai-agents-python/commits/main.atom",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "anthropics-claude-code-commits",
+      "name": "Anthropic Claude Code CLI & Workflow Hardening Gates",
+      "category": "agentic_cicd_gates",
+      "url": "https://github.com/anthropics/claude-code/commits/main.atom",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "google-gemini-cli-commits",
+      "name": "Google Gemini CLI & Session-Drift / Eval-PR Gates",
+      "category": "agentic_cicd_gates",
+      "url": "https://github.com/google-gemini/gemini-cli/commits/main.atom",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "block-goose-commits",
+      "name": "Block Goose Agent & MCP Conformance Gates",
+      "category": "agentic_cicd_gates",
+      "url": "https://github.com/block/goose/commits/main.atom",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "openhands-commits",
+      "name": "All-Hands AI OpenHands & Verifier-Skill-Isolation Gates",
+      "category": "agentic_cicd_gates",
+      "url": "https://github.com/All-Hands-AI/OpenHands/commits/main.atom",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "pydantic-ai-commits",
+      "name": "Pydantic AI Agent Framework & PR-Gates / gh-aw Reviews",
+      "category": "agentic_cicd_gates",
+      "url": "https://github.com/pydantic/pydantic-ai/commits/main.atom",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "mcp-python-sdk-commits",
+      "name": "Model Context Protocol Python SDK & Zizmor CI Gates",
+      "category": "agentic_cicd_gates",
+      "url": "https://github.com/modelcontextprotocol/python-sdk/commits/main.atom",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "zizmor-releases",
+      "name": "Zizmor Static Security Analyzer for GitHub Actions",
+      "category": "agentic_cicd_gates",
+      "url": "https://github.com/zizmorcore/zizmor/releases.atom",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
+      "active": true
+    },
+    {
+      "id": "aider-commits",
+      "name": "Aider AI Pair Programmer & Benchmark Harness",
+      "category": "agentic_cicd_gates",
+      "url": "https://github.com/Aider-AI/aider/commits/main.atom",
+      "type": "rss",
+      "trust_tier": "tier1_authoritative",
       "active": true
     }
   ]

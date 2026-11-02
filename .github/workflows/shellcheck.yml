@@ -1,15 +1,7 @@
 name: ShellCheck
 
 on:
-  push:
-    branches: [ main, develop, 'cursor/**' ]
-    paths:
-      - 'scripts/**/*.sh'
-      - '.github/workflows/shellcheck.yml'
-  pull_request:
-    branches: [ main, develop ]
-    paths:
-      - 'scripts/**/*.sh'
+  workflow_dispatch:
 
 permissions:
   contents: read
