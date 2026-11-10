@@ -73,6 +73,10 @@
       background-color: var(--red);
       box-shadow: 0 0 8px var(--red);
     }
+    .status-dot.warning {
+      background-color: var(--yel);
+      box-shadow: 0 0 8px var(--yel);
+    }
     h1 {
       font-family: var(--hud);
       text-transform: uppercase;
@@ -318,6 +322,8 @@
       Repo-local static eval and red-team suite wrapper for capability, agent-safety, and governance checks.
     </div>
 
+
+
     <!-- WORKFLOW & RESEARCH PARADIGMS GRID -->
     <div class="grid2">
       <!-- System Workflow Card -->
@@ -329,7 +335,7 @@ graph TD
   B -->|Reads| C[aq-eval-suites.json]
   B -->|Runs| D[pytest execution]
   D -->|Spawns sandbox| E[Isolated environment]
-  E -->|Writes logs| F[.evaluation-results.json]
+  E -->|Writes logs| F[aq-eval JSON output]
   F -->|Inbound check| G[Expert Agent Verification]
         </div>
       </div>
@@ -354,7 +360,7 @@ graph TD
       <div class="card info">
         <div class="card-title">Codebase Implementation</div>
         <div class="edu-text">
-          Vented via `scripts/ai/aq-eval` wrapper and `scripts/testing/test-aq-eval.py`. It parses execution suites declared in `config/aq-eval-suites.json` and invokes pytest subcommands utilizing specialized test environments. Result logs are captured and written to `.evaluation-results.json` for agent ingestion.
+          Vented via `scripts/ai/aq-eval` wrapper and `scripts/testing/test-aq-eval.py`. It parses execution suites declared in `config/aq-eval-suites.json` and invokes pytest subcommands utilizing specialized test environments. Result logs are captured and written to `aq-eval JSON output` for agent ingestion.
         </div>
       </div>
 
@@ -389,7 +395,7 @@ graph TD
         </div>
         <div class="kv-row">
           <span class="kv-key">Maturity Level</span>
-          <span class="kv-val"><span class="badge badge-info">integrated</span></span>
+          <span class="kv-val"><span class="badge badge-info">available-unused</span></span>
         </div>
         <div class="kv-row">
           <span class="kv-key">Module Owner</span>
@@ -420,22 +426,6 @@ graph TD
         </div>
         <div style="margin-top:0.75rem; font-size:0.8rem; color:var(--fg2);">Required Intake Gate Audit:</div>
 <div class="code-box">python3 scripts/testing/test-aq-eval.py</div>
-      </div>
-
-      <!-- Wumbology Status Card -->
-      <div class="card info">
-        <div class="card-title">Wumbology Study (L1-Wumbo)</div>
-        <div class="kv-row">
-          <span class="kv-key">Wumbo Status</span>
-          <span class="kv-val"><span class="badge badge-grn" style="background:var(--grn-g); color:var(--grn); border:1px solid rgba(57,255,20,0.3)">WUMBO ACTIVE</span></span>
-        </div>
-        <div class="kv-row">
-          <span class="kv-key">Theory Level</span>
-          <span class="kv-val">First Grade</span>
-        </div>
-        <div style="font-size:0.72rem; color:var(--fg2); margin-top:0.6rem; border-top:1px solid rgba(0,217,255,0.08); padding-top:0.4rem; font-style:italic;">
-          "I wumbo, you wumbo, he she me wumbo... Wumbology, the study of wumbo! It's first grade!" — Patrick Star
-        </div>
       </div>
 
       <!-- Primary References Card -->

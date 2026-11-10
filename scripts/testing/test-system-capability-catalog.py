@@ -45,6 +45,14 @@ def main() -> int:
     ):
         assert required in entries, f"missing catalog entry: {required}"
 
+    module_dir = ROOT / "assets" / "modules"
+    for entry_id in entries:
+        assert (module_dir / f"{entry_id}.html").is_file(), f"missing module page: {entry_id}"
+    for source in [ROOT / "scripts" / "ai" / "generate-module-dashboard.py", *module_dir.glob("*.html")]:
+        content = source.read_text(encoding="utf-8")
+        for forbidden in ("Wumbology", "WUMBO"):
+            assert forbidden not in content, f"decorative content {forbidden!r} in {source}"
+
     for external_id in ("playwright-mcp", "semgrep-mcp", "github-mcp-readonly"):
         security = entries[external_id]["security"]
         assert security["intake_candidate_id"], f"{external_id} missing intake candidate link"

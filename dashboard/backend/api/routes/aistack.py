@@ -6034,6 +6034,7 @@ def _load_agent_run_events(
     limit: int = 500,
 ) -> tuple[list[dict], str]:
     """Load agent-run events from JSONL with optional filters. Returns (events, source_label)."""
+    max_read_bytes = int(os.environ.get("AQ_AGENT_RUN_EVENTS_MAX_READ_BYTES", str(4 * 1024 * 1024)))
     events: list[dict] = []
     source_label = "no_data"
 
@@ -6048,8 +6049,14 @@ def _load_agent_run_events(
         if not event_path.exists():
             continue
         try:
-            with event_path.open("r", encoding="utf-8") as fh:
-                for line in fh:
+            file_size = event_path.stat().st_size
+            with event_path.open("rb") as fh:
+                if max_read_bytes > 0 and file_size > max_read_bytes:
+                    fh.seek(file_size - max_read_bytes)
+                    # The byte offset may land inside a JSON record or UTF-8 character.
+                    fh.readline()
+                for raw_line in fh:
+                    line = raw_line.decode("utf-8", errors="replace")
                     if not line.strip():
                         continue
                     try:

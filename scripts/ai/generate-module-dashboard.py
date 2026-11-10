@@ -12,7 +12,7 @@ import sys
 # Core educational database for all system capability modules
 ENRICHED_DETAILS = {
     "aq-eval-harness": {
-        "implementation": "Vented via `scripts/ai/aq-eval` wrapper and `scripts/testing/test-aq-eval.py`. It parses execution suites declared in `config/aq-eval-suites.json` and invokes pytest subcommands utilizing specialized test environments. Result logs are captured and written to `.evaluation-results.json` for agent ingestion.",
+        "implementation": "Vented via `scripts/ai/aq-eval` wrapper and `scripts/testing/test-aq-eval.py`. It parses execution suites declared in `config/aq-eval-suites.json` and invokes pytest subcommands utilizing specialized test environments. Result logs are captured and written to `aq-eval JSON output` for agent ingestion.",
         "function": "Enforces pre-commit gates by running code-level parsing, type analysis, and contract checking. It parses AST structures to confirm tool wiring syntax, checks API parameters, and compiles code changes dynamically to prevent syntax errors from entering staging.",
         "grounding": "Continuous AI Evaluation Loop (MMLU-style local gating). By separating building from verification, this module establishes a strict validator-actor pattern, ensuring generated code is statically checked before it runs in production.",
         "mermaid": """graph TD
@@ -20,7 +20,7 @@ ENRICHED_DETAILS = {
   B -->|Reads| C[aq-eval-suites.json]
   B -->|Runs| D[pytest execution]
   D -->|Spawns sandbox| E[Isolated environment]
-  E -->|Writes logs| F[.evaluation-results.json]
+  E -->|Writes logs| F[aq-eval JSON output]
   F -->|Inbound check| G[Expert Agent Verification]""",
         "publications": [
             ("Holistic Evaluation of Language Models (HELM) (Liang et al.)", "https://arxiv.org/abs/2211.09110"),
@@ -29,7 +29,7 @@ ENRICHED_DETAILS = {
         ]
     },
     "aq-inference-bench": {
-        "implementation": "Executed through `scripts/ai/aq-inference-bench.py`. Uses benchmark prompts to measure local model execution metrics. It interfaces directly with local llama.cpp endpoints via HTTP socket measurements to track memory pressure and CPU offloading.",
+        "implementation": "Executed through `scripts/ai/aq-inference-bench`. Uses benchmark prompts to measure local model execution metrics. It interfaces directly with local llama.cpp endpoints via HTTP socket measurements to track memory pressure and CPU offloading.",
         "function": "Simulates multi-turn prompt scenarios to calculate time-to-first-token (TTFT), tokens per second (t/s), context window memory scaling, and CPU/iGPU resource contention metrics.",
         "grounding": "Hardware constraints modeling for Edge AI. Grounded in model performance scaling equations and resource cost curves, ensuring LLM concurrency profiles are optimized to prevent System Out-Of-Memory (OOM) failures on low-VRAM platforms.",
         "mermaid": """graph TD
@@ -60,19 +60,16 @@ ENRICHED_DETAILS = {
         ]
     },
     "t3mp3st-intake": {
-        "implementation": "Handled by the Tempest scanner CLI at `scripts/ai/aq-tempest` and validated by `scripts/testing/test-aq-tempest.py`. Uses regex libraries and heuristic classification modules to scan LLM execution histories and prompts.",
-        "function": "Monitors API calls for prompt injection payloads, system prompt leakage, jailbreak structures, and unauthorized shell redirection attempts, logging audit failures to telemetry ports.",
-        "grounding": "LLM Red Teaming & Behavioral Guardrails. Implements adversarial prompt validation and defense-in-depth modeling to protect model-to-system interactions.",
+        "implementation": "Implemented by `scripts/ai/aq-tempest`, with governance checks exposed through `aq-tempest gates --json` and `aq-tempest audit --json`.",
+        "function": "Provides deny-by-default, scope-gated intake and governance auditing for the external T3MP3ST dual-use security candidate. Runtime attachment and active operations require receipts, packaging review, and MCP admission.",
+        "grounding": "Least privilege and explicit authorization boundaries: intake metadata and governance evidence do not authorize external security operations.",
         "mermaid": """graph TD
-  A[API Router Logging] -->|Monitors| B[Tempest Scanner]
-  B -->|Regex classification| C[Jailbreak Heuristics]
-  B -->|Behavior checks| D[Leak detection]
-  C & D -->|Reports| E[Audit failure log]""",
-        "publications": [
-            ("Indirect Prompt Injection in Real-World LLM Integrations (Greshake et al.)", "https://arxiv.org/abs/2302.12173"),
-            ("OWASP LLM01: Prompt Injection Standards", "https://llmtop10.org/"),
-            ("Adversarial Prompting and Semantic Safety Barriers", "https://arxiv.org/abs/2308.02312")
-        ]
+  A[T3MP3ST external candidate] --> B[aq-tempest intake facade]
+  B --> C[aq-tempest gates --json]
+  B --> D[aq-tempest audit --json]
+  C & D --> E[Scope receipts and packaging review]
+  E --> F[Deny-by-default MCP admission]""",
+        "publications": []
     },
     "auto-skill-selection": {
         "implementation": "Wired in the hybrid coordinator routing layer and `ai-stack/local-agents/tool_registry.py`. Evaluates user task prompts against the indexing map at `.agent/SKILL_INDEX.md` and loads matching module schemas.",
@@ -90,11 +87,11 @@ ENRICHED_DETAILS = {
         ]
     },
     "tooling-manifest": {
-        "implementation": "Maintained in `ai-stack/mcp-servers/hybrid-coordinator/knowledge/tooling-manifest.py`. Dynamically constructs JSON schemas of local tools to generate standardized API bindings for LLM calls.",
+        "implementation": "Maintained in `ai-stack/mcp-servers/hybrid-coordinator/knowledge/tooling_manifest.py`. Dynamically constructs JSON schemas of local tools to generate standardized API bindings for LLM calls.",
         "function": "Acts as the registry and translator mapping local python methods/arguments to standard OpenAI-style function declaration tools, validating schemas on compile.",
         "grounding": "Strict Interface Typing & Declarative Tooling. Ensures LLMs receive mathematically sound function schemas, reducing syntax model hallucinations during tooling calls.",
         "mermaid": """graph TD
-  A[Python functions] -->|Parsed by| B[tooling-manifest.py]
+  A[Python functions] -->|Parsed by| B[tooling_manifest.py]
   B -->|Translates to| C[JSON schema models]
   C -->|Registers| D[Hybrid coordinator tools]""",
         "publications": [
@@ -104,19 +101,37 @@ ENRICHED_DETAILS = {
         ]
     },
     "local-agent-delegation": {
-        "implementation": "Structured inside the Switchboard router configuration (`ai-stack/switchboard/switchboard.py`) and routed through `scripts/ai/delegate-to-gemini`. Wires local tool results to remote reasoning endpoints.",
-        "function": "Receives standard prompt inputs, serializes system context maps, maps fallback endpoints to local Qwen loops on API limits, and returns structured tool calling execution steps.",
-        "grounding": "Distributed Agent Orchestration (Split-Compute Architecture). Leverages high-reasoning remote models for planning while routing local, secure file modifications to local execution boundaries.",
+        "implementation": "Local tasks enter through `scripts/ai/delegate-to-local` and `scripts/ai/aq-agent-loop`, execute with `ai-stack/local-agents/agent_executor.py`, and route inference through `ai-stack/switchboard/switchboard.py` to llama.cpp.",
+        "function": "Runs bounded local agent tasks with tool execution and structured results using local llama.cpp inference.",
+        "grounding": "Separates task delegation, agent execution, and inference routing so local execution follows explicit tool and scope boundaries.",
         "mermaid": """graph TD
-  A[Switchboard :8085] -->|Routes| B[antigravity CLI]
-  B -->|Primary| C[Remote API Models]
-  B -->|Fallback| D[Local Inference :8080]
-  C & D -->|Returns| E[Executed tool calls]""",
-        "publications": [
-            ("MRKL Systems: Modular, Extensible Architectures (Karpas et al.)", "https://arxiv.org/abs/2205.00445"),
-            ("Mixture-of-Agents Enhances LLM Reasoners (Wang et al.)", "https://arxiv.org/abs/2406.04692"),
-            ("Switchboard-Style API Router Design Principles", "https://github.com/open-router/openrouter-runner")
-        ]
+  A[delegate-to-local] --> B[aq-agent-loop]
+  B --> C[agent_executor.py]
+  C --> D[switchboard.py]
+  D --> E[llama.cpp :8080]
+  E --> C
+  C --> F[Tool results and task output]""",
+        "publications": []
+    },
+    "local-surface-research": {
+        "implementation": "Implemented by `scripts/ai/aq-local-surface-scan` and validated by `scripts/testing/test-local-surface-scan.py`.",
+        "function": "Performs bounded local/private HTTP surface scans of authorized harness webpages and service health surfaces.",
+        "grounding": "Scope-limited surface discovery keeps local research within authorized targets and bounded requests.",
+        "mermaid": """graph TD
+  A[Authorized local targets] --> B[aq-local-surface-scan]
+  B --> C[Bounded HTTP surface checks]
+  C --> D[Surface findings]""",
+        "publications": []
+    },
+    "rea-reverse-engineering": {
+        "implementation": "Analysis entry point: `scripts/security/aq-rea-analyze`; workflow instructions: `.agent/skills/rea-reverse-engineering/SKILL.md`.",
+        "function": "Supports native binary and JavaScript application reverse engineering through a sandboxed decompilation bridge.",
+        "grounding": "Sandbox confinement and explicit analysis scope constrain external reverse engineering tooling.",
+        "mermaid": """graph TD
+  A[Scoped binary or application] --> B[aq-rea-analyze]
+  B --> C[Sandboxed analysis bridge]
+  C --> D[Decompilation and analysis findings]""",
+        "publications": []
     },
     "playwright-mcp": {
         "implementation": "Runs as an external Model Context Protocol server. Ingested dynamically via Playwright package wraps, launching node processes under system governance sandboxing rules.",
@@ -655,7 +670,7 @@ def main():
       {summary}
     </div>
 
-    {live_block}
+{live_block}
 
     <!-- WORKFLOW & RESEARCH PARADIGMS GRID -->
     <div class="grid2">
@@ -750,22 +765,6 @@ def main():
           <span class="kv-val">{admission}</span>
         </div>
         {gate_section}
-      </div>
-
-      <!-- Wumbology Status Card -->
-      <div class="card info">
-        <div class="card-title">Wumbology Study (L1-Wumbo)</div>
-        <div class="kv-row">
-          <span class="kv-key">Wumbo Status</span>
-          <span class="kv-val"><span class="badge badge-grn" style="background:var(--grn-g); color:var(--grn); border:1px solid rgba(57,255,20,0.3)">WUMBO ACTIVE</span></span>
-        </div>
-        <div class="kv-row">
-          <span class="kv-key">Theory Level</span>
-          <span class="kv-val">First Grade</span>
-        </div>
-        <div style="font-size:0.72rem; color:var(--fg2); margin-top:0.6rem; border-top:1px solid rgba(0,217,255,0.08); padding-top:0.4rem; font-style:italic;">
-          \"I wumbo, you wumbo, he she me wumbo... Wumbology, the study of wumbo! It's first grade!\" — Patrick Star
-        </div>
       </div>
 
       <!-- Primary References Card -->

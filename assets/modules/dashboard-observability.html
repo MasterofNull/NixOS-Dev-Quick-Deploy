@@ -73,6 +73,10 @@
       background-color: var(--red);
       box-shadow: 0 0 8px var(--red);
     }
+    .status-dot.warning {
+      background-color: var(--yel);
+      box-shadow: 0 0 8px var(--yel);
+    }
     h1 {
       font-family: var(--hud);
       text-transform: uppercase;
@@ -318,6 +322,8 @@
       Operator-facing telemetry, dashboard cards, aq-report machine output, and health gates.
     </div>
 
+
+
     <!-- WORKFLOW & RESEARCH PARADIGMS GRID -->
     <div class="grid2">
       <!-- System Workflow Card -->
@@ -417,22 +423,6 @@ graph TD
         </div>
         <div style="margin-top:0.75rem; font-size:0.8rem; color:var(--fg2);">Required Intake Gate Audit:</div>
 <div class="code-box">AQ_QA_SKIP_REPORT_BACKED_CHECKS=1 scripts/ai/aq-qa 0 --machine</div>
-      </div>
-
-      <!-- Wumbology Status Card -->
-      <div class="card info">
-        <div class="card-title">Wumbology Study (L1-Wumbo)</div>
-        <div class="kv-row">
-          <span class="kv-key">Wumbo Status</span>
-          <span class="kv-val"><span class="badge badge-grn" style="background:var(--grn-g); color:var(--grn); border:1px solid rgba(57,255,20,0.3)">WUMBO ACTIVE</span></span>
-        </div>
-        <div class="kv-row">
-          <span class="kv-key">Theory Level</span>
-          <span class="kv-val">First Grade</span>
-        </div>
-        <div style="font-size:0.72rem; color:var(--fg2); margin-top:0.6rem; border-top:1px solid rgba(0,217,255,0.08); padding-top:0.4rem; font-style:italic;">
-          "I wumbo, you wumbo, he she me wumbo... Wumbology, the study of wumbo! It's first grade!" — Patrick Star
-        </div>
       </div>
 
       <!-- Primary References Card -->

@@ -73,6 +73,10 @@
       background-color: var(--red);
       box-shadow: 0 0 8px var(--red);
     }
+    .status-dot.warning {
+      background-color: var(--yel);
+      box-shadow: 0 0 8px var(--yel);
+    }
     h1 {
       font-family: var(--hud);
       text-transform: uppercase;
@@ -308,15 +312,17 @@
   <div class="container">
     <header>
       <div class="logo-area">
-        <div class="status-dot enabled"></div>
+        <div class="status-dot disabled"></div>
         <h1>Playwright MCP</h1>
       </div>
       <a href="/index.html" class="back-btn">← Command Center</a>
     </header>
 
     <div class="description">
-      Headless browser automation for dashboard and website validation.
+      Quarantined headless browser automation; unavailable until enforce-mode AppArmor confinement is deployed and independently accepted.
     </div>
+
+
 
     <!-- WORKFLOW & RESEARCH PARADIGMS GRID -->
     <div class="grid2">
@@ -375,7 +381,7 @@ graph TD
       </div>
 
       <!-- General details -->
-      <div class="card enabled">
+      <div class="card disabled">
         <div class="card-title">Metadata & Status Parameters</div>
         <div class="kv-row">
           <span class="kv-key">Module Key</span>
@@ -383,7 +389,7 @@ graph TD
         </div>
         <div class="kv-row">
           <span class="kv-key">Status State</span>
-          <span class="kv-val"><span class="badge badge-enabled">enabled</span></span>
+          <span class="kv-val"><span class="badge badge-disabled">quarantined</span></span>
         </div>
         <div class="kv-row">
           <span class="kv-key">Maturity Level</span>
@@ -414,26 +420,10 @@ graph TD
         </div>
         <div class="kv-row">
           <span class="kv-key">Admission Type</span>
-          <span class="kv-val">accepted-with-mitigations</span>
+          <span class="kv-val">incomplete</span>
         </div>
         <div style="margin-top:0.75rem; font-size:0.8rem; color:var(--fg2);">Required Intake Gate Audit:</div>
 <div class="code-box">python3 scripts/testing/test-enabled-external-mcp-candidates.py</div>
-      </div>
-
-      <!-- Wumbology Status Card -->
-      <div class="card info">
-        <div class="card-title">Wumbology Study (L1-Wumbo)</div>
-        <div class="kv-row">
-          <span class="kv-key">Wumbo Status</span>
-          <span class="kv-val"><span class="badge badge-grn" style="background:var(--grn-g); color:var(--grn); border:1px solid rgba(57,255,20,0.3)">WUMBO ACTIVE</span></span>
-        </div>
-        <div class="kv-row">
-          <span class="kv-key">Theory Level</span>
-          <span class="kv-val">First Grade</span>
-        </div>
-        <div style="font-size:0.72rem; color:var(--fg2); margin-top:0.6rem; border-top:1px solid rgba(0,217,255,0.08); padding-top:0.4rem; font-style:italic;">
-          "I wumbo, you wumbo, he she me wumbo... Wumbology, the study of wumbo! It's first grade!" — Patrick Star
-        </div>
       </div>
 
       <!-- Primary References Card -->

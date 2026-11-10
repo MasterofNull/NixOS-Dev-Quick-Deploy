@@ -73,6 +73,10 @@
       background-color: var(--red);
       box-shadow: 0 0 8px var(--red);
     }
+    .status-dot.warning {
+      background-color: var(--yel);
+      box-shadow: 0 0 8px var(--yel);
+    }
     h1 {
       font-family: var(--hud);
       text-transform: uppercase;
@@ -318,6 +322,8 @@
       Runs long local inference tasks through direct, agent, hybrid, or auto delegation lanes.
     </div>
 
+
+
     <!-- WORKFLOW & RESEARCH PARADIGMS GRID -->
     <div class="grid2">
       <!-- System Workflow Card -->
@@ -325,10 +331,12 @@
         <div class="card-title">System Workflow & Logical Data Flow</div>
         <div class="mermaid" style="background:#030509; padding: 1.5rem 1rem; border-radius: 4px; border: 1px solid var(--border); overflow-x: auto; display: flex; justify-content: center; min-height: 220px;">
 graph TD
-  A[Switchboard :8085] -->|Routes| B[delegate-to-gemini headless CLI]
-  B -->|Primary| C[Remote API Models]
-  B -->|Fallback| D[Local Inference :8080]
-  C & D -->|Returns| E[Executed tool calls]
+  A[delegate-to-local] --> B[aq-agent-loop]
+  B --> C[agent_executor.py]
+  C --> D[switchboard.py]
+  D --> E[llama.cpp :8080]
+  E --> C
+  C --> F[Tool results and task output]
         </div>
       </div>
 
@@ -339,9 +347,7 @@ graph TD
           Academic literature, standards, and research publications detailing this paradigm:
         </div>
         <ul class="ref-list" style="margin-top: 0.5rem;">
-          <li><a href="https://arxiv.org/abs/2205.00445" target="_blank">MRKL Systems: Modular, Extensible Architectures (Karpas et al.)</a></li>
-<li><a href="https://arxiv.org/abs/2406.04692" target="_blank">Mixture-of-Agents Enhances LLM Reasoners (Wang et al.)</a></li>
-<li><a href="https://github.com/open-router/openrouter-runner" target="_blank">Switchboard-Style API Router Design Principles</a></li>
+          <li>No academic references recorded</li>
         </ul>
       </div>
     </div>
@@ -352,7 +358,7 @@ graph TD
       <div class="card info">
         <div class="card-title">Codebase Implementation</div>
         <div class="edu-text">
-          Structured inside the Switchboard router configuration (`ai-stack/switchboard/switchboard.py`) and routed through `scripts/ai/delegate-to-gemini`. Wires local tool results to remote reasoning endpoints.
+          Local tasks enter through `scripts/ai/delegate-to-local` and `scripts/ai/aq-agent-loop`, execute with `ai-stack/local-agents/agent_executor.py`, and route inference through `ai-stack/switchboard/switchboard.py` to llama.cpp.
         </div>
       </div>
 
@@ -360,7 +366,7 @@ graph TD
       <div class="card mag">
         <div class="card-title">Functional Architecture & Tasks</div>
         <div class="edu-text">
-          Receives standard prompt inputs, serializes system context maps, maps fallback endpoints to local Qwen loops on API limits, and returns structured tool calling execution steps.
+          Runs bounded local agent tasks with tool execution and structured results using local llama.cpp inference.
         </div>
       </div>
     </div>
@@ -370,7 +376,7 @@ graph TD
       <div class="card warning">
         <div class="card-title">Theoretical Grounding / CS Paradigm</div>
         <div class="edu-text">
-          Distributed Agent Orchestration (Split-Compute Architecture). Leverages high-reasoning remote models for planning while routing local, secure file modifications to local execution boundaries.
+          Separates task delegation, agent execution, and inference routing so local execution follows explicit tool and scope boundaries.
         </div>
       </div>
 
@@ -418,22 +424,6 @@ graph TD
         </div>
         <div style="margin-top:0.75rem; font-size:0.8rem; color:var(--fg2);">Required Intake Gate Audit:</div>
 <div class="code-box">python3 scripts/testing/test-delegate-local-agent.py</div>
-      </div>
-
-      <!-- Wumbology Status Card -->
-      <div class="card info">
-        <div class="card-title">Wumbology Study (L1-Wumbo)</div>
-        <div class="kv-row">
-          <span class="kv-key">Wumbo Status</span>
-          <span class="kv-val"><span class="badge badge-grn" style="background:var(--grn-g); color:var(--grn); border:1px solid rgba(57,255,20,0.3)">WUMBO ACTIVE</span></span>
-        </div>
-        <div class="kv-row">
-          <span class="kv-key">Theory Level</span>
-          <span class="kv-val">First Grade</span>
-        </div>
-        <div style="font-size:0.72rem; color:var(--fg2); margin-top:0.6rem; border-top:1px solid rgba(0,217,255,0.08); padding-top:0.4rem; font-style:italic;">
-          "I wumbo, you wumbo, he she me wumbo... Wumbology, the study of wumbo! It's first grade!" — Patrick Star
-        </div>
       </div>
 
       <!-- Primary References Card -->

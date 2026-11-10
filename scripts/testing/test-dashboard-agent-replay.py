@@ -103,6 +103,37 @@ def main() -> int:
                 print(f"  FAIL  {name}: {exc}")
                 failed += 1
 
+            name = "agent-run tail reads discard partial leading records"
+            previous_max_read_bytes = os.environ.get("AQ_AGENT_RUN_EVENTS_MAX_READ_BYTES")
+            try:
+                leading = json.dumps(json.loads(_make_run_event("run-outside-tail", payload={"text": "é" * 4096})), ensure_ascii=False) + "\n"
+                tail = _make_run_event("run-tail-1") + "\n" + _make_run_event("run-tail-2") + "\n"
+                events_file.write_text(leading + tail, encoding="utf-8")
+                aistack_module._AGENT_RUN_EVENTS_PATH = events_file
+                # Start inside a UTF-8 character in the first JSON record.
+                offset = leading.encode("utf-8").index("é".encode("utf-8")) + 1
+                max_read_bytes = events_file.stat().st_size - offset
+                os.environ["AQ_AGENT_RUN_EVENTS_MAX_READ_BYTES"] = str(max_read_bytes)
+                assert_true(max_read_bytes < events_file.stat().st_size, "fixture exceeds read cap")
+                events, source = aistack_module._load_agent_run_events()
+                assert_true([event["run_id"] for event in events] == ["run-tail-1", "run-tail-2"], "only complete tail events loaded")
+                assert_true(source == "agent-run-events", f"unexpected source: {source}")
+                filtered, _ = aistack_module._load_agent_run_events(run_id="run-tail-2", limit=1)
+                assert_true(len(filtered) == 1 and filtered[0]["run_id"] == "run-tail-2", "tail filtering preserved")
+                os.environ["AQ_AGENT_RUN_EVENTS_MAX_READ_BYTES"] = "0"
+                unbounded, _ = aistack_module._load_agent_run_events()
+                assert_true(len(unbounded) == 3, "zero cap preserves unbounded reads")
+                print(f"  PASS  {name}")
+                passed += 1
+            except Exception as exc:
+                print(f"  FAIL  {name}: {exc}")
+                failed += 1
+            finally:
+                if previous_max_read_bytes is None:
+                    os.environ.pop("AQ_AGENT_RUN_EVENTS_MAX_READ_BYTES", None)
+                else:
+                    os.environ["AQ_AGENT_RUN_EVENTS_MAX_READ_BYTES"] = previous_max_read_bytes
+
             # ── 93.7: list runs — no events ───────────────────────────────────
             name = "93.7: list runs returns empty when events file absent"
             try:

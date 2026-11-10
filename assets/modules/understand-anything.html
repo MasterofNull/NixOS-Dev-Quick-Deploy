@@ -319,10 +319,10 @@
     </header>
 
     <div class="description">
-      Codebase graph generation, dashboard visualization, diff impact, and graph-backed explanations. PARTIAL: graph queries (aq-graph-query, MCP graph_query) and staleness reporting are live; the knowledge graph itself is stale (generated 2026-07-01) and regeneration is pending.
+      Codebase graph generation, dashboard visualization, diff impact, and graph-backed explanations. PARTIAL: the graph is now built deterministically (no LLM) by aq-graph-build from git ls-files (py/sh/nix/md, import/call/test/doc/systemd edges) and refreshed by the post-merge hook; graph queries (aq-graph-query, MCP graph_query) and staleness reporting are live. Maturity stays partial until graph_query use is observed in agent sessions.
     </div>
 
-    <div class="card info" id="ua-live" style="margin-bottom:1.5rem;">
+<div class="card info" id="ua-live" style="margin-bottom:1.5rem;">
       <div class="card-title">Live Graph Status <span style="font-size:0.7rem;color:var(--fg3)">GET /api/understand/summary</span></div>
       <div id="ua-live-body" style="font-size:0.85rem;color:var(--fg2);">Loading...</div>
     </div>
@@ -418,7 +418,7 @@ graph TD
         </div>
         <div class="kv-row">
           <span class="kv-key">Maturity Level</span>
-          <span class="kv-val"><span class="badge badge-info">integrated</span></span>
+          <span class="kv-val"><span class="badge badge-info">partial</span></span>
         </div>
         <div class="kv-row">
           <span class="kv-key">Module Owner</span>
@@ -451,22 +451,6 @@ graph TD
 <div class="code-box">scripts/ai/aq-understand-anything validate-batches</div>
       </div>
 
-      <!-- Wumbology Status Card -->
-      <div class="card info">
-        <div class="card-title">Wumbology Study (L1-Wumbo)</div>
-        <div class="kv-row">
-          <span class="kv-key">Wumbo Status</span>
-          <span class="kv-val"><span class="badge badge-grn" style="background:var(--grn-g); color:var(--grn); border:1px solid rgba(57,255,20,0.3)">WUMBO ACTIVE</span></span>
-        </div>
-        <div class="kv-row">
-          <span class="kv-key">Theory Level</span>
-          <span class="kv-val">First Grade</span>
-        </div>
-        <div style="font-size:0.72rem; color:var(--fg2); margin-top:0.6rem; border-top:1px solid rgba(0,217,255,0.08); padding-top:0.4rem; font-style:italic;">
-          "I wumbo, you wumbo, he she me wumbo... Wumbology, the study of wumbo! It's first grade!" — Patrick Star
-        </div>
-      </div>
-
       <!-- Primary References Card -->
       <div class="card info">
         <div class="card-title">Codebases & Primary References</div>
@@ -474,8 +458,9 @@ graph TD
           <li>.agent/skills/understand-anything/SKILL.md</li>
 <li>scripts/ai/aq-understand-anything</li>
 <li>scripts/ai/aq-graph-query</li>
+<li>scripts/ai/aq-graph-build</li>
+<li>scripts/ai/lib/graph_build.py</li>
 <li>config/understand-anything.json</li>
-<li>.understand-anything/knowledge-graph.json</li>
         </ul>
       </div>
 
@@ -525,7 +510,7 @@ graph TD
         To execute sanity tests and verify compliance with NixOS system governance boundaries, execute the following command in the workspace directory:
       </div>
       <div>
-        <div class="code-box">scripts/ai/aq-understand-anything status --check</div>\n<div class="code-box">scripts/ai/aq-graph-query staleness --check</div>\n<div class="code-box">python3 scripts/testing/test-graph-query.py</div>\n<div class="code-box">scripts/ai/aq-understand-anything validate-batches</div>
+        <div class="code-box">scripts/ai/aq-understand-anything status --check</div>\n<div class="code-box">scripts/ai/aq-graph-query staleness --check</div>\n<div class="code-box">python3 scripts/testing/test-graph-query.py</div>\n<div class="code-box">python3 scripts/testing/test-graph-build.py</div>\n<div class="code-box">scripts/ai/aq-graph-build --check</div>\n<div class="code-box">scripts/ai/aq-understand-anything validate-batches</div>
       </div>
     </div>
 
