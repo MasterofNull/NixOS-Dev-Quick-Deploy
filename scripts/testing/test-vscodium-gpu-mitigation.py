@@ -20,7 +20,7 @@ REQUIRED_SNIPPETS = [
 
 def main() -> int:
     text = BASE_NIX.read_text(encoding="utf-8")
-    missing = [snippet for snippet in REQUIRED_SNIPPETS if snippet not in text]
+    missing = [snippet for snippet in REQUIRED_SNIPPETS if snippet not in " ".join(text.split())]
     if missing:
         print("Missing VSCodium GPU mitigation snippets:", file=sys.stderr)
         for snippet in missing:

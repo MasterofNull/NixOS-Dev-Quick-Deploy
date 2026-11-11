@@ -6,8 +6,21 @@ from __future__ import annotations
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-HTTP_SERVER = ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator" / "http_server.py"
+HTTP_SERVER = ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator" / "http_server_impl.py"
 OPS_HANDLERS = ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator" / "ops_handlers.py"
+
+
+def coordinator_sources() -> list[Path]:
+    root = Path(__file__).resolve().parents[2] / "ai-stack" / "mcp-servers" / "hybrid-coordinator"
+    return [root / "http_server_impl.py"] + [
+        path
+        for directory in ("extensions", "workflow", "routes")
+        for path in sorted((root / directory).glob("*.py"))
+    ]
+
+
+def coordinator_source() -> str:
+    return "\n".join(path.read_text(encoding="utf-8") for path in coordinator_sources())
 
 
 def assert_contains(source: str, needle: str, message: str) -> None:
@@ -16,7 +29,7 @@ def assert_contains(source: str, needle: str, message: str) -> None:
 
 
 def main() -> int:
-    http_server_source = HTTP_SERVER.read_text(encoding="utf-8")
+    http_server_source = coordinator_source()
     source = OPS_HANDLERS.read_text(encoding="utf-8")
 
     assert_contains(http_server_source, "import ops_handlers", "http_server should import ops_handlers")

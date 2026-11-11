@@ -5,11 +5,24 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-HTTP_SERVER = ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator" / "http_server.py"
+HTTP_SERVER = ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator" / "http_server_impl.py"
 OPENAI_A2A_HANDLERS = ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator" / "openai_a2a_handlers.py"
 AI_COORDINATOR = ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator" / "ai_coordinator.py"
 HOME_BASE = ROOT / "nix" / "home" / "base.nix"
 CONTINUE_CONFIG = ROOT / "ai-stack" / "continue" / "config.json"
+
+
+def coordinator_sources() -> list[Path]:
+    root = Path(__file__).resolve().parents[2] / "ai-stack" / "mcp-servers" / "hybrid-coordinator"
+    return [root / "http_server_impl.py"] + [
+        path
+        for directory in ("extensions", "workflow", "routes")
+        for path in sorted((root / directory).glob("*.py"))
+    ]
+
+
+def coordinator_source() -> str:
+    return "\n".join(path.read_text(encoding="utf-8") for path in coordinator_sources())
 
 
 def assert_true(condition: bool, message: str) -> None:
@@ -18,7 +31,7 @@ def assert_true(condition: bool, message: str) -> None:
 
 
 def main() -> int:
-    http_server_text = HTTP_SERVER.read_text(encoding="utf-8")
+    http_server_text = coordinator_source()
     openai_a2a_text = OPENAI_A2A_HANDLERS.read_text(encoding="utf-8")
     coordinator_text = AI_COORDINATOR.read_text(encoding="utf-8")
     home_base_text = HOME_BASE.read_text(encoding="utf-8")

@@ -5,8 +5,21 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-HTTP_SERVER = ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator" / "http_server.py"
+HTTP_SERVER = ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator" / "http_server_impl.py"
 ISOLATION_PROFILES = ROOT / "config" / "runtime-isolation-profiles.json"
+
+
+def coordinator_sources() -> list[Path]:
+    root = Path(__file__).resolve().parents[2] / "ai-stack" / "mcp-servers" / "hybrid-coordinator"
+    return [root / "http_server_impl.py"] + [
+        path
+        for directory in ("extensions", "workflow", "routes")
+        for path in sorted((root / directory).glob("*.py"))
+    ]
+
+
+def coordinator_source() -> str:
+    return "\n".join(path.read_text(encoding="utf-8") for path in coordinator_sources())
 
 
 def assert_true(condition: bool, message: str) -> None:
@@ -15,7 +28,7 @@ def assert_true(condition: bool, message: str) -> None:
 
 
 def main() -> int:
-    http_text = HTTP_SERVER.read_text(encoding="utf-8")
+    http_text = coordinator_source()
     isolation_text = ISOLATION_PROFILES.read_text(encoding="utf-8")
 
     assert_true(

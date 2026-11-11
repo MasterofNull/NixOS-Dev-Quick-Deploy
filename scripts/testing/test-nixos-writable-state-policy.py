@@ -30,6 +30,8 @@ def validate_writable_state_py(root: Path) -> list[str]:
     runtime_profiles_text = read_required(root, "config/runtime-isolation-profiles.json", failures)
     mcp_text = read_required(root, "nix/modules/services/mcp-servers.nix", failures)
     http_text = read_required(root, "ai-stack/mcp-servers/hybrid-coordinator/http_server_impl.py", failures)
+    for path in sorted((root / "ai-stack/mcp-servers/hybrid-coordinator/extensions").glob("*.py")):
+        http_text += "\n" + read_required(root, str(path.relative_to(root)), failures)
     disclosure_text = read_required(root, "ai-stack/mcp-servers/hybrid-coordinator/knowledge/progressive_disclosure.py", failures)
     learning_text = read_required(root, "ai-stack/mcp-servers/hybrid-coordinator/extensions/real_time_learning_engine.py", failures)
 
@@ -87,7 +89,7 @@ def validate_writable_state_py(root: Path) -> list[str]:
         failures.append("hybrid coordinator should keep remediation playbooks in writable service storage")
     if 'os.getenv("AI_STACK_REPO_PATH", str(Path(__file__).resolve().parents[4]))' not in disclosure_text:
         failures.append("progressive disclosure config should resolve repo root through env or relative path")
-    if "/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/config/progressive-disclosure-domains.json" in disclosure_text:
+    if ("/home/" + "hyperd/Documents/NixOS-Dev-Quick-Deploy/config/progressive-disclosure-domains.json") in disclosure_text:
         failures.append("progressive disclosure config should not hardcode a developer checkout path")
 
     return failures

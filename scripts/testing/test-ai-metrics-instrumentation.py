@@ -6,7 +6,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 METRICS = ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator" / "metrics.py"
-HTTP_SERVER = ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator" / "http_server.py"
+HTTP_SERVER = ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator" / "http_server_impl.py"
+
+
+def coordinator_sources() -> list[Path]:
+    root = Path(__file__).resolve().parents[2] / "ai-stack" / "mcp-servers" / "hybrid-coordinator"
+    return [root / "http_server_impl.py"] + [
+        path
+        for directory in ("extensions", "workflow", "routes")
+        for path in sorted((root / directory).glob("*.py"))
+    ]
+
+
+def coordinator_source() -> str:
+    return "\n".join(path.read_text(encoding="utf-8") for path in coordinator_sources())
 
 
 def assert_true(condition: bool, message: str) -> None:
@@ -16,7 +29,7 @@ def assert_true(condition: bool, message: str) -> None:
 
 def main() -> int:
     metrics_text = METRICS.read_text(encoding="utf-8")
-    server_text = HTTP_SERVER.read_text(encoding="utf-8")
+    server_text = coordinator_source()
 
     for symbol in [
         "DELEGATED_PROMPT_TOKENS_BEFORE",

@@ -4,7 +4,7 @@
 This deliberately avoids importing router.py: the extracted services still depend on
 runtime-only PYTHONPATH wiring while the refactor is in progress. The contract we
 need before deployment is narrower and stricter: moved routes must have exactly one
-active owner, and http_server.py must configure closure-backed services before
+active owner, and http_server_impl.py must configure closure-backed services before
 calling router.create_app().
 """
 
@@ -17,7 +17,7 @@ from typing import Iterable
 ROOT = Path(__file__).resolve().parents[2]
 HC = ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator"
 
-HTTP_SERVER = HC / "http_server.py"
+HTTP_SERVER = HC / "http_server_impl.py"
 ROUTER = HC / "router.py"
 STATUS_SERVICE = HC / "core" / "status_service.py"
 MEMORY_SERVICE = HC / "memory" / "memory_service.py"
@@ -74,6 +74,19 @@ CONFIGURE_BEFORE_CREATE_APP = [
 ]
 
 
+def coordinator_sources() -> list[Path]:
+    root = Path(__file__).resolve().parents[2] / "ai-stack" / "mcp-servers" / "hybrid-coordinator"
+    return [root / "http_server_impl.py"] + [
+        path
+        for directory in ("extensions", "workflow", "routes")
+        for path in sorted((root / directory).glob("*.py"))
+    ]
+
+
+def coordinator_source() -> str:
+    return "\n".join(path.read_text(encoding="utf-8") for path in coordinator_sources())
+
+
 def active_routes(path: Path) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     routes: list[str] = []
@@ -99,7 +112,7 @@ def assert_contains_all(text: str, snippets: Iterable[str], path: Path) -> None:
 
 
 def main() -> int:
-    http_routes = set(active_routes(HTTP_SERVER))
+    http_routes = {route for path in coordinator_sources() for route in active_routes(path)}
     for route, owner in MOVED_ROUTES.items():
         owner_routes = active_routes(owner)
         if route not in owner_routes:
@@ -113,7 +126,7 @@ def main() -> int:
     router_text = ROUTER.read_text(encoding="utf-8")
     assert_contains_all(router_text, ROUTER_REGISTRATIONS, ROUTER)
 
-    http_text = HTTP_SERVER.read_text(encoding="utf-8")
+    http_text = coordinator_source()
     for before, after in CONFIGURE_BEFORE_CREATE_APP:
         before_idx = http_text.find(before)
         after_idx = http_text.find(after)

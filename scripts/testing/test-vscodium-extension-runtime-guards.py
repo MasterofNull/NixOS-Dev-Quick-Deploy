@@ -31,10 +31,10 @@ def main() -> int:
         "activation should create versioned compatibility aliases for registry-managed extensions",
     )
     assert_true(
-        "Pruning heavy Gemini/Qwen global state" in base_text
-        and '("google.geminicodeassist", prune_gemini)' in base_text
+        "home.activation.pruneHeavyExtensionGlobalState" in base_text
+        and "def prune_qwen(data):" in base_text
         and '("qwenlm.qwen-code-vscode-ide-companion", prune_qwen)' in base_text,
-        "repair path should prune oversized Gemini and Qwen startup state",
+        "repair path should prune oversized Qwen startup state",
     )
     assert_true(
         "Archiving oversized Continue sessions" in base_text

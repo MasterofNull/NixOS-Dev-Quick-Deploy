@@ -1,0 +1,5 @@
+{
+  "classification": "durable_plan",
+  "tracking_route": "tracker.json",
+  "evidence": "tracker.json defines delivery-loop-simplification goals, MVP slices, dependencies, validation goals and commit detection signals, linked to DESIGN.md."
+}

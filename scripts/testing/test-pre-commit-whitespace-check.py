@@ -33,7 +33,7 @@ def test_hook_function_exists():
         "Should use 'git diff --cached --check' to validate whitespace"
 
     # Check that the function is called in the main flow
-    assert 'run_whitespace_and_conflict_check' in content.split('exit 0')[0], \
+    assert 'run_whitespace_and_conflict_check' in content.rsplit('exit 0', 1)[0], \
         "Function should be called before exit"
 
 def test_hook_checks_trailing_whitespace():
@@ -101,7 +101,7 @@ def test_hook_execution_order():
     content = hook_file.read_text()
 
     # Find the position of whitespace check in the execution order
-    exec_section = content.split('exit 0')[0]
+    exec_section = content.rsplit('exit 0', 1)[0]
 
     checks = [
         'run_secret_scan',

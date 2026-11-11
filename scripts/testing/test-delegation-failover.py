@@ -20,13 +20,26 @@ from datetime import datetime, timedelta
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
+def coordinator_sources() -> list[Path]:
+    root = Path(__file__).resolve().parents[2] / "ai-stack" / "mcp-servers" / "hybrid-coordinator"
+    return [root / "http_server_impl.py"] + [
+        path
+        for directory in ("extensions", "workflow", "routes")
+        for path in sorted((root / directory).glob("*.py"))
+    ]
+
+
+def coordinator_source() -> str:
+    return "\n".join(path.read_text(encoding="utf-8") for path in coordinator_sources())
+
+
 def test_task_type_detection():
     """Test 1: Task type detection logic."""
     print("Test 1: Task type detection...")
     
     # Import the function
-    http_server_path = REPO_ROOT / "ai-stack/mcp-servers/hybrid-coordinator/http_server.py"
-    content = http_server_path.read_text()
+    http_server_path = REPO_ROOT / "ai-stack/mcp-servers/hybrid-coordinator/http_server_impl.py"
+    content = coordinator_source()
     
     # Verify function exists
     if "_detect_task_type" not in content:
@@ -74,8 +87,8 @@ def test_fallback_chain_building():
     """Test 2: Fallback chain building logic."""
     print("\nTest 2: Fallback chain building...")
     
-    http_server_path = REPO_ROOT / "ai-stack/mcp-servers/hybrid-coordinator/http_server.py"
-    content = http_server_path.read_text()
+    http_server_path = REPO_ROOT / "ai-stack/mcp-servers/hybrid-coordinator/http_server_impl.py"
+    content = coordinator_source()
     
     if "_build_delegation_fallback_chain" not in content:
         print("  ✗ _build_delegation_fallback_chain function not found")
@@ -112,8 +125,8 @@ def test_availability_checking():
     """Test 3: Agent availability checking."""
     print("\nTest 3: Agent availability checking...")
     
-    http_server_path = REPO_ROOT / "ai-stack/mcp-servers/hybrid-coordinator/http_server.py"
-    content = http_server_path.read_text()
+    http_server_path = REPO_ROOT / "ai-stack/mcp-servers/hybrid-coordinator/http_server_impl.py"
+    content = coordinator_source()
     
     if "_check_runtime_available" not in content:
         print("  ✗ _check_runtime_available function not found")
@@ -201,8 +214,8 @@ def test_failover_chain_structure():
     """Test 5: Verify failover chain structure in code."""
     print("\nTest 5: Failover chain structure in delegation handler...")
     
-    http_server_path = REPO_ROOT / "ai-stack/mcp-servers/hybrid-coordinator/http_server.py"
-    content = http_server_path.read_text()
+    http_server_path = REPO_ROOT / "ai-stack/mcp-servers/hybrid-coordinator/http_server_impl.py"
+    content = coordinator_source()
     
     # Check for failover chain usage in delegation
     checks = [
@@ -227,8 +240,8 @@ def test_runtime_unavailable_failover():
     """Test 6: Runtime unavailable triggers failover."""
     print("\nTest 6: Runtime unavailable failover logic...")
     
-    http_server_path = REPO_ROOT / "ai-stack/mcp-servers/hybrid-coordinator/http_server.py"
-    content = http_server_path.read_text()
+    http_server_path = REPO_ROOT / "ai-stack/mcp-servers/hybrid-coordinator/http_server_impl.py"
+    content = coordinator_source()
     
     # Check for runtime unavailable handling
     if "runtime_unavailable" not in content:
@@ -263,8 +276,8 @@ def test_http_429_failover():
     """Test 7: HTTP 429 triggers failover chain."""
     print("\nTest 7: HTTP 429 failover chain...")
     
-    http_server_path = REPO_ROOT / "ai-stack/mcp-servers/hybrid-coordinator/http_server.py"
-    content = http_server_path.read_text()
+    http_server_path = REPO_ROOT / "ai-stack/mcp-servers/hybrid-coordinator/http_server_impl.py"
+    content = coordinator_source()
     
     # Check for 429 handling with failover chain
     if "response.status_code in {402, 429}" not in content:
