@@ -16,8 +16,25 @@ from typing import Any, Dict, List, Optional
 
 from extensions.blast_radius_classifier import classify
 
-PROPOSALS_DIR = Path(".agent/proposals")
-PROPOSALS_DB = PROPOSALS_DIR / "proposals.json"
+def _resolve_repo_root() -> Path:
+    """Resolve the repository root for stable proposal storage.
+
+    Strategy (local-20261114-093246-iswn6k):
+    1. If REPO_ROOT env var is set, return Path(REPO_ROOT).resolve().
+    2. Otherwise walk up from Path(__file__).resolve().parent looking for
+       a CLAUDE.md marker file; return the first directory that has one.
+    3. Fallback to Path.cwd() (legacy behaviour).
+    """
+    repo_root_env = os.environ.get("REPO_ROOT")
+    if repo_root_env:
+        return Path(repo_root_env).resolve()
+
+    current = Path(__file__).resolve().parent
+    while True:
+        if (current / "CLAUDE.md").exists():
+            return current
+        parent = current.parent
+        if parent == current:n
 
 class SafetyControlLayer:
     def __init__(self, mode: str = "review"):
