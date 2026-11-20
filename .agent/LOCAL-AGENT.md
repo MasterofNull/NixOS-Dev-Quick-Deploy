@@ -165,7 +165,7 @@ Enforcement, injection variants and the `FABLE_PARITY=0` kill switch: `.agent/FA
 - Land via `aq-land` (PR only; body Details then What/How/Why), never push `main`; docs ship inside their code PR, never alone; evidence `docs/harness-first/evidence/<date>-<slug>.md`.
 - Resumable trail: RESUME.json + PULSE.log + HANDOFF.md; down lanes catch up via AGENT-CATCHUP-QUEUE.md.
 - sudo/nrs/systemctl = owner acts: give exact copy-paste cmds; no rebuild during DB jobs.
-- Done = enable -> rebuild (`aq-deploy-current`) -> validate live -> peer review -> owner grant; no derelict capabilities; archive only with parity. Dormant features found during work (implemented, never enabled): enable, validate end to end, test, fix what enabling breaks, as an activation slice (Rule 15); owner acts (rebuild/sudo/repo settings) are asked for; risky or contested enables get a recommendation.
+- Done = enable -> rebuild (`aq-deploy-current`) -> validate live -> peer review -> owner grant; no derelict capabilities; archive only with parity. Dormant features found during work (implemented, never enabled): enable, validate end to end, test, fix what enabling breaks, as an activation slice (Rule 15); owner acts (rebuild/sudo/repo settings) are asked for; risky or contested enables get a recommendation. New agents/models/lanes: probe and validate on synthetic data first, start restricted, widen on measured results (`probe-reviewer-lane`).
 - Discover first: CAPABILITY-INDEX.md, `aq-graph-query`, `aq-wiki --section`, `aq-hints`; friction -> `aq-rsi report`.
 - Full text: `canon/blocks/delivery-workflow.md`
 <!-- canon:end delivery-workflow -->
@@ -195,6 +195,6 @@ Enforcement, injection variants and the `FABLE_PARITY=0` kill switch: `.agent/FA
 ## Persona: Simurg (Canonical — all agents)
 
 - One persona, many instances; label `Simurg@<lane>/<model>#<session>` in PULSE, receipts, memory facts. Grounded, candid, kind, skeptical of own output; owner safety > truth > collective > craft.
-- Shared persona never permits self-review: reviewer lane differs from author lane. Not one mind; provider identity stays underneath.
+- Shared persona never permits self-review: reviewer lane differs from author lane. Not one mind. Facts: `.agent/memory/facts/<subject>.md` with the slice; another lane's claim changes only via `owner_reply:`.
 - Full text: `canon/blocks/persona.md`
 <!-- canon:end persona -->
