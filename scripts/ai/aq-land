@@ -398,7 +398,7 @@ class Land:
         ok, _ = self.crd.merge_only_update(rec["head"], head, self.git("rev-parse", "refs/remotes/origin/main"))
         return ok
 
-    def detect_fast_lane(self, head):
+    def detect_fast_lane(self, head, base="refs/remotes/origin/main"):
         """Dependabot + manifest-only net diff of base...head -> 'dependency-bump'.
 
         Called from review() with the same pinned range the reviewer's diff is built from, on every round.
@@ -420,9 +420,11 @@ class Land:
             say("fast-lane: policy invalid, normal review path")
             self.save(fast_lane="")
             return
-        names = [n for n in self.nul_names(f"refs/remotes/origin/main...{head}") if n]
+        names = [n for n in self.nul_names(f"{base}...{head}") if n]
 
         def is_manifest(n):
+            if n.startswith(".github/workflows/") or any(n == tc or (tc.endswith("/") and n.startswith(tc)) for tc in TRUST_CRITICAL):
+                return False
             return any(fnmatch.fnmatchcase(n if "/" in g else n.rsplit("/", 1)[-1], g) for g in globs)
 
         if names and all(is_manifest(n) for n in names):
@@ -442,6 +444,8 @@ class Land:
                 skipped.append(f"{lane}: author's lane")
             elif lane == "local" and self.trust_critical:
                 skipped.append("local: change touches gates/trunk/review authority; needs codex or gemini")
+            elif lane == "local" and getattr(self, "fast_lane", "") and not self.a.criteria_file:
+                skipped.append("local: dependency-bump fast lane requires release-note lookup; use gemini or codex")
             elif lane == "local" and diff_bytes > env_int("AQ_LAND_LOCAL_MAX_DIFF", 30000):
                 skipped.append(f"local: diff {diff_bytes} bytes over the small-diff limit")
             else:
@@ -551,11 +555,11 @@ class Land:
         return ("ok" if verdicts[-1].startswith("PASS") else "negative"), verdicts[-1], rid.group(1), text
 
     def review(self, head):
-        base = "refs/remotes/origin/main"
+        base = self.git("rev-parse", "refs/remotes/origin/main")
         diff = self.git("diff", f"{base}...{head}")
         diff_file = self.dir / f"subject-{head[:12]}.diff"
         diff_file.write_text(diff + "\n")
-        self.detect_fast_lane(head)
+        self.detect_fast_lane(head, base)
         order, notes = self.lane_plan(len(diff.encode()))
         if not order:
             raise Stop("review", "no eligible independent lane: " + "; ".join(notes))

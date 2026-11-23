@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Tests for scripts/ai/aq-land with a local bare origin and stubbed gh, delegates, receipt tool and tier0 (no network)."""
+import argparse
 import fcntl
+import importlib.machinery
+import importlib.util
 import json
 import os
 import pathlib
@@ -8,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TOOL = ROOT / "scripts/ai/aq-land"
@@ -753,6 +757,101 @@ class DepFastLane(Base):
                 r = self.land("--author-lane", "dependabot", expect=0)
                 self.assertIn("fast-lane: policy invalid, normal review path", r.stdout)
                 self.assertEqual(self.cp()["fast_lane"], "")
+
+    def test_workflow_and_trust_critical_paths_excluded_from_fast_lane(self):
+        pol = self.S / "policy.json"
+        pol.write_text(json.dumps({"dependabot_manifest_exemption": {
+            "author": "dependabot[bot]",
+            "manifest_globs": ["requirements.txt", ".github/workflows/*.yml", "scripts/governance/*.sh"],
+        }}))
+        self.env["AQ_LAND_POLICY_FILE"] = str(pol)
+        for path in (".github/workflows/ci.yml", "scripts/governance/check.sh"):
+            with self.subTest(path=path):
+                self.tearDown_state(); self.gh_state({})
+                self.dep_branch(path)
+                self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
+                r = self.land("--author-lane", "dependabot", expect=0)
+                self.assertNotIn("fast-lane: dependency-bump", r.stdout)
+                self.assertEqual(self.cp()["fast_lane"], "")
+                self.assertNotIn("Upstream changes reviewed", (self.S / "prompt-gemini.txt").read_text())
+
+    def test_local_lane_rejected_in_fast_lane_without_criteria_file(self):
+        self.dep_branch()
+        self.cfg({"local": {"mode": "ok"}})
+        r = self.land("--author-lane", "dependabot", "--lanes", "local", expect=1)
+        self.assertIn("dependency-bump fast lane requires release-note lookup", self.stop_line(r))
+        self.assertEqual(self.calls("local"), [])
+
+        self.tearDown_state(); self.gh_state({})
+        self.env["AQ_LAND_LANES"] = "local"
+        r = self.land("--author-lane", "dependabot", expect=1)
+        self.assertIn("dependency-bump fast lane requires release-note lookup", self.stop_line(r))
+        self.assertEqual(self.calls("local"), [])
+
+        self.tearDown_state(); self.gh_state({})
+        crit = self.S / "crit2.md"
+        crit.write_text("CUSTOM\n")
+        r = self.land("--author-lane", "dependabot", "--criteria-file", str(crit), expect=0)
+        self.assertEqual(len(self.calls("local")), 1)
+
+    def test_review_pins_origin_main_sha_for_diff_and_detect_fast_lane(self):
+        loader = importlib.machinery.SourceFileLoader("aq_land_mod", str(TOOL))
+        spec = importlib.util.spec_from_loader("aq_land_mod", loader)
+        self.assertIsNotNone(spec)
+        assert spec is not None
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+
+        old_cwd = os.getcwd()
+        self.addCleanup(os.chdir, old_cwd)
+
+        self.g("reset", "-q", "--hard", "origin/main")
+        base_sha = self.g("rev-parse", "refs/remotes/origin/main")
+        self.change("scripts/nonmanifest.py", "print(1)\n")
+        mid_sha = self.g("rev-parse", "HEAD")
+        self.change("requirements.txt", "pkg==2.0\n")
+        head = self.g("rev-parse", "HEAD")
+
+        args = argparse.Namespace(
+            worktree=str(self.wd),
+            title="t",
+            body_file=str(self.S / "body.md"),
+            commit_msg_file="",
+            criteria_file="",
+            author_lane="dependabot",
+            lanes="",
+            allow_docs_only=False,
+            max_updates=3,
+            optional_check=[],
+            owned="",
+        )
+        with unittest.mock.patch.dict(os.environ, self.env, clear=False):
+            land = vars(mod)["Land"](args)
+            land.trust_critical = False
+            seen_diff_args = []
+            seen_nul_args = []
+            orig_git = land.git
+            orig_nul = land.nul_names
+
+            def wrapped_git(*a, **kw):
+                res = orig_git(*a, **kw)
+                if a and a[0] == "diff":
+                    seen_diff_args.append(a)
+                    self.g("update-ref", "refs/remotes/origin/main", mid_sha)
+                return res
+
+            def wrapped_nul(*rev):
+                seen_nul_args.append(rev)
+                return orig_nul(*rev)
+
+            land.git = wrapped_git
+            land.nul_names = wrapped_nul
+            land.run_lane = lambda lane, h, pf, notes=None: ("ok", "PASS", "gemini-20261106-120001-abc1", "ok")
+            land.review(head)
+
+        self.assertEqual(seen_diff_args, [("diff", f"{base_sha}...{head}")])
+        self.assertEqual(seen_nul_args, [(f"{base_sha}...{head}",)])
+        self.assertEqual(land.fast_lane, "")
 
 
 class Preflight(Base):
