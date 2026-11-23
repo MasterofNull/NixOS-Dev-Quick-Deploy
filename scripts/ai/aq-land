@@ -99,7 +99,56 @@ def reviewer_could_not_run(text):
 
 FAILLINE = re.compile(r"FAIL|ERROR|error:|not ok|Traceback|\bfatal\b", re.I)
 RECORD_KEYS = ("Author-lane", "Review-Disposition", "Reviewed-subject-sha256", "Reviewed-head-sha", "Reviewed-by",
-               "Review-Receipt", "Review history")
+               "Review-Receipt", "Review history", "Upstream changes reviewed")
+UPSTREAM_HDR = re.compile(
+    r"^\s*(?:#{1,6}\s+)?(?:\*\*)?Upstream changes reviewed(?:\*\*)?\s*:?(?:\*\*)?(?:[ \t]+(.+?))?\s*$",
+    re.I | re.M,
+)
+UPSTREAM_STOP = re.compile(
+    r"^\s*(?:#{1,6}\s+|(?:Reviewed-head-sha|Review-Disposition|Review-Receipt|Reviewed-subject-sha256|Reviewed-by|Author-lane|Output file):|\[delegate-to-|tokens used\b)",
+    re.I,
+)
+UPSTREAM_BULLET = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+")
+UPSTREAM_PLACEHOLDERS = {"none", "n/a", "na", "tbd", "todo", "-", "*"}
+
+
+def extract_upstream_changes(text: str) -> list[str]:
+    """Extract deduplicated 'Upstream changes reviewed' items from the final matching section."""
+    matches = list(UPSTREAM_HDR.finditer(text or ""))
+    if not matches:
+        return []
+    m = matches[-1]
+    raw: list[str] = []
+    inline = (m.group(1) or "").strip()
+    seen_nonempty = bool(inline)
+    if inline:
+        raw.append(inline)
+    tail = (text or "")[m.end():]
+    if tail.startswith("\r\n"):
+        tail = tail[2:]
+    elif tail.startswith("\n"):
+        tail = tail[1:]
+    for line in tail.splitlines():
+        if UPSTREAM_STOP.match(line):
+            break
+        s = line.strip()
+        if not s:
+            if seen_nonempty:
+                break
+            continue
+        seen_nonempty = True
+        raw.append(s)
+    out, seen = [], set()
+    for item in raw:
+        cleaned = UPSTREAM_BULLET.sub("", item).strip()
+        if len(cleaned) >= 2 and cleaned.startswith("`") and cleaned.endswith("`"):
+            cleaned = cleaned[1:-1].strip()
+        if len(cleaned) < 5 or cleaned.lower() in UPSTREAM_PLACEHOLDERS:
+            continue
+        if cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
+    return out
 
 
 class Stop(Exception):
@@ -389,37 +438,22 @@ class Land:
         say(f"merged origin/main -> {self.head()[:9]}")
         return True
 
-    def review_valid(self, rec, head):
-        """A review counts for head only if it is that head, or head is a clean automatic merge of main on it."""
-        if not rec or not rec.get("head"):
-            return False
-        if rec["head"] == head:
-            return True
-        ok, _ = self.crd.merge_only_update(rec["head"], head, self.git("rev-parse", "refs/remotes/origin/main"))
-        return ok
-
-    def detect_fast_lane(self, head, base="refs/remotes/origin/main"):
-        """Dependabot + manifest-only net diff of base...head -> 'dependency-bump'.
-
-        Called from review() with the same pinned range the reviewer's diff is built from, on every round.
-        Glob semantics match the harness-first evidence gate.
-        """
-        self.fast_lane = ""
+    def expected_fast_lane(self, head, base="refs/remotes/origin/main", log=False) -> str:
+        """Dependabot + manifest-only net diff of base...head -> 'dependency-bump'."""
         if (self.a.author_lane or "").strip().lower() != "dependabot":
-            self.save(fast_lane="")
-            return
+            return ""
         try:
             ex = json.loads(Path(os.environ.get("AQ_LAND_POLICY_FILE") or ROOT / "config/harness-first-policy.json").read_text())["dependabot_manifest_exemption"]
             globs = ex["manifest_globs"]
         except (OSError, ValueError, KeyError, TypeError):
-            say("fast-lane: policy unreadable, normal review path")
-            self.save(fast_lane="")
-            return
+            if log:
+                say("fast-lane: policy unreadable, normal review path")
+            return ""
         if (not isinstance(ex.get("author"), str) or not isinstance(globs, list) or not globs
                 or not all(isinstance(g, str) and g.strip() not in ("", "*", "**") for g in globs)):
-            say("fast-lane: policy invalid, normal review path")
-            self.save(fast_lane="")
-            return
+            if log:
+                say("fast-lane: policy invalid, normal review path")
+            return ""
         names = [n for n in self.nul_names(f"{base}...{head}") if n]
 
         def is_manifest(n):
@@ -428,8 +462,45 @@ class Land:
             return any(fnmatch.fnmatchcase(n if "/" in g else n.rsplit("/", 1)[-1], g) for g in globs)
 
         if names and all(is_manifest(n) for n in names):
-            self.fast_lane = "dependency-bump"
-            say(f"fast-lane: dependency-bump ({len(names)} manifest files)")
+            if log:
+                say(f"fast-lane: dependency-bump ({len(names)} manifest files)")
+            return "dependency-bump"
+        return ""
+
+    def effective_criteria(self, fast_lane: str) -> tuple[str, str]:
+        if self.a.criteria_file:
+            return ("custom", hashlib.sha256(Path(self.a.criteria_file).read_bytes()).hexdigest())
+        if fast_lane == "dependency-bump":
+            return ("dependency-bump", hashlib.sha256((ROOT / "config/review-criteria/dependency-bump.md").read_bytes()).hexdigest())
+        return ("default", "")
+
+    def review_valid(self, rec, head):
+        """A review counts for head only if it is that head (or a clean automatic merge of main on it) and matches current fast-lane/criteria."""
+        if not rec or not rec.get("head"):
+            return False
+        base = self.git("rev-parse", "refs/remotes/origin/main")
+        if rec["head"] != head:
+            ok, _ = self.crd.merge_only_update(rec["head"], head, base)
+            if not ok:
+                return False
+        exp_fl = self.expected_fast_lane(head, base, log=False)
+        exp_mode, exp_sha = self.effective_criteria(exp_fl)
+        if exp_mode == "dependency-bump":
+            return (rec.get("fast_lane") == "dependency-bump"
+                    and rec.get("criteria_mode") == "dependency-bump"
+                    and rec.get("criteria_sha256") == exp_sha
+                    and bool(rec.get("upstream_changes")))
+        if exp_mode == "custom":
+            return rec.get("criteria_mode") == "custom" and rec.get("criteria_sha256") == exp_sha
+        return rec.get("criteria_mode") in (None, "", "default")
+
+    def detect_fast_lane(self, head, base="refs/remotes/origin/main"):
+        """Dependabot + manifest-only net diff of base...head -> 'dependency-bump'.
+
+        Called from review() with the same pinned range the reviewer's diff is built from, on every round.
+        Glob semantics match the harness-first evidence gate.
+        """
+        self.fast_lane = self.expected_fast_lane(head, base, log=True)
         self.save(fast_lane=self.fast_lane)
 
     def lane_plan(self, diff_bytes):
@@ -453,8 +524,15 @@ class Land:
         return order, skipped
 
     def prompt(self, lane, head, diff_file, diff_text):
-        crit_file = self.a.criteria_file or (str(ROOT / "config/review-criteria/dependency-bump.md") if getattr(self, "fast_lane", "") else "")
-        crit = Path(crit_file).read_text() if crit_file else "Check correctness, tests, and security of the change."
+        if self.a.criteria_file:
+            crit = Path(self.a.criteria_file).read_text()
+        elif getattr(self, "fast_lane", "") == "dependency-bump":
+            crit = (
+                "Check correctness, tests, and security of the change (including manifest build, install, and lifecycle scripts, source/index URLs, and non-dependency fields).\n\n"
+                + (ROOT / "config/review-criteria/dependency-bump.md").read_text()
+            )
+        else:
+            crit = "Check correctness, tests, and security of the change."
         p = [f"Independent review (you are not the author). Subject: branch {self.branch}, head {head}, base origin/main."]
         if lane == "local":
             p += ["Answer from the diff below alone.", "", crit, "", "```diff", diff_text, "```"]
@@ -585,8 +663,18 @@ class Land:
                     raise Stop("review", f"{lane} run {rid} returned {detail} but its reply says it could not run and names no finding; "
                                          f"{hint} (see {self.dir})")
                 raise Stop("review", f"{lane} run {rid} returned {detail}; fix the findings (see {self.dir})")
+            upstream: list[str] = []
+            if self.fast_lane == "dependency-bump" and not self.a.criteria_file:
+                upstream = extract_upstream_changes(rtext)
+                if not upstream:
+                    notes.append(f"{lane}: PASS omitted 'Upstream changes reviewed' list")
+                    say(f"lane {lane} PASS omitted 'Upstream changes reviewed' list; trying the next eligible lane")
+                    continue
+            mode, csha = self.effective_criteria(self.fast_lane)
             rec = {"head": head, "run_id": rid, "lane": lane, "reviewer": LANES[lane][0], "disposition": detail,
-                   "subject": hashlib.sha256((diff + "\n").encode()).hexdigest(), "notes": notes}
+                   "subject": hashlib.sha256((diff + "\n").encode()).hexdigest(), "notes": notes,
+                   "fast_lane": self.fast_lane, "criteria_mode": mode, "criteria_sha256": csha,
+                   "upstream_changes": upstream}
             self.save(review=rec)
             say(f"review {rid}: {detail}")
             return rec
@@ -619,14 +707,24 @@ class Land:
             raise Stop("pr", "no --body-file and no saved body at " + str(self.dir / "body.md"))
         lines = src.read_text().splitlines()
         keep, drop_heading = [], re.compile(r"^###\s+Review record\s*$")
-        for l in lines:
-            if drop_heading.match(l) or any(l.startswith(k + ":") for k in RECORD_KEYS):
+        skip_upstream = False
+        for line in lines:
+            if skip_upstream:
+                if re.match(r"^\s*[-*\u2022]\s+", line):
+                    continue
+                skip_upstream = False
+            if line.startswith("Upstream changes reviewed:"):
+                skip_upstream = True
                 continue
-            keep.append(l)
+            if drop_heading.match(line) or any(line.startswith(k + ":") for k in RECORD_KEYS):
+                continue
+            keep.append(line)
         subs = "; ".join(rec["notes"]) or "none"
         block = ["### Review record", f"Author-lane: {self.a.author_lane}", f"Review-Disposition: {rec['disposition']}",
-                 f"Reviewed-subject-sha256: {rec['subject']}", f"Reviewed-head-sha: {rec['head']}", f"Reviewed-by: {rec['reviewer']}", "",
-                 f"Review history: run {rec['run_id']} ({rec['lane']}) reviewed {rec['head'][:12]}. Lane substitutions: {subs}.", ""]
+                 f"Reviewed-subject-sha256: {rec['subject']}", f"Reviewed-head-sha: {rec['head']}", f"Reviewed-by: {rec['reviewer']}"]
+        if rec.get("upstream_changes"):
+            block += ["Upstream changes reviewed:", *[f"- {item}" for item in rec["upstream_changes"]]]
+        block += ["", f"Review history: run {rec['run_id']} ({rec['lane']}) reviewed {rec['head'][:12]}. Lane substitutions: {subs}.", ""]
         i = next((n for n, l in enumerate(keep) if l.strip() == "## What"), None)
         if i is None:
             raise Stop("pr", "body file has no '## What' heading")

@@ -79,7 +79,14 @@ body = {"cantrun": "I am unable to proceed: every command timed out. Please chec
         "prose": "The lock is released twice, which corrupts state. I was also unable to access one file.\n",
         "mixed": "The lock is released twice, which corrupts state. I am unable to proceed because subsequent commands timed out.\n",
         "bullet": "- The retry loop never stops after the command timed out.\n"}.get(mode, "looks fine\n")
-text = f"{body}Reviewed-head-sha: {shown}\nReview-Disposition: {verdict}\n"
+upstream = ""
+if "upstream" in c:
+    upstream = c["upstream"]
+    if upstream and not upstream.endswith("\n"):
+        upstream += "\n"
+elif mode == "ok" and "Upstream changes reviewed" in prompt:
+    upstream = "Upstream changes reviewed:\n- pkg 1.0 -> 2.0: none relevant\n"
+text = f"{body}{upstream}Reviewed-head-sha: {shown}\nReview-Disposition: {verdict}\n"
 open(out, "w").write(text)
 print(f"Output file: {out}")
 print(text)
@@ -852,6 +859,88 @@ class DepFastLane(Base):
         self.assertEqual(seen_diff_args, [("diff", f"{base_sha}...{head}")])
         self.assertEqual(seen_nul_args, [(f"{base_sha}...{head}",)])
         self.assertEqual(land.fast_lane, "")
+
+    def test_fast_lane_prompt_keeps_general_correctness_tests_and_manifest_security(self):
+        self.dep_branch()
+        self.cfg({"gemini": {"mode": "ok"}})
+        self.land("--author-lane", "dependabot", expect=0)
+        text = (self.S / "prompt-gemini.txt").read_text()
+        self.assertIn("Check correctness, tests, and security", text)
+        self.assertIn("lifecycle", text.lower())
+        self.assertIn("Upstream changes reviewed", text)
+
+    def test_resume_invalidates_checkpoint_on_fast_lane_or_criteria_change(self):
+        self.dep_branch()
+        self.cfg({"gemini": {"mode": "ok"}})
+        self.gh_state({"required": ["never-reported"]})
+        self.land("--author-lane", "claude", expect=1)
+        g = self.ghs()
+        g["required"] = ["test"]
+        (self.S / "gh.json").write_text(json.dumps(g))
+        self.land("--author-lane", "dependabot", expect=0)
+        self.assertEqual(len(self.calls("gemini")), 2)
+        cp = self.cp()
+        self.assertEqual(cp["fast_lane"], "dependency-bump")
+        self.assertEqual(cp["review"]["criteria_mode"], "dependency-bump")
+        self.assertEqual(cp["review"]["upstream_changes"], ["pkg 1.0 -> 2.0: none relevant"])
+        body = self.pr_body()
+        self.assertIn("Upstream changes reviewed:", body)
+        self.assertIn("- pkg 1.0 -> 2.0: none relevant", body)
+
+        self.tearDown_state()
+        self.gh_state({"required": ["never-reported"]})
+        crit = self.S / "crit_v1.md"
+        crit.write_text("CRITERIA V1\n")
+        self.land("--author-lane", "claude", "--criteria-file", str(crit), expect=1)
+        crit.write_text("CRITERIA V2\n")
+        g = self.ghs()
+        g["required"] = ["test"]
+        (self.S / "gh.json").write_text(json.dumps(g))
+        self.land("--author-lane", "claude", "--criteria-file", str(crit), expect=0)
+        self.assertEqual(len(self.calls("gemini")), 2)
+        self.assertIn("CRITERIA V2", (self.S / "prompt-gemini.txt").read_text())
+
+    def test_fast_lane_verifies_and_publishes_upstream_changes_and_rejects_incomplete_pass(self):
+        spec = importlib.util.spec_from_file_location("cpbf", ROOT / "scripts/governance/check-pr-body-format.py")
+        assert spec is not None and spec.loader is not None
+        cpbf = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cpbf)
+
+        self.dep_branch()
+        self.cfg({"gemini": {"mode": "ok", "upstream": ""}, "codex": {"mode": "ok"}})
+        self.gh_state({"required": ["never-reported"]})
+        self.land("--author-lane", "dependabot", expect=1)
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(len(self.calls("codex")), 1)
+        cp = self.cp()
+        self.assertEqual(cp["review"]["lane"], "codex")
+        self.assertEqual(cp["review"]["upstream_changes"], ["pkg 1.0 -> 2.0: none relevant"])
+        body = self.pr_body()
+        self.assertIn("Upstream changes reviewed:", body)
+        self.assertIn("- pkg 1.0 -> 2.0: none relevant", body)
+        self.assertIn("gemini: PASS omitted 'Upstream changes reviewed' list", body)
+        self.assertEqual(vars(cpbf)["problems"](body), [])
+
+        g = self.ghs()
+        g["required"] = ["test"]
+        (self.S / "gh.json").write_text(json.dumps(g))
+        r2 = subprocess.run(
+            [sys.executable, str(TOOL), "--worktree", str(self.wd), "--title", "t", "--author-lane", "dependabot"],
+            capture_output=True, text=True, env=self.env, timeout=120,
+        )
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        body2 = self.pr_body()
+        self.assertEqual(body2.count("Upstream changes reviewed:"), 1)
+        self.assertEqual(body2.count("- pkg 1.0 -> 2.0: none relevant"), 1)
+        self.assertEqual(vars(cpbf)["problems"](body2), [])
+
+        self.tearDown_state()
+        self.gh_state({})
+        self.cfg({"gemini": {"mode": "ok", "upstream": ""}, "codex": {"mode": "ok", "upstream": ""}})
+        r3 = self.land("--author-lane", "dependabot", expect=1)
+        self.assertIn("Upstream changes reviewed", self.stop_line(r3))
+        self.assertEqual(self.ghs()["prs"], [])
+        self.assertEqual(self.published(), [])
 
 
 class Preflight(Base):
