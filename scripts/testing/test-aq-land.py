@@ -2,6 +2,7 @@
 """Tests for scripts/ai/aq-land with a local bare origin and stubbed gh, delegates, receipt tool and tier0 (no network)."""
 import argparse
 import fcntl
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -51,6 +52,8 @@ if side == "local_commit":
     open("extra.txt", "w").write("x\n")
     subprocess.run(["git", "add", "extra.txt"], check=True)
     subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "-m", "late edit"], check=True)
+if side == "edit_criteria":
+    open(c["criteria_path"], "w").write(c["criteria_new"])
 mode = c["mode"]
 model = args[args.index("--model") + 1] if "--model" in args else ""
 if model and model in c.get("quota_models", []):
@@ -199,17 +202,31 @@ open(f"{S}/receipt.log", "a").write(" ".join(a) + "\n")
 if a[0] == "mint":
     rid = a[a.index("--run-id") + 1]
     lane = rid.split("-")[0]
-    json.dump({"run_id": rid, "reviewer_lane": "local-direct" if lane == "local" else lane, "reviewed_head_sha": a[a.index("--head") + 1]},
-              open(a[a.index("--out") + 1], "w"))
+    json.dump({
+        "pr": int(a[a.index("--pr") + 1]),
+        "reviewed_head_sha": a[a.index("--head") + 1],
+        "run_id": rid,
+        "author_lane": a[a.index("--author-lane") + 1],
+        "reviewer_lane": "local-direct" if lane == "local" else lane,
+        "verdict": "PASS",
+    }, open(a[a.index("--out") + 1], "w"))
 else:
     if a[0] == "publish":
         g = json.load(open(f"{S}/gh.json")); g.setdefault("calls", []).append("RECEIPT publish"); json.dump(g, open(f"{S}/gh.json", "w"))
     done = f"{S}/published"
+    rec_path = f"{S}/published_records.json"
     key = os.path.basename(a[1])
-    seen = open(done).read().split() if os.path.exists(done) else []
-    if key in seen:
-        print("already published")
+    payload = json.load(open(a[1]))
+    records = json.load(open(rec_path)) if os.path.exists(rec_path) else {}
+    if key in records:
+        if records[key] == payload:
+            print("already published")
+        else:
+            sys.stderr.write(f"publish FAILED: {key} already holds a different PASS receipt (append-only)\n")
+            sys.exit(1)
     else:
+        records[key] = payload
+        json.dump(records, open(rec_path, "w"))
         open(done, "a").write(key + "\n")
         print("published")
     if json.load(open(f"{S}/gh.json")).get("kill") == "after_publish":
@@ -260,7 +277,7 @@ class Base(unittest.TestCase):
                     "AQ_LAND_REVIEW_TIMEOUT_S": "4", "AQ_LAND_CHECKS_TIMEOUT_S": "5", "AQ_LAND_LOCK_WAIT_S": "1"}
 
     def tearDown_state(self):
-        for n in ("calls.log", "published", "receipt.log"):
+        for n in ("calls.log", "published", "published_records.json", "receipt.log"):
             (self.S / n).unlink(missing_ok=True)
         import shutil
         shutil.rmtree(self.S / "state", ignore_errors=True)
@@ -872,33 +889,187 @@ class DepFastLane(Base):
     def test_resume_invalidates_checkpoint_on_fast_lane_or_criteria_change(self):
         self.dep_branch()
         self.cfg({"gemini": {"mode": "ok"}})
-        self.gh_state({"required": ["never-reported"]})
-        self.land("--author-lane", "claude", expect=1)
-        g = self.ghs()
-        g["required"] = ["test"]
-        (self.S / "gh.json").write_text(json.dumps(g))
+        self.gh_state({"kill": "after_create"})
+        first = self.land("--author-lane", "claude")
+        self.assertEqual(first.returncode, -9, first.stderr)
+        self.assertEqual(self.published(), [])
         self.land("--author-lane", "dependabot", expect=0)
         self.assertEqual(len(self.calls("gemini")), 2)
         cp = self.cp()
         self.assertEqual(cp["fast_lane"], "dependency-bump")
         self.assertEqual(cp["review"]["criteria_mode"], "dependency-bump")
+        self.assertEqual(cp["review"]["author_lane"], "dependabot")
         self.assertEqual(cp["review"]["upstream_changes"], ["pkg 1.0 -> 2.0: none relevant"])
+        self.assertEqual(len(self.published()), 1)
+        self.assertEqual(self.ghs()["prs"][0]["state"], "MERGED")
         body = self.pr_body()
         self.assertIn("Upstream changes reviewed:", body)
         self.assertIn("- pkg 1.0 -> 2.0: none relevant", body)
 
         self.tearDown_state()
-        self.gh_state({"required": ["never-reported"]})
+        self.gh_state({"kill": "after_push"})
         crit = self.S / "crit_v1.md"
         crit.write_text("CRITERIA V1\n")
-        self.land("--author-lane", "claude", "--criteria-file", str(crit), expect=1)
+        first2 = self.land("--author-lane", "claude", "--criteria-file", str(crit))
+        self.assertEqual(first2.returncode, -9, first2.stderr)
+        self.assertEqual(self.published(), [])
         crit.write_text("CRITERIA V2\n")
-        g = self.ghs()
-        g["required"] = ["test"]
-        (self.S / "gh.json").write_text(json.dumps(g))
         self.land("--author-lane", "claude", "--criteria-file", str(crit), expect=0)
         self.assertEqual(len(self.calls("gemini")), 2)
         self.assertIn("CRITERIA V2", (self.S / "prompt-gemini.txt").read_text())
+        self.assertEqual(len(self.published()), 1)
+        self.assertEqual(self.ghs()["prs"][0]["state"], "MERGED")
+
+    def test_resume_after_published_receipt_conflict_fails_closed_and_recovers_on_new_commit(self):
+        self.dep_branch()
+        self.cfg({"gemini": {"mode": "ok"}})
+        self.gh_state({"required": ["never-reported"]})
+        self.land("--author-lane", "claude", expect=1)
+        initial_pr_body = self.pr_body()
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(len(self.published()), 1)
+
+        r = self.land("--author-lane", "dependabot", expect=1)
+        self.assertIn("append-only", self.stop_line(r))
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(self.pr_body(), initial_pr_body)
+
+        next((self.S / "state").glob("*/checkpoint.json")).unlink()
+        r2 = self.land("--author-lane", "dependabot", expect=1)
+        self.assertIn("append-only", self.stop_line(r2))
+        self.assertEqual(self.pr_body(), initial_pr_body)
+        self.assertEqual(len(self.published()), 1)
+
+        self.tearDown_state()
+        self.gh_state({"required": ["never-reported"]})
+        crit = self.S / "crit_pub.md"
+        crit.write_text("CRITERIA V1\n")
+        self.land("--author-lane", "claude", "--criteria-file", str(crit), expect=1)
+        body_v1 = self.pr_body()
+        crit.write_text("CRITERIA V2\n")
+        r3 = self.land("--author-lane", "claude", "--criteria-file", str(crit), expect=1)
+        self.assertIn("append-only", self.stop_line(r3))
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(self.pr_body(), body_v1)
+
+        self.change("requirements.txt", "pkg==2.1\n")
+        new_head = self.g("rev-parse", "HEAD")
+        g = self.ghs()
+        g["required"] = ["test"]
+        (self.S / "gh.json").write_text(json.dumps(g))
+        self.land("--author-lane", "dependabot", expect=0)
+        self.assertEqual(len(self.calls("gemini")), 2)
+        self.assertEqual(len(self.published()), 2)
+        body_final = self.pr_body()
+        self.assertIn("Upstream changes reviewed:", body_final)
+        self.assertIn("- pkg 1.0 -> 2.0: none relevant", body_final)
+        self.assertIn(f"Reviewed-head-sha: {new_head}", body_final)
+        self.assertEqual(self.ghs()["prs"][0]["state"], "MERGED")
+
+    def test_upstream_evidence_rejects_unavailable_and_vague_statements(self):
+        loader = importlib.machinery.SourceFileLoader("aq_land_mod_up", str(TOOL))
+        spec = importlib.util.spec_from_loader("aq_land_mod_up", loader)
+        assert spec is not None
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        extract = vars(mod)["extract_upstream_changes"]
+
+        bad_cases = [
+            "Upstream changes reviewed:\n- Could not access the upstream changelog\n",
+            "Upstream changes reviewed:\n- pkg 1.0 -> 2.0: could not access upstream changelog\n",
+            "Upstream changes reviewed:\n- looks fine\n",
+        ]
+        for bad in bad_cases:
+            with self.subTest(bad=bad):
+                self.assertEqual(extract(bad), [])
+                self.tearDown_state()
+                self.gh_state({})
+                self.dep_branch()
+                self.cfg({"gemini": {"mode": "ok", "upstream": bad}, "codex": {"mode": "ok"}})
+                self.land("--author-lane", "dependabot", expect=0)
+                self.assertEqual(self.cp()["review"]["lane"], "codex")
+                self.assertIn("- pkg 1.0 -> 2.0: none relevant", self.pr_body())
+
+                self.tearDown_state()
+                self.gh_state({})
+                self.cfg({"gemini": {"mode": "ok", "upstream": bad}, "codex": {"mode": "ok", "upstream": bad}})
+                r = self.land("--author-lane", "dependabot", expect=1)
+                self.assertIn("Upstream changes reviewed", self.stop_line(r))
+                self.assertEqual(self.ghs()["prs"], [])
+                self.assertEqual(self.published(), [])
+
+        good = "Upstream changes reviewed:\n- pkg 1.0 -> 2.0: none relevant\n"
+        self.assertEqual(extract(good), ["pkg 1.0 -> 2.0: none relevant"])
+        self.tearDown_state()
+        self.gh_state({})
+        self.dep_branch()
+        self.cfg({"gemini": {"mode": "ok", "upstream": good}, "codex": {"mode": "ok"}})
+        self.land("--author-lane", "dependabot", expect=0)
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(self.calls("codex"), [])
+
+    def test_criteria_edit_during_review_keeps_prompt_sha_and_invalidates_resume(self):
+        loader = importlib.machinery.SourceFileLoader("aq_land_mod_crit", str(TOOL))
+        spec = importlib.util.spec_from_loader("aq_land_mod_crit", loader)
+        assert spec is not None
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+
+        old_cwd = os.getcwd()
+        self.addCleanup(os.chdir, old_cwd)
+
+        self.dep_branch()
+        head = self.g("rev-parse", "HEAD")
+        crit = self.S / "crit_live.md"
+        crit.write_text("CRITERIA V1\n")
+        v1_sha = hashlib.sha256(b"CRITERIA V1\n").hexdigest()
+        v2_sha = hashlib.sha256(b"CRITERIA V2\n").hexdigest()
+
+        args = argparse.Namespace(
+            worktree=str(self.wd),
+            title="t",
+            body_file=str(self.S / "body.md"),
+            commit_msg_file="",
+            criteria_file=str(crit),
+            author_lane="claude",
+            lanes="",
+            allow_docs_only=False,
+            max_updates=3,
+            optional_check=[],
+            owned="",
+        )
+        with unittest.mock.patch.dict(os.environ, self.env, clear=False):
+            land = vars(mod)["Land"](args)
+            land.trust_critical = False
+
+            def fake_run_lane(lane, h, pf, notes=None):
+                crit.write_text("CRITERIA V2\n")
+                return ("ok", "PASS", "gemini-20261106-120001-abc1", "ok")
+
+            land.run_lane = fake_run_lane
+            rec = land.review(head)
+            self.assertEqual(rec["criteria_sha256"], v1_sha)
+            self.assertEqual(self.cp()["review"]["criteria_sha256"], v1_sha)
+            self.assertFalse(land.review_valid(rec, head))
+
+        self.cfg({"gemini": {"mode": "ok"}})
+        self.land("--author-lane", "claude", "--criteria-file", str(crit), expect=0)
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertIn("CRITERIA V2", (self.S / "prompt-gemini.txt").read_text())
+        self.assertEqual(self.cp()["review"]["criteria_sha256"], v2_sha)
+        self.assertEqual(len(self.published()), 1)
+        self.assertEqual(self.ghs()["prs"][0]["state"], "MERGED")
+
+        self.tearDown_state()
+        self.gh_state({})
+        crit.write_text("CRITERIA V1\n")
+        self.cfg({"gemini": {"mode": "ok", "side": "edit_criteria", "criteria_path": str(crit), "criteria_new": "CRITERIA V2\n"}})
+        self.land("--author-lane", "claude", "--criteria-file", str(crit), expect=0)
+        self.assertEqual(len(self.calls("gemini")), 2)
+        self.assertIn("CRITERIA V2", (self.S / "prompt-gemini.txt").read_text())
+        self.assertEqual(self.cp()["review"]["criteria_sha256"], v2_sha)
+        self.assertEqual(len(self.published()), 1)
+        self.assertEqual(self.ghs()["prs"][0]["state"], "MERGED")
 
     def test_fast_lane_verifies_and_publishes_upstream_changes_and_rejects_incomplete_pass(self):
         spec = importlib.util.spec_from_file_location("cpbf", ROOT / "scripts/governance/check-pr-body-format.py")

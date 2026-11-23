@@ -110,6 +110,25 @@ UPSTREAM_STOP = re.compile(
 )
 UPSTREAM_BULLET = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+")
 UPSTREAM_PLACEHOLDERS = {"none", "n/a", "na", "tbd", "todo", "-", "*"}
+UPSTREAM_UNAVAILABLE = re.compile(
+    r"\b(?:could not|couldn't|cannot|can't|unable to|failed to|did not|didn't|not able to)\s+"
+    r"(?:access|fetch|read|retrieve|check|verify|review|find|load|inspect|open|look up)\b|"
+    r"\b(?:no (?:web|network|internet) access|(?:upstream )?(?:changelog|release notes?|changes) "
+    r"(?:unavailable|inaccessible|not found|not checked|not reviewed|unverified)|"
+    r"not reviewed|unverified|could not verify)\b",
+    re.I,
+)
+UPSTREAM_ITEM = re.compile(
+    r"^(?:\*\*)?[A-Za-z@][A-Za-z0-9@._/\-]*?(?:\*\*)?[\s:(]+.*?"
+    r"(?:v?\d+(?:\.\d+)*(?:[-+._][A-Za-z0-9.+-]+)?|\b[0-9a-f]{7,40}\b)"
+    r"\s*(?:->|→|=>|\.\.|\bto\b)\s*"
+    r"(?:v?\d+(?:\.\d+)*(?:[-+._][A-Za-z0-9.+-]+)?|\b[0-9a-f]{7,40}\b)",
+    re.I,
+)
+FAST_LANE_SECURITY_PREFIX = (
+    "Check correctness, tests, and security of the change (including manifest build, install, and "
+    "lifecycle scripts, source/index URLs, and non-dependency fields).\n\n"
+)
 
 
 def extract_upstream_changes(text: str) -> list[str]:
@@ -140,10 +159,16 @@ def extract_upstream_changes(text: str) -> list[str]:
         raw.append(s)
     out, seen = [], set()
     for item in raw:
+        if UPSTREAM_UNAVAILABLE.search(item):
+            return []
         cleaned = UPSTREAM_BULLET.sub("", item).strip()
         if len(cleaned) >= 2 and cleaned.startswith("`") and cleaned.endswith("`"):
             cleaned = cleaned[1:-1].strip()
+        if UPSTREAM_UNAVAILABLE.search(cleaned):
+            return []
         if len(cleaned) < 5 or cleaned.lower() in UPSTREAM_PLACEHOLDERS:
+            continue
+        if not UPSTREAM_ITEM.match(cleaned):
             continue
         if cleaned not in seen:
             seen.add(cleaned)
@@ -467,16 +492,23 @@ class Land:
             return "dependency-bump"
         return ""
 
-    def effective_criteria(self, fast_lane: str) -> tuple[str, str]:
+    def load_criteria_snapshot(self, fast_lane: str) -> tuple[str, str, str]:
         if self.a.criteria_file:
-            return ("custom", hashlib.sha256(Path(self.a.criteria_file).read_bytes()).hexdigest())
+            raw = Path(self.a.criteria_file).read_bytes()
+            return ("custom", hashlib.sha256(raw).hexdigest(), raw.decode("utf-8"))
         if fast_lane == "dependency-bump":
-            return ("dependency-bump", hashlib.sha256((ROOT / "config/review-criteria/dependency-bump.md").read_bytes()).hexdigest())
-        return ("default", "")
+            raw = (ROOT / "config/review-criteria/dependency-bump.md").read_bytes()
+            return ("dependency-bump", hashlib.sha256(raw).hexdigest(), FAST_LANE_SECURITY_PREFIX + raw.decode("utf-8"))
+        return ("default", "", "Check correctness, tests, and security of the change.")
+
+    def effective_criteria(self, fast_lane: str) -> tuple[str, str]:
+        return self.load_criteria_snapshot(fast_lane)[:2]
 
     def review_valid(self, rec, head):
         """A review counts for head only if it is that head (or a clean automatic merge of main on it) and matches current fast-lane/criteria."""
         if not rec or not rec.get("head"):
+            return False
+        if rec.get("author_lane") not in (None, self.a.author_lane):
             return False
         base = self.git("rev-parse", "refs/remotes/origin/main")
         if rec["head"] != head:
@@ -523,16 +555,9 @@ class Land:
                 order.append(lane)
         return order, skipped
 
-    def prompt(self, lane, head, diff_file, diff_text):
-        if self.a.criteria_file:
-            crit = Path(self.a.criteria_file).read_text()
-        elif getattr(self, "fast_lane", "") == "dependency-bump":
-            crit = (
-                "Check correctness, tests, and security of the change (including manifest build, install, and lifecycle scripts, source/index URLs, and non-dependency fields).\n\n"
-                + (ROOT / "config/review-criteria/dependency-bump.md").read_text()
-            )
-        else:
-            crit = "Check correctness, tests, and security of the change."
+    def prompt(self, lane, head, diff_file, diff_text, crit: str | None = None):
+        if crit is None:
+            crit = self.load_criteria_snapshot(getattr(self, "fast_lane", ""))[2]
         p = [f"Independent review (you are not the author). Subject: branch {self.branch}, head {head}, base origin/main."]
         if lane == "local":
             p += ["Answer from the diff below alone.", "", crit, "", "```diff", diff_text, "```"]
@@ -638,13 +663,14 @@ class Land:
         diff_file = self.dir / f"subject-{head[:12]}.diff"
         diff_file.write_text(diff + "\n")
         self.detect_fast_lane(head, base)
+        mode, csha, crit_text = self.load_criteria_snapshot(self.fast_lane)
         order, notes = self.lane_plan(len(diff.encode()))
         if not order:
             raise Stop("review", "no eligible independent lane: " + "; ".join(notes))
         pfiles = {}
         for lane in order:
             pf = self.dir / f"prompt-{lane}-{head[:12]}.md"
-            pf.write_text(self.prompt(lane, head, diff_file, diff))
+            pf.write_text(self.prompt(lane, head, diff_file, diff, crit=crit_text))
             pfiles[lane] = pf
         for lane in order:
             say(f"review of {head[:9]} by {lane}")
@@ -670,11 +696,10 @@ class Land:
                     notes.append(f"{lane}: PASS omitted 'Upstream changes reviewed' list")
                     say(f"lane {lane} PASS omitted 'Upstream changes reviewed' list; trying the next eligible lane")
                     continue
-            mode, csha = self.effective_criteria(self.fast_lane)
             rec = {"head": head, "run_id": rid, "lane": lane, "reviewer": LANES[lane][0], "disposition": detail,
                    "subject": hashlib.sha256((diff + "\n").encode()).hexdigest(), "notes": notes,
-                   "fast_lane": self.fast_lane, "criteria_mode": mode, "criteria_sha256": csha,
-                   "upstream_changes": upstream}
+                   "author_lane": self.a.author_lane, "fast_lane": self.fast_lane,
+                   "criteria_mode": mode, "criteria_sha256": csha, "upstream_changes": upstream}
             self.save(review=rec)
             say(f"review {rid}: {detail}")
             return rec
@@ -753,9 +778,23 @@ class Land:
         self.save(pr=n)
         return n
 
+    def receipt_meta(self, rec) -> dict:
+        return {
+            "run_id": rec["run_id"],
+            "author_lane": self.a.author_lane,
+            "reviewer": rec["reviewer"],
+            "disposition": rec["disposition"],
+        }
+
+    def receipt_matches(self, n, rec) -> bool:
+        if not rec or self.cp.get("receipt") != f"{n}:{rec['head']}":
+            return False
+        saved = self.cp.get("receipt_meta")
+        return saved is None or saved == self.receipt_meta(rec)
+
     def stage_receipt(self, n, rec):
         key = f"{n}:{rec['head']}"
-        if self.cp.get("receipt") == key:
+        if self.receipt_matches(n, rec):
             return
         f = self.dir / f"pr{n}-{rec['head'][:12]}.json"
         r = run([self.receipt_tool, "mint", "--run-id", rec["run_id"], "--pr", str(n), "--head", rec["head"],
@@ -768,7 +807,7 @@ class Land:
         r = run([self.receipt_tool, "publish", str(f)], cwd=self.W, check=False, stage="receipt", timeout=1800)
         if r.returncode != 0:
             raise Stop("receipt", f"publish failed: {(r.stderr or r.stdout).strip()[:200]}")
-        self.save(receipt=key)
+        self.save(receipt=key, receipt_meta=self.receipt_meta(rec))
         say(f"receipt published for PR #{n}")
 
     # ---- checks and merge
@@ -941,7 +980,7 @@ class Land:
         r = run(["git", "-C", self.W, "ls-remote", "origin", f"refs/heads/{self.branch}"], timeout=120, check=False).stdout.split()
         rec = self.cp.get("review")
         return bool(pr and pr["state"] == "OPEN" and r and r[0] == h and self.review_valid(rec, h)
-                    and self.cp.get("receipt") == f"{pr['number']}:{rec['head']}" and not self.git("diff", "--cached", "--name-only"))
+                    and self.receipt_matches(pr["number"], rec) and not self.git("diff", "--cached", "--name-only"))
 
     def main_advanced(self):
         run(["git", "-C", self.W, "fetch", "-q", "origin"], timeout=180, stage="merge")
@@ -955,6 +994,13 @@ class Land:
             self.check_owned(self.changed_paths(), recheck=True)  # HEAD may have moved since preflight; before each review and the push
             rec = self.cp.get("review")
             if not self.review_valid(rec, head):
+                if str(self.cp.get("receipt") or "").endswith(f":{head}"):
+                    raise Stop(
+                        "receipt",
+                        f"head {head[:12]} already has a published receipt ({self.cp.get('receipt')}) on the append-only "
+                        "review-receipts branch under different review/criteria; create a new commit "
+                        "(e.g. git commit --allow-empty) to re-review and publish a new receipt",
+                    )
                 if not gated:
                     self.gate_committed()
                     gated = True
