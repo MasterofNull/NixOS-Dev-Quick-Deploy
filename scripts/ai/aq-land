@@ -47,6 +47,7 @@ import signal
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -99,7 +100,7 @@ def reviewer_could_not_run(text):
 
 FAILLINE = re.compile(r"FAIL|ERROR|error:|not ok|Traceback|\bfatal\b", re.I)
 RECORD_KEYS = ("Author-lane", "Review-Disposition", "Reviewed-subject-sha256", "Reviewed-head-sha", "Reviewed-by",
-               "Review-Receipt", "Review history", "Upstream changes reviewed")
+               "Review-Receipt", "Review history")
 UPSTREAM_HDR = re.compile(
     r"^\s*(?:#{1,6}\s+)?(?:\*\*)?Upstream changes reviewed(?:\*\*)?\s*:?(?:\*\*)?(?:[ \t]+(.+?))?\s*$",
     re.I | re.M,
@@ -119,20 +120,45 @@ UPSTREAM_UNAVAILABLE = re.compile(
     re.I,
 )
 UPSTREAM_ITEM = re.compile(
-    r"^(?:\*\*)?[A-Za-z@][A-Za-z0-9@._/\-]*?(?:\*\*)?[\s:(]+.*?"
+    r"^(?:\*\*)?(?P<pkg>[A-Za-z@][A-Za-z0-9@._/\-]*?)(?:\*\*)?[\s:(]+.*?"
     r"(?:v?\d+(?:\.\d+)*(?:[-+._][A-Za-z0-9.+-]+)?|\b[0-9a-f]{7,40}\b)"
     r"\s*(?:->|→|=>|\.\.|\bto\b)\s*"
-    r"(?:v?\d+(?:\.\d+)*(?:[-+._][A-Za-z0-9.+-]+)?|\b[0-9a-f]{7,40}\b)",
+    r"(?:v?\d+(?:\.\d+)*(?:[-+._][A-Za-z0-9.+-]+)?|\b[0-9a-f]{7,40}\b)"
+    r"\)?\s*(?:[:;\u2014\u2013\-]|\()\s*(?P<summary>.+?)\)?\s*$",
     re.I,
 )
+UPSTREAM_TRIVIAL_SUMMARIES = {
+    "none", "n/a", "na", "ok", "lgtm", "fine", "bump", "bumped",
+    "update", "updated", "upgrade", "upgraded", "tbd", "todo",
+    "yes", "no", "changed", "changes",
+}
 FAST_LANE_SECURITY_PREFIX = (
     "Check correctness, tests, and security of the change (including manifest build, install, and "
     "lifecycle scripts, source/index URLs, and non-dependency fields).\n\n"
 )
 
 
-def extract_upstream_changes(text: str) -> list[str]:
-    """Extract deduplicated 'Upstream changes reviewed' items from the final matching section."""
+def norm_lane(s: str | None) -> str:
+    return (s or "").strip().lower()
+
+
+def _norm_pkg(name: str) -> str:
+    n = name.strip().strip("*`").lower()
+    if n.startswith("@") and "/" in n:
+        scope, rest = n.split("/", 1)
+        return f"{scope}/{re.sub(r'[-_.]+', '-', rest)}"
+    return re.sub(r"[-_.]+", "-", n)
+
+
+def _valid_upstream_summary(summary: str) -> bool:
+    s = summary.strip(" \t.:;,-()[]\"'`")
+    if not s or s.lower() in UPSTREAM_TRIVIAL_SUMMARIES:
+        return False
+    return len(s) >= 8 and len(re.findall(r"[A-Za-z]{2,}", s)) >= 2
+
+
+def extract_upstream_entries(text: str) -> list[tuple[str, str]]:
+    """Extract deduplicated (norm_pkg, line) items from the final 'Upstream changes reviewed' section."""
     matches = list(UPSTREAM_HDR.finditer(text or ""))
     if not matches:
         return []
@@ -157,7 +183,8 @@ def extract_upstream_changes(text: str) -> list[str]:
             continue
         seen_nonempty = True
         raw.append(s)
-    out, seen = [], set()
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
     for item in raw:
         if UPSTREAM_UNAVAILABLE.search(item):
             return []
@@ -168,11 +195,205 @@ def extract_upstream_changes(text: str) -> list[str]:
             return []
         if len(cleaned) < 5 or cleaned.lower() in UPSTREAM_PLACEHOLDERS:
             continue
-        if not UPSTREAM_ITEM.match(cleaned):
+        im = UPSTREAM_ITEM.match(cleaned)
+        if not im or not _valid_upstream_summary(im.group("summary")):
             continue
         if cleaned not in seen:
             seen.add(cleaned)
-            out.append(cleaned)
+            out.append((_norm_pkg(im.group("pkg")), cleaned))
+    return out
+
+
+def extract_upstream_changes(text: str) -> list[str]:
+    """Extract deduplicated 'Upstream changes reviewed' items from the final matching section."""
+    return [line for _, line in extract_upstream_entries(text)]
+
+
+def _parse_pep508_req(line: str) -> tuple[str, str] | None:
+    s = line.strip().rstrip("\\").strip()
+    if not s or s.startswith(("#", "-")):
+        return None
+    s = re.sub(r"\s+#.*$", "", s).strip()
+    s = s.split(";", 1)[0].strip()
+    m = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*(===|==|>=|<=|~=|!=|>|<|@)\s*(.+)$", s)
+    if not m:
+        return None
+    return _norm_pkg(m.group(1)), re.sub(r"\s+", "", m.group(2) + m.group(3))
+
+
+def _parse_requirements_txt(text: str | None) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for line in (text or "").splitlines():
+        parsed = _parse_pep508_req(line)
+        if parsed:
+            out.setdefault(parsed[0], set()).add(parsed[1])
+    return out
+
+
+def _parse_package_json(text: str | None) -> dict[str, dict[str, object]]:
+    data = json.loads(text or "{}")
+    if not isinstance(data, dict):
+        return {}
+    out: dict[str, dict[str, object]] = {}
+    for sec in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions"):
+        block = data.get(sec)
+        if isinstance(block, dict):
+            for k, v in block.items():
+                out.setdefault(_norm_pkg(str(k)), {})[sec] = v
+    return out
+
+
+def _parse_pyproject_toml(text: str | None) -> dict[str, set[str]]:
+    data = tomllib.loads(text or "")
+    out: dict[str, set[str]] = {}
+
+    def _add_pep508_list(items: object) -> None:
+        if not isinstance(items, list):
+            return
+        for item in items:
+            if isinstance(item, str):
+                parsed = _parse_pep508_req(item)
+                if parsed:
+                    out.setdefault(parsed[0], set()).add(parsed[1])
+
+    proj = data.get("project")
+    if isinstance(proj, dict):
+        _add_pep508_list(proj.get("dependencies"))
+        opt = proj.get("optional-dependencies")
+        if isinstance(opt, dict):
+            for lst in opt.values():
+                _add_pep508_list(lst)
+
+    dgroups = data.get("dependency-groups")
+    if isinstance(dgroups, dict):
+        for lst in dgroups.values():
+            _add_pep508_list(lst)
+
+    tool = data.get("tool")
+    poetry = tool.get("poetry") if isinstance(tool, dict) else None
+    if isinstance(poetry, dict):
+        dep_dicts: list[object] = [poetry.get("dependencies"), poetry.get("dev-dependencies")]
+        groups = poetry.get("group")
+        if isinstance(groups, dict):
+            for grp in groups.values():
+                if isinstance(grp, dict):
+                    dep_dicts.append(grp.get("dependencies"))
+        for block in dep_dicts:
+            if isinstance(block, dict):
+                for k, v in block.items():
+                    if str(k).lower() == "python":
+                        continue
+                    out.setdefault(_norm_pkg(str(k)), set()).add(json.dumps(v, sort_keys=True, default=str))
+    return out
+
+
+def _parse_cargo_toml(text: str | None) -> dict[str, dict[str, str]]:
+    data = tomllib.loads(text or "")
+    out: dict[str, dict[str, str]] = {}
+
+    def _add_block(sec_key: str, block: object) -> None:
+        if isinstance(block, dict):
+            for k, v in block.items():
+                out.setdefault(_norm_pkg(str(k)), {})[sec_key] = json.dumps(v, sort_keys=True, default=str)
+
+    for sec in ("dependencies", "dev-dependencies", "build-dependencies"):
+        _add_block(sec, data.get(sec))
+    ws = data.get("workspace")
+    if isinstance(ws, dict):
+        _add_block("workspace.dependencies", ws.get("dependencies"))
+    target = data.get("target")
+    if isinstance(target, dict):
+        for tname, tcfg in target.items():
+            if isinstance(tcfg, dict):
+                for sec in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    _add_block(f"target.{tname}.{sec}", tcfg.get(sec))
+    return out
+
+
+def _parse_go_mod(text: str | None) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    in_require = False
+    for raw in (text or "").splitlines():
+        line = raw.split("//", 1)[0].strip()
+        if not line:
+            continue
+        if in_require:
+            if line == ")":
+                in_require = False
+                continue
+            parts = line.split()
+            if len(parts) >= 2:
+                out.setdefault(_norm_pkg(parts[0]), set()).add(parts[1])
+            continue
+        if line == "require (":
+            in_require = True
+        elif line.startswith("require "):
+            parts = line.split()
+            if len(parts) >= 3:
+                out.setdefault(_norm_pkg(parts[1]), set()).add(parts[2])
+    return out
+
+
+def _parse_flake_lock(text: str | None) -> dict[str, str]:
+    data = json.loads(text or "{}")
+    if not isinstance(data, dict):
+        return {}
+    nodes = data.get("nodes")
+    root = data.get("root", "root")
+    if not isinstance(nodes, dict) or not isinstance(nodes.get(root), dict):
+        return {}
+    inputs = nodes[root].get("inputs")
+    if not isinstance(inputs, dict):
+        return {}
+    out: dict[str, str] = {}
+    for inp_name, ref in inputs.items():
+        if isinstance(ref, str) and isinstance(nodes.get(ref), dict) and nodes[ref].get("locked") is not None:
+            out[_norm_pkg(str(inp_name))] = json.dumps(nodes[ref]["locked"], sort_keys=True, default=str)
+    return out
+
+
+def _parse_cargo_lock(text: str | None) -> dict[str, set[str]]:
+    data = tomllib.loads(text or "")
+    out: dict[str, set[str]] = {}
+    for pkg in data.get("package") or []:
+        if isinstance(pkg, dict) and pkg.get("name") and pkg.get("version") is not None:
+            out.setdefault(_norm_pkg(str(pkg["name"])), set()).add(str(pkg["version"]))
+    return out
+
+
+def _parse_package_lock_json(text: str | None) -> dict[str, set[str]]:
+    data = json.loads(text or "{}")
+    if not isinstance(data, dict):
+        return {}
+    out: dict[str, set[str]] = {}
+    pkgs = data.get("packages")
+    if isinstance(pkgs, dict):
+        for path_key, info in pkgs.items():
+            if "node_modules/" in path_key and isinstance(info, dict) and info.get("version") is not None:
+                pkg_name = path_key.rsplit("node_modules/", 1)[-1]
+                if pkg_name:
+                    out.setdefault(_norm_pkg(pkg_name), set()).add(str(info["version"]))
+        return out
+    deps = data.get("dependencies")
+    if isinstance(deps, dict):
+        def _walk(block: dict) -> None:
+            for k, info in block.items():
+                if isinstance(info, dict):
+                    if info.get("version") is not None:
+                        out.setdefault(_norm_pkg(str(k)), set()).add(str(info["version"]))
+                    if isinstance(info.get("dependencies"), dict):
+                        _walk(info["dependencies"])
+
+        _walk(deps)
+    return out
+
+
+def _parse_go_sum(text: str | None) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for raw in (text or "").splitlines():
+        parts = raw.split()
+        if len(parts) >= 2:
+            out.setdefault(_norm_pkg(parts[0]), set()).add(parts[1].removesuffix("/go.mod"))
     return out
 
 
@@ -463,8 +684,68 @@ class Land:
         say(f"merged origin/main -> {self.head()[:9]}")
         return True
 
+    def _git_show(self, ref: str, path: str) -> str | None:
+        r = run(["git", "-C", self.W, "show", f"{ref}:{path}"], check=False, timeout=60)
+        return r.stdout if r.returncode == 0 else None
+
+    @staticmethod
+    def _pkg_covered(pkg: str, covered: set[str]) -> bool:
+        norm = _norm_pkg(pkg)
+        if norm in covered:
+            return True
+        if "/" in norm and not norm.startswith("@"):
+            parts = norm.split("/")
+            if parts[-1] in covered:
+                return True
+            if re.fullmatch(r"v\d+", parts[-1]) and len(parts) >= 2 and parts[-2] in covered:
+                return True
+        return False
+
+    def extract_bumped_packages(self, base: str, head: str, paths: list[str]) -> set[str]:
+        direct: list[tuple[str, object]] = []
+        lockfiles: list[tuple[str, object]] = []
+        for path in paths:
+            name = Path(path).name
+            if fnmatch.fnmatchcase(name, "requirements*.txt"):
+                direct.append((path, _parse_requirements_txt))
+            elif name == "package.json":
+                direct.append((path, _parse_package_json))
+            elif name == "pyproject.toml":
+                direct.append((path, _parse_pyproject_toml))
+            elif name == "Cargo.toml":
+                direct.append((path, _parse_cargo_toml))
+            elif name == "go.mod":
+                direct.append((path, _parse_go_mod))
+            elif name == "flake.lock":
+                direct.append((path, _parse_flake_lock))
+            elif name == "Cargo.lock":
+                lockfiles.append((path, _parse_cargo_lock))
+            elif name == "package-lock.json":
+                lockfiles.append((path, _parse_package_lock_json))
+            elif name == "go.sum":
+                lockfiles.append((path, _parse_go_sum))
+
+        def _diff_files(items: list[tuple[str, object]]) -> set[str]:
+            changed: set[str] = set()
+            for path, parser in items:
+                old_txt = self._git_show(base, path)
+                new_txt = self._git_show(head, path)
+                try:
+                    old_map = parser(old_txt) if old_txt else {}
+                    new_map = parser(new_txt) if new_txt else {}
+                except (ValueError, KeyError, TypeError, tomllib.TOMLDecodeError):
+                    continue
+                for pkg, val in new_map.items():
+                    if old_map.get(pkg) != val:
+                        changed.add(pkg)
+            return changed
+
+        bumped = _diff_files(direct)
+        return bumped if bumped else _diff_files(lockfiles)
+
     def expected_fast_lane(self, head, base="refs/remotes/origin/main", log=False) -> str:
         """Dependabot + manifest-only net diff of base...head -> 'dependency-bump'."""
+        self._fast_lane_files: list[str] = []
         if (self.a.author_lane or "").strip().lower() != "dependabot":
             return ""
         try:
@@ -487,6 +768,7 @@ class Land:
             return any(fnmatch.fnmatchcase(n if "/" in g else n.rsplit("/", 1)[-1], g) for g in globs)
 
         if names and all(is_manifest(n) for n in names):
+            self._fast_lane_files = names
             if log:
                 say(f"fast-lane: dependency-bump ({len(names)} manifest files)")
             return "dependency-bump"
@@ -508,8 +790,16 @@ class Land:
         """A review counts for head only if it is that head (or a clean automatic merge of main on it) and matches current fast-lane/criteria."""
         if not rec or not rec.get("head"):
             return False
-        if rec.get("author_lane") not in (None, self.a.author_lane):
-            return False
+        if rec.get("author_lane") is not None:
+            if norm_lane(rec.get("author_lane")) != norm_lane(self.a.author_lane):
+                return False
+        else:
+            m = re.fullmatch(r"(\d+):([0-9a-f]{40})", str(self.cp.get("receipt") or ""))
+            if not m or m.group(2) != rec["head"]:
+                return False
+            bound = self.legacy_receipt_binding(int(m.group(1)), rec["head"])
+            if bound is None or bound != self.receipt_meta(rec):
+                return False
         base = self.git("rev-parse", "refs/remotes/origin/main")
         if rec["head"] != head:
             ok, _ = self.crd.merge_only_update(rec["head"], head, base)
@@ -691,10 +981,19 @@ class Land:
                 raise Stop("review", f"{lane} run {rid} returned {detail}; fix the findings (see {self.dir})")
             upstream: list[str] = []
             if self.fast_lane == "dependency-bump" and not self.a.criteria_file:
-                upstream = extract_upstream_changes(rtext)
-                if not upstream:
-                    notes.append(f"{lane}: PASS omitted 'Upstream changes reviewed' list")
-                    say(f"lane {lane} PASS omitted 'Upstream changes reviewed' list; trying the next eligible lane")
+                entries = extract_upstream_entries(rtext)
+                upstream = [line for _, line in entries]
+                covered = {pkg for pkg, _ in entries}
+                expected_pkgs = self.extract_bumped_packages(base, head, getattr(self, "_fast_lane_files", []))
+                missing = [p for p in sorted(expected_pkgs) if not self._pkg_covered(p, covered)]
+                if not upstream or missing:
+                    reason = (
+                        f"PASS omitted 'Upstream changes reviewed' coverage for: {', '.join(missing)}"
+                        if missing and upstream
+                        else "PASS omitted 'Upstream changes reviewed' list"
+                    )
+                    notes.append(f"{lane}: {reason}")
+                    say(f"lane {lane} {reason}; trying the next eligible lane")
                     continue
             rec = {"head": head, "run_id": rid, "lane": lane, "reviewer": LANES[lane][0], "disposition": detail,
                    "subject": hashlib.sha256((diff + "\n").encode()).hexdigest(), "notes": notes,
@@ -732,16 +1031,17 @@ class Land:
             raise Stop("pr", "no --body-file and no saved body at " + str(self.dir / "body.md"))
         lines = src.read_text().splitlines()
         keep, drop_heading = [], re.compile(r"^###\s+Review record\s*$")
-        skip_upstream = False
+        in_review_record = False
         for line in lines:
-            if skip_upstream:
-                if re.match(r"^\s*[-*\u2022]\s+", line):
-                    continue
-                skip_upstream = False
-            if line.startswith("Upstream changes reviewed:"):
-                skip_upstream = True
+            if drop_heading.match(line):
+                in_review_record = True
                 continue
-            if drop_heading.match(line) or any(line.startswith(k + ":") for k in RECORD_KEYS):
+            if in_review_record:
+                if re.match(r"^#{1,6}\s+", line):
+                    in_review_record = False
+                else:
+                    continue
+            if any(line.startswith(k + ":") for k in RECORD_KEYS):
                 continue
             keep.append(line)
         subs = "; ".join(rec["notes"]) or "none"
@@ -780,17 +1080,57 @@ class Land:
 
     def receipt_meta(self, rec) -> dict:
         return {
-            "run_id": rec["run_id"],
-            "author_lane": self.a.author_lane,
-            "reviewer": rec["reviewer"],
-            "disposition": rec["disposition"],
+            "run_id": rec.get("run_id"),
+            "author_lane": norm_lane(self.a.author_lane),
+            "reviewer": norm_lane(rec.get("reviewer")),
+            "disposition": rec.get("disposition"),
+        }
+
+    def legacy_receipt_binding(self, n: int, head: str) -> dict | None:
+        f = self.dir / f"pr{n}-{head[:12]}.json"
+        if f.is_file():
+            try:
+                d = json.loads(f.read_text())
+            except (OSError, ValueError):
+                return None
+            if not isinstance(d, dict):
+                return None
+            return {
+                "run_id": d.get("run_id"),
+                "author_lane": norm_lane(d.get("author_lane")),
+                "reviewer": norm_lane(d.get("reviewer_lane")),
+                "disposition": d.get("verdict"),
+            }
+        try:
+            r, err = self.crd.load_offbranch_receipt("origin", n, head)
+        except Exception:  # noqa: BLE001
+            return None
+        if err or not isinstance(r, dict):
+            return None
+        return {
+            "run_id": r.get("run_id"),
+            "author_lane": norm_lane(r.get("author_lane")),
+            "reviewer": norm_lane(r.get("reviewer_lane")),
+            "disposition": r.get("verdict"),
         }
 
     def receipt_matches(self, n, rec) -> bool:
         if not rec or self.cp.get("receipt") != f"{n}:{rec['head']}":
             return False
+        want = self.receipt_meta(rec)
         saved = self.cp.get("receipt_meta")
-        return saved is None or saved == self.receipt_meta(rec)
+        if saved is not None:
+            if not isinstance(saved, dict):
+                return False
+            saved_norm = {
+                "run_id": saved.get("run_id"),
+                "author_lane": norm_lane(saved.get("author_lane")),
+                "reviewer": norm_lane(saved.get("reviewer")),
+                "disposition": saved.get("disposition"),
+            }
+            return saved_norm == want
+        bound = self.legacy_receipt_binding(n, rec["head"])
+        return bool(bound and bound == want)
 
     def stage_receipt(self, n, rec):
         key = f"{n}:{rec['head']}"

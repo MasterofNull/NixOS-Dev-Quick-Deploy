@@ -1113,6 +1113,217 @@ class DepFastLane(Base):
         self.assertEqual(self.ghs()["prs"], [])
         self.assertEqual(self.published(), [])
 
+    def test_upstream_evidence_requires_summary_and_full_package_coverage(self):
+        self.g("checkout", "-q", "main")
+        self.change("requirements.txt", "alpha==1.0\nbeta==2.0\n")
+        self.g("push", "-q", "origin", "main")
+        self.g("checkout", "-q", "feat/x")
+        self.g("reset", "-q", "--hard", "origin/main")
+        self.change("requirements.txt", "alpha==2.0\nbeta==3.0\n")
+
+        good = "Upstream changes reviewed:\n- alpha 1.0 -> 2.0: none relevant\n- beta 2.0 -> 3.0: no breaking changes\n"
+        bad_cases = [
+            ("Upstream changes reviewed:\n- alpha 1.0 -> 2.0\n- beta 2.0 -> 3.0\n", None),
+            ("Upstream changes reviewed:\n- alpha 1.0 -> 2.0: ok\n- beta 2.0 -> 3.0: ok\n", None),
+            ("Upstream changes reviewed:\n- alpha 1.0 -> 2.0: none relevant\n", "beta"),
+        ]
+        for bad, missing_pkg in bad_cases:
+            with self.subTest(bad=bad):
+                self.tearDown_state()
+                self.gh_state({})
+                self.cfg({"gemini": {"mode": "ok", "upstream": bad}, "codex": {"mode": "ok", "upstream": good}})
+                self.land("--author-lane", "dependabot", expect=0)
+                self.assertEqual(self.cp()["review"]["lane"], "codex")
+                if missing_pkg:
+                    self.assertIn(missing_pkg, self.pr_body())
+
+                self.tearDown_state()
+                self.gh_state({})
+                self.cfg({"gemini": {"mode": "ok", "upstream": bad}, "codex": {"mode": "ok", "upstream": bad}})
+                r = self.land("--author-lane", "dependabot", expect=1)
+                self.assertIn("Upstream changes reviewed", self.stop_line(r))
+                self.assertEqual(self.ghs()["prs"], [])
+                self.assertEqual(self.published(), [])
+
+        self.tearDown_state()
+        self.gh_state({})
+        self.cfg({"gemini": {"mode": "ok", "upstream": good}, "codex": {"mode": "ok"}})
+        self.land("--author-lane", "dependabot", expect=0)
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(self.calls("codex"), [])
+        self.assertEqual(self.ghs()["prs"][0]["state"], "MERGED")
+
+        loader = importlib.machinery.SourceFileLoader("aq_land_mod_pkg", str(TOOL))
+        spec = importlib.util.spec_from_loader("aq_land_mod_pkg", loader)
+        assert spec is not None
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        old_cwd = os.getcwd()
+        self.addCleanup(os.chdir, old_cwd)
+
+        self.g("checkout", "-q", "main")
+        self.change(
+            "package.json",
+            json.dumps({"dependencies": {"foo": "^1.0.0", "@scope/lib": "^2.0.0", "same": "^1.0.0"}}) + "\n",
+        )
+        self.change(
+            "pyproject.toml",
+            '[project]\ndependencies = ["httpx>=0.24", "same==1.0"]\n'
+            '[tool.poetry.dependencies]\npython = "^3.11"\nclick = "^8.1"\n',
+        )
+        self.change(
+            "Cargo.toml",
+            '[dependencies]\nserde = "1.0.0"\nsame = "1.0"\n[workspace.dependencies]\ntokio = "1.30"\n',
+        )
+        self.change(
+            "Cargo.lock",
+            '[[package]]\nname = "a"\nversion = "1.0.0"\n[[package]]\nname = "b"\nversion = "1.0.0"\n',
+        )
+        self.change(
+            "flake.lock",
+            json.dumps({
+                "nodes": {
+                    "root": {"inputs": {"nixpkgs": "nixpkgs", "keep": "keep"}},
+                    "nixpkgs": {"locked": {"rev": "1111111"}},
+                    "keep": {"locked": {"rev": "aaaaaaa"}},
+                },
+                "root": "root",
+            }) + "\n",
+        )
+        self.g("push", "-q", "origin", "main")
+        base_sha = self.g("rev-parse", "main")
+
+        self.g("checkout", "-q", "feat/x")
+        self.g("reset", "-q", "--hard", "origin/main")
+        self.change(
+            "package.json",
+            json.dumps({"dependencies": {"foo": "^1.1.0", "@scope/lib": "^2.1.0", "same": "^1.0.0"}}) + "\n",
+        )
+        self.change(
+            "pyproject.toml",
+            '[project]\ndependencies = ["httpx>=0.25", "same==1.0"]\n'
+            '[tool.poetry.dependencies]\npython = "^3.12"\nclick = "^8.2"\n',
+        )
+        self.change(
+            "Cargo.toml",
+            '[dependencies]\nserde = "1.0.1"\nsame = "1.0"\n[workspace.dependencies]\ntokio = "1.31"\n',
+        )
+        self.change(
+            "Cargo.lock",
+            '[[package]]\nname = "a"\nversion = "1.0.1"\n[[package]]\nname = "b"\nversion = "1.0.2"\n',
+        )
+        self.change(
+            "flake.lock",
+            json.dumps({
+                "nodes": {
+                    "root": {"inputs": {"nixpkgs": "nixpkgs", "keep": "keep"}},
+                    "nixpkgs": {"locked": {"rev": "2222222"}},
+                    "keep": {"locked": {"rev": "aaaaaaa"}},
+                },
+                "root": "root",
+            }) + "\n",
+        )
+        head_sha = self.g("rev-parse", "HEAD")
+
+        args = argparse.Namespace(
+            worktree=str(self.wd),
+            title="t",
+            body_file=str(self.S / "body.md"),
+            commit_msg_file="",
+            criteria_file="",
+            author_lane="dependabot",
+            lanes="",
+            allow_docs_only=False,
+            max_updates=3,
+            optional_check=[],
+            owned="",
+        )
+        with unittest.mock.patch.dict(os.environ, self.env, clear=False):
+            land = vars(mod)["Land"](args)
+            self.assertEqual(land.extract_bumped_packages(base_sha, head_sha, ["package.json"]), {"foo", "@scope/lib"})
+            self.assertEqual(land.extract_bumped_packages(base_sha, head_sha, ["pyproject.toml"]), {"httpx", "click"})
+            self.assertEqual(land.extract_bumped_packages(base_sha, head_sha, ["Cargo.toml"]), {"serde", "tokio"})
+            self.assertEqual(land.extract_bumped_packages(base_sha, head_sha, ["flake.lock"]), {"nixpkgs"})
+            self.assertEqual(land.extract_bumped_packages(base_sha, head_sha, ["Cargo.lock"]), {"a", "b"})
+            self.assertEqual(
+                land.extract_bumped_packages(base_sha, head_sha, ["Cargo.toml", "Cargo.lock"]),
+                {"serde", "tokio"},
+            )
+
+    def test_body_preserves_author_supplied_upstream_notes_outside_review_record(self):
+        author_body = (
+            "## Details\n"
+            "Upstream changes reviewed:\n"
+            "- manual-pkg 1.0 -> 2.0: verified by author\n\n"
+            "## What\nw\n\n## How\nh\n\n## Why\ny\n"
+        )
+        (self.S / "body.md").write_text(author_body)
+        self.cfg({"gemini": {"mode": "ok"}})
+        self.land("--author-lane", "claude", expect=0)
+        normal_body = self.pr_body()
+        before_rec = normal_body.split("### Review record", 1)[0]
+        self.assertIn("Upstream changes reviewed:\n- manual-pkg 1.0 -> 2.0: verified by author", before_rec)
+
+        self.tearDown_state()
+        self.gh_state({"required": ["never-reported"]})
+        self.dep_branch()
+        (self.S / "body.md").write_text(author_body)
+        self.land("--author-lane", "dependabot", expect=1)
+        body1 = self.pr_body()
+        self.assertIn("- manual-pkg 1.0 -> 2.0: verified by author", body1.split("### Review record", 1)[0])
+        self.assertIn("- pkg 1.0 -> 2.0: none relevant", body1.split("### Review record", 1)[1])
+
+        g = self.ghs()
+        g["required"] = ["test"]
+        (self.S / "gh.json").write_text(json.dumps(g))
+        r2 = subprocess.run(
+            [sys.executable, str(TOOL), "--worktree", str(self.wd), "--title", "t", "--author-lane", "dependabot"],
+            capture_output=True, text=True, env=self.env, timeout=120,
+        )
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        body2 = self.pr_body()
+        author_part, rest = body2.split("### Review record", 1)
+        record_part = rest.split("## What", 1)[0]
+        self.assertEqual(author_part.count("Upstream changes reviewed:"), 1)
+        self.assertEqual(author_part.count("- manual-pkg 1.0 -> 2.0: verified by author"), 1)
+        self.assertEqual(record_part.count("Upstream changes reviewed:"), 1)
+        self.assertEqual(record_part.count("- pkg 1.0 -> 2.0: none relevant"), 1)
+
+    def test_legacy_checkpoint_verifies_signed_receipt_author_lane_before_editing_pr(self):
+        self.dep_branch()
+        head = self.g("rev-parse", "HEAD")
+        self.cfg({"gemini": {"mode": "ok"}})
+        self.gh_state({"required": ["never-reported"]})
+        self.land("--author-lane", "claude", expect=1)
+        initial_pr_body = self.pr_body()
+        pr_num = self.ghs()["prs"][0]["number"]
+        cp_path = next((self.S / "state").glob("*/checkpoint.json"))
+        cp = json.loads(cp_path.read_text())
+        cp.pop("receipt_meta", None)
+        cp["review"].pop("author_lane", None)
+        cp_path.write_text(json.dumps(cp))
+
+        r_bad = self.land("--author-lane", "codex", expect=1)
+        self.assertIn("append-only", self.stop_line(r_bad))
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(self.pr_body(), initial_pr_body)
+
+        receipt_file = next((self.S / "state").glob(f"*/pr{pr_num}-{head[:12]}.json"))
+        saved_receipt = receipt_file.read_bytes()
+        receipt_file.unlink()
+        r_missing = self.land("--author-lane", "claude", expect=1)
+        self.assertIn("append-only", self.stop_line(r_missing))
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(self.pr_body(), initial_pr_body)
+
+        receipt_file.write_bytes(saved_receipt)
+        g = self.ghs()
+        g["required"] = ["test"]
+        (self.S / "gh.json").write_text(json.dumps(g))
+        self.land("--author-lane", "claude", expect=0)
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(self.ghs()["prs"][0]["state"], "MERGED")
+
 
 class Preflight(Base):
     def test_docs_only_change_is_refused_unless_allowed(self):
