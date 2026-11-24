@@ -1,0 +1,28 @@
+{
+  "plan": {
+    "id": "rsi-landing-failure-intake",
+    "title": "Landing failure intake for RSI",
+    "goal": "Expose repeated landing failures to the scheduled sweep with bounded read-only observations."
+  },
+  "items": [
+    {
+      "id": "RLF-1",
+      "name": "Freeze the observation contract",
+      "goal": "Review the grouping, coverage, and incident boundaries before implementation.",
+      "validation_goal": "Independent planning review records the accepted contract.",
+      "deps": [],
+      "detection": {}
+    },
+    {
+      "id": "RLF-2",
+      "name": "Expose landing failures in the scheduled sweep",
+      "goal": "Read a bounded portion of the canonical journal and surface structured observations.",
+      "validation_goal": "Focused sweep tests and scheduled service evidence cover data quality, repetition, and lifecycle isolation.",
+      "deps": ["RLF-1"],
+      "detection": {
+        "commit_match": ["landing failure intake"],
+        "validation_commands": ["scripts/ai/aq-rsi sweep --dry-run --json"]
+      }
+    }
+  ]
+}
