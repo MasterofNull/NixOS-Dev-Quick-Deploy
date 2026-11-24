@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+import json, os, sys
+S = os.environ["STUB_DIR"]
+a = sys.argv[1:]
+open(f"{S}/receipt.log", "a").write(" ".join(a) + "\n")
+if a[0] == "mint":
+    rid = a[a.index("--run-id") + 1]
+    lane = rid.split("-")[0]
+    json.dump({"run_id": rid, "reviewer_lane": "local-direct" if lane == "local" else lane, "reviewed_head_sha": a[a.index("--head") + 1]},
+              open(a[a.index("--out") + 1], "w"))
+elif a[0] == "verify":
+    if os.path.exists(f"{S}/verify_fail"):
+        sys.stderr.write("verify FAILED: receipt REVOKED: test\\n")
+        sys.exit(1)
+    sys.exit(0)
+else:
+    if a[0] == "publish":
+        g = json.load(open(f"{S}/gh.json")); g.setdefault("calls", []).append("RECEIPT publish"); json.dump(g, open(f"{S}/gh.json", "w"))
+    done = f"{S}/published"
+    key = os.path.basename(a[1])
+    seen = open(done).read().split() if os.path.exists(done) else []
+    if key in seen:
+        print("already published")
+    else:
+        open(done, "a").write(key + "\n")
+        print("published")
+    if json.load(open(f"{S}/gh.json")).get("kill") == "after_publish":
+        g = json.load(open(f"{S}/gh.json")); g["kill"] = ""; json.dump(g, open(f"{S}/gh.json", "w"))
+        os.kill(os.getppid(), 9)

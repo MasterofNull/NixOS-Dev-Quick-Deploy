@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+import json, os, subprocess, sys
+S = os.environ["STUB_DIR"]
+P = f"{S}/gh.json"
+st = json.load(open(P))
+a = sys.argv[1:]
+def save():
+    json.dump(st, open(P, "w"))
+def flag(n):
+    return a[a.index(n) + 1] if n in a else None
+def suicide(tag):
+    if st.get("kill") == tag:
+        st["kill"] = ""
+        save()
+        os.kill(os.getppid(), 9)
+        sys.exit(1)
+def bump(k):
+    st[k] = st.get(k, 0) + 1
+    save()
+    return st[k]
+st.setdefault("calls", []).append(" ".join(a[:3]))
+cmd = " ".join(a[:2])
+fl = st.get("flaky")
+if fl and cmd == fl["cmd"] and bump("n_flaky") <= fl["times"]:
+    sys.stderr.write(fl["msg"] + "\n")
+    sys.exit(1)
+def move_main(msg):
+    c = f"{S}/cm-{st.get('n_moves', 0)}"
+    st["n_moves"] = st.get("n_moves", 0) + 1
+    save()
+    subprocess.run(["git", "clone", "-q", f"{S}/origin.git", c], check=True)
+    open(f"{c}/moved{st['n_moves']}.txt", "w").write("m\n")
+    subprocess.run(["git", "-C", c, "add", "."], check=True)
+    subprocess.run(["git", "-C", c, "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "-m", msg], check=True)
+    subprocess.run(["git", "-C", c, "push", "-q", "origin", "HEAD:main"], check=True)
+branch_head = lambda b: subprocess.run(["git", "--git-dir", f"{S}/origin.git", "rev-parse", f"refs/heads/{b}"], capture_output=True, text=True).stdout.strip()
+if cmd == "pr list":
+    if bump("n_list") == 2:
+        suicide("after_push")
+    print(json.dumps([{"number": p["number"], "state": p["state"]} for p in st["prs"] if p["branch"] == flag("--head")]))
+elif cmd == "pr create":
+    n = 77
+    st["prs"].append({"number": n, "state": "OPEN", "branch": flag("--head"), "body": open(flag("--body-file")).read()})
+    st["creates"] = st.get("creates", 0) + 1
+    save()
+    print(f"https://github.com/o/r/pull/{n}")
+    suicide("after_create")
+elif cmd == "pr view":
+    pr = [p for p in st["prs"] if p["number"] == int(a[2])][0]
+    if flag("--json") == "state,headRefOid" and st.get("post_merge_views"):
+        view = st["post_merge_views"].pop(0)
+        pr["state"] = view["state"]
+        save()
+        print(json.dumps({"headRefOid": branch_head(pr["branch"]), **view}))
+        sys.exit(0)
+    seq = st.get("rollups", [[]])
+    roll = seq[0]
+    if "statusCheckRollup" in flag("--json") and len(seq) > 1:
+        seq.pop(0)  # only a status poll consumes the rollup sequence, never a head-only view
+        save()
+    if "mergeStateStatus" in flag("--json"):
+        print(json.dumps({"headRefOid": branch_head(pr["branch"]), "mergeStateStatus": st.get("merge_state", "CLEAN"), "baseRefOid": branch_head("main")}), flush=True)
+        if st.get("move_after_state_view") == bump("n_state"):
+            move_main("main moved between the freshness check and the merge")
+        sys.exit(0)
+    if st.get("main_moves_at_wait") and "statusCheckRollup" in flag("--json") and bump("n_wait") == 1:
+        move_main("main moved after CI")
+    print(json.dumps({"headRefOid": st.get("head_override") or branch_head(pr["branch"]), "state": pr["state"], "body": pr["body"], "statusCheckRollup": roll}))
+elif cmd == "pr update-branch":
+    bump("updates")
+    pr = [p for p in st["prs"] if p["number"] == int(a[2])][0]
+    c = f"{S}/c3-{st['updates']}"
+    subprocess.run(["git", "clone", "-q", "-b", pr["branch"], f"{S}/origin.git", c], check=True)
+    subprocess.run(["git", "-C", c, "-c", "user.name=x", "-c", "user.email=x@x", "merge", "-q", "--no-ff", "-m", "Merge main", "origin/main"], check=True)
+    subprocess.run(["git", "-C", c, "push", "-q", "origin", "HEAD"], check=True)
+    if st.get("after_update_rollups"):
+        st["rollups"] = st.pop("after_update_rollups")
+        save()
+    if st.get("keep_moving"):
+        move_main("main moved again")
+elif cmd == "pr edit":
+    [p for p in st["prs"] if p["number"] == int(a[2])][0]["body"] = open(flag("--body-file")).read()
+    save()
+elif cmd == "pr merge":
+    st["merges"] = st.get("merges", 0) + 1
+    assert flag("--match-head-commit")
+    if st.get("merge_error"):
+        save()
+        print(st["merge_error"], file=sys.stderr)
+        sys.exit(1)
+    [p for p in st["prs"] if p["number"] == int(a[2])][0]["state"] = "MERGED"
+    save()
+    suicide("after_merge")
+elif cmd == "repo view":
+    print(json.dumps({"nameWithOwner": "o/r"}))
+elif cmd == "run rerun":
+    st.setdefault("reruns", []).append(a[2])
+    save()
+elif a[0] == "api":
+    if "required_status_checks" in a[1]:
+        if st.get("required") is None:
+            sys.exit(1)
+        print(json.dumps({"contexts": st["required"], "strict": st.get("strict", False)}))
+    else:
+        print(json.dumps(st["jobs"][a[1].rsplit("/", 1)[1]]))
+else:
+    sys.exit(2)

@@ -1,0 +1,1 @@
+{"prs": [], "rollups": [[{"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}, {"name": "review-disposition", "status": "COMPLETED", "conclusion": "SUCCESS"}]], "required": ["test"], "jobs": {}}

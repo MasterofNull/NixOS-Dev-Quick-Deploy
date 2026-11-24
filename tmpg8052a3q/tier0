@@ -1,0 +1,4 @@
+#!/bin/sh
+echo tier0 >> "$STUB_DIR/tier0.log"
+[ -e "$STUB_DIR/tier0.fail" ] && { echo "FAIL: stub gate"; echo "stub-secret-stderr" >&2; exit 1; }
+exit 0
