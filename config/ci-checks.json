@@ -134,6 +134,19 @@
       "note": "slow (90-180s): path-triggered in --changed"
     },
     {
+      "id": "check-claims-in-diff",
+      "cmd": "scripts/testing/test-check-claims-in-diff.py",
+      "paths": [
+        "scripts/governance/check-claims-in-diff.py",
+        "scripts/testing/test-check-claims-in-diff.py"
+      ],
+      "needs": [
+        "python3",
+        "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#syntax"
+    },
+    {
       "id": "lean-ctx-shell-security",
       "cmd": "scripts/testing/test-lean-ctx-shell-security.py",
       "paths": [

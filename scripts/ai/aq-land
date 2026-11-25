@@ -607,6 +607,9 @@ class Land:
                   f"Read every repository file under the worktree path {self.W}. The main checkout (any repository path outside "
                   ".agents/delegation/worktrees) is out of date for this change: findings based on files read there are wrong. "
                   "Do not run test suites; the author and CI run them.", "", crit]
+        if getattr(self, "claim_gap", None):
+            p += ["", "Commit body claims changes not present in the diff: " + ", ".join(self.claim_gap) +
+                  ". Treat as a finding unless the body clearly marks them as context."]
         p += ["", "End your answer with exactly these two lines:", f"Reviewed-head-sha: {head}",
               "Review-Disposition: <PASS|PASS_WITH_FOLLOWUPS|REQUEST_CHANGES>", "Use REQUEST_CHANGES only for a concrete defect you can name."]
         return "\n".join(p) + "\n"
@@ -707,8 +710,21 @@ class Land:
             return "unavailable", "no run id in the delegate output", "", ""
         return ("ok" if verdicts[-1].startswith("PASS") else "negative"), verdicts[-1], rid.group(1), reply_text
 
+    def claims_not_in_diff(self, base, head):
+        """Paths the commit bodies name that the diff does not change (advisory: the reviewer decides)."""
+        r = run([sys.executable, str(ROOT / "scripts/governance/check-claims-in-diff.py"), "--repo", self.W,
+                 "--base", base, "--head", head], check=False)
+        try:
+            return json.loads(r.stdout).get("unmatched", [])
+        except ValueError:
+            say(f"WARN claim-vs-diff check produced no result (rc={r.returncode})")
+            return []
+
     def review(self, head):
         base = "refs/remotes/origin/main"
+        self.claim_gap = self.claims_not_in_diff(base, head)
+        if self.claim_gap:
+            say("WARN claims not in diff: " + ", ".join(self.claim_gap))
         diff = self.git("diff", f"{base}...{head}")
         diff_file = self.dir / f"subject-{head[:12]}.diff"
         diff_file.write_text(diff + "\n")
