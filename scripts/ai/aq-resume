@@ -4,7 +4,8 @@ aq-resume — Session recovery and state reconstruction tool.
 
 Reads .agent/collaboration/RESUME.json, .agent/collaboration/PULSE.log,
 and .agent/collaboration/HANDOFF.md to provide a high-signal summary
-for an agent resuming a session after context compaction or failure.
+for an agent resuming a session after context compaction or failure. Points
+to the canonical catch-up queue when it is present.
 """
 try:  # aq-usage-hook
     import importlib.util as _aqu, os as _aqo
@@ -25,6 +26,7 @@ COLLAB_DIR = REPO_ROOT / ".agent" / "collaboration"
 RESUME_FILE = COLLAB_DIR / "RESUME.json"
 PULSE_FILE = COLLAB_DIR / "PULSE.log"
 HANDOFF_FILE = COLLAB_DIR / "HANDOFF.md"
+CATCHUP_QUEUE_FILE = COLLAB_DIR / "AGENT-CATCHUP-QUEUE.md"
 
 def get_resume_state():
     if not RESUME_FILE.exists():
@@ -123,6 +125,10 @@ def main():
             print(f"  {line}")
     else:
         print(f"  {handoff}")
+
+    if CATCHUP_QUEUE_FILE.is_file():
+        print(f"\nCatch-up Queue: {CATCHUP_QUEUE_FILE}")
+        print("  Read the canonical queue for missed-agent follow-up work.")
 
     banner = get_inbox_banner()
     if banner:
