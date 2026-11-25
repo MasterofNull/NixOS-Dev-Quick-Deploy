@@ -59,7 +59,8 @@
 #   --help             Show this help
 #
 # Exit codes: 2 claimed elsewhere, 3 context oversize, 4 preflight failure,
-#             5 deferred by power/thermal gate.
+#             5 deferred by power/thermal gate, 6 run produced no output log
+#             (missing or empty; recorded failed, never done; --wait only).
 
 set -euo pipefail
 
@@ -137,6 +138,18 @@ TaskRegistry(Path(sys.argv[1]))._update_registry(
 )
 PY
     audit_event_end "local" "$task_id" "error" "1" "worktree_handback_failed" "$mode"
+}
+
+record_output_log_failure() {
+    PYTHONPATH="$LIB_DIR" python3 - "$DELEGATION_DIR" "$1" "$2" <<'PY' || true
+from pathlib import Path
+import sys
+from task_registry import TaskRegistry
+
+reg = TaskRegistry(Path(sys.argv[1]))
+reg._update_registry(sys.argv[2], {"status": "failed", "terminal_reason": sys.argv[3].replace(" ", "_")})
+reg.record_completion(sys.argv[2], "failed")
+PY
 }
 
 verify_launch_success() {
@@ -555,6 +568,16 @@ print(classify_mode(sys.argv[1]))
                 [[ "$NO_CONSULT" != "true" ]] && { timeout 10 python3 "$LIB_DIR/dispatch_consult.py" release --subject "$CONSULT_SUBJECT" --owner local >/dev/null 2>&1 || true; }
                 info "Task $ID failed: worktree handback failed."
                 exit 1
+            fi
+            if [[ ! -s "$OUTPUT_FILE" ]]; then
+                _out_reason="output log missing"
+                [[ -e "$OUTPUT_FILE" ]] && _out_reason="output log empty"
+                record_output_log_failure "$ID" "$_out_reason"
+                audit_event_end "local" "$ID" "error" "6" "$_out_reason mode=${MODE}" "$MODE"
+                audit_save_session "local-${MODE}" "$ID" "$PROMPT" "$OUTPUT_FILE"
+                [[ "$NO_CONSULT" != "true" ]] && { timeout 10 python3 "$LIB_DIR/dispatch_consult.py" release --subject "$CONSULT_SUBJECT" --owner local >/dev/null 2>&1 || true; }
+                echo "ERROR: Task $ID failed: $_out_reason ($OUTPUT_FILE)" >&2
+                exit 6
             fi
             if [[ "$DISPATCH_OK" == "true" ]]; then
                 # response-contract (merge-preserved from the concurrent

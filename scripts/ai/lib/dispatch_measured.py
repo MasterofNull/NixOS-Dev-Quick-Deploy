@@ -38,7 +38,30 @@ def main() -> int:
     D._apply_context_assembler = lambda _p, _t, _o: prompt
     D._embedded_assist_prefetch = lambda *_a, **_k: ""
     sys.argv = [sys.argv[0]] + argv
-    return D.main()
+    rc = D.main()
+    if rc == 0 and output and task_id:
+        return _assert_output_log(argv, task_id, Path(output))
+    return rc
+
+
+def _assert_output_log(argv: list, task_id: str, output: Path) -> int:
+    """A run is only done with a non-empty output log (LOCAL-DIRECT-DONE-WITHOUT-OUTPUT-LOG)."""
+    try:
+        reason = "output log missing" if not output.is_file() else ("output log empty" if output.stat().st_size == 0 else "")
+    except OSError:
+        reason = "output log missing"
+    if not reason:
+        return 0
+    print(f"[dispatch] task {task_id} failed: {reason} ({output})", file=sys.stderr)
+    try:
+        from task_registry import TaskRegistry  # type: ignore
+        ddir = argv[argv.index("--delegation-dir") + 1]
+        reg = TaskRegistry(Path(ddir))
+        reg._update_registry(task_id, {"status": "failed", "terminal_reason": reason.replace(" ", "_")})
+        reg.record_completion(task_id, "failed")
+    except Exception as e:  # noqa: BLE001
+        print(f"[dispatch] could not record failure: {e}", file=sys.stderr)
+    return 6
 
 
 if __name__ == "__main__":
