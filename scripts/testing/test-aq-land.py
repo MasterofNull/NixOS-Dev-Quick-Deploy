@@ -209,12 +209,15 @@ elif cmd == "repo view":
     print(json.dumps({"nameWithOwner": "o/r"}))
 elif cmd == "run rerun":
     st.setdefault("reruns", []).append(a[2])
+    st.setdefault("rerun_args", []).append(a[3:])
     save()
 elif a[0] == "api":
     if "required_status_checks" in a[1]:
         if st.get("required") is None:
             sys.exit(1)
         print(json.dumps({"contexts": st["required"], "strict": st.get("strict", False)}))
+    elif a[1].endswith("/annotations"):
+        print(json.dumps(st.get("annotations", {}).get(a[1].split("/")[-2], [])))
     else:
         print(json.dumps(st["jobs"][a[1].rsplit("/", 1)[1]]))
 else:
@@ -229,6 +232,12 @@ open(f"{S}/receipt.log", "a").write(" ".join(a) + "\n")
 if a[0] == "mint":
     rid = a[a.index("--run-id") + 1]
     lane = rid.split("-")[0]
+    if os.path.exists(f"{S}/mint_reject_lanes") and lane in json.load(open(f"{S}/mint_reject_lanes")):
+        sys.stderr.write("mint FAILED: output has no substantive review (need a Findings section or no-findings statement naming a file)\n")
+        sys.exit(1)
+    if os.path.exists(f"{S}/mint_fail_generic"):
+        sys.stderr.write("mint FAILED: cannot bind head to tree/base/repo\n")
+        sys.exit(1)
     json.dump({"run_id": rid, "reviewer_lane": "local-direct" if lane == "local" else lane, "reviewed_head_sha": a[a.index("--head") + 1]},
               open(a[a.index("--out") + 1], "w"))
 elif a[0] == "verify":
@@ -1469,6 +1478,92 @@ class Checks(Base):
         self.run_checks([[bad], [ok]], required=["review-disposition"])
         self.assertEqual(self.ghs()["reruns"], ["12"])
         self.assertEqual(self.ghs()["merges"], 1)
+
+
+class SelfHealing(Base):
+    LOST = [{"message": "The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error."}]
+
+    def bad(self, job):
+        return {"name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": f"https://x/actions/runs/12/job/{job}"}
+
+    def kinds(self):
+        return [e["kind"] for e in self.failure_events()]
+
+    def reject(self, *lanes):
+        (self.S / "mint_reject_lanes").write_text(json.dumps(list(lanes)))
+
+    def test_non_substantive_pass_on_one_lane_moves_to_the_next_lane_and_lands(self):
+        self.reject("gemini")
+        r = self.land("--lanes", "gemini,codex", expect=0)
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(len(self.calls("codex")), 1)
+        self.assertEqual(self.ghs()["merges"], 1)
+        self.assertIn("Reviewed-by: codex", self.pr_body())
+        self.assertIn("trying the next eligible lane", r.stdout)
+        event, = self.failure_events()
+        self.assertEqual((event["stage"], event["kind"], event["lane"]), ("receipt", "mint_failed", "gemini"))
+        self.assertIn("no substantive review", event["detail"])
+
+    def test_every_lane_non_substantive_ends_in_review_exhausted(self):
+        self.reject("gemini", "codex")
+        r = self.land("--lanes", "gemini,codex", expect=1)
+        self.assertIn("STOP review: no eligible independent lane", self.stop_line(r))
+        self.assertEqual(self.kinds(), ["mint_failed", "mint_failed", "review_exhausted"])
+        self.assertIn("gemini: receipt mint rejected", self.failure_events()[-1]["detail"])
+        self.assertNotIn("merges", self.ghs())
+
+    def test_other_mint_failure_stops_with_one_mint_failed_event(self):
+        (self.S / "mint_fail_generic").write_text("")
+        r = self.land("--lanes", "gemini,codex", expect=1)
+        self.assertIn("STOP receipt: mint failed", self.stop_line(r))
+        self.assertEqual(self.calls("codex"), [])
+        event, = self.failure_events()
+        self.assertEqual((event["stage"], event["kind"], event["lane"], event["pr"]), ("receipt", "mint_failed", "gemini", 77))
+
+    def test_runner_lost_is_rerun_once_and_the_landing_waits(self):
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        r = self.land_checks([[self.bad(3)], [{"name": "test", "status": "IN_PROGRESS", "detailsUrl": "https://x/nojob"}], [ok]],
+                             annotations={"3": self.LOST}, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["rerun_args"], st["merges"]), (["12"], [["--failed"]], 1))
+        self.assertIn("hosted runner lost communication", r.stdout)
+        event, = self.failure_events()
+        self.assertEqual((event["stage"], event["kind"], event["pr"]), ("checks", "checks_infra_runner_lost", 77))
+
+    def test_second_runner_loss_on_the_same_head_stops(self):
+        r = self.land_checks([[self.bad(3)], [self.bad(4)]], annotations={"3": self.LOST, "4": self.LOST}, expect=1)
+        self.assertIn("lost communication again", self.stop_line(r))
+        self.assertEqual(self.ghs()["reruns"], ["12"])
+        self.assertNotIn("merges", self.ghs())
+        self.assertEqual(self.kinds(), ["checks_infra_runner_lost", "checks_infra_runner_lost"])
+
+    def test_ordinary_failure_with_other_annotations_is_not_rerun(self):
+        r = self.land_checks([[self.bad(3)]], annotations={"3": [{"message": "Process completed with exit code 1."}]}, expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertNotIn("reruns", self.ghs())
+        self.assertEqual(self.kinds(), ["ci_checks_failed"])
+
+    def test_every_stop_path_writes_one_event_with_a_stable_kind(self):
+        r = self.land("--lanes", "bogus", expect=1)
+        self.assertIn("unknown lane", self.stop_line(r))
+        event, = self.failure_events()
+        self.assertEqual((event["stage"], event["kind"]), ("review", "review_stopped"))
+        self.tearDown_state()
+        (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink()
+        self.cfg({"gemini": {"mode": "negative"}})
+        self.land("--lanes", "gemini", expect=1)
+        self.assertEqual(self.kinds(), ["review_negative"])
+        self.tearDown_state()
+        (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink()
+        self.cfg({})
+        self.gh_state({"merge_error": "HTTP 405: not mergeable"})
+        self.land("--lanes", "gemini", expect=1)
+        self.assertEqual(self.kinds(), ["merge_failed"])
+
+    def land_checks(self, rollups, expect, **extra):
+        rollups = [r + [RD_OK] for r in rollups]
+        self.gh_state({"rollups": rollups, "required": ["test"], "jobs": {}, **extra})
+        return self.land("--lanes", "gemini", expect=expect)
 
 
 class MergeFreshness(Base):
