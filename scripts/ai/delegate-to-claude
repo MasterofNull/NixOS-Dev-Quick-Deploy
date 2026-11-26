@@ -39,10 +39,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # shellcheck source=lib/delegation-dir.sh
 source "${SCRIPT_DIR}/lib/delegation-dir.sh" 2>/dev/null || resolve_delegation_dir() { echo "WARN: delegation-dir.sh not sourceable; delegation dir falls back to script-relative path" >&2; echo "$(cd "$1/../.." && pwd)/.agents/delegation"; }
-DELEGATION_DIR="${AQ_DELEGATION_DIR:-$(resolve_delegation_dir "$SCRIPT_DIR")}"
+DELEGATION_DIR="$(resolve_delegation_dir "$SCRIPT_DIR")" || exit 1
+validate_durable_artifact_path "$DELEGATION_DIR" "DELEGATION_DIR" "$DELEGATION_DIR" || exit 1
 export AQ_DELEGATION_DIR="$DELEGATION_DIR"
 export AQ_INSTANCE_LANE="claude"
 OUTPUTS_DIR="$DELEGATION_DIR/outputs"
+validate_durable_artifact_path "$OUTPUTS_DIR" "OUTPUTS_DIR" "$DELEGATION_DIR" || exit 1
 REGISTRY="$DELEGATION_DIR/registry.jsonl"
 CLAUDE_BIN="${CLAUDE_BIN:-$HOME/.local/bin/claude}"
 MODEL_COORDINATOR="$REPO_ROOT/config/model-coordinator.json"
@@ -570,6 +572,7 @@ case "${SUBCMD:-}" in
     budget) ensure_dirs; budget_check_only "$ROLE" "$FORCE_BUDGET" ;;
     "")
         if [[ -n "$PROMPT_FILE" ]]; then
+            validate_durable_artifact_path "$PROMPT_FILE" "--prompt-file" "$DELEGATION_DIR" || exit 1
             [[ -f "$PROMPT_FILE" ]] || die "Prompt file not found: $PROMPT_FILE"
             PROMPT="$(cat "$PROMPT_FILE")"
         fi

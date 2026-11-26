@@ -39,10 +39,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # shellcheck source=lib/delegation-dir.sh
 source "${SCRIPT_DIR}/lib/delegation-dir.sh" 2>/dev/null || resolve_delegation_dir() { echo "WARN: delegation-dir.sh not sourceable; delegation dir falls back to script-relative path" >&2; echo "$(cd "$1/../.." && pwd)/.agents/delegation"; }
-DELEGATION_DIR="${AQ_DELEGATION_DIR:-$(resolve_delegation_dir "$SCRIPT_DIR")}"
+DELEGATION_DIR="$(resolve_delegation_dir "$SCRIPT_DIR")" || exit 1
+validate_durable_artifact_path "$DELEGATION_DIR" "DELEGATION_DIR" "$DELEGATION_DIR" || exit 1
 export AQ_DELEGATION_DIR="$DELEGATION_DIR"
 export AQ_INSTANCE_LANE="gemini"
 OUTPUTS_DIR="$DELEGATION_DIR/outputs"
+validate_durable_artifact_path "$OUTPUTS_DIR" "OUTPUTS_DIR" "$DELEGATION_DIR" || exit 1
 REGISTRY="$DELEGATION_DIR/registry.jsonl"
 GEMINI_BIN="${GEMINI_BIN:-$(command -v gemini 2>/dev/null || echo "$HOME/.local/bin/gemini")}"
 
@@ -550,6 +552,7 @@ case "${SUBCMD:-}" in
     check)  ensure_dirs; cmd_check "$SUBCMD_ARG" ;;
     "")
         if [[ -n "$PROMPT_FILE" ]]; then
+            validate_durable_artifact_path "$PROMPT_FILE" "--prompt-file" "$DELEGATION_DIR" || exit 1
             [[ -f "$PROMPT_FILE" ]] || die "Prompt file not found: $PROMPT_FILE"
             PROMPT="$(cat "$PROMPT_FILE")"
         fi

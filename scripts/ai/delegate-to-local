@@ -68,7 +68,9 @@ SCRIPT_PATH="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # shellcheck source=lib/delegation-dir.sh
 source "${SCRIPT_DIR}/lib/delegation-dir.sh" 2>/dev/null || resolve_delegation_dir() { echo "WARN: delegation-dir.sh not sourceable; delegation dir falls back to script-relative path" >&2; echo "$(cd "$1/../.." && pwd)/.agents/delegation"; }
-DELEGATION_DIR="${AQ_DELEGATION_DIR:-$(resolve_delegation_dir "$SCRIPT_DIR")}"
+DELEGATION_DIR="$(resolve_delegation_dir "$SCRIPT_DIR")" || exit 1
+validate_durable_artifact_path "$DELEGATION_DIR" "DELEGATION_DIR" "$DELEGATION_DIR" || exit 1
+validate_durable_artifact_path "$DELEGATION_DIR/outputs" "OUTPUTS_DIR" "$DELEGATION_DIR" || exit 1
 export AQ_DELEGATION_DIR="$DELEGATION_DIR"
 export AQ_INSTANCE_LANE="local"
 LIB_DIR="$SCRIPT_DIR/lib"
@@ -309,6 +311,7 @@ case "${SUBCMD:-}" in
     "")
         # Resolve prompt from file if needed
         if [[ -n "$PROMPT_FILE" ]]; then
+            validate_durable_artifact_path "$PROMPT_FILE" "--prompt-file" "$DELEGATION_DIR" || exit 1
             [[ -f "$PROMPT_FILE" ]] || die "Prompt file not found: $PROMPT_FILE"
             PROMPT="$(cat "$PROMPT_FILE")"
             # Slice-brief caps: output_tokens becomes the max-tokens budget unless --max-tokens was given;
