@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -21,6 +22,9 @@ sys.path.insert(0, str(REPO / "scripts/governance/lib"))
 from clean_git_env import clean_git_env  # noqa: E402
 
 TIMEOUT = 120
+# A file that already takes this share of TIMEOUT will flake into rc=124 as soon as the runner is a little slower or the file
+# gains a test (test-aq-land.py did, twice); the group warns while it still passes so the file is split before it breaks.
+SLOW_FRACTION = 0.75
 
 
 def tree_state() -> dict:
@@ -35,6 +39,12 @@ def tree_state() -> dict:
 
 
 def run_one(test: str):
+    t0 = time.monotonic()
+    test, rc, tail = _run_one(test)
+    return test, rc, tail, time.monotonic() - t0
+
+
+def _run_one(test: str):
     interp = "python3" if test.endswith(".py") else "bash"
     # dir=/tmp: local-agent file tools only write under /tmp, ~/Documents or ~/.local/share/nixos-ai-stack, and a
     # hosted runner's default TMPDIR (RUNNER_TEMP under /home/runner/work) is none of those.
@@ -86,9 +96,15 @@ def main(argv) -> int:
         print(f"FAIL {argv[0]}: tests mutated the checkout (state must go to temp dirs): {', '.join(mutated)}",
               file=sys.stderr)
     bad = [r for r in results if r[1] != 0]
-    for test, rc, tail in bad:
+    limit = SLOW_FRACTION * TIMEOUT
+    for test, rc, _tail, secs in sorted(results, key=lambda r: -r[3]):
+        if secs >= limit and rc != 124:
+            print(f"::warning title=slow test file::{test} took {secs:.0f}s, {secs / TIMEOUT:.0%} of the {TIMEOUT}s per-file "
+                  f"limit; split it before it times out", file=sys.stderr)
+    for test, rc, tail, _secs in bad:
         print(f"FAIL {test} rc={rc}\n{tail}\n", file=sys.stderr)
-    print(f"run-test-group {argv[0]}: {len(results) - len(bad)}/{len(results)} passed")
+    slowest = max(results, key=lambda r: r[3])
+    print(f"run-test-group {argv[0]}: {len(results) - len(bad)}/{len(results)} passed; slowest {slowest[0]} {slowest[3]:.0f}s of {TIMEOUT}s")
     return 1 if bad or mutated else 0
 
 

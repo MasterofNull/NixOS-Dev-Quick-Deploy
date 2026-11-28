@@ -10,12 +10,14 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[2]
 
 
-def run_group(tests: dict[str, str]):
+def run_group(tests: dict[str, str], timeout: int = 120):
     with tempfile.TemporaryDirectory(prefix="aq-rtg-iso-") as d:
         repo = Path(d)
         for rel in ("scripts/testing/run-test-group.py", "scripts/governance/lib/clean_git_env.py"):
             (repo / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(SRC / rel, repo / rel)
+        runner = repo / "scripts/testing/run-test-group.py"
+        runner.write_text(runner.read_text().replace("TIMEOUT = 120", f"TIMEOUT = {timeout}", 1))
         (repo / "config").mkdir()
         for name, body in tests.items():
             (repo / name).write_text(body)
@@ -42,4 +44,13 @@ assert good.returncode == 0, good.stderr
 EARLY_FAIL = "print('FAIL t_early: boom')\nfor i in range(12): print(f'PASS t_{i}')\nraise SystemExit(1)\n"
 early = run_group({"t_early.py": EARLY_FAIL})
 assert early.returncode == 1 and "FAIL t_early: boom" in early.stderr and "PASS t_11" in early.stderr, early.stderr
+
+# A passing file at >=75% of the per-file limit warns; a fast one and a timed-out one do not get the slow-file warning.
+SLEEP = "import time\ntime.sleep({n})\n"
+slow = run_group({"t_slow.py": SLEEP.format(n=3)}, timeout=4)
+assert slow.returncode == 0 and "slow test file" in slow.stderr and "t_slow.py" in slow.stderr, slow.stderr
+fast = run_group({"t_fast.py": SLEEP.format(n=0)}, timeout=4)
+assert fast.returncode == 0 and "slow test file" not in fast.stderr and "slowest t_fast.py" in fast.stdout, fast
+hung = run_group({"t_hung.py": SLEEP.format(n=30)}, timeout=2)
+assert hung.returncode == 1 and "timeout after 2s" in hung.stderr and "slow test file" not in hung.stderr, hung.stderr
 print("PASS test-run-test-group-state-isolation")
