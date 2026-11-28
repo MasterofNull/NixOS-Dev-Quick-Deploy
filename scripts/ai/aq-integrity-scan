@@ -12,25 +12,33 @@ Heuristics:
 4. Protocol Gap: HTTP routes in coordinator without corresponding MCP tool definitions.
 """
 try:  # aq-usage-hook
-    import importlib.util as _aqu, os as _aqo
+    import importlib.util as _aqu
+    import os as _aqo
     _aqs = _aqu.spec_from_file_location("aq_usage", _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"))
-    _aqm = _aqu.module_from_spec(_aqs); _aqs.loader.exec_module(_aqm); _aqm.record(__file__, __name__)
+    if _aqs is not None and _aqs.loader is not None:
+        _aqm = _aqu.module_from_spec(_aqs)
+        _aqs.loader.exec_module(_aqm)
+        _aqm.record(__file__, __name__)
 except Exception:
     pass
 
 import argparse
 import ast
 import json
+import os
 import re
+import sys
 import time
 from pathlib import Path
-from typing import Iterable, List
+from typing import Any, Iterable, List
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 AI_STACK = REPO_ROOT / "ai-stack"
 SCRIPTS_AI = REPO_ROOT / "scripts/ai"
 DOCS_DIR = REPO_ROOT / ".agent"
-DEFAULT_TIMEOUT_SECONDS = 15.0
+MIN_TIMEOUT_SECONDS = 15.0
+MAX_TIMEOUT_SECONDS = 300.0
+DEFAULT_TIMEOUT_SECONDS = MIN_TIMEOUT_SECONDS
 DEFAULT_MAX_FILES = 6000
 DEFAULT_MAX_LOGICAL_FILES = 1500
 DEFAULT_LOGICAL_BASELINE = REPO_ROOT / "config/aq-integrity-logical-orphans.json"
@@ -55,28 +63,111 @@ REFERENCE_EXCLUDED_PREFIXES = (
     "docs/archive/",
 )
 
+def estimate_target_file_count(
+    repo_root: Path | None = None,
+    *,
+    include_logical: bool = True,
+) -> int:
+    """Count candidate files under the scanner's roots for timeout sizing."""
+    root = repo_root or REPO_ROOT
+    roots = [root / ".agent", root / "ai-stack/mcp-servers/hybrid-coordinator"]
+    if include_logical:
+        roots.extend(
+            [
+                root / "ai-stack",
+                root / "scripts",
+                root / "tests",
+                root / "nix",
+                root / "dashboard/backend",
+                root / "config",
+            ]
+        )
+    count = 0
+    seen: set[Path] = set()
+    for base in roots:
+        if not base.exists() or base in seen:
+            continue
+        seen.add(base)
+        for _dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d not in REFERENCE_EXCLUDED_PARTS]
+            count += len(filenames)
+    return count
+
+
+def derive_scan_timeout(
+    *,
+    file_count: int,
+    load_1m: float | None = None,
+    cpu_count: int | None = None,
+    base_seconds: float = MIN_TIMEOUT_SECONDS,
+    min_seconds: float = MIN_TIMEOUT_SECONDS,
+    max_seconds: float = MAX_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Derive scan timeout from host load average and target file count.
+
+    Exceeding the derived budget is always a FAIL (never a WARN degrade),
+    preserving local-to-CI parity (DESIGN.md Revision 1 F14).
+    """
+    cpus = max(int(cpu_count if cpu_count is not None else (os.cpu_count() or 1)), 1)
+    if load_1m is None:
+        try:
+            load_1m = os.getloadavg()[0]
+        except OSError:
+            load_1m = 0.0
+    load_ratio = max(0.0, float(load_1m)) / cpus
+    size_factor = max(1.0, 1.0 + max(0, int(file_count) - 1000) / 3000.0)
+    load_factor = 1.0 + load_ratio
+    raw_timeout = float(base_seconds) * size_factor * load_factor
+    clamped = max(float(min_seconds), min(float(max_seconds), raw_timeout))
+    return {
+        "mode": "derived",
+        "timeout_seconds": round(clamped, 2),
+        "load_1m": round(float(load_1m), 3),
+        "cpu_count": cpus,
+        "load_ratio": round(load_ratio, 3),
+        "file_count": int(file_count),
+        "size_factor": round(size_factor, 3),
+        "load_factor": round(load_factor, 3),
+        "min_seconds": float(min_seconds),
+        "max_seconds": float(max_seconds),
+    }
+
+
 class IntegrityScanner:
     def __init__(
         self,
         *,
-        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        timeout_seconds: float | None = None,
         max_files: int = DEFAULT_MAX_FILES,
         max_logical_files: int = DEFAULT_MAX_LOGICAL_FILES,
         include_logical: bool = True,
         logical_baseline: Path | None = DEFAULT_LOGICAL_BASELINE,
     ):
         self.started_at = time.monotonic()
-        self.timeout_seconds = max(0.1, float(timeout_seconds))
+        if timeout_seconds is None:
+            derivation = derive_scan_timeout(
+                file_count=estimate_target_file_count(REPO_ROOT, include_logical=include_logical)
+            )
+            self.timeout_seconds = max(0.1, float(derivation["timeout_seconds"]))
+        else:
+            self.timeout_seconds = max(0.1, float(timeout_seconds))
+            derivation = {
+                "mode": "explicit",
+                "timeout_seconds": self.timeout_seconds,
+            }
         self.max_files = max(1, int(max_files))
         self.max_logical_files = max(1, int(max_logical_files))
         self.include_logical = include_logical
         self.logical_baseline = logical_baseline
         self._text_cache: dict[Path, str] = {}
         self.findings = self._empty_findings()
-        self.meta = {
+        self.meta: dict[str, Any] = {
             "version": "2.0",
             "bounded": True,
             "timeout_seconds": self.timeout_seconds,
+            "timeout_derivation": derivation,
+            "timed_out": False,
+            "timeout_reason": None,
             "max_files": self.max_files,
             "max_logical_files": self.max_logical_files,
             "files_scanned": 0,
@@ -100,6 +191,27 @@ class IntegrityScanner:
     def _deadline_exceeded(self) -> bool:
         return (time.monotonic() - self.started_at) >= self.timeout_seconds
 
+    def _record_timeout(self, phase: str) -> None:
+        elapsed = time.monotonic() - self.started_at
+        tag = f"{phase}_timeout_reached"
+        self.meta["truncated"] = True
+        self.meta["timed_out"] = True
+        if not self.meta.get("timeout_reason"):
+            derivation = self.meta.get("timeout_derivation", {})
+            load_info = ""
+            if derivation.get("mode") == "derived":
+                load_info = (
+                    f", load_1m={derivation.get('load_1m')}, "
+                    f"cpus={derivation.get('cpu_count')}, "
+                    f"target_files={derivation.get('file_count')}"
+                )
+            self.meta["timeout_reason"] = (
+                f"{tag}: elapsed {elapsed:.2f}s exceeded {self.timeout_seconds}s budget "
+                f"(files_scanned={self.meta['files_scanned']}{load_info})"
+            )
+        if tag not in self.meta["warnings"]:
+            self.meta["warnings"].append(tag)
+
     def _safe_read_text(self, path: Path) -> str:
         if path in self._text_cache:
             return self._text_cache[path]
@@ -116,8 +228,7 @@ class IntegrityScanner:
         limit = limit or self.max_files
         for path in paths:
             if self._deadline_exceeded():
-                self.meta["truncated"] = True
-                self.meta["warnings"].append("scan_timeout_reached")
+                self._record_timeout("scan")
                 break
             if len(selected) >= limit or self.meta["files_scanned"] >= self.max_files:
                 self.meta["truncated"] = True
@@ -216,8 +327,7 @@ class IntegrityScanner:
         ]
         for py_file in py_reference_files:
             if self._deadline_exceeded():
-                self.meta["truncated"] = True
-                self.meta["warnings"].append("logical_scan_timeout_reached")
+                self._record_timeout("logical_scan")
                 return
             imported_names = self._imported_module_names(py_file)
             for name in imported_names & py_names:
@@ -234,8 +344,7 @@ class IntegrityScanner:
                     continue
                 reference_examples = self._text_reference_examples(py_file, reference_files)
                 if self._deadline_exceeded():
-                    self.meta["truncated"] = True
-                    self.meta["warnings"].append("reference_example_timeout_reached")
+                    self._record_timeout("reference_example")
                     return
                 external_reference_count = len(reference_examples)
                 rel_path = str(py_file.relative_to(REPO_ROOT))
@@ -273,8 +382,7 @@ class IntegrityScanner:
         candidate_paths.extend(path for path in reference_files if path.exists())
         for path in sorted(candidate_paths):
             if self._deadline_exceeded():
-                self.meta["truncated"] = True
-                self.meta["warnings"].append("reference_scan_timeout_reached")
+                self._record_timeout("reference_scan")
                 break
             if len(selected) >= self.max_files:
                 self.meta["truncated"] = True
@@ -353,7 +461,13 @@ class IntegrityScanner:
             self.meta["warnings"].append(f"logical_baseline_unreadable:{self.logical_baseline}:{exc}")
             return set()
         entries = payload.get("entries", [])
-        paths = {entry.get("path") for entry in entries if isinstance(entry, dict) and entry.get("path")}
+        paths: set[str] = {
+            path_val
+            for entry in entries
+            if isinstance(entry, dict)
+            and isinstance((path_val := entry.get("path")), str)
+            and path_val
+        }
         self.meta["logical_baseline_entries"] = len(paths)
         return paths
 
@@ -407,6 +521,8 @@ class IntegrityScanner:
         self.meta["logical_baseline_entries"] = 0
         self.meta["logical_reference_files_scanned"] = 0
         self.meta["truncated"] = False
+        self.meta["timed_out"] = False
+        self.meta["timeout_reason"] = None
         self.meta["warnings"] = []
         self.scan_doc_consistency()
         self.scan_coordinator_wiring()
@@ -488,7 +604,12 @@ def main():
     parser = argparse.ArgumentParser(description="Bounded integrity scanner for docs, handler wiring, and logical orphan debt")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
     parser.add_argument("--skip-logical", action="store_true", help="Skip logical orphan scan for fast wiring/doc checks")
-    parser.add_argument("--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS, help="Soft scan timeout")
+    parser.add_argument(
+        "--timeout-seconds",
+        type=float,
+        default=None,
+        help="Hard scan timeout in seconds (default: derived from host load average and target file count)",
+    )
     parser.add_argument("--max-files", type=int, default=DEFAULT_MAX_FILES, help="Maximum total files to scan")
     parser.add_argument("--max-logical-files", type=int, default=DEFAULT_MAX_LOGICAL_FILES, help="Maximum Python files for logical orphan scan")
     parser.add_argument("--logical-baseline", type=Path, default=DEFAULT_LOGICAL_BASELINE, help="Known logical-orphan baseline JSON")
@@ -506,6 +627,9 @@ def main():
     )
     if args.write_logical_baseline:
         payload = scanner.logical_baseline_payload()
+        if scanner.meta.get("timed_out"):
+            print(f"FAIL: aq-integrity-scan timed out: {scanner.meta['timeout_reason']}", file=sys.stderr)
+            raise SystemExit(3)
         args.write_logical_baseline.parent.mkdir(parents=True, exist_ok=True)
         args.write_logical_baseline.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         return
@@ -516,6 +640,9 @@ def main():
     else:
         scanner.report()
         result = {"findings": scanner.findings}
+    if scanner.meta.get("timed_out"):
+        print(f"FAIL: aq-integrity-scan timed out: {scanner.meta['timeout_reason']}", file=sys.stderr)
+        raise SystemExit(3)
     if args.fail_on_new_logical and result["findings"]["new_logical_orphans"]:
         raise SystemExit(2)
 

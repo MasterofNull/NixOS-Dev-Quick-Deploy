@@ -919,8 +919,12 @@
         "scripts/testing/test-approval-signer.py",
         "scripts/testing/test-aq-approve-headless.py",
         "scripts/testing/test-aq-greenlight.py",
+        "scripts/testing/test-g4-local-ci-parity.py",
         "scripts/ai/aq-greenlight",
-        "scripts/ai/lib/greenlight.py"
+        "scripts/ai/lib/greenlight.py",
+        "scripts/ai/aq-integrity-scan",
+        "scripts/governance/ci-clean-env.sh",
+        "scripts/testing/check-aq-integrity-logical-baseline.py"
       ],
       "needs": [
         "python3",
@@ -1018,7 +1022,8 @@
         "scripts/testing/test-aq-worktree-reap.py",
         "scripts/testing/test-rsi-convene-rounds.py",
         "scripts/testing/test-work-ledger.py",
-        "scripts/testing/test-aq-greenlight.py"
+        "scripts/testing/test-aq-greenlight.py",
+        "scripts/testing/test-g4-local-ci-parity.py"
       ]
     },
     {

@@ -31,9 +31,21 @@ def clean_git_env() -> dict[str, str]:
     }
     return {key: value for key, value in os.environ.items() if key not in locators}
 
+
+def ci_gate_env() -> dict[str, str]:
+    env = clean_git_env()
+    env["TZ"] = "UTC"
+    return env
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 DEFAULT_GATES = {
     "tier0_pre_commit": "./scripts/governance/tier0-validation-gate.sh --pre-commit",
     "ci_test_coverage": "bash scripts/governance/tier0.d/check-ci-test-coverage.sh",
+    "ci_manifest_checks": "bash scripts/governance/run-ci-checks.sh --changed",
 }
 
 
@@ -124,7 +136,7 @@ def _passed_entry(entry: Any) -> bool:
 
 def run(worktree: Path, *, base_ref: str = "origin/main", state_dir: str | None = None,
         overrides: dict[str, str] | None = None, body: str | None = None,
-        mode: str = "run") -> dict[str, Any]:
+        mode: str = "run", ci_clean_env: bool | None = None) -> dict[str, Any]:
     root = Path(git(worktree, "rev-parse", "--show-toplevel"))
     # git status output must retain its leading index-column space.
     if dirty(root):
@@ -134,7 +146,15 @@ def run(worktree: Path, *, base_ref: str = "origin/main", state_dir: str | None 
     branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")
     main = git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}")
     path = state_path(root, state_dir, branch, tree)
+    use_clean_env = _env_flag("AQ_GREENLIGHT_CI_CLEAN_ENV") if ci_clean_env is None else bool(ci_clean_env)
     gates = ["tier0_pre_commit", "evidence_sections", "ci_test_coverage"]
+    include_manifest = (
+        use_clean_env
+        or (overrides is not None and "ci_manifest_checks" in overrides)
+        or (root / "scripts/governance/run-ci-checks.sh").exists()
+    )
+    if include_manifest:
+        gates.append("ci_manifest_checks")
     # `body` is the --body-file text, not a path; the digest covers the text the validator sees.
     body_sha256 = None
     if body is not None:
@@ -165,8 +185,14 @@ def run(worktree: Path, *, base_ref: str = "origin/main", state_dir: str | None 
                 raise ValueError("Invalid greenlight record: declared gates did not all pass")
             if body_sha256 is not None and record.get("body_sha256") != body_sha256:
                 raise ValueError("Greenlight record body digest does not match --body-file")
+            if use_clean_env and record.get("ci_clean_env") is not True:
+                raise ValueError("Greenlight record was not produced with --ci-clean-env")
         return record
-    commands = DEFAULT_GATES | (overrides or {})
+    manifest_script = "scripts/governance/ci-clean-env.sh" if use_clean_env else "scripts/governance/run-ci-checks.sh"
+    default_commands = DEFAULT_GATES | {
+        "ci_manifest_checks": f"bash {manifest_script} --changed --base {shlex.quote(main)}",
+    }
+    commands = default_commands | (overrides or {})
     unknown = commands.keys() - DEFAULT_GATES.keys()
     if unknown:
         raise ValueError(f"Unknown gate override: {sorted(unknown)}")
@@ -176,6 +202,8 @@ def run(worktree: Path, *, base_ref: str = "origin/main", state_dir: str | None 
                   passed=False, tool_version=VERSION, at=datetime.now(timezone.utc).isoformat())
     if body_sha256 is not None:
         record["body_sha256"] = body_sha256
+    if use_clean_env:
+        record["ci_clean_env"] = True
     with tempfile.TemporaryDirectory(prefix="aq-greenlight-") as temporary:
         target = Path(temporary) / "worktree"
         added = False
@@ -208,9 +236,12 @@ def run(worktree: Path, *, base_ref: str = "origin/main", state_dir: str | None 
                           not (target / "scripts/governance/tier0.d/check-ci-test-coverage.sh").exists()):
                         results[gate] = result(1, "Missing required gate script: "
                                                "scripts/governance/tier0.d/check-ci-test-coverage.sh")
+                    elif (gate == "ci_manifest_checks" and gate not in (overrides or {}) and
+                          not (target / manifest_script).exists()):
+                        results[gate] = result(1, f"Missing required gate script: {manifest_script}")
                     else:
                         process = subprocess.run(shlex.split(commands[gate]), cwd=target,
-                                                 capture_output=True, text=True, env=clean_git_env())
+                                                 capture_output=True, text=True, env=ci_gate_env())
                         results[gate] = result(process.returncode, process.stdout + process.stderr)
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             results["runner"] = result(1, str(exc))

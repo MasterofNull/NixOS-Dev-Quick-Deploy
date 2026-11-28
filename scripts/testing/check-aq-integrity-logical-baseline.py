@@ -1,15 +1,28 @@
 #!/usr/bin/env python3
 """Focused CI guard for new ai-stack logical orphan candidates."""
 
+import importlib.util
 import json
 import subprocess
 import sys
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
+from typing import Any
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCANNER = REPO_ROOT / "scripts" / "ai" / "aq-integrity-scan"
 BASELINE = REPO_ROOT / "config" / "aq-integrity-logical-orphans.json"
+
+
+def _load_scanner_module() -> Any:
+    loader = SourceFileLoader("aq_integrity_scan_baseline_helper", str(SCANNER))
+    spec = importlib.util.spec_from_loader("aq_integrity_scan_baseline_helper", loader)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Cannot load integrity scanner module: {SCANNER}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def validate_baseline_metadata() -> int:
@@ -52,23 +65,40 @@ def main() -> int:
     if baseline_status != 0:
         return baseline_status
 
-    proc = subprocess.run(
-        [
-            str(SCANNER),
-            "--json",
-            "--timeout-seconds",
-            "35",
-            "--max-files",
-            "5000",
-            "--max-logical-files",
-            "1500",
-            "--fail-on-new-logical",
-        ],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        timeout=45,
+    scanner_mod = _load_scanner_module()
+    derived = scanner_mod.derive_scan_timeout(
+        file_count=scanner_mod.estimate_target_file_count(REPO_ROOT, include_logical=True),
     )
+    scan_timeout = float(derived["timeout_seconds"])
+    subprocess_timeout = scan_timeout + 15.0
+
+    try:
+        proc = subprocess.run(
+            [
+                str(SCANNER),
+                "--json",
+                "--timeout-seconds",
+                str(scan_timeout),
+                "--max-files",
+                "5000",
+                "--max-logical-files",
+                "1500",
+                "--fail-on-new-logical",
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=subprocess_timeout,
+        )
+    except subprocess.TimeoutExpired:
+        print(
+            "FAIL: aq-integrity logical baseline scan timed out after "
+            f"{subprocess_timeout:.1f}s subprocess budget (derived scan budget={scan_timeout}s, "
+            f"load_1m={derived['load_1m']}, cpus={derived['cpu_count']}, "
+            f"target_files={derived['file_count']})",
+            file=sys.stderr,
+        )
+        return 3
     try:
         payload = json.loads(proc.stdout)
     except json.JSONDecodeError:
@@ -76,10 +106,11 @@ def main() -> int:
         sys.stderr.write(proc.stderr)
         return proc.returncode or 1
 
-    counts = payload.get("meta", {}).get("finding_counts", {})
-    if payload.get("meta", {}).get("truncated"):
-        warnings = ", ".join(payload.get("meta", {}).get("warnings", []))
-        print(f"aq-integrity logical baseline scan truncated: {warnings}", file=sys.stderr)
+    meta = payload.get("meta", {})
+    counts = meta.get("finding_counts", {})
+    if meta.get("timed_out") or meta.get("truncated"):
+        reason = meta.get("timeout_reason") or ", ".join(meta.get("warnings", []))
+        print(f"FAIL: aq-integrity logical baseline scan timed out/truncated: {reason}", file=sys.stderr)
         return 3
 
     new_items = payload.get("findings", {}).get("new_logical_orphans", [])

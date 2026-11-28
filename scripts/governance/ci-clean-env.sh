@@ -18,5 +18,5 @@ if ! "${VENV}/bin/python" -m pip install -q --disable-pip-version-check -r "${RE
 fi
 echo "ci-clean-env: venv ${VENV} with: $(grep -Ev '^\s*(#|$)' "${REQS}" | tr '\n' ' ')" >&2
 rc=0
-PATH="${VENV}/bin:${PATH}" VIRTUAL_ENV="${VENV}" "${ROOT}/scripts/governance/run-ci-checks.sh" "$@" || rc=$?
+TZ=UTC PATH="${VENV}/bin:${PATH}" VIRTUAL_ENV="${VENV}" "${ROOT}/scripts/governance/run-ci-checks.sh" "$@" || rc=$?
 exit "${rc}"
