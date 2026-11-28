@@ -207,7 +207,16 @@ elif cmd == "pr merge":
     suicide("after_merge")
 elif cmd == "repo view":
     print(json.dumps({"nameWithOwner": "o/r"}))
+elif cmd == "run view":
+    seq = st.get("run_status", ["completed"])
+    print(json.dumps({"status": seq[0]}))
+    if len(seq) > 1:
+        seq.pop(0)
+        save()
 elif cmd == "run rerun":
+    if st.get("rerun_fail"):
+        sys.stderr.write("HTTP 403: cannot rerun\n")
+        sys.exit(1)
     st.setdefault("reruns", []).append(a[2])
     st.setdefault("rerun_args", []).append(a[3:])
     save()
@@ -217,6 +226,11 @@ elif a[0] == "api":
             sys.exit(1)
         print(json.dumps({"contexts": st["required"], "strict": st.get("strict", False)}))
     elif a[1].endswith("/annotations"):
+        if st.get("annotation_errors", 0) > 0:
+            st["annotation_errors"] -= 1
+            save()
+            sys.stderr.write("HTTP 502: bad gateway\n")
+            sys.exit(1)
         print(json.dumps(st.get("annotations", {}).get(a[1].split("/")[-2], [])))
     else:
         print(json.dumps(st["jobs"][a[1].rsplit("/", 1)[1]]))
@@ -1532,7 +1546,7 @@ class SelfHealing(Base):
 
     def test_second_runner_loss_on_the_same_head_stops(self):
         r = self.land_checks([[self.bad(3)], [self.bad(4)]], annotations={"3": self.LOST, "4": self.LOST}, expect=1)
-        self.assertIn("lost communication again", self.stop_line(r))
+        self.assertIn("lost communication again after one rerun", self.stop_line(r))
         self.assertEqual(self.ghs()["reruns"], ["12"])
         self.assertNotIn("merges", self.ghs())
         self.assertEqual(self.kinds(), ["checks_infra_runner_lost", "checks_infra_runner_lost"])
@@ -1559,6 +1573,47 @@ class SelfHealing(Base):
         self.gh_state({"merge_error": "HTTP 405: not mergeable"})
         self.land("--lanes", "gemini", expect=1)
         self.assertEqual(self.kinds(), ["merge_failed"])
+
+    def test_rerun_waits_for_the_run_to_complete_then_happens_once(self):
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.land_checks([[self.bad(3)]] * 4 + [[ok]], annotations={"3": self.LOST}, run_status=["in_progress", "in_progress", "completed"], expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["merges"]), (["12"], 1))
+
+    def test_two_failed_jobs_in_one_run_are_one_rerun(self):
+        def job(name, j, ok=False):
+            return {"name": name, "status": "COMPLETED", "conclusion": "SUCCESS" if ok else "FAILURE", "detailsUrl": f"https://x/actions/runs/12/job/{j}"}
+        self.gh_state({"rollups": [[job("test", 3), job("lint", 5), RD_OK], [job("test", 3), job("lint", 5), RD_OK],
+                                   [job("test", 8, True), job("lint", 9, True), RD_OK]],
+                       "required": ["test", "lint"], "jobs": {}, "annotations": {"3": self.LOST, "5": self.LOST}})
+        self.land("--lanes", "gemini", expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["merges"]), (["12"], 1))
+
+    def test_failing_rerun_call_is_typed_and_bounded_not_a_crash(self):
+        r = self.land_checks([[self.bad(3)]], annotations={"3": self.LOST}, rerun_fail=True, expect=1)
+        self.assertIn("gh run rerun failed", self.stop_line(r))
+        self.assertEqual(self.kinds(), ["checks_infra_runner_lost", "checks_runner_rerun_failed", "checks_runner_rerun_failed", "checks_runner_rerun_failed"])
+
+    def test_annotation_api_error_is_unknown_not_a_loss(self):
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.land_checks([[self.bad(3)]] * 4 + [[ok]], annotations={"3": self.LOST}, annotation_errors=2, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["merges"]), (["12"], 1))
+        self.assertEqual(self.kinds(), ["checks_infra_runner_lost"])
+
+    def test_persistent_annotation_api_error_is_an_ordinary_failure(self):
+        r = self.land_checks([[self.bad(3)]], annotations={"3": self.LOST}, annotation_errors=1000, expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertNotIn("reruns", self.ghs())
+        self.assertEqual(self.kinds(), ["ci_checks_failed"])
+
+    def test_rejected_lane_stays_skipped_after_main_advances_during_review(self):
+        self.reject("gemini")
+        self.cfg({"gemini": {"mode": "ok", "side": "main_moves"}})
+        self.land("--lanes", "gemini,codex", expect=0)
+        self.assertEqual((len(self.calls("gemini")), len(self.calls("codex"))), (1, 1))
+        self.assertEqual(self.ghs()["merges"], 1)
 
     def land_checks(self, rollups, expect, **extra):
         rollups = [r + [RD_OK] for r in rollups]
