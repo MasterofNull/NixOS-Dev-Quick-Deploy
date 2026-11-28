@@ -1,40 +1,607 @@
 #!/usr/bin/env python3
 """
-aq-resume — Session recovery and state reconstruction tool.
+aq-resume — Session recovery, state reconstruction, and reboot readiness tool.
 
-Reads .agent/collaboration/RESUME.json, .agent/collaboration/PULSE.log,
-and .agent/collaboration/HANDOFF.md to provide a high-signal summary
-for an agent resuming a session after context compaction or failure.
+Default mode reads .agent/collaboration/RESUME.json, .agent/collaboration/PULSE.log,
+and .agent/collaboration/HANDOFF.md to provide a high-signal summary for an agent
+resuming a session after context compaction or failure.
+
+Reboot readiness mode (--reboot-check, --drain, --clear-drain) inspects the work
+ledger, delegation worktrees, in-flight reviews, active DB/heavy jobs, and
+land-runner state to emit GO (exit 0) or NO-GO (exit 1).
 """
+from __future__ import annotations
+
 try:  # aq-usage-hook
-    import importlib.util as _aqu, os as _aqo
+    import importlib.util as _aqu
+    import os as _aqo
     _aqs = _aqu.spec_from_file_location("aq_usage", _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"))
-    _aqm = _aqu.module_from_spec(_aqs); _aqs.loader.exec_module(_aqm); _aqm.record(__file__, __name__)
+    _aqm = _aqu.module_from_spec(_aqs)  # pyright: ignore[reportArgumentType]
+    _aqs.loader.exec_module(_aqm)  # pyright: ignore[reportOptionalMemberAccess]
+    _aqm.record(__file__, __name__)
 except Exception:
     pass
 
+import argparse
+import fcntl
 import json
 import os
 import subprocess
 import sys
-from datetime import datetime
+import tempfile
+import time
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+_LIB_DIR = str(SCRIPT_DIR / "lib")
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)
+
+import work_ledger as wl  # noqa: E402
+from delegation_dir import resolve_delegation_dir  # noqa: E402
+
+REPO_ROOT = SCRIPT_DIR.parent.parent
 COLLAB_DIR = REPO_ROOT / ".agent" / "collaboration"
 RESUME_FILE = COLLAB_DIR / "RESUME.json"
 PULSE_FILE = COLLAB_DIR / "PULSE.log"
 HANDOFF_FILE = COLLAB_DIR / "HANDOFF.md"
 
-def get_resume_state():
+DRAIN_FILE_ENV = "AQ_DRAIN_FILE"
+DRAIN_WAIT_ENV = "AQ_DRAIN_WAIT_SECS"
+DEFAULT_DRAIN_WAIT_SECS = 60
+SKIP_SYSTEM_PROBES_ENV = "AQ_REBOOT_SKIP_SYSTEM_PROBES"
+
+_GIT_ENV_STRIP = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+)
+
+_HEAVY_DB_BINARIES = frozenset({
+    "pg_dump",
+    "pg_restore",
+    "pg_basebackup",
+    "vacuumdb",
+    "reindexdb",
+    "aidb-reindex.sh",
+})
+
+
+def _clean_git_env() -> dict[str, str]:
+    env = os.environ.copy()
+    for key in _GIT_ENV_STRIP:
+        env.pop(key, None)
+    return env
+
+
+def default_drain_file() -> Path:
+    override = os.environ.get(DRAIN_FILE_ENV)
+    if override:
+        return Path(override)
+    return Path(f"/run/user/{os.getuid()}/aq-drain")
+
+
+def default_drain_wait_secs() -> int:
+    raw = os.environ.get(DRAIN_WAIT_ENV)
+    if raw is None or not raw.strip():
+        return DEFAULT_DRAIN_WAIT_SECS
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{DRAIN_WAIT_ENV} must be a non-negative integer, got {raw!r}") from exc
+    if value < 0:
+        raise ValueError(f"{DRAIN_WAIT_ENV} must be a non-negative integer, got {raw!r}")
+    return value
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _pid_is_live(pid: object, expected_start_ticks: object = None) -> bool:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    live_ticks = wl.read_pid_start_ticks(pid)
+    if live_ticks is None:
+        return False
+    if isinstance(expected_start_ticks, int) and not isinstance(expected_start_ticks, bool):
+        return live_ticks == expected_start_ticks
+    return True
+
+
+def _read_drain_state(drain_path: Path) -> dict[str, Any]:
+    if not drain_path.exists():
+        return {"active": False, "path": str(drain_path), "info": None}
+    info: Any = None
+    try:
+        raw = drain_path.read_text(encoding="utf-8").strip()
+        if raw:
+            try:
+                info = json.loads(raw)
+            except ValueError:
+                info = {"raw": raw}
+    except OSError as exc:
+        info = {"error": str(exc)}
+    return {"active": True, "path": str(drain_path), "info": info}
+
+
+def write_drain_flag(drain_path: Path, reason: str = "planned reboot") -> dict[str, Any]:
+    drain_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    payload: dict[str, Any] = {
+        "active": True,
+        "since": _utc_now_iso(),
+        "pid": os.getpid(),
+        "reason": reason,
+    }
+    encoded = json.dumps(payload, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".aq-drain.", dir=str(drain_path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(encoded)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, drain_path)
+    except BaseException:
+        try:
+            Path(tmp_name).unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return {"active": True, "path": str(drain_path), "info": payload}
+
+
+def clear_drain_flag(drain_path: Path) -> dict[str, Any]:
+    existed = drain_path.exists()
+    drain_path.unlink(missing_ok=True)
+    return {
+        "active": False,
+        "path": str(drain_path),
+        "cleared": True,
+        "was_active": existed,
+    }
+
+
+def _check_ledger(delegation_dir: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """Return (live_running_entries, live_review_entries, warnings)."""
+    running: list[dict[str, Any]] = []
+    reviews: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    try:
+        entries = wl.list_entries(delegation_dir)
+    except (OSError, wl.LedgerError) as exc:
+        warnings.append(f"failed to read work ledger: {exc}")
+        return running, reviews, warnings
+
+    for entry in entries:
+        if entry.get("status") != "running":
+            continue
+        pid = entry.get("pid")
+        ticks = entry.get("pid_start_ticks")
+        if pid is not None and not _pid_is_live(pid, ticks):
+            warnings.append(
+                f"stale running ledger entry {entry.get('id')} (pid {pid} not live; ignored for GO/NO-GO)"
+            )
+            continue
+        item = {
+            "id": entry.get("id"),
+            "lane": entry.get("lane"),
+            "role": entry.get("role"),
+            "pid": pid,
+            "task": entry.get("task"),
+            "worktree": entry.get("worktree"),
+            "branch": entry.get("branch"),
+            "stale_heartbeat": bool(entry.get("stale_heartbeat")),
+        }
+        running.append(item)
+        role_text = str(entry.get("role") or "").lower()
+        if "review" in role_text:
+            reviews.append({**item, "source": "ledger"})
+    return running, reviews, warnings
+
+
+def _check_registry_reviews(
+    delegation_dir: Path,
+    seen_ledger_ids: set[str],
+    seen_ledger_pids: set[int],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    reg_path = delegation_dir / "registry.jsonl"
+    reviews: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    if not reg_path.exists():
+        return reviews, warnings
+
+    latest_by_id: dict[str, dict[str, Any]] = {}
+    anonymous: list[dict[str, Any]] = []
+    try:
+        for raw_line in reg_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            rec_id = rec.get("id") or rec.get("task_id")
+            if isinstance(rec_id, str) and rec_id:
+                latest_by_id[rec_id] = rec
+            else:
+                anonymous.append(rec)
+    except OSError as exc:
+        warnings.append(f"failed to read delegation registry: {exc}")
+        return reviews, warnings
+
+    for rec in [*latest_by_id.values(), *anonymous]:
+        if rec.get("status") != "running":
+            continue
+        rec_id = str(rec.get("id") or rec.get("task_id") or "")
+        if rec_id and rec_id in seen_ledger_ids:
+            continue
+        pid_raw = rec.get("pid")
+        pid: int | None = None
+        if isinstance(pid_raw, int) and not isinstance(pid_raw, bool):
+            pid = pid_raw
+        elif isinstance(pid_raw, str) and pid_raw.isdigit():
+            pid = int(pid_raw)
+        if pid is not None:
+            if pid in seen_ledger_pids:
+                continue
+            if not _pid_is_live(pid):
+                continue
+        role_text = str(rec.get("role") or "").lower()
+        mode_text = str(rec.get("mode") or "").lower()
+        task_text = str(rec.get("task") or rec.get("prompt") or "").lower()
+        if "review" in role_text or mode_text == "plan" or "review" in task_text:
+            reviews.append({
+                "id": rec_id or None,
+                "lane": rec.get("lane") or rec.get("agent"),
+                "role": rec.get("role") or "reviewer",
+                "pid": pid,
+                "task": rec.get("task"),
+                "source": "registry",
+            })
+    return reviews, warnings
+
+
+def _check_worktrees(delegation_dir: Path) -> tuple[dict[str, Any], list[str]]:
+    wt_root = delegation_dir / "worktrees"
+    dirty: list[dict[str, Any]] = []
+    unpushed: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    checked = 0
+
+    if not wt_root.is_dir():
+        return {"checked": 0, "dirty": dirty, "unpushed": unpushed}, warnings
+
+    git_env = _clean_git_env()
+    try:
+        candidates = sorted(p for p in wt_root.iterdir() if p.is_dir())
+    except OSError as exc:
+        warnings.append(f"cannot list worktrees dir {wt_root}: {exc}")
+        return {"checked": 0, "dirty": dirty, "unpushed": unpushed}, warnings
+
+    for wt in candidates:
+        if not (wt / ".git").exists():
+            continue
+        checked += 1
+        branch = ""
+        try:
+            br = subprocess.run(
+                ["git", "-C", str(wt), "rev-parse", "--abbrev-ref", "HEAD"],
+                capture_output=True, text=True, timeout=10, env=git_env,
+            )
+            if br.returncode == 0:
+                branch = br.stdout.strip()
+        except (OSError, subprocess.SubprocessError) as exc:
+            warnings.append(f"worktree {wt.name}: git rev-parse failed: {exc}")
+            continue
+
+        try:
+            st = subprocess.run(
+                ["git", "-C", str(wt), "status", "--porcelain"],
+                capture_output=True, text=True, timeout=10, env=git_env,
+            )
+            if st.returncode == 0:
+                changed_lines = [ln for ln in st.stdout.splitlines() if ln.strip()]
+                if changed_lines:
+                    dirty.append({
+                        "name": wt.name,
+                        "path": str(wt),
+                        "branch": branch,
+                        "changed_files": len(changed_lines),
+                    })
+            else:
+                warnings.append(f"worktree {wt.name}: git status exited {st.returncode}")
+        except (OSError, subprocess.SubprocessError) as exc:
+            warnings.append(f"worktree {wt.name}: git status failed: {exc}")
+
+        try:
+            up = subprocess.run(
+                ["git", "-C", str(wt), "rev-list", "--count", "@{upstream}..HEAD"],
+                capture_output=True, text=True, timeout=10, env=git_env,
+            )
+            if up.returncode == 0 and up.stdout.strip().isdigit():
+                ahead = int(up.stdout.strip())
+                if ahead > 0:
+                    unpushed.append({
+                        "name": wt.name,
+                        "path": str(wt),
+                        "branch": branch,
+                        "commits": ahead,
+                        "mode": "upstream",
+                    })
+            else:
+                # No upstream configured: check commits not reachable from any remote ref.
+                nr = subprocess.run(
+                    ["git", "-C", str(wt), "rev-list", "--count", "HEAD", "--not", "--remotes"],
+                    capture_output=True, text=True, timeout=10, env=git_env,
+                )
+                if nr.returncode == 0 and nr.stdout.strip().isdigit():
+                    ahead = int(nr.stdout.strip())
+                    if ahead > 0:
+                        unpushed.append({
+                            "name": wt.name,
+                            "path": str(wt),
+                            "branch": branch,
+                            "commits": ahead,
+                            "mode": "no-remote",
+                        })
+        except (OSError, subprocess.SubprocessError) as exc:
+            warnings.append(f"worktree {wt.name}: git rev-list failed: {exc}")
+
+    return {"checked": checked, "dirty": dirty, "unpushed": unpushed}, warnings
+
+
+def _check_db_jobs() -> tuple[list[dict[str, Any]], list[str]]:
+    jobs: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    if os.environ.get(SKIP_SYSTEM_PROBES_ENV) == "1":
+        return jobs, warnings
+
+    my_pid = os.getpid()
+    proc_root = Path("/proc")
+    if proc_root.is_dir():
+        try:
+            for entry in proc_root.iterdir():
+                if not entry.name.isdigit():
+                    continue
+                pid = int(entry.name)
+                if pid == my_pid:
+                    continue
+                try:
+                    raw = (entry / "cmdline").read_bytes()
+                except OSError:
+                    continue
+                if not raw:
+                    continue
+                argv = [part.decode("utf-8", errors="replace") for part in raw.split(b"\0") if part]
+                if not argv:
+                    continue
+                exe_name = Path(argv[0]).name
+                matched: str | None = None
+                if exe_name in _HEAVY_DB_BINARIES:
+                    matched = exe_name
+                elif exe_name in ("sh", "bash") and len(argv) >= 2 and Path(argv[1]).name in _HEAVY_DB_BINARIES:
+                    matched = Path(argv[1]).name
+                if matched:
+                    jobs.append({
+                        "kind": "process",
+                        "name": matched,
+                        "pid": pid,
+                        "cmdline": " ".join(argv)[:160],
+                    })
+        except OSError as exc:
+            warnings.append(f"proc scan failed: {exc}")
+
+    try:
+        r = subprocess.run(
+            ["systemctl", "is-active", "ai-aidb-reindex.service"],
+            capture_output=True, text=True, timeout=3,
+        )
+        state = r.stdout.strip()
+        if state in ("active", "activating"):
+            jobs.append({
+                "kind": "systemd",
+                "name": "ai-aidb-reindex.service",
+                "state": state,
+            })
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    return jobs, warnings
+
+
+def _check_land_runner(delegation_dir: Path, *, explicit_delegation_dir: bool) -> dict[str, Any]:
+    if not explicit_delegation_dir and os.environ.get("AQ_LAND_STATE_DIR"):
+        state_root = Path(os.environ["AQ_LAND_STATE_DIR"])
+    else:
+        state_root = delegation_dir / "outputs" / "aq-land"
+    lock_path = state_root / "lock"
+    active = False
+    lock_holder: str | None = None
+
+    if lock_path.exists():
+        try:
+            fd = os.open(lock_path, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except BlockingIOError:
+                    active = True
+                    try:
+                        lock_holder = lock_path.read_text(encoding="utf-8", errors="replace").strip()[:120] or "locked"
+                    except OSError:
+                        lock_holder = "locked"
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+
+    service_state = "unknown"
+    if os.environ.get(SKIP_SYSTEM_PROBES_ENV) != "1":
+        try:
+            r = subprocess.run(
+                ["systemctl", "--user", "is-active", "aq-land-runner.service"],
+                capture_output=True, text=True, timeout=3,
+            )
+            out = r.stdout.strip()
+            if out:
+                service_state = out
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    return {
+        "active": active,
+        "lock_path": str(lock_path),
+        "lock_holder": lock_holder,
+        "service_state": service_state,
+    }
+
+
+def evaluate_reboot_readiness(
+    delegation_dir: Path,
+    drain_path: Path,
+    *,
+    explicit_delegation_dir: bool = False,
+) -> dict[str, Any]:
+    drain = _read_drain_state(drain_path)
+    running_ledger, ledger_reviews, ledger_warnings = _check_ledger(delegation_dir)
+    seen_ids = {str(e["id"]) for e in running_ledger if e.get("id")}
+    seen_pids = {int(e["pid"]) for e in running_ledger if isinstance(e.get("pid"), int)}
+    reg_reviews, reg_warnings = _check_registry_reviews(delegation_dir, seen_ids, seen_pids)
+    in_flight_reviews = [*ledger_reviews, *reg_reviews]
+    worktrees, wt_warnings = _check_worktrees(delegation_dir)
+    db_jobs, db_warnings = _check_db_jobs()
+    land_runner = _check_land_runner(delegation_dir, explicit_delegation_dir=explicit_delegation_dir)
+
+    blockers: list[dict[str, Any]] = []
+    for item in running_ledger:
+        blockers.append({
+            "category": "running_ledger",
+            "summary": f"{item['id']} ({item['lane']}/{item['role']}, pid {item['pid']}): {item['task']}",
+            "detail": item,
+        })
+    for rev in reg_reviews:
+        blockers.append({
+            "category": "in_flight_review",
+            "summary": f"{rev.get('id') or 'review'} ({rev.get('lane')}/{rev.get('role')}, pid {rev.get('pid')})",
+            "detail": rev,
+        })
+    for wt in worktrees["unpushed"]:
+        blockers.append({
+            "category": "worktree_unpushed",
+            "summary": f"{wt['name']} ({wt['branch']}): {wt['commits']} unpushed commit(s)",
+            "detail": wt,
+        })
+    for wt in worktrees["dirty"]:
+        blockers.append({
+            "category": "worktree_dirty",
+            "summary": f"{wt['name']} ({wt['branch']}): {wt['changed_files']} uncommitted change(s)",
+            "detail": wt,
+        })
+    for job in db_jobs:
+        desc = f"{job['name']} (pid {job['pid']})" if job["kind"] == "process" else f"{job['name']} ({job['state']})"
+        blockers.append({
+            "category": "db_job",
+            "summary": f"active DB/heavy job: {desc}",
+            "detail": job,
+        })
+    if land_runner["active"]:
+        blockers.append({
+            "category": "land_runner",
+            "summary": f"aq-land lock held ({land_runner['lock_holder']})",
+            "detail": land_runner,
+        })
+
+    ready = len(blockers) == 0
+    return {
+        "schema": 1,
+        "verdict": "GO" if ready else "NO-GO",
+        "ready": ready,
+        "checked_at": _utc_now_iso(),
+        "delegation_dir": str(delegation_dir),
+        "drain": drain,
+        "blockers": blockers,
+        "warnings": [*ledger_warnings, *reg_warnings, *wt_warnings, *db_warnings],
+        "checks": {
+            "running_ledger": running_ledger,
+            "worktrees": worktrees,
+            "in_flight_reviews": in_flight_reviews,
+            "db_jobs": db_jobs,
+            "land_runner": land_runner,
+        },
+    }
+
+
+def wait_for_drain(
+    delegation_dir: Path,
+    wait_secs: int,
+    *,
+    explicit_delegation_dir: bool = False,
+) -> float:
+    """Wait up to `wait_secs` for live running ledger entries and land lock to clear."""
+    if wait_secs <= 0:
+        return 0.0
+    start = time.monotonic()
+    deadline = start + wait_secs
+    poll_interval = min(1.0, max(0.05, wait_secs / 20.0))
+    while True:
+        running_ledger, _, _ = _check_ledger(delegation_dir)
+        land = _check_land_runner(delegation_dir, explicit_delegation_dir=explicit_delegation_dir)
+        if not running_ledger and not land["active"]:
+            return round(time.monotonic() - start, 3)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return round(time.monotonic() - start, 3)
+        time.sleep(min(poll_interval, remaining))
+
+
+def _print_reboot_report(report: dict[str, Any]) -> None:
+    checks = report["checks"]
+    drain = report["drain"]
+    wt = checks["worktrees"]
+    land = checks["land_runner"]
+    drain_desc = f"active ({drain['path']})" if drain["active"] else f"inactive ({drain['path']})"
+    land_desc = f"active ({land['lock_holder']})" if land["active"] else f"idle (service: {land['service_state']})"
+
+    print(f"REBOOT READINESS: {report['verdict']} ({len(report['blockers'])} blocker(s))")
+    print(f"  delegation_dir: {report['delegation_dir']}")
+    print(f"  drain_flag:     {drain_desc}")
+    print(f"  ledger:         {len(checks['running_ledger'])} running")
+    print(f"  worktrees:      {len(wt['dirty'])} dirty, {len(wt['unpushed'])} unpushed (checked {wt['checked']})")
+    print(f"  reviews:        {len(checks['in_flight_reviews'])} in-flight")
+    print(f"  db_jobs:        {len(checks['db_jobs'])} active")
+    print(f"  land_runner:    {land_desc}")
+
+    if report["blockers"]:
+        print("\nBlockers:")
+        for b in report["blockers"]:
+            print(f"  - [{b['category']}] {b['summary']}")
+    if report["warnings"]:
+        print("\nWarnings:")
+        for w in report["warnings"]:
+            print(f"  - {w}")
+
+
+def get_resume_state() -> dict[str, Any] | None:
     if not RESUME_FILE.exists():
         return None
     try:
-        return json.loads(RESUME_FILE.read_text())
+        data = json.loads(RESUME_FILE.read_text())
+        return data if isinstance(data, dict) else None
     except Exception:
         return None
 
-def get_last_pulse_lines(n=5):
+
+def get_last_pulse_lines(n: int = 5) -> list[str]:
     if not PULSE_FILE.exists():
         return []
     try:
@@ -43,14 +610,13 @@ def get_last_pulse_lines(n=5):
     except Exception:
         return []
 
-def get_handoff_summary():
+
+def get_handoff_summary() -> str | list[str]:
     if not HANDOFF_FILE.exists():
         return "No HANDOFF.md found."
     try:
         content = HANDOFF_FILE.read_text()
-        # Extract the last few lines or a specific section if possible
         lines = content.splitlines()
-        # Find the last "Next Step" or similar marker
         for line in reversed(lines):
             if "Next Step:" in line or "Next steps:" in line:
                 return line
@@ -58,7 +624,8 @@ def get_handoff_summary():
     except Exception:
         return "Error reading HANDOFF.md"
 
-def get_inbox_banner():
+
+def get_inbox_banner() -> list[str]:
     """Approval inbox summary + first 5 numbered lines; silent on any failure."""
     script = Path(__file__).parent / "aq-approve"
     try:
@@ -71,12 +638,13 @@ def get_inbox_banner():
             full = subprocess.run([sys.executable, str(script)],
                                   capture_output=True, text=True, timeout=10)
             if full.returncode == 0:
-                lines += [l for l in full.stdout.splitlines() if l.startswith("  ")][:5]
+                lines += [ln for ln in full.stdout.splitlines() if ln.startswith("  ")][:5]
         return lines
     except Exception:
         return []
 
-def main():
+
+def run_session_resume() -> int:
     state = get_resume_state()
     pulse = get_last_pulse_lines()
     handoff = get_handoff_summary()
@@ -136,6 +704,115 @@ def main():
     print("2. If state is cold/stale, query PENDING.json for in-flight tasks.")
     print("3. Execute the next planned step.")
     print("=" * 60)
+    return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-resume",
+        description="Session recovery summary and reboot readiness GO/NO-GO check.",
+    )
+    parser.add_argument(
+        "--reboot-check",
+        action="store_true",
+        help="Read-only reboot readiness check: prints GO (exit 0) or NO-GO (exit 1).",
+    )
+    parser.add_argument(
+        "--drain",
+        action="store_true",
+        help="Write the tmpfs drain flag, optionally wait for running work to finish, then report GO/NO-GO.",
+    )
+    parser.add_argument(
+        "--clear-drain",
+        action="store_true",
+        help="Remove the tmpfs drain flag (idempotent).",
+    )
+    parser.add_argument(
+        "--drain-wait-secs",
+        type=int,
+        default=None,
+        metavar="N",
+        help=f"Seconds to wait for running work during --drain (default: {DRAIN_WAIT_ENV} or {DEFAULT_DRAIN_WAIT_SECS}; 0 = no wait).",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit structured JSON output for reboot/drain commands.",
+    )
+    parser.add_argument(
+        "--delegation-dir",
+        default=None,
+        metavar="DIR",
+        help="Delegation directory override (default: AQ_DELEGATION_DIR or main checkout's .agents/delegation).",
+    )
+    parser.add_argument(
+        "--drain-file",
+        default=None,
+        metavar="PATH",
+        help=f"Drain flag file override (default: {DRAIN_FILE_ENV} or /run/user/<uid>/aq-drain).",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    if args.drain and args.clear_drain:
+        print("aq-resume: ERROR: --drain and --clear-drain are mutually exclusive", file=sys.stderr)
+        return 2
+
+    if not (args.reboot_check or args.drain or args.clear_drain):
+        return run_session_resume()
+
+    drain_path = Path(args.drain_file) if args.drain_file else default_drain_file()
+
+    if args.clear_drain:
+        result = clear_drain_flag(drain_path)
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            status = "cleared" if result["was_active"] else "already absent"
+            print(f"DRAIN FLAG: {status} ({drain_path})")
+        return 0
+
+    explicit_delegation_dir = args.delegation_dir is not None
+    delegation_dir = (
+        Path(args.delegation_dir)
+        if explicit_delegation_dir
+        else resolve_delegation_dir(SCRIPT_DIR)
+    )
+
+    waited_secs: float | None = None
+    if args.drain:
+        try:
+            wait_secs = args.drain_wait_secs if args.drain_wait_secs is not None else default_drain_wait_secs()
+            if wait_secs < 0:
+                raise ValueError("--drain-wait-secs must be a non-negative integer")
+        except ValueError as exc:
+            print(f"aq-resume: ERROR: {exc}", file=sys.stderr)
+            return 2
+        write_drain_flag(drain_path)
+        waited_secs = wait_for_drain(
+            delegation_dir,
+            wait_secs,
+            explicit_delegation_dir=explicit_delegation_dir,
+        )
+
+    report = evaluate_reboot_readiness(
+        delegation_dir,
+        drain_path,
+        explicit_delegation_dir=explicit_delegation_dir,
+    )
+    if waited_secs is not None:
+        report["drain"]["waited_secs"] = waited_secs
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        _print_reboot_report(report)
+    return 0 if report["ready"] else 1
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
