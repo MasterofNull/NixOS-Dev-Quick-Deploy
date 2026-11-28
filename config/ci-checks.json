@@ -253,6 +253,17 @@
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },
     {
+      "id": "flake-validation-bounds-test",
+      "cmd": "scripts/testing/test-flake-validation-bounds.py",
+      "paths": [
+        ".github/workflows/test.yml"
+      ],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#syntax"
+    },
+    {
       "id": "validate-echo-colors",
       "cmd": "scripts/testing/validate-echo-colors.sh",
       "paths": [
