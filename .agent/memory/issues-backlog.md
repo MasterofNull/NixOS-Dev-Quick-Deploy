@@ -9840,3 +9840,8 @@ File: scripts/ai/lib/worktree-isolation.sh; scripts/automation/prsi-orchestrator
 
 [OPEN] CONTEXT-OBSERVATION-PERSISTENCE — LeanCTX native git diff hook warned canonical observation SQLite persistence was read-only at 2026-11-26T20:06:53Z; persistence failure observed, underlying ownership/sandbox cause not yet isolated. Severity: medium. Action: diagnose writable database path through supported environment configuration; do not claim complete telemetry. Scope: lean_ctx::core::events runtime warning.
 [DEFERRED] FOCUSED-CI-DELETION-TRIGGERS — independent review noted focused runner uses ACM diff filtering, excluding deletion-only changes. Severity: medium. Action: separate bounded runner regression/fix; current prevention slice registers existing added/modified-path contracts only. File: scripts/governance/run-focused-ci-checks.sh (diff-filter discovery).
+
+[OPEN] rsi-d9e6e1ff8f6cc15c1f173005 — LocalAgentExecutor failure in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.agents/delegation/outputs/local-20261127-174458-114jvn.log. Root cause evidence: producer=LocalAgentExecutor; path=/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.agents/delegation/outputs/local-20261127-174458-114jvn.log; authority=aq-agent-loop; os_error=incomplete result returned by local agent loop. Detected=2026-11-28T02:07:00.183724Z.
+  Severity: medium
+  Action: inspect executor/provider evidence before selecting a fallback
+  File: /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.agents/delegation/outputs/local-20261127-174458-114jvn.log
