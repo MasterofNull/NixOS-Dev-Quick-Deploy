@@ -829,8 +829,11 @@
         "scripts/ai/aq-gap-import",
         "scripts/ai/aq-knowledge-import.sh",
         "scripts/ai/aq-ledger",
+        "scripts/ai/aq-archive",
         "scripts/ai/lib/work_ledger.py",
+        "scripts/governance/tier0.d/check-archive-size.sh",
         "scripts/testing/test-work-ledger.py",
+        "scripts/testing/test-aq-archive.py",
         "scripts/testing/test-aq-a2a-audit.py",
         "scripts/testing/test-aq-context-packet.py",
         "scripts/testing/test-aq-agent-launcher.py",
@@ -1018,7 +1021,8 @@
         "scripts/testing/test-aq-worktree-reap.py",
         "scripts/testing/test-rsi-convene-rounds.py",
         "scripts/testing/test-work-ledger.py",
-        "scripts/testing/test-aq-greenlight.py"
+        "scripts/testing/test-aq-greenlight.py",
+        "scripts/testing/test-aq-archive.py"
       ]
     },
     {

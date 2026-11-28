@@ -115,6 +115,18 @@
         "reason": "The G1 CLI ships first; production integration follows in the G2 pre-commit hook and G3 land-runner wiring.",
         "tracking": ".agents/plans/greenlight-gating-20261119/DESIGN.md G1-G3; docs/harness-first/evidence/2026-11-26-g1-greenlight.md"
       }
+    },
+    {
+      "feature": "verified zstd archiver and worktree retirement CLI (aq-archive, S8)",
+      "entrypoint": "scripts/ai/aq-archive",
+      "live_caller": "scripts/ai/aq-archive",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-archive:main",
+      "deferral": {
+        "date": "2026-11-27",
+        "reason": "The S8 CLI and tier0 archive-size guard ship first; scheduled housekeeping timer wiring (S0b/retention) follows in its home-manager activation slice.",
+        "tracking": ".agents/plans/agent-work-durability-20261119/DESIGN.md S8; docs/harness-first/evidence/2026-11-27-s8-archive-compress.md"
+      }
     }
   ]
 }
