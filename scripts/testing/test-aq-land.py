@@ -222,6 +222,7 @@ elif cmd == "run rerun":
         sys.stderr.write("HTTP 403: cannot rerun\n")
         sys.exit(1)
     st.setdefault("reruns", []).append(a[2])
+    st.setdefault("rerun_unresolved", []).append(sum(st.get("annotation_error_jobs", {}).values()))  # lookups still failing when --failed fired
     st["attempt"] = st.get("attempt", 1) + 1
     st["run_status"] = ["in_progress", "completed"]  # a rerun restarts the run
     st.setdefault("rerun_args", []).append(a[3:])
@@ -232,6 +233,12 @@ elif a[0] == "api":
             sys.exit(1)
         print(json.dumps({"contexts": st["required"], "strict": st.get("strict", False)}))
     elif a[1].endswith("/annotations"):
+        ej = st.get("annotation_error_jobs", {})
+        if ej.get(a[1].split("/")[-2], 0) > 0:
+            ej[a[1].split("/")[-2]] -= 1
+            save()
+            sys.stderr.write("HTTP 502: bad gateway\n")
+            sys.exit(1)
         if st.get("annotation_errors", 0) > 0:
             st["annotation_errors"] -= 1
             save()
@@ -1725,6 +1732,55 @@ class SelfHealing(Base):
         self.assertEqual(self.ghs()["reruns"], ["12"])
         self.assertEqual(self.kinds()[-1], "checks_runner_rerun_failed")
         self.assertEqual(list(json.loads(cp_file.read_text())["runner_lost"]["runs"].values()), [{"attempt": 2, "count": 2}])
+
+    PLAIN = [{"message": "Process completed with exit code 1."}]
+
+    def mixed(self, lost_first, unknown_notes, expect):
+        lost_name, unk_name = ("a-job", "z-job") if lost_first else ("z-job", "a-job")
+        ok = lambda n: {"name": n, "status": "COMPLETED", "conclusion": "SUCCESS"}
+        return self.lc([[self.job(lost_name, 3), self.job(unk_name, 5)]] * 4 + [[ok(lost_name), ok(unk_name)]], [lost_name, unk_name], expect,
+                       annotations={"3": self.LOST, "5": unknown_notes}, annotation_error_jobs={"5": 2})
+
+    def test_rerun_waits_for_an_unknown_sibling_then_happens_once_when_it_resolves_as_lost(self):
+        for lost_first in (True, False):
+            self.tearDown_state()
+            self.mixed(lost_first, self.LOST, 0)
+            st = self.ghs()
+            self.assertEqual((st["reruns"], st["rerun_unresolved"], st["merges"]), (["12"], [0], 1), lost_first)
+
+    def test_unknown_sibling_that_resolves_as_ordinary_stops_without_a_rerun(self):
+        for lost_first in (True, False):
+            self.tearDown_state()
+            (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink(missing_ok=True)
+            self.mixed(lost_first, self.PLAIN, 1)
+            self.assertNotIn("reruns", self.ghs(), lost_first)
+            self.assertEqual(self.kinds()[-1], "ci_checks_failed")
+
+    def test_unknown_sibling_that_never_resolves_becomes_an_ordinary_failure_without_a_rerun(self):
+        self.tearDown_state()
+        self.lc([[self.job("a-job", 3), self.job("z-job", 5)]], ["a-job", "z-job"], 1, annotations={"3": self.LOST}, annotation_error_jobs={"5": 1000})
+        self.assertNotIn("reruns", self.ghs())
+        self.assertEqual(self.kinds()[-1], "ci_checks_failed")
+
+    def cancelled(self, job):
+        return {**self.job("test", job), "conclusion": "CANCELLED"}
+
+    def test_cancelled_job_on_the_same_head_without_annotation_is_infra_rerun_once(self):
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.land_checks([[self.cancelled(3)], [self.cancelled(3)], [ok]], annotations={"3": []}, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["rerun_args"], st["merges"]), (["12"], [["--failed"]], 1))
+        self.assertEqual(self.kinds(), ["checks_infra_runner_lost"])
+
+    def test_second_cancellation_counts_toward_the_cap_and_stops(self):
+        r = self.land_checks([[self.cancelled(3)], [self.cancelled(4)]], annotations={"3": [], "4": []}, expect=1)
+        self.assertIn("again after one rerun", self.stop_line(r))
+        self.assertEqual(self.ghs()["reruns"], ["12"])
+
+    def test_failure_conclusion_without_annotation_is_still_ordinary(self):
+        self.land_checks([[self.bad(3)]], annotations={"3": []}, expect=1)
+        self.assertNotIn("reruns", self.ghs())
+        self.assertEqual(self.kinds(), ["ci_checks_failed"])
 
     def land_checks(self, rollups, expect, **extra):
         rollups = [r + [RD_OK] for r in rollups]

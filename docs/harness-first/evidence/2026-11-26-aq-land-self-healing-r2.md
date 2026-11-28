@@ -34,3 +34,8 @@ None.
 - All failed checks in a poll are classified before any action: any ordinary failure stops with `ci_checks_failed` and no `gh run rerun`; reruns fire only when every failure is runner-lost.
 - A checkpoint holding the previous bare-`True` run value is read as `{attempt:1,count:1}`, counted toward the cap and rewritten in the new shape.
 - Six new tests in `SelfHealing`; each fails on the previous code (hang/timeout, TypeError, rerun fired before ordinary failure) and passes now.
+
+## Codex REQUEST_CHANGES follow-up (2026-11-28)
+- `gh run rerun --failed` retries every failed job of a run, so a rerun now fires only when no failed check of that run is unclassified: an unknown annotation lookup defers the rerun (existing 3-poll bound), then becomes an ordinary failure (`ci_checks_failed`, no rerun).
+- A CANCELLED job on the same head (superseding pushes are already ruled out by the head check) with no runner-loss annotation is infra: rerun once, counted toward the per-check and per-run caps.
+- Six new tests in `SelfHealing` (mixed unknown/lost in both orders resolving lost, ordinary and never; cancelled rerun; second cancellation stops; FAILURE without annotation stays ordinary).

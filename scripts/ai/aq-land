@@ -1006,8 +1006,9 @@ class Land:
         rl = self.cp.get("runner_lost") or {}
         return rl, rl.get("checks", {}).get(f"{head}:{name}", {"jobs": [], "rerun": False, "tries": 0})
 
-    def classify_failed_check(self, repo, n, head, name, run_id, job_id):
-        """Side-effect-free verdict for one failed check: 'fail' (ordinary), 'pending' (already being retried, or lookup unknown) or 'lost' (a runner loss still to act on)."""
+    def classify_failed_check(self, repo, n, head, name, run_id, job_id, cancelled=False):
+        """Side-effect-free verdict for one failed check: 'fail' (ordinary), 'pending' (already being retried), 'unknown' (lookup failed, retried within a bound) or 'lost' (infrastructure, still to act on).
+        A cancelled job on the same head with no runner-loss annotation is infrastructure too: the head check upstream rules out a superseding push."""
         if not job_id:
             return "fail"
         rl, cs = self.runner_lost_state(head, name)
@@ -1021,8 +1022,8 @@ class Land:
                 self.record_failure("checks", "checks_runner_lost_unknown", pr=n, head=head, run_id=run_id or "",
                                     checks=[{"name": name, "run_id": run_id or "", "status": "unknown"}],
                                     detail=f"{name}: {self.lookup_error}", final=False)
-            return "pending" if miss <= 3 else "fail"  # unknown is not a loss: ask again on the next poll
-        return "lost" if lost else "fail"
+            return "unknown" if miss <= 3 else "fail"  # unknown is not a loss: ask again on the next poll
+        return "lost" if lost or cancelled else "fail"
 
     def run_attempt(self, n, head, name, run_id):
         """-> (status, attempt) of the workflow run; (None, None) when unknown or malformed (an event is recorded for malformed)."""
@@ -1136,15 +1137,18 @@ class Land:
                 raise Stop("checks", f"PR #{n} is {v['state']}", kind="checks_pr_not_open")
             if v["headRefOid"] != head:
                 raise Stop("checks", f"PR head is {v['headRefOid'][:12]}, not {head[:12]}; refusing to reuse checks for another head", kind="checks_head_changed")
-            seen, job_of = {}, {}
+            seen, job_of, cancelled = {}, {}, set()
             for c in v.get("statusCheckRollup") or []:
                 name, st, run_id = self.classify(c, repo)
                 prev = seen.get(name)
                 if prev is None or rank[st] >= rank[prev[0]]:
                     seen[name] = (st, run_id)
                     job_of[name] = (re.search(r"/job/(\d+)", c.get("detailsUrl") or "") or [None, ""])[1]
+                    cancelled.discard(name)
+                    if str(c.get("conclusion") or "").upper() == "CANCELLED":
+                        cancelled.add(name)
             self.poll_views = {}
-            pending, failed, lost = [], [], []
+            pending, failed, lost, unknown_runs = [], [], [], set()
             for name in sorted(set(seen) | required):
                 if name in optional and name not in required:
                     continue
@@ -1154,13 +1158,18 @@ class Land:
                     self.save(reruns=self.cp.get("reruns", 0) + 1)
                     st = "pending"  # reads live PR state and the receipt branch, so a re-run after publish can pass
                 elif st == "fail" and name != REVIEW_CHECK:
-                    st = self.classify_failed_check(repo, n, head, name, run_id, job_of.get(name))
+                    st = self.classify_failed_check(repo, n, head, name, run_id, job_of.get(name), name in cancelled)
                     if st == "lost":
                         lost.append(name)
                         st = "pending"
+                    elif st == "unknown":
+                        unknown_runs.add(run_id)
+                        st = "pending"
                 (failed if st == "fail" else pending if st == "pending" else []).append(name)
-            if lost and not failed:  # rerun only when every failure in this poll is a lost runner
+            if lost and not failed:  # `gh run rerun --failed` retries every failed job of the run: rerun only when each one is confirmed infrastructure
                 for name in lost:
+                    if seen[name][1] in unknown_runs:
+                        continue  # an unclassified failure shares this run; wait for its lookup to resolve or time out into an ordinary failure
                     self.handle_lost_check(repo, n, head, name, seen[name][1], job_of.get(name))
             if failed:
                 self.save(ci_failures=self.cp.get("ci_failures", 0) + 1)
