@@ -222,6 +222,13 @@ PY
   fi
 }
 
+# Failing check ids (comma list) from aq-qa table/plain output, so the FAIL line itself names them:
+# CI log viewers collapse the multi-line "QA failed rows" block above it.
+qa_failed_ids() {
+  printf '%s\n' "$1" | sed 's/\x1b\[[0-9;]*m//g' | grep -E '✗|^FAIL ' \
+    | grep -oE '[0-9]+(\.[0-9]+)+(:[A-Za-z0-9_-]+)?' | awk '!seen[$0]++' | head -n 30 | paste -sd, - || true
+}
+
 skip() {
   ((tap_index++)) || true
   printf '[tier0] SKIP: %s\n' "$*"
@@ -1002,7 +1009,7 @@ gate_qa_phase0() {
   qa_admission_release
   if [[ "${status}" -eq 124 ]]; then
     log_failed_qa_rows "$output" 30
-    fail "QA phase 0 timed out after ${qa_timeout}s (continue-local=${continue_local_timeout}s, flagship-help=${flagship_help_timeout}s)"
+    fail "QA phase 0 timed out [$(qa_failed_ids "$output")] after ${qa_timeout}s (continue-local=${continue_local_timeout}s, flagship-help=${flagship_help_timeout}s)"
     return 1
   fi
   passes=$(echo "$output" | grep -oE '[0-9]+ passed' | head -1 | awk '{print $1}')
@@ -1113,7 +1120,7 @@ gate_qa_phase0() {
   fi
 
   log_failed_qa_rows "$output" 30
-  fail "QA phase 0 failed"
+  fail "QA phase 0 failed: $(qa_failed_ids "$output")"
   return 1
 }
 
