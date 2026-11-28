@@ -60,14 +60,14 @@ This table documents what tool names each agent lane actually exposes. Calling a
 | Agent | Available tools | Banned (will fail) | Shell access |
 |---|---|---|---|
 | **Claude** (this session) | Read, Edit, Write, Bash, Glob, Grep, WebFetch, Agent, TodoWrite | — | Full via Bash tool |
-| **Gemini** (`delegate-to-gemini` default `yolo`) | file tools plus approved shell/tool calls | use `auto_edit` only for no-shell tasks | Via approved Gemini CLI shell tools |
+| **Gemini** (`delegate-to-gemini --role implement`, `yolo`) | file tools plus approved shell/tool calls | use `auto_edit` only for no-shell tasks | Via approved Gemini CLI shell tools |
 | **Gemini** (`auto_edit`) | `read_file`, `write_file`, `replace`, `grep_search`, `list_directory`, `update_topic` | `run_shell_command` ← DNE | None — no shell tool |
 | **Codex** | `read_file`, `write_file`, `replace`, `grep_search`, `list_directory`, `run_shell_command` | — | Via `run_shell_command` |
 | **Local/Qwen** | `read_file`, `write_file`, `list_files`, `search_files`, `run_command` (whitelist), `run_shell_command` alias | `invoke_agent` | Via whitelisted `run_command` / `run_shell_command` alias |
 
 ### Gemini-specific rules
 
-- `delegate-to-gemini` defaults to `yolo` mode because many implementation/review prompts require shell validation.
+- `delegate-to-gemini` defaults to `plan` (read-only). `yolo` is selected only by an explicit `--role implement|implementer` (or `--mode yolo`); a `reviewer`/`review` role combined with `yolo` is refused. Implementation prompts that need shell validation must pass `--role implement`.
 - `run_shell_command` **does not exist** in Gemini CLI `auto_edit` mode. It returns "Tool not found". Use `auto_edit` only for pure read/edit tasks that require no shell validation.
 - Ripgrep is not available as a binary in the Gemini environment. Use `grep_search` (the tool) instead of trying to call `rg` via shell.
 - File scope is the repo root only. Paths under `/var/lib/`, `/run/`, or system paths will fail with "outside workspace".

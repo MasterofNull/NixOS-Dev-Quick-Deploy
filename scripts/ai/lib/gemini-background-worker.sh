@@ -19,9 +19,16 @@ set_status() {
         || echo "[gemini-background-worker] registry update failed for $task_id" >> "$output_file"
 }
 
+# shellcheck disable=SC1091
+source "$lib_dir/pgroup.sh"
 start_ms="$(date +%s%3N 2>/dev/null || echo 0)"
-"$@" >> "$output_file" 2>&1
-exit_code=$?
+# CLI chain in its own process group: a TERM to this worker kills the group, never orphans agy.
+pgroup_init
+trap 'pgroup_kill; set_status failed; exit 143' TERM INT HUP
+pgroup_launch "$@" >> "$output_file" 2>&1 &
+wait $! || true
+exit_code="$(pgroup_rc)"
+pgroup_release
 end_ms="$(date +%s%3N 2>/dev/null || echo 0)"
 latency_ms=$(( end_ms - start_ms ))
 

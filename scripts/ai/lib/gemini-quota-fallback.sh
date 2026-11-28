@@ -11,6 +11,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/gemini-model-guard.sh"
 fallback="${GEMINI_FALLBACK_MODEL:-$(gemini_lane_cfg fallback)}"
 fallback="${fallback:-gemini-4-hydrogen}"
 gemini_model_guard "$fallback" || exit 2
+# shellcheck disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/pgroup.sh"
 cmd=("$@")
 
 model=""
@@ -19,11 +21,15 @@ for ((i = 0; i < ${#cmd[@]}; i++)); do
 done
 
 tmp="$(mktemp)"
-trap 'rm -f "$tmp"' EXIT
+pgroup_init
+trap 'pgroup_kill; rm -f "$tmp"' EXIT
+
+# Each attempt runs in its own process group so a TERM to this script also reaps the CLI's helpers.
+run_attempt() { pgroup_launch "$@" > "$tmp" 2>&1 & wait $! || true; return "$(pgroup_rc)"; }
 
 # Buffer attempt 1: its quota error must not reach the caller's output when a retry follows,
 # otherwise two quota errors together look like "meaningful content" to the caller.
-"${cmd[@]}" > "$tmp" 2>&1
+run_attempt "${cmd[@]}"
 rc=$?
 if [[ "$rc" -eq 0 ]]; then cat "$tmp"; exit 0; fi
 
@@ -44,7 +50,7 @@ for ((i = 0; i < ${#cmd[@]}; i++)); do
 done
 retry+=("--model" "$fallback")
 
-"${retry[@]}" > "$tmp" 2>&1
+run_attempt "${retry[@]}"
 rc2=$?
 if [[ "$rc2" -eq 0 ]]; then cat "$tmp"; exit 0; fi
 if grep -qE 'Individual quota reached|RESOURCE_EXHAUSTED' "$tmp"; then

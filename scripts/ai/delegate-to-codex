@@ -40,15 +40,19 @@
 #   --status ID           Show task status
 #   --list                List all registered tasks
 #   --budget-check-only   Report budget (used/total, implement + review headroom,
-#                         window, next free time) for --role, then exit; exit 3 if
-#                         that role would be refused
+#                         window, next free time) for --role, then exit; prints a WARN
+#                         when over the local cap; exit 3 only if enforcement is on
+#                         (DELEGATE_CODEX_ENFORCE_BUDGET=1) and that role would be refused
 #   --help                Show this help
 #
 # Token budget: rolling-window headless limit (env DELEGATE_CODEX_DAILY_TOKEN_BUDGET,
 # default 1000000). Sums tokens from .agents/delegation/outputs/codex-*.log whose mtime is
 # within DELEGATE_CODEX_BUDGET_WINDOW_HOURS (default 24). DELEGATE_CODEX_REVIEW_RESERVE_PCT
 # (default 40) of the budget is reserved for --role review: other roles are refused at
-# budget*(100-reserve)/100, review may use the full budget. Refusals print when headroom frees.
+# budget*(100-reserve)/100, review may use the full budget. The cap is WARN-ONLY by default
+# (owner 2026-11-19: local cap ignored): usage/headroom are still measured and a WARN is printed.
+# Set DELEGATE_CODEX_ENFORCE_BUDGET=1 to enforce it (refuse with exit 3; --force-budget bypasses).
+# The real provider quota cooldown below is always enforced.
 # Quota-aware pre-check: after a "usage limit" error, dispatches fast-fail
 # until the parsed reset time (.agents/delegation/.codex-quota-cooldown).
 # Bypass once: DELEGATE_CODEX_IGNORE_COOLDOWN=1 or --force-quota-retry.
@@ -98,6 +102,8 @@ source "${SCRIPT_DIR}/lib/audit-write.sh" 2>/dev/null || true
 source "${SCRIPT_DIR}/lib/harness-grounding.sh" 2>/dev/null || true
 # CS-1 — worktree isolation (wt_create/wt_handback/wt_teardown/wt_tag_registry)
 source "${SCRIPT_DIR}/lib/worktree-isolation.sh" 2>/dev/null || true
+# shellcheck source=lib/pgroup.sh
+source "${SCRIPT_DIR}/lib/pgroup.sh"
 
 # ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -263,7 +269,9 @@ record_worktree_handback_failure() {
 # against DELEGATE_CODEX_DAILY_TOKEN_BUDGET (default 1000000). A share of the budget,
 # DELEGATE_CODEX_REVIEW_RESERVE_PCT (default 40), is reserved for --role *review* dispatches:
 # other roles are refused once usage >= budget*(100-reserve)/100; review may use the full budget.
-# Exits 3 with the time headroom frees when refused (unless --force-budget).
+# WARN-ONLY by default (owner 2026-11-19): an exceeded cap prints a WARN with the time headroom
+# frees and the dispatch proceeds. DELEGATE_CODEX_ENFORCE_BUDGET=1 restores the refusal (exit 3,
+# unless --force-budget). The provider quota cooldown is a separate, always-enforced check.
 
 daily_budget_check() {
     local force_budget="${1:-false}" role="${2:-implement}" print_summary="${3:-false}"
@@ -309,10 +317,15 @@ daily_budget_check() {
         refuse="role '${role}' refused: ${total_tokens} tokens used >= implement limit ${impl_limit} (${reserve_pct}% of ${budget} reserved for review; review headroom ${review_room}). Implement headroom frees at ${next_free}. Route to another lane or set --force-budget."
     fi
     if [[ -n "$refuse" ]]; then
-        if [[ "$force_budget" != "true" ]]; then
+        if [[ "${DELEGATE_CODEX_ENFORCE_BUDGET:-0}" != "1" ]]; then
+            # Owner ruling 2026-11-19: the local cap is advisory. Usage is still measured and printed
+            # (above); only the provider quota cooldown (.codex-quota-cooldown) may refuse a dispatch.
+            echo "[delegate-to-codex] WARN: local headless cap exceeded, proceeding (warn-only; set DELEGATE_CODEX_ENFORCE_BUDGET=1 to enforce): $refuse" >&2
+        elif [[ "$force_budget" != "true" ]]; then
             die_budget "$refuse"
+        else
+            info "Budget refusal bypassed by --force-budget; proceeding at risk."
         fi
-        info "Budget refusal bypassed by --force-budget; proceeding at risk."
     fi
 }
 
@@ -657,13 +670,16 @@ cmd_delegate() {
         # reflects the codex|tee pipeline when it is read here. This keeps both the
         # failure path (status update + quota capture) reachable AND the real exit
         # code intact, so the success/failure branches below are accurate.
-        local exit_code=0
-        if [[ -n "$wt_path" ]]; then
-            ( cd "$wt_path" && "${cmd[@]}" < /dev/null ) 2>&1 | tee "$output_file" || exit_code="${PIPESTATUS[0]}"
-        else
-            # For shared mode, run from repo root (though -C flag tells codex the root)
-            ( cd "${AQ_DELEGATE_CWD:-$REPO_ROOT}" && "${cmd[@]}" < /dev/null ) 2>&1 | tee "$output_file" || exit_code="${PIPESTATUS[0]}"
-        fi
+        # Runs in its own process group (pgroup.sh): a TERM/INT to this wrapper kills the whole group
+        # instead of orphaning codex's children. Shared mode runs from the repo root (the -C flag also
+        # tells codex the root); an isolated run starts in its worktree. Backgrounded + `wait` so the
+        # trap fires while codex is still running; the exit code comes from the group leader.
+        local _cd_wait="${wt_path:-${AQ_DELEGATE_CWD:-$REPO_ROOT}}"
+        pgroup_init
+        pgroup_launch bash -c 'cd "$1" && shift && "$@" < /dev/null' _ "$_cd_wait" "${cmd[@]}" 2>&1 | tee "$output_file" &
+        wait $! || true
+        local exit_code; exit_code="$(pgroup_rc)"
+        pgroup_release
         quota_capture_from_output "$output_file" || true
         # CS-1: hand back the isolated worktree's changes (patch + commit on
         # its own delegate/<id> branch) and tear it down — regardless of
