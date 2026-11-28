@@ -243,6 +243,7 @@ class LaneRejected(Exception):
     """The receipt tool refused a PASS review on substance/integrity: that lane is unusable for this head."""
 
 
+RUNNER_RERUNS_PER_RUN = 2
 RUNNER_LOST = re.compile(r"hosted runner lost communication with the server", re.I)
 MINT_REJECTS_REVIEW =re.compile(r"no substantive review|wrapper-recorded output hash|output file does not match|"
                                  r"modified after the wrapper|registry row (?:head|pr) ", re.I)
@@ -979,15 +980,20 @@ class Land:
         return name, "pending", run_id
 
     def runner_lost(self, repo, job_id):
-        """True/False from the failed check run's annotations (hosted runner lost contact = infrastructure); None when the lookup itself failed."""
+        """True/False from the failed check run's annotations (hosted runner lost contact = infrastructure); None when the lookup failed or returned an unusable shape (the reason is left in self.lookup_error)."""
+        self.lookup_error = self.lookup_malformed = ""
         if not job_id:
             return False
         r = self.gh("api", f"repos/{repo}/check-runs/{job_id}/annotations", check=False)
         if r.returncode != 0:
+            self.lookup_error = (r.stderr or r.stdout).strip()[:200] or "annotation lookup failed"
             return None
         try:
             notes = json.loads(r.stdout)
         except ValueError:
+            notes = None
+        if not isinstance(notes, list):
+            self.lookup_error = self.lookup_malformed = f"annotations response is not a JSON list: {r.stdout.strip()[:120]!r}"
             return None
         return any(RUNNER_LOST.search(str(x.get("message") or "")) for x in notes if isinstance(x, dict))
 
@@ -995,24 +1001,51 @@ class Land:
         rl = self.cp.get("runner_lost") or {}
         return rl, rl.get("checks", {}).get(f"{head}:{name}", {"jobs": [], "rerun": False, "tries": 0})
 
-    def handle_failed_check(self, repo, n, head, name, run_id, job_id):
-        """-> 'fail' (an ordinary failure) or 'pending' (a lost runner being retried). One rerun per run per head."""
+    def classify_failed_check(self, repo, n, head, name, run_id, job_id):
+        """Side-effect-free verdict for one failed check: 'fail' (ordinary), 'pending' (already being retried, or lookup unknown) or 'lost' (a runner loss still to act on)."""
         if not job_id:
             return "fail"
         rl, cs = self.runner_lost_state(head, name)
-        if job_id in cs["jobs"] and cs["rerun"]:
-            return "pending"  # the rollup still shows the lost job; its rerun has not replaced it yet
+        if job_id in cs["jobs"]:
+            return "pending" if cs["rerun"] else "lost"  # the rollup still shows the lost job until its rerun replaces it
+        lost = self.runner_lost(repo, job_id)
+        if lost is None:
+            misses = self.__dict__.setdefault("annotation_misses", {})
+            misses[job_id] = miss = misses.get(job_id, 0) + 1
+            if miss == 1 and self.lookup_malformed:
+                self.record_failure("checks", "checks_runner_lost_unknown", pr=n, head=head, run_id=run_id or "",
+                                    checks=[{"name": name, "run_id": run_id or "", "status": "unknown"}],
+                                    detail=f"{name}: {self.lookup_error}", final=False)
+            return "pending" if miss <= 3 else "fail"  # unknown is not a loss: ask again on the next poll
+        return "lost" if lost else "fail"
+
+    def run_attempt(self, n, head, name, run_id):
+        """-> (status, attempt) of the workflow run; (None, None) when unknown or malformed (an event is recorded for malformed)."""
+        views = self.__dict__.setdefault("poll_views", {})  # one view per run per poll, so sibling checks judge the same attempt
+        if run_id in views:
+            return views[run_id]
+        views[run_id] = (None, None)
+        v = self.gh("run", "view", run_id, "--json", "status,attempt", check=False)
+        if v.returncode != 0:
+            return None, None
+        try:
+            data = json.loads(v.stdout)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            self.record_failure("checks", "checks_runner_lost_unknown", pr=n, head=head, run_id=run_id,
+                                checks=[{"name": name, "run_id": run_id, "status": "unknown"}],
+                                detail=f"{name}: run view is not a JSON object: {v.stdout.strip()[:120]!r}", final=False)
+            return None, None
+        att = data.get("attempt")
+        views[run_id] = (data.get("status"), att if isinstance(att, int) else None)
+        return views[run_id]
+
+    def handle_lost_check(self, repo, n, head, name, run_id, job_id):
+        """Act on a confirmed runner loss -> 'pending' (rerun triggered or in flight). Reruns are tracked per (head, run, attempt) and bounded per check and per run."""
+        rl, cs = self.runner_lost_state(head, name)
+        checks = [{"name": name, "run_id": run_id or "", "status": "fail"}]
         if job_id not in cs["jobs"]:
-            lost = self.runner_lost(repo, job_id)
-            if lost is None:
-                misses = self.__dict__.setdefault("annotation_misses", {})
-                misses[job_id] = miss = misses.get(job_id, 0) + 1
-                if miss <= 3:
-                    return "pending"  # unknown, not a loss: ask again on the next poll
-                return "fail"
-            if not lost:
-                return "fail"
-            checks = [{"name": name, "run_id": run_id or "", "status": "fail"}]
             if cs["rerun"]:
                 self.record_failure("checks", "checks_infra_runner_lost", pr=n, head=head, checks=checks, run_id=run_id or "",
                                     detail=f"{name}: runner lost again after one rerun")
@@ -1025,31 +1058,37 @@ class Land:
                                 detail=f"{name}: hosted runner lost communication; rerunning failed jobs once", final=False)
             cs = {**cs, "jobs": [*cs["jobs"], job_id]}
             self.save_runner_lost(rl, head, name, cs)
-        runs = rl.get("runs", {})
-        if f"{head}:{run_id}" in runs:
-            self.save_runner_lost(rl, head, name, {**cs, "rerun": True})
-            return "pending"  # a sibling check of this run already triggered its rerun
-        v = self.gh("run", "view", run_id, "--json", "status", check=False)
-        try:
-            status = json.loads(v.stdout).get("status") if v.returncode == 0 else None
-        except ValueError:
-            status = None
-        if status != "completed":
+        status, attempt = self.run_attempt(n, head, name, run_id)
+        if status != "completed" or attempt is None:
             return "pending"  # sibling jobs still running (or status unknown): a rerun of failed jobs needs the run to finish
+        key = f"{head}:{run_id}"
+        ran = rl.get("runs", {}).get(key)
+        if ran is not None and not isinstance(ran, dict):
+            ran = {"attempt": 1, "count": 1}  # the previous checkpoint shape was a bare True: one rerun spent from attempt 1
+            rl = {**rl, "runs": {**rl.get("runs", {}), key: ran}}
+            self.save_runner_lost(rl, head, name, cs)
+        ran = ran or {"attempt": 0, "count": 0}
+        if ran["attempt"] >= attempt:
+            self.save_runner_lost(rl, head, name, {**cs, "rerun": True})
+            return "pending"  # a sibling check already triggered the rerun of this attempt
+        if ran["count"] >= RUNNER_RERUNS_PER_RUN:
+            self.record_failure("checks", "checks_runner_rerun_failed", pr=n, head=head, checks=checks, run_id=run_id,
+                                detail=f"{name}: runner lost on attempt {attempt}; {ran['count']} reruns of this run already spent")
+            raise Stop("checks", f"failed: {name} (hosted runner lost communication on attempt {attempt}; {ran['count']} reruns of run {run_id} exhausted)",
+                       kind="checks_runner_rerun_failed")
         r = self.gh("run", "rerun", run_id, "--failed", check=False)
         if r.returncode != 0:
             tries = cs.get("tries", 0) + 1
             self.save_runner_lost(rl, head, name, {**cs, "tries": tries})
             err = (r.stderr or r.stdout).strip()[:200]
-            checks = [{"name": name, "run_id": run_id, "status": "fail"}]
             self.record_failure("checks", "checks_runner_rerun_failed", pr=n, head=head, checks=checks, run_id=run_id, detail=err, final=tries >= 3)
             if tries >= 3:
                 raise Stop("checks", f"failed: {name} (hosted runner lost communication; gh run rerun failed {tries} times: {err})", kind="checks_runner_rerun_failed")
             return "pending"
         rl = self.cp.get("runner_lost") or {}
-        rl = {**rl, "runs": {**rl.get("runs", {}), f"{head}:{run_id}": True}}
+        rl = {**rl, "runs": {**rl.get("runs", {}), key: {"attempt": attempt, "count": ran["count"] + 1}}}
         self.save_runner_lost(rl, head, name, {**cs, "rerun": True})
-        say(f"{name}: hosted runner lost communication (infra); re-ran run {run_id} once, waiting")
+        say(f"{name}: hosted runner lost communication (infra); re-ran run {run_id} (attempt {attempt}), waiting")
         return "pending"
 
     def save_runner_lost(self, rl, head, name, cs):
@@ -1099,7 +1138,8 @@ class Land:
                 if prev is None or rank[st] >= rank[prev[0]]:
                     seen[name] = (st, run_id)
                     job_of[name] = (re.search(r"/job/(\d+)", c.get("detailsUrl") or "") or [None, ""])[1]
-            pending, failed = [], []
+            self.poll_views = {}
+            pending, failed, lost = [], [], []
             for name in sorted(set(seen) | required):
                 if name in optional and name not in required:
                     continue
@@ -1109,8 +1149,14 @@ class Land:
                     self.save(reruns=self.cp.get("reruns", 0) + 1)
                     st = "pending"  # reads live PR state and the receipt branch, so a re-run after publish can pass
                 elif st == "fail" and name != REVIEW_CHECK:
-                    st = self.handle_failed_check(repo, n, head, name, run_id, job_of.get(name))
+                    st = self.classify_failed_check(repo, n, head, name, run_id, job_of.get(name))
+                    if st == "lost":
+                        lost.append(name)
+                        st = "pending"
                 (failed if st == "fail" else pending if st == "pending" else []).append(name)
+            if lost and not failed:  # rerun only when every failure in this poll is a lost runner
+                for name in lost:
+                    self.handle_lost_check(repo, n, head, name, seen[name][1], job_of.get(name))
             if failed:
                 self.save(ci_failures=self.cp.get("ci_failures", 0) + 1)
                 detail = "failed: " + ", ".join(failed)

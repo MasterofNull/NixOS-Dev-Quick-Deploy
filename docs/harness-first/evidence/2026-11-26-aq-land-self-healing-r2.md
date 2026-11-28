@@ -27,3 +27,10 @@ The new checkpoint shape is not migrated from the old one. Rerun behaviour again
 
 ## Hint Feedback
 None.
+
+## Gemini REQUEST_CHANGES follow-up (2026-11-27)
+- Reruns are tracked per (head, run, attempt) with the attempt read from `gh run view --json status,attempt`; a different job lost on a later attempt is rerun again, bounded at 2 reruns per run, then stops with typed `checks_runner_rerun_failed` instead of waiting out `ci_checks_timeout`.
+- Non-list annotation JSON and non-object `run view` JSON are "unknown" plus a `checks_runner_lost_unknown` event, never a TypeError/AttributeError.
+- All failed checks in a poll are classified before any action: any ordinary failure stops with `ci_checks_failed` and no `gh run rerun`; reruns fire only when every failure is runner-lost.
+- A checkpoint holding the previous bare-`True` run value is read as `{attempt:1,count:1}`, counted toward the cap and rewritten in the new shape.
+- Six new tests in `SelfHealing`; each fails on the previous code (hang/timeout, TypeError, rerun fired before ordinary failure) and passes now.

@@ -209,7 +209,10 @@ elif cmd == "repo view":
     print(json.dumps({"nameWithOwner": "o/r"}))
 elif cmd == "run view":
     seq = st.get("run_status", ["completed"])
-    print(json.dumps({"status": seq[0]}))
+    if st.get("run_view_raw") is not None:
+        print(st["run_view_raw"])
+    else:
+        print(json.dumps({"status": seq[0], "attempt": st.get("attempt", 1)}))
     if len(seq) > 1:
         seq.pop(0)
         save()
@@ -218,6 +221,8 @@ elif cmd == "run rerun":
         sys.stderr.write("HTTP 403: cannot rerun\n")
         sys.exit(1)
     st.setdefault("reruns", []).append(a[2])
+    st["attempt"] = st.get("attempt", 1) + 1
+    st["run_status"] = ["in_progress", "completed"]  # a rerun restarts the run
     st.setdefault("rerun_args", []).append(a[3:])
     save()
 elif a[0] == "api":
@@ -231,7 +236,10 @@ elif a[0] == "api":
             save()
             sys.stderr.write("HTTP 502: bad gateway\n")
             sys.exit(1)
-        print(json.dumps(st.get("annotations", {}).get(a[1].split("/")[-2], [])))
+        if st.get("annotations_raw") is not None:
+            print(st["annotations_raw"])
+        else:
+            print(json.dumps(st.get("annotations", {}).get(a[1].split("/")[-2], [])))
     else:
         print(json.dumps(st["jobs"][a[1].rsplit("/", 1)[1]]))
 else:
@@ -1614,6 +1622,82 @@ class SelfHealing(Base):
         self.land("--lanes", "gemini,codex", expect=0)
         self.assertEqual((len(self.calls("gemini")), len(self.calls("codex"))), (1, 1))
         self.assertEqual(self.ghs()["merges"], 1)
+
+    def job(self, name, j):
+        return {"name": name, "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": f"https://x/actions/runs/12/job/{j}"}
+
+    def lc(self, rollups, required, expect, **extra):
+        rollups = [r + [RD_OK] for r in rollups]
+        self.gh_state({"rollups": rollups, "required": required, "jobs": {}, **extra})
+        return self.land("--lanes", "gemini", expect=expect)
+
+    def test_a_different_job_lost_on_attempt_two_is_rerun_again_not_a_hang(self):
+        ok = lambda n: {"name": n, "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.lc([[self.job("test", 3), ok("lint")], [ok("test"), self.job("lint", 5)], [ok("test"), self.job("lint", 5)], [ok("test"), ok("lint")]], ["test", "lint"], 0,
+                    annotations={"3": self.LOST, "5": self.LOST})
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["merges"]), (["12", "12"], 1))
+
+    def test_runner_loss_on_a_third_attempt_stops_with_the_typed_event_within_bounds(self):
+        ok = lambda n: {"name": n, "status": "COMPLETED", "conclusion": "SUCCESS"}
+        r = self.lc([[self.job("test", 3), ok("lint"), ok("docs")], [ok("test"), self.job("lint", 5), ok("docs")],
+                     [ok("test"), self.job("lint", 5), ok("docs")], [ok("test"), ok("lint"), self.job("docs", 7)]], ["test", "lint", "docs"], 1,
+                    annotations={"3": self.LOST, "5": self.LOST, "7": self.LOST})
+        self.assertIn("exhausted", self.stop_line(r))
+        self.assertEqual(self.ghs()["reruns"], ["12", "12"])
+        self.assertEqual(self.kinds()[-1], "checks_runner_rerun_failed")
+        self.assertNotIn("merges", self.ghs())
+
+    def test_non_list_annotation_json_is_unknown_with_an_event_not_a_crash(self):
+        for raw in ("null", '{"message": "Not Found"}', '"x"'):
+            self.tearDown_state()
+            (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink(missing_ok=True)
+            r = self.lc([[self.bad(3)]], ["test"], 1, annotations_raw=raw)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertIn("failed: test", self.stop_line(r))
+            self.assertNotIn("reruns", self.ghs())
+            self.assertEqual(self.kinds()[0], "checks_runner_lost_unknown")
+            self.assertIn("not a JSON list", self.failure_events()[0]["detail"])
+
+    def test_non_object_run_view_json_is_unknown_with_an_event_not_a_crash(self):
+        r = self.lc([[self.bad(3)]], ["test"], 1, annotations={"3": self.LOST}, run_view_raw="null")
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertNotIn("reruns", self.ghs())
+        self.assertIn("checks_runner_lost_unknown", self.kinds())
+        self.assertIn("not a JSON object", [e for e in self.failure_events() if e["kind"] == "checks_runner_lost_unknown"][0]["detail"])
+
+    def test_mixed_lost_and_ordinary_failures_never_rerun_in_either_sort_order(self):
+        for lost_name, plain_name in (("a-lost", "z-plain"), ("z-lost", "a-plain")):
+            self.tearDown_state()
+            self.lc([[self.job(lost_name, 3), self.job(plain_name, 5)]], [lost_name, plain_name], 1,
+                    annotations={"3": self.LOST, "5": [{"message": "Process completed with exit code 1."}]})
+            self.assertNotIn("reruns", self.ghs())
+            self.assertEqual(self.kinds()[-1], "ci_checks_failed")
+            (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink(missing_ok=True)
+
+    def test_old_boolean_runs_checkpoint_resumes_counts_toward_the_cap_and_is_rewritten(self):
+        ok = lambda n: {"name": n, "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "2"
+        self.lc([[self.job("test", 3), ok("lint"), ok("docs")]], ["test", "lint", "docs"], 1, annotations={"3": self.LOST})
+        cp_file = next((self.S / "state").glob("*/checkpoint.json"))
+        cp = json.loads(cp_file.read_text())
+        runs = cp["runner_lost"]["runs"]
+        self.assertEqual(list(runs.values()), [{"attempt": 1, "count": 1}])
+        cp["runner_lost"]["runs"] = {k: True for k in runs}  # the previous slice's shape
+        cp_file.write_text(json.dumps(cp))
+        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "5"
+        g = self.ghs()
+        g.update({"rollups": [[ok("test"), self.job("lint", 5), ok("docs"), RD_OK], [ok("test"), self.job("lint", 5), ok("docs"), RD_OK],
+                              [ok("test"), ok("lint"), self.job("docs", 7), RD_OK]],
+                  "attempt": 2, "run_status": ["completed"], "reruns": [], "annotations": {"5": self.LOST, "7": self.LOST}})
+        self.gh_state(g)
+        r = self.land("--lanes", "gemini", expect=1)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertNotIn("unexpected", r.stderr)
+        self.assertIn("exhausted", self.stop_line(r))  # the old boolean counted as one spent rerun
+        self.assertEqual(self.ghs()["reruns"], ["12"])
+        self.assertEqual(self.kinds()[-1], "checks_runner_rerun_failed")
+        self.assertEqual(list(json.loads(cp_file.read_text())["runner_lost"]["runs"].values()), [{"attempt": 2, "count": 2}])
 
     def land_checks(self, rollups, expect, **extra):
         rollups = [r + [RD_OK] for r in rollups]
