@@ -32,7 +32,7 @@ opentelemetry-instrumentation-aiohttp-client>=0.66b2
 
 # Database (for telemetry storage)
 psycopg[binary]>=3.2.0
-sqlalchemy>=2.0.0
+sqlalchemy>=2.1.9
 
 # Session Management
 redis[hiredis]>=5.0.0
