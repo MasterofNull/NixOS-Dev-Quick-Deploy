@@ -36,7 +36,7 @@ huggingface-hub>=1.5.0
 
 # Utilities
 pyyaml>=6.0.3
-python-dotenv>=1.2.2
+python-dotenv>=1.2.4
 click>=8.3.1
 
 # Monitoring & Logging
