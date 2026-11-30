@@ -24,7 +24,7 @@ redis>=5.2.1
 sqlalchemy>=2.1.9
 
 # Vector embeddings
-sentence-transformers>=3.3.1
+sentence-transformers>=6.3.0
 
 # Caching and utilities
 python-dateutil>=4.0.0
