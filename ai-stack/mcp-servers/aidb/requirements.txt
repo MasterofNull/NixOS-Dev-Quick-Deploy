@@ -23,7 +23,7 @@ httpx>=0.28.1
 
 # LLM libraries (LlamaIndex for RAG instead of LangChain)
 # upper bound <0.15: llama-index 0.x minors are breaking
-llama-index-core>=0.14.8,<0.15
+llama-index-core>=0.14.26,<0.15
 # upper bound <0.7: tracks llama-index-core 0.x minors
 llama-index-embeddings-huggingface>=0.6.1,<0.7
 sentence-transformers>=5.2.0  # first release allowing transformers 5.x (5.1.x caps transformers<5)
