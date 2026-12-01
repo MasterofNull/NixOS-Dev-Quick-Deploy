@@ -113,7 +113,7 @@ def main() -> int:
 
     # MEDIUM boundaries.rs: a relative import across contexts is a boundary call.
     rel = make_repo()
-    (rel / "scripts/b/x.py").write_text("from . import task_registry\n")
+    (rel / "scripts/b/x.py").write_text("from ..a import task_registry\n")
     sh(rel, "git", "add", "-A")
     rc, out = run(rel, "boundaries", "--staged")
     expect("cross-context relative import flagged", rc != 0 and "crosses K3 -> K1" in out, out)
