@@ -499,7 +499,7 @@ resolve_context_profile() {
 }
 
 build_codex_prompt() {
-    local profile="$1" prompt="$2" grounding
+    local profile="$1" prompt="$2" findings_block="${3:-}" grounding
     grounding="$(harness_grounding codex "$profile" 2>/dev/null || true)"
     if [[ "$profile" == "lean" ]]; then
         printf '%s\n\n' "${grounding}"
@@ -521,6 +521,7 @@ build_codex_prompt() {
 === END CONSTRAINTS ===
 
 LEAN_EOF
+        [[ -z "$findings_block" ]] || printf '%s\n\n' "$findings_block"
         printf '%s' "$prompt"
         return 0
     fi
@@ -561,6 +562,7 @@ LEAN_EOF
 === END CONSTRAINTS ===
 
 FULL_EOF
+    [[ -z "$findings_block" ]] || printf '%s\n\n' "$findings_block"
     printf '%s' "$prompt"
 }
 
@@ -599,9 +601,19 @@ cmd_delegate() {
     info "Mode:            $mode"
     info "Output file:     $output_file"
 
+    local findings_path="$DELEGATION_DIR/findings/${id}.jsonl"
+    local ledger_path="$DELEGATION_DIR/ledger/${id}.jsonl"
+    local findings_block=""
+    if [[ -f "$SCRIPT_DIR/aq-ledger" ]]; then
+        findings_block="=== DURABLE FINDINGS CHECKPOINT ===
+ledger_path: ${ledger_path} | findings_path: ${findings_path}
+Append verified facts as you go (root_cause, fix+commit_sha, test pass/fail, fact — no speculation):
+scripts/ai/aq-ledger finding --id ${id} --kind <root_cause|fix|test|fact> --fact \"<verified fact>\""
+    fi
+
     local profile; profile="$(resolve_context_profile "$CONTEXT_PROFILE" "$ROLE" "$prompt")"
     # Sentinel keeps the prompt's trailing newlines: $(...) alone would strip them.
-    local full_prompt; full_prompt="$(build_codex_prompt "$profile" "$prompt"; printf x)"; full_prompt="${full_prompt%x}"
+    local full_prompt; full_prompt="$(build_codex_prompt "$profile" "$prompt" "$findings_block"; printf x)"; full_prompt="${full_prompt%x}"
     info "Context profile: ${profile} (wrapper-injected $(( ${#full_prompt} - ${#prompt} )) bytes, ~$(( (${#full_prompt} - ${#prompt}) / 4 )) tokens)"
 
     # CS-1: isolate this dispatch in its own git worktree by default so codex
@@ -641,7 +653,7 @@ cmd_delegate() {
 
     local ledger_task="${prompt:0:120}"
     local ledger_args=(init --id="$id" --lane=codex --role="$ROLE" --task="${ledger_task//$'\n'/ }"
-        --pid="$$" --resume-policy=confirm)
+        --pid="$$" --resume-policy=confirm --findings-path="$findings_path")
     [[ -z "$PROMPT_FILE" ]] || ledger_args+=(--brief-path="$PROMPT_FILE")
     [[ -z "$wt_path" ]] || ledger_args+=(--worktree="$wt_path" --branch="$wt_branch")
     ledger "${ledger_args[@]}"
