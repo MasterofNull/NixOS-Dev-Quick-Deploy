@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Regression tests for aq-hints advisor import warning and NixOS/service hint relevance."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+AQ_HINTS = ROOT / "scripts" / "ai" / "aq-hints"
+HYBRID_DIR = ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator"
+MCP_ROOT = ROOT / "ai-stack" / "mcp-servers"
+
+os.environ.setdefault("AI_STRICT_ENV", "false")
+for _p in (MCP_ROOT, HYBRID_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from hints_engine import HintsEngine  # noqa: E402
+
+
+def assert_true(condition: bool, message: str) -> None:
+    if not condition:
+        raise AssertionError(message)
+
+
+def _is_nixos_service_hint(hint: dict[str, object]) -> bool:
+    raw_tags = hint.get("tags")
+    tag_text = " ".join(str(t) for t in raw_tags) if isinstance(raw_tags, list) else ""
+    haystack = " ".join(
+        [
+            str(hint.get("id", "")),
+            str(hint.get("title", "")),
+            str(hint.get("snippet", "")),
+            tag_text,
+        ]
+    ).lower()
+    return any(tok in haystack for tok in ("nixos", "systemd", "service", "mkhardenedservice", "mkif"))
+
+
+def test_cli_no_advisor_warning_and_relevant_ranking() -> None:
+    query = "how do I configure NixOS services"
+    env = dict(os.environ)
+    env.pop("MCP_SERVER_MODE", None)
+    env.pop("QDRANT_URL", None)
+
+    text_proc = subprocess.run(
+        [sys.executable, str(AQ_HINTS), query],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert_true(text_proc.returncode == 0, f"aq-hints text failed: {text_proc.stderr}")
+    combined_text = f"{text_proc.stdout}\n{text_proc.stderr}"
+    assert_true(
+        "advisor_detector" not in combined_text,
+        f"unexpected advisor_detector warning in aq-hints output:\n{combined_text}",
+    )
+
+    json_proc = subprocess.run(
+        [sys.executable, str(AQ_HINTS), query, "--format=json"],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert_true(json_proc.returncode == 0, f"aq-hints json failed: {json_proc.stderr}")
+    assert_true(
+        "advisor_detector" not in f"{json_proc.stdout}\n{json_proc.stderr}",
+        f"unexpected advisor_detector warning in aq-hints json output:\n{json_proc.stderr}",
+    )
+
+    payload = json.loads(json_proc.stdout)
+    hints = payload.get("hints", [])
+    assert_true(isinstance(hints, list) and len(hints) >= 1, f"expected hints, got: {payload}")
+    assert_true(
+        _is_nixos_service_hint(hints[0]),
+        f"expected top hint to be NixOS/service relevant, got: {hints[0]}",
+    )
+    hint_ids = [str(h.get("id", "")) for h in hints]
+    assert_true(
+        "prompt_coaching_continue_rescue" not in hint_ids,
+        f"unrelated Continue/editor coaching should not fire on NixOS service query: {hint_ids}",
+    )
+
+
+def test_hermetic_engine_relevance_over_unrelated_errors_and_gaps() -> None:
+    with tempfile.TemporaryDirectory(prefix="aq-hints-relevance-") as tmp:
+        tmpdir = Path(tmp)
+        audit_log = tmpdir / "tool-audit.jsonl"
+        audit_log.write_text(
+            "\n".join(
+                json.dumps({"tool_name": "recall_agent_memory", "outcome": "error", "error_message": "timeout"})
+                for _ in range(3)
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        gaps_log = tmpdir / "query-gaps.jsonl"
+        gaps_log.write_text(
+            json.dumps({"query_text": "KV cache compression"}) + "\n",
+            encoding="utf-8",
+        )
+        empty_feedback = tmpdir / "hint-feedback.jsonl"
+        empty_feedback.write_text("", encoding="utf-8")
+
+        engine = HintsEngine(
+            gaps_jsonl_path=gaps_log,
+            audit_log_path=audit_log,
+            hint_feedback_path=empty_feedback,
+        )
+        assert_true(
+            engine._registry_path.exists(),
+            f"default registry path should exist: {engine._registry_path}",
+        )
+
+        ranked = engine.rank("how do I configure NixOS services", max_hints=4, agent_type="human")
+        assert_true(len(ranked) >= 1, "expected at least one ranked hint")
+        ranked_ids = [h.id for h in ranked]
+        assert_true(
+            ranked_ids[0] == "systemd_hardening"
+            or _is_nixos_service_hint(
+                {"id": ranked[0].id, "title": ranked[0].title, "snippet": ranked[0].snippet, "tags": ranked[0].tags}
+            ),
+            f"expected NixOS/service hint ranked first, got: {ranked_ids}",
+        )
+        assert_true(
+            "gap_kv_cache_compression" not in ranked_ids,
+            f"unrelated KV cache compression gap should not match single-char token 'i': {ranked_ids}",
+        )
+        assert_true(
+            "prompt_coaching_continue_rescue" not in ranked_ids,
+            f"Continue/editor coaching should not match 'configure': {ranked_ids}",
+        )
+        if "runtime_tool_error_recall_agent_memory" in ranked_ids:
+            assert_true(
+                ranked_ids.index("runtime_tool_error_recall_agent_memory") > 0,
+                f"unrelated runtime tool error must not outrank NixOS/service hint: {ranked_ids}",
+            )
+
+
+def test_llm_router_cli_import_silent_under_strict_env() -> None:
+    env = dict(os.environ)
+    env["AI_STRICT_ENV"] = "true"
+    env.pop("MCP_SERVER_MODE", None)
+    env.pop("QDRANT_URL", None)
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            f"import sys; sys.path.insert(0, {str(HYBRID_DIR)!r}); import knowledge.llm_router",
+        ],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert_true(proc.returncode == 0, f"llm_router CLI import failed: {proc.stderr}")
+    assert_true(
+        "advisor_detector" not in f"{proc.stdout}\n{proc.stderr}",
+        f"unexpected advisor_detector warning on CLI import:\n{proc.stdout}\n{proc.stderr}",
+    )
+
+
+def main() -> int:
+    test_cli_no_advisor_warning_and_relevant_ranking()
+    test_hermetic_engine_relevance_over_unrelated_errors_and_gaps()
+    test_llm_router_cli_import_silent_under_strict_env()
+    print("PASS: aq-hints emits no advisor_detector warning and ranks relevant NixOS/service hints first")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

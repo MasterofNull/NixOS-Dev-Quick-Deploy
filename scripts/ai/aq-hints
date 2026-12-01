@@ -49,10 +49,17 @@ from typing import Any, Dict, List, Optional
 # Resolve symlinks so local-bin wrappers (e.g. ~/.local/bin/aq-hints -> repo script)
 # still compute the correct repository root.
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-_ENGINE_DIR = _REPO_ROOT / "ai-stack/mcp-servers/hybrid-coordinator"
+_MCP_ROOT = _REPO_ROOT / "ai-stack/mcp-servers"
+_ENGINE_DIR = _MCP_ROOT / "hybrid-coordinator"
 
-if str(_ENGINE_DIR) not in sys.path and _ENGINE_DIR.exists():
-    sys.path.insert(0, str(_ENGINE_DIR))
+for _p in (_MCP_ROOT, _ENGINE_DIR):
+    if str(_p) not in sys.path and _p.exists():
+        sys.path.insert(0, str(_p))
+
+# CLI invocation does not run inside the systemd hybrid-coordinator service env
+# (QDRANT_URL, POSTGRES_PASSWORD_FILE, etc.), so disable strict server-env checks
+# unless the caller explicitly opted in.
+os.environ.setdefault("AI_STRICT_ENV", "false")
 
 try:
     from hints_engine import HintsEngine  # type: ignore[import]

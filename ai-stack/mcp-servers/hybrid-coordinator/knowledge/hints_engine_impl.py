@@ -127,11 +127,11 @@ class HintsEngine:
         report_json_path: Optional[Path] = None,
         hint_feedback_path: Optional[Path] = None,
     ) -> None:
-        # Registry YAML: ai-stack/prompts/registry.yaml relative to this file's
-        # parent.parent.parent (hybrid-coordinator -> mcp-servers -> ai-stack)
+        # Registry YAML: ai-stack/prompts/registry.yaml relative to this file
+        # (knowledge/hints_engine_impl.py -> hybrid-coordinator -> mcp-servers -> ai-stack)
         if registry_path is None:
             self._registry_path = (
-                Path(__file__).parent.parent.parent / "prompts" / "registry.yaml"
+                Path(__file__).resolve().parents[3] / "prompts" / "registry.yaml"
             )
         else:
             self._registry_path = registry_path
@@ -618,6 +618,7 @@ class HintsEngine:
         # When enough non-overused candidates exist, keep dominant hints out
         # of the final set entirely for this ranking window.
         if len(available_non_overused) >= max_hints:
+            selected.sort(key=lambda h: h.score, reverse=True)
             return selected[:max_hints]
         for h in deferred_overused:
             if len(selected) >= max_hints:
@@ -630,6 +631,7 @@ class HintsEngine:
                 break
             take(h)
 
+        selected.sort(key=lambda h: h.score, reverse=True)
         return selected
 
     def _apply_efficiency_adjustment(self, hint: Hint) -> Hint:
@@ -1366,26 +1368,49 @@ class HintsEngine:
                 mean_score = 0.5
             mean_score = max(0.0, min(1.0, mean_score))
 
-            # Tag overlap bonus
+            # Tag/title/description overlap bonus using meaningful query tokens
             tags_lower = [t.lower() for t in tags]
-            overlap_count = sum(
-                1
-                for tok in query_tokens
-                if tok in tags_lower or tok in description
-            )
+            entry_text_tokens = set(re.findall(r"[a-z0-9]+", f"{title.lower()} {description}"))
+            entry_text_stems = {t[:-1] for t in entry_text_tokens if len(t) >= 4 and t.endswith("s")}
+            tag_stems = {t[:-1] for t in tags_lower if len(t) >= 4 and t.endswith("s")}
+            _reg_stopwords = {
+                "how", "the", "and", "for", "with", "this", "that", "from", "into",
+                "are", "can", "does", "what", "when", "where", "why", "use", "using",
+            }
+            meaningful_tokens = [
+                tok for tok in query_tokens
+                if len(tok) >= 3 and tok not in _reg_stopwords
+            ]
+
+            overlap_count = 0
+            for tok in meaningful_tokens:
+                stem = tok[:-1] if len(tok) >= 4 and tok.endswith("s") else tok
+                if (
+                    tok in tags_lower
+                    or stem in tags_lower
+                    or tok in tag_stems
+                    or tok in entry_text_tokens
+                    or stem in entry_text_tokens
+                    or tok in entry_text_stems
+                ):
+                    overlap_count += 1
             tag_overlap_bonus = min(1.0 + overlap_count * 0.15, 1.6)
 
             base_score = mean_score * tag_overlap_bonus
 
-            # NixOS context boost
+            # NixOS context boost (explicit context or query mentions nix/nixos)
             nix_boost = 0.0
-            if context_lower and any(
-                "nixos" in t or t == "nix" for t in tags_lower
-            ):
-                if "nix" in context_lower or "nixos" in context_lower:
+            has_nix_tag = any("nixos" in t or t == "nix" for t in tags_lower)
+            if has_nix_tag:
+                if (context_lower and ("nix" in context_lower or "nixos" in context_lower)) or any(
+                    tok in {"nix", "nixos"} for tok in query_tokens
+                ):
                     nix_boost = 0.2
 
-            score = min(1.0, base_score * 0.6 + nix_boost)
+            if meaningful_tokens and overlap_count == 0 and nix_boost == 0.0:
+                score = min(0.35, base_score * 0.35)
+            else:
+                score = min(0.95, base_score * 0.65 + min(0.20, overlap_count * 0.08) + nix_boost)
 
             snippet = template_text.strip()[:200]
             reason = f"Registry score {score:.0%}, tags: {tags}"
@@ -1403,6 +1428,7 @@ class HintsEngine:
                 )
             )
 
+        hints.sort(key=lambda h: h.score, reverse=True)
         return hints
 
     # ------------------------------------------------------------------
@@ -1639,9 +1665,13 @@ class HintsEngine:
                 )
             )
 
-        continue_focus = any(
-            token in query_lower
-            for token in ("continue", "editor", "codium", "extension", "mcp", "config", "cn ")
+        query_token_set = set(query_tokens)
+        continue_focus = (
+            bool(query_token_set & {"continue", "editor", "codium", "vscodium", "extension"})
+            or any(
+                phrase in query_lower
+                for phrase in ("continue config", "continue.dev", "continue-local", "cn ")
+            )
         )
         if continue_focus:
             hints.append(
@@ -2683,12 +2713,24 @@ class HintsEngine:
             relevant = tool.lower() in query_lower or any(tok in top_error.lower() for tok in query_tokens if len(tok) >= 4)
             if not relevant and count < 2:
                 continue
+            diagnostic_query = (not query_tokens) or bool(
+                set(query_tokens) & {
+                    "error", "errors", "fail", "failed", "failing", "failure",
+                    "debug", "tool", "tools", "audit", "health", "status", "telemetry",
+                }
+            )
+            if relevant or diagnostic_query:
+                err_score = min(0.92, 0.62 + min(count, 6) * 0.05)
+            else:
+                # Keep unrelated background tool errors visible only as low-priority
+                # fallback so they do not crowd out domain-relevant hints.
+                err_score = min(0.40, 0.26 + min(count, 4) * 0.03)
             hints.append(
                 Hint(
                     id=f"runtime_tool_error_{re.sub(r'[^a-z0-9]+', '_', tool.lower())}",
                     type="runtime_signal",
                     title=f"Recent tool errors detected: {tool}",
-                    score=min(0.92, 0.62 + min(count, 6) * 0.05),
+                    score=err_score,
                     snippet=(
                         f"{tool} failed {count} times recently."
                         + (f" Top error: {top_error[:140]}" if top_error else "")
@@ -2737,7 +2779,17 @@ class HintsEngine:
             fuzzy_score = lcs_len / max(query_len, len(gap_lower), 1)
             fuzzy_score = min(1.0, fuzzy_score)
 
-            token_match = any(tok in gap_lower for tok in query_tokens)
+            gap_tokens = set(re.findall(r"[a-z0-9]+", gap_lower))
+            meaningful_gap_query_tokens = [
+                tok for tok in query_tokens
+                if len(tok) >= 4 and tok not in {
+                    "that", "this", "with", "from", "into", "have", "what", "when", "where",
+                }
+            ]
+            token_match = any(
+                tok in gap_tokens or (tok.endswith("s") and tok[:-1] in gap_tokens)
+                for tok in meaningful_gap_query_tokens
+            )
 
             if fuzzy_score <= 0.25 and not token_match:
                 continue
@@ -2772,6 +2824,7 @@ class HintsEngine:
     def _hints_from_static_rules(self, query_tokens: List[str]) -> List[Hint]:
         hints: List[Hint] = []
         token_set = set(query_tokens)
+        token_stems = {tok[:-1] for tok in query_tokens if len(tok) >= 4 and tok.endswith("s")}
         # Multi-word keywords ("new script", "hash mismatch") can never be a single
         # token; match them as consecutive tokens instead.
         token_line = " " + " ".join(query_tokens) + " "
@@ -2779,16 +2832,32 @@ class HintsEngine:
         def _kw_match(kw: str) -> bool:
             parts = re.findall(r"[a-z0-9]+", kw.lower())
             if len(parts) <= 1:
-                return kw in token_set or (bool(parts) and parts[0] in token_set)
+                single = parts[0] if parts else kw.lower()
+                single_stem = single[:-1] if len(single) >= 4 and single.endswith("s") else single
+                return (
+                    kw in token_set
+                    or single in token_set
+                    or single in token_stems
+                    or single_stem in token_set
+                    or single_stem in token_stems
+                )
             return (" " + " ".join(parts) + " ") in token_line
 
         for rule in _STATIC_RULES:
             keywords: List[str] = rule["keywords"]
-            matched = any(_kw_match(kw) for kw in keywords)
-            if not matched:
+            tags: List[str] = list(rule.get("tags") or [])
+            kw_matches = sum(1 for kw in keywords if _kw_match(kw))
+            tag_matches = sum(1 for tag in tags if _kw_match(tag))
+            if kw_matches == 0 and tag_matches == 0:
                 continue
 
-            score = 0.5 * 0.1  # weight 0.1
+            # Weight direct keyword matches significantly higher than tag-only matches so
+            # rules matching both the topic keyword and domain tag (e.g. "service" + "nixos")
+            # outrank generic tag-only matches and unrelated fallback hints.
+            if kw_matches > 0:
+                score = min(0.84, 0.56 + 0.10 * kw_matches + 0.06 * tag_matches)
+            else:
+                score = min(0.54, 0.38 + 0.08 * tag_matches)
 
             hints.append(
                 Hint(
@@ -2797,12 +2866,13 @@ class HintsEngine:
                     title=rule["title"],
                     score=score,
                     snippet=rule["snippet"],
-                    reason=f"Keyword match in workflow rules (keywords: {keywords})",
-                    tags=list(rule["tags"]),
+                    reason=f"Keyword/tag match in workflow rules (keywords: {keywords})",
+                    tags=tags,
                     agent_hints={},
                 )
             )
 
+        hints.sort(key=lambda h: h.score, reverse=True)
         return hints
 
 

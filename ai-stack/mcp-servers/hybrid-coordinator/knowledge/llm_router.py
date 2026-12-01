@@ -17,6 +17,7 @@ import threading
 import time
 import json
 import os
+import sys
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -25,13 +26,26 @@ from enum import Enum
 
 logger = logging.getLogger(__name__)
 
+# Ensure hybrid-coordinator and mcp-servers roots are importable when this module
+# is loaded standalone or from CLI tools (e.g. aq-hints).
+_HYBRID_DIR = Path(__file__).resolve().parent.parent
+_MCP_ROOT = _HYBRID_DIR.parent
+for _extra_path in (_HYBRID_DIR, _MCP_ROOT):
+    if _extra_path.exists() and str(_extra_path) not in sys.path:
+        sys.path.insert(0, str(_extra_path))
+
+_SERVER_MODE = bool((os.getenv("MCP_SERVER_MODE") or "").strip())
+
 # Import advisor detector and config
 try:
     from advisor_detector import DecisionPointDetector, DecisionPoint
     from config import Config
     _ADVISOR_AVAILABLE = True
-except ImportError:
-    logger.warning("advisor_detector or config not available, advisor strategy disabled")
+except (ImportError, RuntimeError):
+    if _SERVER_MODE:
+        logger.warning("advisor_detector or config not available, advisor strategy disabled")
+    else:
+        logger.debug("advisor_detector or config not available in CLI mode, advisor strategy disabled")
     _ADVISOR_AVAILABLE = False
     DecisionPointDetector = None
     DecisionPoint = None
@@ -47,8 +61,11 @@ try:
         validate_profile as _validate_profile,
     )
     _CONTRACT_AVAILABLE = True
-except ImportError:
-    logger.warning("routing_contract not available, using legacy cost estimates")
+except (ImportError, RuntimeError):
+    if _SERVER_MODE:
+        logger.warning("routing_contract not available, using legacy cost estimates")
+    else:
+        logger.debug("routing_contract not available in CLI mode, using legacy cost estimates")
     _CONTRACT_AVAILABLE = False
 
 
