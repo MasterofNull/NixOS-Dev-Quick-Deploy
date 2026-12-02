@@ -30,5 +30,5 @@ many=""; for i in $(seq 1 35); do many+="  │ L2    │ 0.2.1:svc$i │ port bo
 many+="  │ L5    │ 0.10.71                      │ aq-baseline │   ✗    │"
 ids4="$(qa_failed_ids "$many")"
 [[ "$ids4" == 0.10.71,* ]] && [[ "$(tr ',' '\n' <<< "$ids4" | wc -l)" -eq 30 ]] || { echo "FAIL: non-live failures must come first within the 30 cap, got '$ids4'"; exit 1; }
-rg -q 'fail "QA phase 0 failed: \$\(qa_failed_ids' "$ROOT/scripts/governance/tier0-validation-gate.sh" || { echo "FAIL: phase-0 failure must carry ids"; exit 1; }
+grep -qE 'fail "QA phase 0 failed: \$\(qa_failed_ids' "$ROOT/scripts/governance/tier0-validation-gate.sh" || { echo "FAIL: phase-0 failure must carry ids"; exit 1; }
 echo "PASS: tier0 failed QA rows carry their reason from progress JSONL"
