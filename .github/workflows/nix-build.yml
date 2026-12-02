@@ -55,22 +55,25 @@ jobs:
             substituters = https://cache.nixos.org https://nix-community.cachix.org https://cosmic.cachix.org
             trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cosmic.cachix.org-1:Dya9IyXD4xdBehWjrkPv6rtxpmMdRel02smYzA85dPE=
 
+      - name: Add 4G swap
+        # `nix flake check --all-systems --no-build` and llama-cpp's vulkan-shaders-gen both
+        # peak above the 7 GB hosted runner RAM; provision swap before flake evaluation.
+        run: |
+          sudo fallocate -l 4G /swapfile-ci && sudo chmod 600 /swapfile-ci && sudo mkswap /swapfile-ci >/dev/null && sudo swapon /swapfile-ci && free -g
+
       - name: Check flake
         # Evaluate every output on every system. --no-build: `checks` holds VM install tests
         # (aqos-install-vm-disko-*) that cannot boot without KVM and starved the hosted runner
         # (lost communication after 56 min, PR #697); the real system build is the next step.
         timeout-minutes: 20
         run: nix flake check --all-systems --no-build
-      
-      - name: Add swap and pre-build llama-cpp alone
+
+      - name: Pre-build llama-cpp alone
         # llama-cpp's vulkan-shaders-gen spawns its own compiler processes regardless of
         # --cores; beside other builds, fork() hit ENOMEM on the hosted runner ("Failed to
         # fork process" -> missing matmul shader symbols -> ld failure, 2026-10-02). Swap
-        # plus a solo build removes the contention; the system build then reuses it.
+        # (provisioned above) plus a solo build removes the contention; the system build then reuses it.
         run: |
-          sudo fallocate -l 4G /swapfile-ci && sudo chmod 600 /swapfile-ci
-          sudo mkswap /swapfile-ci >/dev/null && sudo swapon /swapfile-ci
-          free -g
           nix build .#nixosConfigurations.hyperd-ai-dev.pkgs.llama-cpp \
             --max-jobs 1 --cores 2 --no-link --print-build-logs
 
