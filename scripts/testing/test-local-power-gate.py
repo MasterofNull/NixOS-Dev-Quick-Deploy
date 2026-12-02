@@ -54,8 +54,9 @@ class PowerGate(unittest.TestCase):
     def tearDown(self) -> None:
         self._td.cleanup()
 
-    def set_load(self, v: float) -> None:
-        w(self.load, f"0.1 {v} 0.3 1/100 999")
+    def set_load(self, load5: float, load1: float | None = None) -> None:
+        l1 = load5 if load1 is None else load1
+        w(self.load, f"{l1} {load5} 0.3 1/100 999")
 
     def run_gate(self, sysroot: Path, state: Path | None = None) -> dict:
         return power_gate.evaluate(sysroot, self.load, ncpu=10, state_file=state)
@@ -73,9 +74,9 @@ class PowerGate(unittest.TestCase):
         self.assertTrue(self.run_gate(make_sys(self.tmp / "s", ac="0", bat="50"))["ok"])
 
     def test_hot_defers(self) -> None:
-        d = self.run_gate(make_sys(self.tmp / "s", temp_mc="85000"))
+        d = self.run_gate(make_sys(self.tmp / "s", temp_mc="89000"))
         self.assertFalse(d["ok"])
-        self.assertIn("85C", d["reasons"][0])
+        self.assertIn("89C", d["reasons"][0])
 
     def test_unreadable_temp_defers(self) -> None:
         d = self.run_gate(make_sys(self.tmp / "s", temp_mc=None))
@@ -128,15 +129,15 @@ class PowerGate(unittest.TestCase):
         self.assertIn("below 80%", d["reasons"][0])
 
     def test_env_max_temp_override(self) -> None:
-        s = make_sys(self.tmp / "s", temp_mc="85000")
-        self._env(AQ_POWER_GATE_MAX_TEMP_C="90")
+        s = make_sys(self.tmp / "s", temp_mc="89000")
+        self._env(AQ_POWER_GATE_MAX_TEMP_C="92")
         self.assertTrue(self.run_gate(s)["ok"])
         self._env(AQ_POWER_GATE_MAX_TEMP_C="60")
         self.assertFalse(self.run_gate(make_sys(self.tmp / "s2", temp_mc="65000"))["ok"])
 
     def test_bad_env_values_fall_back(self) -> None:
         self._env(AQ_POWER_GATE_MAX_TEMP_C="hot", AQ_POWER_GATE_MIN_BATTERY_PCT="x")
-        self.assertEqual(power_gate.max_temp_c(self.tmp), 80.0)
+        self.assertEqual(power_gate.max_temp_c(self.tmp), 88.0)
         self.assertEqual(power_gate.min_battery_pct(), 50)
 
     def test_non_finite_env_values_fail_closed_to_default(self) -> None:
@@ -151,7 +152,7 @@ class PowerGate(unittest.TestCase):
             )
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
-                self.assertEqual(power_gate.max_temp_c(self.tmp), 80.0, bad)
+                self.assertEqual(power_gate.max_temp_c(self.tmp), 88.0, bad)
                 self.assertEqual(power_gate.min_battery_pct(), 50, bad)
             self.assertIn("non-finite", err.getvalue())
         # A hot CPU must still defer (nan used to disable the ceiling).
@@ -210,7 +211,77 @@ class PowerGate(unittest.TestCase):
         s = make_sys(self.tmp / "s")
         w(s / "class/hwmon/hwmon2/name", "acpitz")
         w(s / "class/hwmon/hwmon2/temp1_crit", "60000")
+        self.assertEqual(power_gate.max_temp_c(s), 88.0)
+
+    def test_fallback_88c_when_no_trip_point(self) -> None:
+        s_ok = make_sys(self.tmp / "s_ok", temp_mc="86000")
+        self.assertEqual(power_gate.max_temp_c(s_ok), 88.0)
+        self.assertTrue(self.run_gate(s_ok)["ok"])
+        s_hot = make_sys(self.tmp / "s_hot", temp_mc="89000")
+        d = self.run_gate(s_hot)
+        self.assertFalse(d["ok"])
+        self.assertIn("89C >= 88C", d["reasons"][0])
+
+    def test_trip_point_minus_margin_overrides_fallback(self) -> None:
+        s = make_sys(self.tmp / "s_trip", temp_mc="82000")
+        w(s / "class/hwmon/hwmon5/temp1_crit", "95000")
         self.assertEqual(power_gate.max_temp_c(s), 80.0)
+        d = self.run_gate(s)
+        self.assertFalse(d["ok"])
+        self.assertIn("82C >= 80C", d["reasons"][0])
+        self._env(AQ_POWER_GATE_TEMP_MARGIN_C="10")
+        self.assertEqual(power_gate.max_temp_c(s), 85.0)
+        self.assertTrue(self.run_gate(s)["ok"])
+
+    def test_load1_fast_recovery_clears_busy_state(self) -> None:
+        s = make_sys(self.tmp / "s_load")
+        st = self.tmp / "state" / "power-gate.state"
+        # Enter busy when both load5 and load1 are high.
+        self.set_load(load5=0.75 * 10, load1=0.75 * 10)
+        self.assertFalse(self.run_gate(s, st)["ok"])
+        # Genuinely busy (high load1 + high load5) stays deferred.
+        self.set_load(load5=0.62 * 10, load1=0.60 * 10)
+        self.assertFalse(self.run_gate(s, st)["ok"])
+        # Finished burst: load5 still high, load1 <= BUSY_LEAVE*ncpu clears busy state.
+        self.set_load(load5=0.72 * 10, load1=0.40 * 10)
+        self.assertTrue(self.run_gate(s, st)["ok"])
+        # Subsequent check while load5 is still decaying does not flip-flop back to busy.
+        self.set_load(load5=0.71 * 10, load1=0.35 * 10)
+        self.assertTrue(self.run_gate(s, st)["ok"])
+        # Stateless caller (e.g. aq-transcribe) also clears when load1 <= BUSY_LEAVE*ncpu.
+        self.set_load(load5=0.75 * 10, load1=0.40 * 10)
+        self.assertTrue(self.run_gate(s, None)["ok"])
+        # A new sustained load re-enters busy.
+        self.set_load(load5=0.72 * 10, load1=0.70 * 10)
+        self.assertFalse(self.run_gate(s, st)["ok"])
+
+    def test_negative_and_non_finite_load1_preserve_busy_state(self) -> None:
+        s = make_sys(self.tmp / "s_bad_load1")
+        st = self.tmp / "state" / "power-gate.state"
+        for raw_load1 in ("-1", "nan", "inf", "-inf"):
+            w(st, "busy")
+            w(self.load, f"{raw_load1} 8.0 7.0 1/100 1")
+            d = self.run_gate(s, st)
+            self.assertFalse(d["ok"], raw_load1)
+            self.assertIsNone(d["readings"]["load1"], raw_load1)
+            self.assertEqual(d["readings"]["load5"], 8.0, raw_load1)
+            self.assertEqual(st.read_text().strip(), "busy", raw_load1)
+        for bad_load1 in (-1.0, float("nan"), float("inf"), float("-inf")):
+            w(st, "busy")
+            self.assertTrue(power_gate._load_busy(8.0, 10, st, load1=bad_load1), bad_load1)
+            self.assertEqual(st.read_text().strip(), "busy", bad_load1)
+
+    def test_negative_and_non_finite_load5_fail_closed(self) -> None:
+        s = make_sys(self.tmp / "s_bad_load5")
+        st = self.tmp / "state" / "power-gate.state"
+        for raw_load5 in ("-1", "nan", "inf", "-inf"):
+            w(st, "busy")
+            w(self.load, f"0.1 {raw_load5} 7.0 1/100 1")
+            d = self.run_gate(s, st)
+            self.assertFalse(d["ok"], raw_load5)
+            self.assertIsNone(d["readings"]["load5"], raw_load5)
+            self.assertIn("loadavg unreadable", d["reasons"][0])
+            self.assertEqual(st.read_text().strip(), "busy", raw_load5)
 
     def _cli(
         self, sysroot: Path, *extra: str, env: dict | None = None
