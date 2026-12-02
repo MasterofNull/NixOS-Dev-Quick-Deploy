@@ -75,7 +75,8 @@ class CodexLocalCapWarnOnly(Base):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(self.marker.exists(), "codex must run when only the local cap is exceeded")
         self.assertIn("WARN", r.stderr)
-        self.assertIn("local headless cap", r.stderr)
+        self.assertIn("local headless budget advisory (warn-only)", r.stderr)
+        self.assertNotIn("--force-budget", r.stderr)  # a no-op in warn-only mode
         self.assertIn("2000000/1000000", r.stdout)  # usage still measured and logged
 
     def test_budget_check_only_reports_and_exits_zero_by_default(self):
@@ -231,6 +232,81 @@ wait
                            timeout=30, env=self.env)
         self.assertEqual(r.returncode, 7)
         self.assertIn("some-output", r.stdout)
+
+
+class NestedGroupsAndTempFiles(NoOrphanedChildren):
+    """Review findings on the first revision: nested sessions escaped SIGKILL; temp files leaked."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        # A CLI that ignores TERM, with a TERM-ignoring child: only SIGKILL of its group reaps it.
+        self.stubborn = executable(self.dir / "stubborn", f"""#!/usr/bin/env bash
+trap '' TERM
+sleep 300 &
+echo $! >> {self.pids}
+echo $$ >> {self.pids}
+while :; do sleep 1; done
+""")
+        self.tmpdir = self.dir / "tmp"
+        self.tmpdir.mkdir()
+        self.env["TMPDIR"] = str(self.tmpdir)
+
+    def leftovers(self) -> list[str]:
+        return sorted(p.name for p in self.tmpdir.iterdir())
+
+    def test_term_ignoring_cli_inside_fallback_is_killed_via_delegate_to_gemini(self):
+        env = dict(self.env, GEMINI_BIN=str(self.stubborn))
+        self.term_and_check(["bash", str(GEMINI), "--wait", "--role", "reviewer", "--mode", "plan", "--prompt", "hi"], env)
+
+    def test_term_ignoring_cli_inside_fallback_is_killed_via_background_worker(self):
+        out = self.dir / "out.log"
+        reg = self.dir / "registry.jsonl"
+        reg.write_text("")
+        self.term_and_check(["bash", str(GEMINI_WORKER), str(out), "/bin/true", "http://127.0.0.1:1", str(reg),
+                             "gemini-x", "reviewer", "hi", "500", str(self.dir / "model.json"), "--",
+                             "bash", str(FALLBACK), str(self.stubborn), "-p", "hi"], dict(self.env))
+
+    def test_fallback_alone_kills_a_term_ignoring_cli(self):
+        self.term_and_check(["bash", str(FALLBACK), str(self.stubborn), "-p", "hi"], dict(self.env))
+
+    def test_no_temp_files_after_success_failure_and_kill(self):
+        ok = executable(self.dir / "okcli", "#!/usr/bin/env bash\necho fine\n")
+        bad = executable(self.dir / "badcli", "#!/usr/bin/env bash\necho nope\nexit 7\n")
+        for cli, rc in ((ok, 0), (bad, 7)):
+            r = subprocess.run(["bash", str(FALLBACK), str(cli), "-p", "hi"], capture_output=True, text=True,
+                               timeout=30, env=self.env)
+            self.assertEqual(r.returncode, rc)
+            self.assertEqual(self.leftovers(), [], f"temp files leaked after exit {rc}")
+        self.term_and_check(["bash", str(FALLBACK), str(self.stub), "-p", "hi"], dict(self.env))
+        self.assertEqual(self.leftovers(), [], "temp files leaked after a killed run")
+
+    def test_no_temp_files_after_delegate_to_gemini_wait_run(self):
+        ok = executable(self.dir / "okcli2", "#!/usr/bin/env bash\necho fine\n")
+        r = subprocess.run(["bash", str(GEMINI), "--wait", "--role", "reviewer", "--mode", "plan", "--prompt", "hi"],
+                           capture_output=True, text=True, timeout=120, env=dict(self.env, GEMINI_BIN=str(ok)))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.leftovers(), [], "pgroup state files leaked by a normal dispatch")
+
+
+class AqLandDoesNotMisclassifyAdvisory(Base):
+    def test_successful_over_cap_run_is_not_a_local_cap_refusal(self):
+        import re
+        src = (AI / "aq-land").read_text()
+        m = re.search(r'^LOCAL_CAP = re\.compile\(r"([^"]+)", re\.I\)', src, re.M)
+        if m is None:
+            self.fail("LOCAL_CAP pattern not found in aq-land")
+        local_cap = re.compile(m.group(1), re.I)
+        (self.deleg / "outputs" / "codex-over.log").write_text("tokens used\n2,000,000\n")
+        stub = executable(self.dir / "codex", "#!/usr/bin/env bash\necho done\n")
+        r = subprocess.run(["bash", str(CODEX), "--shared", "--wait", "--role", "review", "--prompt", "hi"],
+                           capture_output=True, text=True, timeout=120, env=dict(self.env, CODEX_BIN=str(stub)), cwd=self.dir)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("WARN", r.stderr)
+        self.assertIsNone(local_cap.search(r.stdout + r.stderr), "aq-land would classify this success as LOCAL_CAP")
+        refused = subprocess.run(["bash", str(CODEX), "--shared", "--wait", "--role", "review", "--prompt", "hi"],
+                                 capture_output=True, text=True, timeout=120, cwd=self.dir,
+                                 env=dict(self.env, CODEX_BIN=str(stub), DELEGATE_CODEX_ENFORCE_BUDGET="1"))
+        self.assertIsNotNone(local_cap.search(refused.stdout + refused.stderr), "real enforced refusals must still match")
 
 
 if __name__ == "__main__":

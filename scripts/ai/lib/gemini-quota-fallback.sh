@@ -30,7 +30,8 @@ report() {
 
 tmp="$(mktemp)"
 pgroup_init
-trap 'pgroup_kill; rm -f "$tmp"' EXIT
+_fallback_cleanup() { rm -f "$tmp"; }
+pgroup_on_exit _fallback_cleanup  # composes with pgroup's own EXIT handler (which also drops its state files)
 
 # Each attempt runs in its own process group so a TERM to this script also reaps the CLI's helpers.
 run_attempt() { pgroup_launch "$@" > "$tmp" 2>&1 & wait $! || true; return "$(pgroup_rc)"; }

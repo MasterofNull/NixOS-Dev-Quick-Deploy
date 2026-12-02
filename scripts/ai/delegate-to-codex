@@ -320,7 +320,11 @@ daily_budget_check() {
         if [[ "${DELEGATE_CODEX_ENFORCE_BUDGET:-0}" != "1" ]]; then
             # Owner ruling 2026-11-19: the local cap is advisory. Usage is still measured and printed
             # (above); only the provider quota cooldown (.codex-quota-cooldown) may refuse a dispatch.
-            echo "[delegate-to-codex] WARN: local headless cap exceeded, proceeding (warn-only; set DELEGATE_CODEX_ENFORCE_BUDGET=1 to enforce): $refuse" >&2
+            # Deliberately not the refusal wording: aq-land classifies "local headless cap reached" in review output as a refusal.
+            local advisory="${refuse/local headless cap reached/local headless budget advisory (warn-only)}"
+            advisory="${advisory/ refused:/ over the advisory limit:}"
+            advisory="${advisory/ Route to another lane or set --force-budget./}"
+            echo "[delegate-to-codex] WARN: ${advisory} Proceeding; set DELEGATE_CODEX_ENFORCE_BUDGET=1 to enforce." >&2
         elif [[ "$force_budget" != "true" ]]; then
             die_budget "$refuse"
         else
