@@ -870,6 +870,20 @@ def test_verify_ignores_rows_defined_after_snapshot_but_not_tamper_or_lost_rows(
             assert not ab.verify_snapshot(fx.root, sid)[0]
 
 
+def test_verify_fails_when_a_stored_row_is_deleted() -> None:
+    with tempfile.TemporaryDirectory() as t:
+        fx = Fixture(Path(t))
+        sid = snap(fx, PRE_NOW)
+        path = ab.telemetry_dir(fx.root) / ab.SNAPSHOT_FILE
+        lines = path.read_text().splitlines(keepends=True)
+        kept = [ln for ln in lines if json.loads(ln)["metric_id"] != "rsi_incident_count"]
+        assert len(kept) == len(lines) - 1
+        path.write_text("".join(kept))
+        with env(fx.env(PRE_NOW)):
+            ok, detail = ab.verify_snapshot(fx.root, sid)
+        assert not ok and "snapshot_id does not match its contents" in detail, detail
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in tests:

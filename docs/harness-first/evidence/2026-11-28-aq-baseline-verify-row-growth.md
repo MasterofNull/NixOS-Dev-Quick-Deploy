@@ -28,3 +28,11 @@ Rows added later are not verified for old snapshots by design. Row definition co
 
 ## Hint Feedback
 No aq-hints used for this slice.
+
+## Gemini REQUEST_CHANGES follow-up (2026-12-02, reviewed head 862db7493)
+
+| Finding | Fix | Fail-before (on 862db7493) |
+|---|---|---|
+| MEDIUM `qa_failed_ids` named every dotted number | extract only the first id token per failing row / `FAIL <id>` line, instance suffix allows `.` | `FAIL: only id-column tokens may be named, got '0.10.71,1.25,3.4.5,127.0.0.1,0.1.3:ai-mcp-integrity-check,2.15'` |
+| LOW `qa_failed_ids` ordering vs 30 cap | non-live-service ids first, same regex as `log_failed_qa_rows` | 35 live-service + one layer-5 row: output was `0.2.1:svc1..svc30`, `0.10.71` truncated |
+| LOW no test for deleted stored row | `test_verify_fails_when_a_stored_row_is_deleted` | none: verify already failed via the snapshot_id hash over `metric_ids`; no code fix needed. Invariant proven load-bearing: with the snapshot_id check disabled the new test fails (`AssertionError: 16 rows recomputed ... 1 rows not in snapshot`) |
