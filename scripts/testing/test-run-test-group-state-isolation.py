@@ -12,19 +12,35 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[2]
 
 
-def run_group(tests: dict[str, str], env_extra: dict[str, str] | None = None, timeout: float | None = None):
+def run_group(tests: dict[str, str], env_extra: dict[str, str] | None = None, timeout: float | None = None,
+              shallow: bool = False, copy: tuple[str, ...] = ()):
     with tempfile.TemporaryDirectory(prefix="aq-rtg-iso-") as d:
-        repo = Path(d)
+        full = Path(d) / "full"
+        repo = Path(d) / "work" if shallow else Path(d)
+        if shallow:
+            # CI checks out with fetch-depth 1: the group's REPO is itself a shallow clone.
+            full.mkdir()
         for rel in ("scripts/testing/run-test-group.py", "scripts/governance/lib/clean_git_env.py"):
             (repo / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(SRC / rel, repo / rel)
-        (repo / "config").mkdir()
+        (repo / "config").mkdir(exist_ok=True)
+        for rel in copy:
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(SRC / rel, repo / rel)
         for name, body in tests.items():
-            (repo / name).write_text(body)
+            if name not in copy:
+                (repo / name).write_text(body)
         (repo / "config/ci-checks.json").write_text(json.dumps({"checks": [{"id": "g", "tests": list(tests)}]}))
+        ident = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
         subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
         subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
-        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "b"], cwd=repo, check=True)
+        subprocess.run([*ident, "commit", "-qm", "b"], cwd=repo, check=True)
+        if shallow:
+            subprocess.run([*ident, "commit", "-q", "--allow-empty", "-m", "b2"], cwd=repo, check=True)
+            shutil.move(str(repo), str(full / "src"))
+            subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{full / 'src'}", str(repo)], check=True)
+            assert subprocess.run(["git", "rev-parse", "--is-shallow-repository"], cwd=repo, capture_output=True,
+                                  text=True).stdout.strip() == "true"
         r = subprocess.run([sys.executable, str(repo / "scripts/testing/run-test-group.py"), "g"],
                            cwd=repo, capture_output=True, text=True, env={**os.environ, **(env_extra or {})}, timeout=timeout)
         return r
@@ -39,6 +55,11 @@ assert ".agent-state.txt" in bad.stderr, bad.stderr
 
 good = run_group({"t_clean.py": CLEAN})
 assert good.returncode == 0, good.stderr
+
+# A test that builds its own git repos must pass even when the group's checkout is shallow (CI fetch-depth 1).
+shal = run_group({"scripts/testing/test-check-mergeable.sh": ""}, shallow=True,
+                 copy=("scripts/testing/test-check-mergeable.sh", "scripts/governance/check-mergeable.sh"))
+assert shal.returncode == 0 and "1/1 passed" in shal.stdout, (shal.stdout, shal.stderr)
 
 # A per-case FAIL line printed above the last 8 lines must still reach the CI log.
 EARLY_FAIL = "print('FAIL t_early: boom')\nfor i in range(12): print(f'PASS t_{i}')\nraise SystemExit(1)\n"
