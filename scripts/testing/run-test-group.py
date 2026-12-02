@@ -98,12 +98,13 @@ def main(argv) -> int:
     bad = [r for r in results if r[1] != 0]
     limit = SLOW_FRACTION * TIMEOUT
     for test, rc, _tail, secs in sorted(results, key=lambda r: -r[3]):
-        if secs >= limit and rc != 124:
+        if secs >= limit and rc == 0:
             print(f"::warning title=slow test file::{test} took {secs:.0f}s, {secs / TIMEOUT:.0%} of the {TIMEOUT}s per-file "
-                  f"limit; split it before it times out", file=sys.stderr)
+                  f"limit; split it before it times out")
     for test, rc, tail, _secs in bad:
         print(f"FAIL {test} rc={rc}\n{tail}\n", file=sys.stderr)
     slowest = max(results, key=lambda r: r[3])
+    print(f"::notice title=slowest test file::{argv[0]}: {slowest[0]} {slowest[3]:.0f}s of {TIMEOUT}s")
     print(f"run-test-group {argv[0]}: {len(results) - len(bad)}/{len(results)} passed; slowest {slowest[0]} {slowest[3]:.0f}s of {TIMEOUT}s")
     return 1 if bad or mutated else 0
 
