@@ -17,7 +17,7 @@ Dispatched by the orchestrator as a bounded single-file slice (aq-land plus its 
 - `git fetch origin`; `git reset --hard origin/main` in the clean worktree.
 - Read `scripts/ai/aq-land` (review, stage_receipt, wait_and_merge, record_failure, main), `scripts/ai/aq-review-receipt` (`substantive`, `integrity_errors`), and `scripts/ai/lib/aq_baseline.py` on `origin/feat/experience-capture-prd` for the expected kind.
 - `python3 scripts/testing/test-aq-land.py`; `python3 -m unittest scripts/testing/test-aq-land.py -k SelfHealing -v`.
-- test-aq-review-receipt.py, ruff, basedpyright, check-cross-surface-contract.py, check-ci-test-coverage.sh (results in Validation Evidence).
+- Not run individually: ruff, basedpyright, the cross-surface contract and CI test-coverage checks run inside `scripts/governance/tier0-validation-gate.sh --pre-commit`, whose pass is the evidence; `test-aq-review-receipt.py` was not run (this slice does not touch `aq-review-receipt`).
 
 ## Validation Evidence
 

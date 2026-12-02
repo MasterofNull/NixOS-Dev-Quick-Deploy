@@ -210,6 +210,9 @@ elif cmd == "repo view":
     print(json.dumps({"nameWithOwner": "o/r"}))
 elif cmd == "run view":
     seq = st.get("run_status", ["completed"])
+    if st.get("run_view_fail"):
+        sys.stderr.write("HTTP 502: bad gateway\n")
+        sys.exit(1)
     if st.get("run_view_raw") is not None:
         print(st["run_view_raw"])
     else:
@@ -218,6 +221,8 @@ elif cmd == "run view":
         seq.pop(0)
         save()
 elif cmd == "run rerun":
+    st.setdefault("rerun_calls", []).append(a[2])
+    save()
     if st.get("rerun_fail"):
         sys.stderr.write("HTTP 403: cannot rerun\n")
         sys.exit(1)
@@ -1693,12 +1698,31 @@ class SelfHealing(Base):
             self.assertEqual(self.kinds()[0], "checks_runner_lost_unknown")
             self.assertIn("not a JSON list", self.failure_events()[0]["detail"])
 
-    def test_non_object_run_view_json_is_unknown_with_an_event_not_a_crash(self):
-        r = self.lc([[self.bad(3)]], ["test"], 1, annotations={"3": self.LOST}, run_view_raw="null")
-        self.assertNotIn("Traceback", r.stderr)
-        self.assertNotIn("reruns", self.ghs())
-        self.assertIn("checks_runner_lost_unknown", self.kinds())
-        self.assertIn("not a JSON object", [e for e in self.failure_events() if e["kind"] == "checks_runner_lost_unknown"][0]["detail"])
+    def test_unusable_run_view_is_bounded_one_event_then_an_ordinary_failure(self):
+        cases = ({"run_view_fail": True}, {"run_view_raw": "null"}, {"run_view_raw": "[]"}, {"run_view_raw": '{"status": "completed"}'},
+                 {"run_view_raw": '{"status": "completed", "attempt": true}'}, {"run_view_raw": '{"status": "completed", "attempt": 0}'})
+        for extra in cases:
+            self.tearDown_state()
+            (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink(missing_ok=True)
+            r = self.lc([[self.bad(3)]], ["test"], 1, annotations={"3": self.LOST}, **extra)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertEqual(self.stop_line(r), "aq-land: STOP checks: failed: test", extra)
+            self.assertNotIn("reruns", self.ghs())
+            self.assertEqual(self.kinds(), ["checks_infra_runner_lost", "checks_runner_rerun_unknown", "ci_checks_failed"], extra)
+
+    def test_many_lost_jobs_of_one_run_make_one_failing_rerun_call_per_poll(self):
+        names = ["a-job", "b-job", "c-job"]
+        r = self.lc([[self.job(n, 3 + i) for i, n in enumerate(names)]], names, 1, rerun_fail=True,
+                    annotations={"3": self.LOST, "4": self.LOST, "5": self.LOST})
+        self.assertIn("gh run rerun failed 3 times", self.stop_line(r))
+        self.assertEqual(self.ghs()["rerun_calls"], ["12", "12", "12"])
+        self.assertEqual(self.kinds().count("checks_runner_rerun_failed"), 3)
+
+    def test_cancelled_job_is_infra_even_when_the_annotation_lookup_keeps_failing(self):
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.land_checks([[self.cancelled(3)]] * 5 + [[ok]], annotation_errors=1000, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["merges"]), (["12"], 1))
 
     def test_mixed_lost_and_ordinary_failures_never_rerun_in_either_sort_order(self):
         for lost_name, plain_name in (("a-lost", "z-plain"), ("z-lost", "a-plain")):

@@ -10,8 +10,8 @@ Headless slice, worktree agent-a3af9a5a27bcae7c0. No workflow run id; staged onl
 Bounded single-file fix plus tests, implemented by a Claude Sonnet 5.5 sub-agent on the orchestrator's assignment. The reviewer lane for the eventual PR is chosen by `aq-land` and must differ from the author lane.
 
 ## Commands Executed
-- `runner_lost` returns `None` on lookup failure; new `handle_failed_check` / `runner_lost_state` / `save_runner_lost` replace `handle_runner_lost`.
-- Rerun is issued once per run per head, only after `gh run view` reports the run completed; a failing `gh run rerun` is typed (`checks_runner_rerun_failed`) and bounded to 3 tries.
+- `runner_lost` returns `None` on lookup failure; `classify_failed_check` / `handle_lost_check` / `runner_lost_state` / `save_runner_lost` replace `handle_runner_lost` (earlier drafts called the pair `handle_failed_check`).
+- Reruns are tracked per (head, run, attempt), at most 2 per run and one `gh run rerun` call per run per poll, and only after `gh run view` reports the run completed; a failing `gh run rerun` is typed (`checks_runner_rerun_failed`) and bounded to 3 tries.
 - Annotation lookup errors stay pending for 3 polls, then count as an ordinary failure.
 - Reviewer selection skips a lane rejected for any earlier head whose review is still valid for the current head.
 - `python3 scripts/testing/test-aq-land.py` (six new tests added).
@@ -39,3 +39,22 @@ None.
 - `gh run rerun --failed` retries every failed job of a run, so a rerun now fires only when no failed check of that run is unclassified: an unknown annotation lookup defers the rerun (existing 3-poll bound), then becomes an ordinary failure (`ci_checks_failed`, no rerun).
 - A CANCELLED job on the same head (superseding pushes are already ruled out by the head check) with no runner-loss annotation is infra: rerun once, counted toward the per-check and per-run caps.
 - Six new tests in `SelfHealing` (mixed unknown/lost in both orders resolving lost, ordinary and never; cancelled rerun; second cancellation stops; FAILURE without annotation stays ordinary).
+
+## Gemini follow-up round 3 (2026-12-02): fails-without-the-fix evidence
+Fixes: `run_attempt` unknown results (failed call, non-object JSON, missing/bool/non-positive `attempt`) are bounded at 3 polls with one `checks_runner_rerun_unknown` event then `ci_checks_failed`; one `gh run rerun` per run per poll with `tries` kept per run; a CANCELLED job is `lost` without an annotation lookup (also when only the job's own conclusion says cancelled).
+
+Command (new tests run against the previous `scripts/ai/aq-land`, head 049a8390b, restored afterwards):
+`python3 scripts/testing/test-aq-land.py SelfHealing.test_unusable_run_view_is_bounded_one_event_then_an_ordinary_failure SelfHealing.test_many_lost_jobs_of_one_run_make_one_failing_rerun_call_per_poll SelfHealing.test_cancelled_job_is_infra_even_when_the_annotation_lookup_keeps_failing`
+
+Output (previous code):
+```
+FAIL: test_unusable_run_view_is_bounded_one_event_then_an_ordinary_failure (__main__.SelfHealing.test_unusable_run_view_is_bounded_one_event_then_an_ordinary_failure)
+AssertionError: 'aq-land: STOP checks: timed out waiting for: test; re-run aq-land to resume' != 'aq-land: STOP checks: failed: test'
+FAIL: test_many_lost_jobs_of_one_run_make_one_failing_rerun_call_per_poll (__main__.SelfHealing.test_many_lost_jobs_of_one_run_make_one_failing_rerun_call_per_poll)
+AssertionError: Lists differ: ['12', '12', '12', '12', '12', '12', '12'] != ['12', '12', '12']
+FAIL: test_cancelled_job_is_infra_even_when_the_annotation_lookup_keeps_failing (__main__.SelfHealing.test_cancelled_job_is_infra_even_when_the_annotation_lookup_keeps_failing)
+AssertionError: 1 != 0 : [aq-land] WARN no owned-path declaration (--owned or .agents/delegation/owned/feat_x.txt): scope not checked
+Ran 3 tests in 9.401s
+FAILED (failures=3)
+```
+Same three tests plus the rest of the class with the fix: `python3 scripts/testing/test-aq-land.py SelfHealing` -> `Ran 27 tests ... OK`.
