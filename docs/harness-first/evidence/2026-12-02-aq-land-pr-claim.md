@@ -15,7 +15,7 @@ Bounded single-script change (`scripts/ai/aq-land`, small additive flags in `scr
 
 ## Commands Executed
 
-- `python3 scripts/testing/test-aq-land-claim.py` (new, 14 tests)
+- `python3 scripts/testing/test-aq-land-claim.py` (new, 22 tests)
 - `python3 scripts/testing/test-aq-land.py`, `test-aq-land-outcome.py`, `test-aq-land-pre-review-gate.py`
 - `python3 scripts/testing/test-dispatch-consult.py`, `test-agent-agnostic-router.py` (other `aq-slice-claim` users)
 - The same new test file run against a detached checkout of origin/main (fail-before)
@@ -28,8 +28,10 @@ Bounded single-script change (`scripts/ai/aq-land`, small additive flags in `scr
 - TTL: lock wait + five review limits + checks deadline + 900s margin (two runner reruns' slack, `RUNNER_RERUNS_PER_RUN`), `AQ_LAND_CLAIM_TTL_S` overrides; refreshed before the CI wait. An expired claim is reclaimed by the existing `acquired-after-stale-reclaim` path.
 - Head agreement: `land_dirty_tree` before each review and before the merge (any tracked change versus HEAD, staged or not); `land_head_mismatch` at the merge when local HEAD differs from the PR head (a follow-up commit never pushed).
 - Repair hand-off: `aq-land --enqueue-land --author-lane <owner>` writes `<state>/land-queue/<branch>.json` (owner, branch, pr, head, status) and keeps the owner's claim; the owner's next `aq-land` lands it and sets `status: landed`; another lane is refused meanwhile.
-- Tests: `test-aq-land-claim.py` 14/14 OK. Against origin/main 13 of 14 fail (the 14th, claim release, passes vacuously because main takes no claim). Registered in `config/ci-checks.json` `tests-aq`. Two existing tests needed fixture fixes: the copied-tool-tree test links `aq-slice-claim`, and the exec-bit test now chmods the work-tree file so it agrees with the index.
-- `test-aq-land.py` timing tests (1s CI deadline) flake under machine load on origin/main too (2 to 11 failures per full run); the SelfHealing group is 27/27 OK in isolation on both trees.
+- Review round 1 (Gemini REQUEST_CHANGES on f371b798c) fixes: the queued item is landed or cancelled only by its owner (`land_queue_not_owner`, `--cancel-queued`); a failed land of an owned queued item keeps the owner's claim, success or cancel releases it; `aq-slice-claim release` runs under the claim lock and with `--holder-pid`/`--host` verifies owner, pid and host (aq-land passes both); `guard_pr_head` retries via `ghjson_poll` and refuses an unreadable head; `guard_tree` checks `HEAD` and `--cached`; `_pid_dead` rejects pid <= 0 and bool; `_reenter` requires host equality.
+- Tests: `python3 scripts/testing/test-aq-land-claim.py` 22/22 OK on this tree.
+- Fail-before (command: reverse-apply the `scripts/ai` diff, run `python3 scripts/testing/test-aq-land-claim.py`, re-apply): `Ran 22 tests ... FAILED (failures=6, errors=2)`. Failing: `test_stalled_first_process_cannot_release_the_second_processs_claim` (ERROR, release has no `--holder-pid`), `test_failed_land_of_an_owned_queued_item_keeps_the_owners_claim` (ERROR), `test_pid_dead_rejects_non_positive_and_bool_and_reenter_checks_host`, `test_release_is_serialized_with_the_claim_lock`, `test_index_only_divergence_at_merge_is_refused`, `test_transient_error_reading_the_pr_head_is_retried`, `test_non_owner_cannot_land_a_queued_item_even_after_the_claim_expired`, `test_owner_cancel_releases_the_claim_and_closes_the_item`. The claim-release test now asserts `claim land-feat_x: acquired` in the output so it cannot pass vacuously.
+- `test-aq-land.py` runs 1s-deadline timing tests, so it fails under machine load independent of this change. Measured at load average 44 to 55 (shared host): full runs on this tree failed 23 and 25 of 159 (a different set each run), and the three tests `MergeFreshness.test_merge_in_progress_completes_on_expected_head`, `SelfHealing.test_two_failed_jobs_in_one_run_are_one_rerun` and `Checks.test_waits_for_pending_then_merges`, run one at a time via `python3 scripts/testing/test-aq-land.py <Class.test>`, failed identically on both the fixed tree and the pre-fix tree (`AssertionError: 1 != 0 ... claim land-feat_x: acquired` on the fixed tree; the same assertion on the base). At load 7 a subset run of 42 had 5 failures. A clean full pass was not obtainable on this host while loaded; rerun on an idle host before relying on it.
 
 ## Rollback Plan
 

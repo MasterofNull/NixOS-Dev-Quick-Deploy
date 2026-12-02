@@ -106,7 +106,7 @@ def _pid_dead(claim: dict[str, Any]) -> bool:
     """True only when the claim names a pid on THIS host that no longer exists (a crashed holder).
     Unknown pid or another host is treated as alive: never take over on a guess."""
     pid, host = claim.get("pid"), claim.get("host")
-    if not isinstance(pid, int) or host != os.uname().nodename:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or host != os.uname().nodename:
         return False
     try:
         os.kill(pid, 0)
@@ -124,7 +124,8 @@ def _reenter(path: Path, record: dict[str, Any]) -> dict[str, Any] | None:
         existing = _load_claim(path)
         if not existing or existing.get("_corrupt") or existing.get("owner") != record["owner"]:
             return None
-        if existing.get("pid") != record.get("pid") and not _pid_dead(existing):
+        same_holder = existing.get("pid") == record.get("pid") and existing.get("host") == record.get("host")
+        if not same_holder and not _pid_dead(existing):
             return None
         tmp = path.with_name(f".{path.name}.reenter.{os.getpid()}.{uuid.uuid4().hex}")
         tmp.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -419,31 +420,43 @@ def cmd_release(args: argparse.Namespace) -> int:
     except ValueError as exc:
         return _emit({"ok": False, "reason": "invalid-slice-id", "error": str(exc)}, args.json)
 
-    existing = _load_claim(path)
-    if existing is None:
-        return _emit({"ok": False, "reason": "no-such-claim", "slice_id": slice_id}, args.json)
-    if existing.get("_corrupt"):
-        return _emit(
-            {"ok": False, "reason": "corrupt-claim-refuse", "slice_id": slice_id}, args.json
-        )
-    if existing.get("owner") != owner:
-        # Only the holder releases — fail-closed against a non-holder
-        # clearing someone else's active claim.
-        return _emit(
-            {
-                "ok": False,
-                "reason": "not-holder",
-                "slice_id": slice_id,
-                "current_owner": existing.get("owner"),
-                "requested_by": owner,
-            },
-            args.json,
-        )
-
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        return _emit({"ok": False, "reason": "no-such-claim", "slice_id": slice_id}, args.json)
+    holder_pid = getattr(args, "holder_pid", None)
+    host = getattr(args, "host", None) or os.uname().nodename
+    with _locked_claim(path):
+        existing = _load_claim(path)
+        if existing is None:
+            return _emit({"ok": False, "reason": "no-such-claim", "slice_id": slice_id}, args.json)
+        if existing.get("_corrupt"):
+            return _emit({"ok": False, "reason": "corrupt-claim-refuse", "slice_id": slice_id}, args.json)
+        if existing.get("owner") != owner:
+            # Only the holder releases — fail-closed against a non-holder
+            # clearing someone else's active claim.
+            return _emit(
+                {
+                    "ok": False,
+                    "reason": "not-holder",
+                    "slice_id": slice_id,
+                    "current_owner": existing.get("owner"),
+                    "requested_by": owner,
+                },
+                args.json,
+            )
+        if holder_pid is not None and (existing.get("pid") != holder_pid or existing.get("host") != host):
+            # Same owner, different process: a stale process must not release the claim a later process of the same owner re-acquired.
+            return _emit(
+                {
+                    "ok": False,
+                    "reason": "not-holder-process",
+                    "slice_id": slice_id,
+                    "current_pid": existing.get("pid"),
+                    "requested_pid": holder_pid,
+                },
+                args.json,
+            )
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return _emit({"ok": False, "reason": "no-such-claim", "slice_id": slice_id}, args.json)
 
     return _emit({"ok": True, "slice_id": slice_id, "owner": owner, "reason": "released"}, args.json)
 
@@ -520,6 +533,9 @@ def build_parser() -> argparse.ArgumentParser:
     release = sub.add_parser("release", help="Release a held slice (holder only)")
     release.add_argument("slice_id")
     release.add_argument("--owner", required=True)
+    release.add_argument("--holder-pid", type=int, default=None,
+                         help="also require the recorded holder pid (and --host) to match, so a stale process of the same owner cannot release a re-acquired claim")
+    release.add_argument("--host", default=None, help="holder host for --holder-pid (default: this host)")
     release.add_argument("--json", action="store_true")
     release.set_defaults(func=cmd_release)
 
