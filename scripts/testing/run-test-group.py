@@ -10,9 +10,13 @@ AQ_DELEGATION_DIR and DASHBOARD_DATA_DIR and no ambient PYTHONPATH/PR-context va
 import hashlib
 import json
 import os
+import errno
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -20,7 +24,29 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts/governance/lib"))
 from clean_git_env import clean_git_env  # noqa: E402
 
-TIMEOUT = 120
+TIMEOUT = int(os.environ.get("AQ_TEST_GROUP_TIMEOUT", "120"))
+
+
+def _killpg(pgid: int) -> None:
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _rmtree(path: str) -> None:
+    """A killed test's children may still be writing for a moment: retry ENOTEMPTY/EBUSY, then warn, never raise."""
+    for _ in range(10):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError as e:
+            if e.errno not in (errno.ENOTEMPTY, errno.EBUSY):
+                break
+            time.sleep(0.2)
+    print(f"WARN: could not remove {path}", file=sys.stderr)
 
 
 def tree_state() -> dict:
@@ -35,10 +61,17 @@ def tree_state() -> dict:
 
 
 def run_one(test: str):
+    """Never raises: any runner-level exception becomes this file's FAIL."""
+    try:
+        return _run_one(test)
+    except Exception as e:  # noqa: BLE001
+        return test, 1, f"runner error: {type(e).__name__}: {e}"
+
+
+def _run_one(test: str):
     interp = "python3" if test.endswith(".py") else "bash"
-    # dir=/tmp: local-agent file tools only write under /tmp, ~/Documents or ~/.local/share/nixos-ai-stack, and a
-    # hosted runner's default TMPDIR (RUNNER_TEMP under /home/runner/work) is none of those.
-    with tempfile.TemporaryDirectory(prefix="aq-test-group-", dir="/tmp") as d:
+    d = tempfile.mkdtemp(prefix="aq-test-group-", dir="/tmp")
+    try:
         # PYTHONPATH is dropped: operator shells point it at the MAIN checkout, which shadows this tree's modules.
         # CI_CHECKS_* is dropped: ci-merge-parity exports CI_CHECKS_CHANGED_FILES for its own runner, and tests
         # of that runner must not inherit it.
@@ -56,15 +89,25 @@ def run_one(test: str):
             Path(env[key]).mkdir(parents=True, exist_ok=True)
         for key in ("RSI_BACKLOG_FILE", "PRSI_INCIDENTS_FILE", "PULSE_LOG_PATH", "RESUME_JSON_PATH"):
             Path(env[key]).parent.mkdir(parents=True, exist_ok=True)
+        # Own session/process group: on timeout (and after exit) the whole tree is killed so no child keeps
+        # writing into the temp dir that is about to be removed.
+        proc = subprocess.Popen([interp, test], cwd=REPO, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
-            r = subprocess.run([interp, test], cwd=REPO, env=env, stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True, timeout=TIMEOUT)
+            out, err = proc.communicate(timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
+            _killpg(proc.pid)
+            proc.communicate()
             return test, 124, f"timeout after {TIMEOUT}s"
+        finally:
+            _killpg(proc.pid)
+        rc = proc.returncode
+    finally:
+        _rmtree(d)
     # A test that reports per-case results prints its FAIL line wherever the case ran, often above the tail.
-    lines = (r.stdout + r.stderr).strip().splitlines()
+    lines = (out + err).strip().splitlines()
     fails = [ln for ln in lines[:-8] if ln.lstrip().startswith(("FAIL", "Traceback", "AssertionError"))][:20]
-    return test, r.returncode, "\n".join(fails + lines[-8:])
+    return test, rc, "\n".join(fails + lines[-8:])
 
 
 def main(argv) -> int:

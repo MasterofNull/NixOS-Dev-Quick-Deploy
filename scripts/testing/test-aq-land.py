@@ -345,7 +345,7 @@ class Base(unittest.TestCase):
                     # without this record_outcome writes the stub PR to the live outcome-receipts.jsonl
                     "AQ_DELEGATION_DIR": str(self.S / "deleg"),
                     # without this collect-verified-trajectories.py invokes the real `gh pr view 77` over the network
-                    "AQ_TRAJECTORY_COLLECT": "0",
+                    "AQ_TRAJECTORY_COLLECT": "0", "AQ_LAND_VIRTUAL_CLOCK": "1",
                     "AQ_LAND_WORKTREE_DIR": str(self.S / "wts"), "AQ_LAND_POLL_S": "0.05", "AQ_LAND_STALL_S": "2",
                     "AQ_LAND_REVIEW_TIMEOUT_S": "4", "AQ_LAND_CHECKS_TIMEOUT_S": "1", "AQ_LAND_LOCK_WAIT_S": "1"}
         self.registry({lane: "2999-01-01T00:00:00Z" for lane in ("gemini", "codex", "opus", "sonnet")})
@@ -1868,6 +1868,7 @@ class MergeFreshness(Base):
         self.assertEqual(self.ghs()["post_merge_views"], views)
 
     def test_behind_pr_is_updated_rechecked_then_merged(self):
+        self.env["AQ_LAND_POLL_S"] = "0.5"  # extra_ci_wait_s is virtual-clock time: one pending poll after the update must span a rounded tenth
         self.gh_state({"main_moves_at_wait": True, "after_update_rollups": [[{"name": "test", "status": "IN_PROGRESS", "detailsUrl": "https://x/nojob"}, RD_OK], self.OK]})
         r = self.land(expect=0)
         st = self.ghs()
