@@ -43,6 +43,8 @@ def ci_gate_env() -> dict[str, str]:
     env.pop("CI_CHECKS_CHANGED_FILES", None)
     env.pop("CI_CHECKS_MANIFEST", None)
     env.pop("MAINTENANCE_RUN", None)
+    env.pop("PYTHONPATH", None)
+    env.pop("CI_CLEAN_ENV_REQS", None)
     return env
 
 

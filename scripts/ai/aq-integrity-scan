@@ -67,6 +67,7 @@ def estimate_target_file_count(
     repo_root: Path | None = None,
     *,
     include_logical: bool = True,
+    timeout_seconds: float | None = 5.0,
 ) -> int:
     """Count candidate files under the scanner's roots for timeout sizing."""
     root = repo_root or REPO_ROOT
@@ -82,15 +83,26 @@ def estimate_target_file_count(
                 root / "config",
             ]
         )
+    deadline = (
+        time.monotonic() + max(0.0, float(timeout_seconds))
+        if timeout_seconds is not None
+        else None
+    )
     count = 0
     seen: set[Path] = set()
     for base in roots:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("file count deadline exceeded")
         if not base.exists() or base in seen:
             continue
         seen.add(base)
         for _dirpath, dirnames, filenames in os.walk(base):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("file count deadline exceeded")
             dirnames[:] = [d for d in dirnames if d not in REFERENCE_EXCLUDED_PARTS]
             count += len(filenames)
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("file count deadline exceeded")
     return count
 
 

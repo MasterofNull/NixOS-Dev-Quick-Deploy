@@ -66,9 +66,15 @@ def main() -> int:
         return baseline_status
 
     scanner_mod = _load_scanner_module()
-    derived = scanner_mod.derive_scan_timeout(
-        file_count=scanner_mod.estimate_target_file_count(REPO_ROOT, include_logical=True),
-    )
+    try:
+        file_count = scanner_mod.estimate_target_file_count(REPO_ROOT, include_logical=True)
+    except TimeoutError as exc:
+        print(
+            f"FAIL: aq-integrity logical baseline file count timed out: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    derived = scanner_mod.derive_scan_timeout(file_count=file_count)
     scan_timeout = float(derived["timeout_seconds"])
     subprocess_timeout = scan_timeout + 15.0
 

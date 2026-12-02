@@ -2,7 +2,9 @@
 """Unit and acceptance tests for slice G4-LOCAL-CI-PARITY."""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shlex
@@ -18,6 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 GREENLIGHT_CLI = REPO_ROOT / "scripts/ai/aq-greenlight"
 GREENLIGHT_LIB = REPO_ROOT / "scripts/ai/lib/greenlight.py"
 INTEGRITY_SCANNER = REPO_ROOT / "scripts/ai/aq-integrity-scan"
+BASELINE_CHECK = REPO_ROOT / "scripts/testing/check-aq-integrity-logical-baseline.py"
 ROUTING_PROFILE_TEST = REPO_ROOT / "scripts/testing/test-routing-profile-registry.py"
 
 
@@ -97,6 +100,45 @@ class GreenlightCiParityTests(unittest.TestCase):
             self.assertNotIn("CI_CHECKS_CHANGED_FILES", env)
             self.assertNotIn("CI_CHECKS_MANIFEST", env)
             self.assertNotIn("MAINTENANCE_RUN", env)
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+    def test_ci_gate_env_strips_pythonpath_and_ci_clean_env_reqs(self) -> None:
+        mod = load_module("greenlight_g4_pythonpath", GREENLIGHT_LIB)
+        extra_dir = Path(self.temp.name) / "ambient_pypath"
+        extra_dir.mkdir()
+        (extra_dir / "g4_ambient_only_mod.py").write_text("VALUE = 42\n", encoding="utf-8")
+
+        tracked = ("PYTHONPATH", "CI_CLEAN_ENV_REQS")
+        saved = {key: os.environ.get(key) for key in tracked}
+        try:
+            os.environ["PYTHONPATH"] = str(extra_dir)
+            os.environ["CI_CLEAN_ENV_REQS"] = "/tmp/custom-ci-reqs.txt"
+
+            ambient_probe = subprocess.run(
+                [sys.executable, "-c", "import g4_ambient_only_mod; assert g4_ambient_only_mod.VALUE == 42"],
+                capture_output=True,
+                text=True,
+                env=os.environ.copy(),
+            )
+            self.assertEqual(ambient_probe.returncode, 0, ambient_probe.stdout + ambient_probe.stderr)
+
+            env = mod.ci_gate_env()
+            self.assertNotIn("PYTHONPATH", env)
+            self.assertNotIn("CI_CLEAN_ENV_REQS", env)
+
+            clean_probe = subprocess.run(
+                [sys.executable, "-c", "import g4_ambient_only_mod"],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertNotEqual(clean_probe.returncode, 0, clean_probe.stdout + clean_probe.stderr)
+            self.assertIn("ModuleNotFoundError", clean_probe.stderr)
         finally:
             for key, value in saved.items():
                 if value is None:
@@ -518,6 +560,44 @@ class LoadDerivedTimeoutTests(unittest.TestCase):
             self.assertTrue(result["meta"]["timed_out"])
             self.assertIn("scan_timeout_reached", result["meta"]["warnings"])
             self.assertIsNotNone(result["meta"]["timeout_reason"])
+
+    def test_estimate_target_file_count_and_baseline_check_fail_closed_on_timeout(self) -> None:
+        mod = load_module("aq_integrity_scan_g4_count_timeout", INTEGRITY_SCANNER)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".agent").mkdir()
+            (root / ".agent/doc.md").write_text("hi\n", encoding="utf-8")
+
+            ticks = iter([100.0, 100.1, 106.0, 106.1])
+            orig_monotonic = mod.time.monotonic
+            mod.time.monotonic = lambda: next(ticks, 106.1)
+            try:
+                with self.assertRaisesRegex(TimeoutError, "file count deadline exceeded"):
+                    mod.estimate_target_file_count(root, include_logical=False, timeout_seconds=5.0)
+            finally:
+                mod.time.monotonic = orig_monotonic
+
+        baseline_mod = load_module("check_aq_integrity_baseline_g4_timeout", BASELINE_CHECK)
+        scanner_mod = load_module("aq_integrity_scan_g4_baseline_timeout", INTEGRITY_SCANNER)
+        stalled_ticks = iter([200.0, 206.0, 206.1])
+        orig_scanner_monotonic = scanner_mod.time.monotonic
+        scanner_mod.time.monotonic = lambda: next(stalled_ticks, 206.1)
+        orig_validate = baseline_mod.validate_baseline_metadata
+        orig_loader = baseline_mod._load_scanner_module
+        baseline_mod.validate_baseline_metadata = lambda: 0
+        baseline_mod._load_scanner_module = lambda: scanner_mod
+        stderr_buf = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(stderr_buf):
+                rc = baseline_mod.main()
+        finally:
+            scanner_mod.time.monotonic = orig_scanner_monotonic
+            baseline_mod.validate_baseline_metadata = orig_validate
+            baseline_mod._load_scanner_module = orig_loader
+
+        self.assertEqual(rc, 1)
+        self.assertIn("timed out", stderr_buf.getvalue())
+        self.assertIn("file count deadline exceeded", stderr_buf.getvalue())
 
 
 class RoutingProfileRegistryParityTests(unittest.TestCase):
