@@ -233,9 +233,20 @@ def author_family(author):
 
 
 class Stop(Exception):
-    def __init__(self, stage, msg):
+    def __init__(self, stage, msg, kind=None):
         super().__init__(msg)
         self.stage = stage
+        self.kind = kind or f"{stage}_stopped"
+
+
+class LaneRejected(Exception):
+    """The receipt tool refused a PASS review on substance/integrity: that lane is unusable for this head."""
+
+
+RUNNER_RERUNS_PER_RUN = 2
+RUNNER_LOST = re.compile(r"hosted runner lost communication with the server", re.I)
+MINT_REJECTS_REVIEW =re.compile(r"no substantive review|wrapper-recorded output hash|output file does not match|"
+                                 r"modified after the wrapper|registry row (?:head|pr) ", re.I)
 
 
 def env_int(name, default):
@@ -515,7 +526,7 @@ class Land:
                 resolved = self.mm.resolve(self.W)
             except self.mm.ManifestConflict as e:
                 self.gitrc("merge", "--abort")
-                raise Stop("merge", f"conflict merging origin/main in: {files or r.stderr.strip()[:120]}; not auto-resolvable ({e}); resolve by hand")
+                raise Stop("merge", f"conflict merging origin/main in: {files or r.stderr.strip()[:120]}; not auto-resolvable ({e}); resolve by hand", kind="merge_conflict")
             c = run(["git", "-C", self.W, "commit", "--no-edit", "-q"], check=False, stage="merge", timeout=900)
             if c.returncode != 0:
                 msg = self.blocker("merge commit", c)
@@ -639,6 +650,8 @@ class Land:
                 skipped.append(f"local: diff {diff_bytes} bytes over the small-diff limit")
             elif lane != "local" and reg is not None and not (grant := reg[0]._check(reg[1], lane, REVIEW_ROLE)).get("eligible"):
                 skipped.append(f"{lane}: no live registry grant for {REVIEW_ROLE} ({grant.get('status')})")
+            elif any(lane in lanes and self.review_valid({"head": h}, self.head()) for h, lanes in (self.cp.get("rejected_lanes") or {}).items()):
+                skipped.append(f"{lane}: receipt mint rejected its review of this head")
             elif lane not in order:
                 order.append(lane)
         self.same_vendor = {x for x in order if x in CLAUDE_LANES and author_model}
@@ -778,7 +791,7 @@ class Land:
         order, notes = self.lane_plan(len(diff.encode()))
         if not order:
             self.record_failure("review", "review_exhausted", head=head, detail="; ".join(notes))
-            raise Stop("review", "no eligible independent lane: " + "; ".join(notes))
+            raise Stop("review", "no eligible independent lane: " + "; ".join(notes), kind="review_exhausted")
         pfiles = {}
         for lane in order:
             pf = self.dir / f"prompt-{lane}-{head[:12]}.md"
@@ -814,7 +827,7 @@ class Land:
             say(f"review {rid}: {detail}")
             return rec
         self.record_failure("review", "review_exhausted", head=head, detail="; ".join(notes))
-        raise Stop("review", "no eligible independent lane left: " + "; ".join(notes))
+        raise Stop("review", "no eligible independent lane left: " + "; ".join(notes), kind="review_exhausted")
 
     def stage_push(self, head, rec):
         if not self.review_valid(rec, head):
@@ -902,7 +915,7 @@ class Land:
         r = run([self.receipt_tool, "verify", "--require-revocation-check", "--pr", str(n), "--head", rec["head"]],
                 cwd=self.W, check=False, stage="receipt", timeout=300)
         if r.returncode != 0:
-            raise Stop("receipt", f"published receipt could not be verified for PR #{n}: {(r.stderr or r.stdout).strip()[:300]}")
+            raise Stop("receipt", f"published receipt could not be verified for PR #{n}: {(r.stderr or r.stdout).strip()[:300]}", kind="receipt_verify_failed")
         live = self.ghjson_poll(deadline, "pr", "view", str(n), "--json", fields)
         if (live["state"] != "OPEN" or live["headRefOid"] != head
                 or (live.get("body") or "").strip() != body.strip()):
@@ -919,13 +932,22 @@ class Land:
         r = run([self.receipt_tool, "mint", "--run-id", rec["run_id"], "--pr", str(n), "--head", rec["head"],
                  "--author-lane", self.a.author_lane, "--out", str(f)], cwd=self.W, check=False, stage="receipt", timeout=300)
         if r.returncode != 0 or not f.is_file():
-            raise Stop("receipt", f"mint failed: {(r.stderr or r.stdout).strip()[:200]}")
+            why = (r.stderr or r.stdout).strip()
+            self.record_failure("receipt", "mint_failed", pr=n, head=rec["head"], lane=rec["lane"], run_id=rec["run_id"], detail=why[:400],
+                                final=not MINT_REJECTS_REVIEW.search(why))
+            if MINT_REJECTS_REVIEW.search(why):
+                bad = self.cp.get("rejected_lanes") or {}
+                bad[rec["head"]] = sorted({*bad.get(rec["head"], []), rec["lane"]})
+                self.save(rejected_lanes=bad, review=None)
+                say(f"receipt mint rejected {rec['lane']}'s review of {rec['head'][:9]} ({why[:120]}); trying the next eligible lane")
+                raise LaneRejected(rec["lane"])
+            raise Stop("receipt", f"mint failed: {why[:200]}", kind="mint_failed")
         lane = json.loads(f.read_text()).get("reviewer_lane", "")
         if lane.strip().lower() != rec["reviewer"]:
-            raise Stop("receipt", f"receipt reviewer_lane {lane!r} != Reviewed-by {rec['reviewer']!r} in the PR body")
+            raise Stop("receipt", f"receipt reviewer_lane {lane!r} != Reviewed-by {rec['reviewer']!r} in the PR body", kind="receipt_lane_mismatch")
         r = run([self.receipt_tool, "publish", str(f)], cwd=self.W, check=False, stage="receipt", timeout=1800)
         if r.returncode != 0:
-            raise Stop("receipt", f"publish failed: {(r.stderr or r.stdout).strip()[:200]}")
+            raise Stop("receipt", f"publish failed: {(r.stderr or r.stdout).strip()[:200]}", kind="receipt_publish_failed")
         self.save(receipt=key)
         say(f"receipt published for PR #{n}")
 
@@ -959,8 +981,146 @@ class Land:
                 except ValueError:
                     job = {}
                 if job.get("status") == "completed":
+                    self.job_cancelled = job.get("conclusion") == "cancelled"
                     return name, "pass" if job.get("conclusion") in ("success", "neutral", "skipped") else "fail", run_id
         return name, "pending", run_id
+
+    def runner_lost(self, repo, job_id):
+        """True/False from the failed check run's annotations (hosted runner lost contact = infrastructure); None when the lookup failed or returned an unusable shape (the reason is left in self.lookup_error)."""
+        self.lookup_error = self.lookup_malformed = ""
+        if not job_id:
+            return False
+        r = self.gh("api", f"repos/{repo}/check-runs/{job_id}/annotations", check=False)
+        if r.returncode != 0:
+            self.lookup_error = (r.stderr or r.stdout).strip()[:200] or "annotation lookup failed"
+            return None
+        try:
+            notes = json.loads(r.stdout)
+        except ValueError:
+            notes = None
+        if not isinstance(notes, list):
+            self.lookup_error = self.lookup_malformed = f"annotations response is not a JSON list: {r.stdout.strip()[:120]!r}"
+            return None
+        return any(RUNNER_LOST.search(str(x.get("message") or "")) for x in notes if isinstance(x, dict))
+
+    def runner_lost_state(self, head, name):
+        rl = self.cp.get("runner_lost") or {}
+        return rl, rl.get("checks", {}).get(f"{head}:{name}", {"jobs": [], "rerun": False, "tries": 0})
+
+    def classify_failed_check(self, repo, n, head, name, run_id, job_id, cancelled=False):
+        """Side-effect-free verdict for one failed check: 'fail' (ordinary), 'pending' (already being retried), 'unknown' (lookup failed, retried within a bound) or 'lost' (infrastructure, still to act on).
+        A cancelled job on the same head is infrastructure too: the head check upstream rules out a superseding push."""
+        if not job_id:
+            return "fail"
+        rl, cs = self.runner_lost_state(head, name)
+        if job_id in cs["jobs"]:
+            return "pending" if cs["rerun"] else "lost"  # the rollup still shows the lost job until its rerun replaces it
+        if cancelled:
+            return "lost"  # cancelled on the head under test is infrastructure whatever the annotations say; no lookup to fail
+        lost = self.runner_lost(repo, job_id)
+        if lost is None:
+            misses = self.__dict__.setdefault("annotation_misses", {})
+            misses[job_id] = miss = misses.get(job_id, 0) + 1
+            if miss == 1 and self.lookup_malformed:
+                self.record_failure("checks", "checks_runner_lost_unknown", pr=n, head=head, run_id=run_id or "",
+                                    checks=[{"name": name, "run_id": run_id or "", "status": "unknown"}],
+                                    detail=f"{name}: {self.lookup_error}", final=False)
+            return "unknown" if miss <= 3 else "fail"  # unknown is not a loss: ask again on the next poll
+        return "lost" if lost else "fail"
+
+    def run_attempt(self, n, head, name, run_id):
+        """-> (status, attempt) of the workflow run, fetched once per run per poll. Unknown (failed call, non-object JSON, no positive integer attempt) is retried for 3 polls with one event, then stops as an ordinary failure."""
+        views = self.__dict__.setdefault("poll_views", {})  # one view per run per poll, so sibling checks judge the same attempt
+        if run_id in views:
+            return views[run_id]
+        views[run_id] = (None, None)
+        v = self.gh("run", "view", run_id, "--json", "status,attempt", check=False)
+        why = ""
+        if v.returncode != 0:
+            why = (v.stderr or v.stdout).strip()[:120] or "gh run view failed"
+        else:
+            try:
+                data = json.loads(v.stdout)
+            except ValueError:
+                data = None
+            att = data.get("attempt") if isinstance(data, dict) else None
+            if not isinstance(data, dict):
+                why = f"run view is not a JSON object: {v.stdout.strip()[:120]!r}"
+            elif type(att) is not int or att < 1:
+                why = f"run view has no positive integer attempt: {v.stdout.strip()[:120]!r}"
+        misses = self.__dict__.setdefault("run_view_misses", {})
+        if not why:
+            misses.pop(run_id, None)
+            views[run_id] = (data.get("status"), att)
+            return views[run_id]
+        misses[run_id] = miss = misses.get(run_id, 0) + 1
+        checks = [{"name": name, "run_id": run_id, "status": "unknown"}]
+        if miss == 1:
+            self.record_failure("checks", "checks_runner_rerun_unknown", pr=n, head=head, checks=checks, run_id=run_id, detail=f"{name}: {why}", final=False)
+        if miss > 3:
+            self.save(ci_failures=self.cp.get("ci_failures", 0) + 1)
+            detail = f"failed: {name}"
+            self.record_failure("checks", "ci_checks_failed", pr=n, head=head, checks=[{**checks[0], "status": "fail"}], detail=f"{detail} (runner loss could not be confirmed against its run: {why})")
+            raise Stop("checks", detail)
+        return None, None
+
+    def handle_lost_check(self, repo, n, head, name, run_id, job_id):
+        """Act on a confirmed runner loss -> 'pending' (rerun triggered or in flight). Reruns are tracked per (head, run, attempt) and bounded per check and per run."""
+        rl, cs = self.runner_lost_state(head, name)
+        checks = [{"name": name, "run_id": run_id or "", "status": "fail"}]
+        if job_id not in cs["jobs"]:
+            if cs["rerun"]:
+                self.record_failure("checks", "checks_infra_runner_lost", pr=n, head=head, checks=checks, run_id=run_id or "",
+                                    detail=f"{name}: runner lost again after one rerun")
+                raise Stop("checks", f"failed: {name} (hosted runner lost communication again after one rerun)", kind="checks_infra_runner_lost")
+            if not run_id:
+                self.record_failure("checks", "checks_infra_runner_lost", pr=n, head=head, checks=checks,
+                                    detail=f"{name}: runner lost and no run id to rerun")
+                raise Stop("checks", f"failed: {name} (hosted runner lost communication; no run id to rerun)", kind="checks_infra_runner_lost")
+            self.record_failure("checks", "checks_infra_runner_lost", pr=n, head=head, checks=checks, run_id=run_id,
+                                detail=f"{name}: hosted runner lost communication; rerunning failed jobs once", final=False)
+            cs = {**cs, "jobs": [*cs["jobs"], job_id]}
+            self.save_runner_lost(rl, head, name, cs)
+        status, attempt = self.run_attempt(n, head, name, run_id)
+        if status != "completed" or attempt is None:
+            return "pending"  # sibling jobs still running (or status unknown): a rerun of failed jobs needs the run to finish
+        key = f"{head}:{run_id}"
+        ran = rl.get("runs", {}).get(key)
+        if ran is not None and not isinstance(ran, dict):
+            ran = {"attempt": 1, "count": 1}  # the previous checkpoint shape was a bare True: one rerun spent from attempt 1
+            rl = {**rl, "runs": {**rl.get("runs", {}), key: ran}}
+            self.save_runner_lost(rl, head, name, cs)
+        ran = ran or {"attempt": 0, "count": 0}
+        if ran["attempt"] >= attempt:
+            self.save_runner_lost(rl, head, name, {**cs, "rerun": True})
+            return "pending"  # a sibling check already triggered the rerun of this attempt
+        if ran["count"] >= RUNNER_RERUNS_PER_RUN:
+            self.record_failure("checks", "checks_runner_rerun_failed", pr=n, head=head, checks=checks, run_id=run_id,
+                                detail=f"{name}: runner lost on attempt {attempt}; {ran['count']} reruns of this run already spent")
+            raise Stop("checks", f"failed: {name} (hosted runner lost communication on attempt {attempt}; {ran['count']} reruns of run {run_id} exhausted)",
+                       kind="checks_runner_rerun_failed")
+        tried = self.__dict__.setdefault("poll_rerun_tried", set())
+        if run_id in tried:
+            return "pending"  # one rerun attempt per run per poll, however many checks of it were lost
+        tried.add(run_id)
+        r = self.gh("run", "rerun", run_id, "--failed", check=False)
+        if r.returncode != 0:
+            tries = ran.get("tries", 0) + 1
+            rl = {**rl, "runs": {**rl.get("runs", {}), key: {**ran, "tries": tries}}}
+            self.save_runner_lost(rl, head, name, cs)
+            err = (r.stderr or r.stdout).strip()[:200]
+            self.record_failure("checks", "checks_runner_rerun_failed", pr=n, head=head, checks=checks, run_id=run_id, detail=err, final=tries >= 3)
+            if tries >= 3:
+                raise Stop("checks", f"failed: {name} (hosted runner lost communication; gh run rerun failed {tries} times: {err})", kind="checks_runner_rerun_failed")
+            return "pending"
+        rl = self.cp.get("runner_lost") or {}
+        rl = {**rl, "runs": {**rl.get("runs", {}), key: {"attempt": attempt, "count": ran["count"] + 1}}}
+        self.save_runner_lost(rl, head, name, {**cs, "rerun": True})
+        say(f"{name}: hosted runner lost communication (infra); re-ran run {run_id} (attempt {attempt}), waiting")
+        return "pending"
+
+    def save_runner_lost(self, rl, head, name, cs):
+        self.save(runner_lost={**rl, "checks": {**rl.get("checks", {}), f"{head}:{name}": cs}})
 
     def verify_receipt_before_merge(self, n, head):
         """Re-verify the receipt against its recorded run (hash, content, lanes) and the revocation list; refuse on failure."""
@@ -972,7 +1132,7 @@ class Land:
                 cwd=self.W, check=False,
                 stage="merge", timeout=300)
         if r.returncode != 0:
-            raise Stop("merge", f"receipt verify refused the merge: {(r.stderr or r.stdout).strip()[:300]}")
+            raise Stop("merge", f"receipt verify refused the merge: {(r.stderr or r.stdout).strip()[:300]}", kind="merge_receipt_refused")
 
     def wait_and_merge(self, n, head):
         deadline = time.time() + env_int("AQ_LAND_CHECKS_TIMEOUT_S", 14400)
@@ -996,16 +1156,22 @@ class Land:
                 say(f"PR #{n} merged")
                 return
             if v["state"] != "OPEN":
-                raise Stop("checks", f"PR #{n} is {v['state']}")
+                raise Stop("checks", f"PR #{n} is {v['state']}", kind="checks_pr_not_open")
             if v["headRefOid"] != head:
-                raise Stop("checks", f"PR head is {v['headRefOid'][:12]}, not {head[:12]}; refusing to reuse checks for another head")
-            seen = {}
+                raise Stop("checks", f"PR head is {v['headRefOid'][:12]}, not {head[:12]}; refusing to reuse checks for another head", kind="checks_head_changed")
+            seen, job_of, cancelled = {}, {}, set()
             for c in v.get("statusCheckRollup") or []:
+                self.job_cancelled = False
                 name, st, run_id = self.classify(c, repo)
                 prev = seen.get(name)
                 if prev is None or rank[st] >= rank[prev[0]]:
                     seen[name] = (st, run_id)
-            pending, failed = [], []
+                    job_of[name] = (re.search(r"/job/(\d+)", c.get("detailsUrl") or "") or [None, ""])[1]
+                    cancelled.discard(name)
+                    if str(c.get("conclusion") or "").upper() == "CANCELLED" or self.job_cancelled:
+                        cancelled.add(name)
+            self.poll_views, self.poll_rerun_tried = {}, set()
+            pending, failed, lost, unknown_runs = [], [], [], set()
             for name in sorted(set(seen) | required):
                 if name in optional and name not in required:
                     continue
@@ -1014,7 +1180,20 @@ class Land:
                     self.gh("run", "rerun", run_id)
                     self.save(reruns=self.cp.get("reruns", 0) + 1)
                     st = "pending"  # reads live PR state and the receipt branch, so a re-run after publish can pass
+                elif st == "fail" and name != REVIEW_CHECK:
+                    st = self.classify_failed_check(repo, n, head, name, run_id, job_of.get(name), name in cancelled)
+                    if st == "lost":
+                        lost.append(name)
+                        st = "pending"
+                    elif st == "unknown":
+                        unknown_runs.add(run_id)
+                        st = "pending"
                 (failed if st == "fail" else pending if st == "pending" else []).append(name)
+            if lost and not failed:  # `gh run rerun --failed` retries every failed job of the run: rerun only when each one is confirmed infrastructure
+                for name in lost:
+                    if seen[name][1] in unknown_runs:
+                        continue  # an unclassified failure shares this run; wait for its lookup to resolve or time out into an ordinary failure
+                    self.handle_lost_check(repo, n, head, name, seen[name][1], job_of.get(name))
             if failed:
                 self.save(ci_failures=self.cp.get("ci_failures", 0) + 1)
                 detail = "failed: " + ", ".join(failed)
@@ -1045,7 +1224,7 @@ class Land:
         if r.returncode != 0:
             err = (r.stderr or r.stdout).strip()
             if not re.search(r"merge already in progress", err, re.I):
-                raise Stop("gh", f"gh pr merge failed: {err[:200]}")
+                raise Stop("gh", f"gh pr merge failed: {err[:200]}", kind="merge_failed")
             say(f"PR #{n} merge already in progress; waiting for merge completion")
             merge_deadline = min(deadline, time.time() + env_int("AQ_LAND_MERGE_POLL_TIMEOUT_S", 60))
             merge_poll = min(poll, 2.0)
@@ -1070,7 +1249,8 @@ class Land:
         self.log_freshness(n, fresh, True)
         say(f"PR #{n} merged")
 
-    def record_failure(self, stage, kind, *, pr=None, head=None, checks=None, lane="", run_id="", detail="", log_path=""):
+    def record_failure(self, stage, kind, *, pr=None, head=None, checks=None, lane="", run_id="", detail="", log_path="", final=True):
+        self.recorded = final  # main() emits a generic event for any Stop that reaches it with none recorded; final=False for events that do not stop the run
         try:
             sys.path.insert(0, str(HERE / "lib"))
             from delegation_dir import resolve_delegation_dir
@@ -1100,6 +1280,12 @@ class Land:
                 os.close(fd)
         except Exception as e:
             print(f"aq-land: WARN failure-events not logged: {type(e).__name__}", file=sys.stderr)
+
+    def safe_head(self):
+        try:
+            return self.head()
+        except Exception:
+            return ""
 
     def log_freshness(self, n, fresh, merged):
         """One line per merge: what main-freshness cost, for comparing against strict branch protection. Never fails a landing."""
@@ -1181,27 +1367,32 @@ class Land:
 
     def locked(self):
         gated = self.stage_commit()
-        for _ in range(4):  # main or the branch can move during a review; re-judge the evidence each round
-            self.sync_main()
-            head = self.head()
-            self.check_owned(self.changed_paths(), recheck=True)  # HEAD may have moved since preflight; before each review and the push
-            rec = self.cp.get("review")
-            if not self.review_valid(rec, head):
-                if not gated:
-                    self.gate_committed()
-                    gated = True
-                self.review(head)
-                continue
-            if self.main_advanced():
-                say("origin/main moved during review; re-syncing")
+        while True:  # a lane whose PASS the receipt mint rejects is dropped for this head and the next lane reviews it
+            for _ in range(4):  # main or the branch can move during a review; re-judge the evidence each round
+                self.sync_main()
+                head = self.head()
+                self.check_owned(self.changed_paths(), recheck=True)  # HEAD may have moved since preflight; before each review and the push
+                rec = self.cp.get("review")
+                if not self.review_valid(rec, head):
+                    if not gated:
+                        self.gate_committed()
+                        gated = True
+                    self.review(head)
+                    continue
+                if self.main_advanced():
+                    say("origin/main moved during review; re-syncing")
+                    continue
+                break
+            else:
+                raise Stop("merge", "origin/main or the branch kept moving; re-run aq-land")
+            self.check_owned(self.changed_paths(), recheck=True)
+            self.stage_push(head, rec)
+            n = self.stage_pr(rec)
+            try:
+                self.stage_receipt(n, rec)  # a body edit triggers review-disposition, which needs the receipt already published
+            except LaneRejected:
                 continue
             break
-        else:
-            raise Stop("merge", "origin/main or the branch kept moving; re-run aq-land")
-        self.check_owned(self.changed_paths(), recheck=True)
-        self.stage_push(head, rec)
-        n = self.stage_pr(rec)
-        self.stage_receipt(n, rec)  # a body edit triggers review-disposition, which needs the receipt already published
         self.stage_ready(n, rec, head)
         return n
 
@@ -1299,11 +1490,14 @@ def main():
     ap.add_argument("--owned", default="")
     a = ap.parse_args()
     stage = "start"
+    land = None
     try:
         land = Land(a)
         return land.go()
     except Stop as e:
         print(f"aq-land: STOP {e.stage}: {e}", file=sys.stderr)
+        if land is not None and not getattr(land, "recorded", False):
+            land.record_failure(e.stage, e.kind, head=land.safe_head(), detail=str(e))
     except Exception as e:  # one line, no traceback
         print(f"aq-land: STOP {stage}: unexpected {e.__class__.__name__}: {str(e)[:200]}", file=sys.stderr)
     return 1
