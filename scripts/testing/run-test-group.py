@@ -40,13 +40,37 @@ def _rmtree(path: str) -> None:
         try:
             shutil.rmtree(path)
             return
-        except FileNotFoundError:
-            return
         except OSError as e:
-            if e.errno not in (errno.ENOTEMPTY, errno.EBUSY):
+            # ENOENT from an inner entry is a dying child unlinking mid-walk: done only when path itself is gone.
+            if e.errno == errno.ENOENT and not os.path.lexists(path):
+                return
+            if e.errno not in (errno.ENOTEMPTY, errno.EBUSY, errno.ENOENT):
                 break
             time.sleep(0.2)
     print(f"WARN: could not remove {path}", file=sys.stderr)
+
+
+def _text(v) -> str:
+    return v.decode("utf-8", "replace") if isinstance(v, bytes) else (v or "")
+
+
+def _drain(proc) -> str:
+    """Output captured before a timeout. A grandchild that escaped the process group (setsid) can still hold the
+    pipes open, so the drain is bounded: past that the pipes are closed and what was captured is returned."""
+    try:
+        out, err = proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired as e:
+        out, err = e.stdout, e.stderr
+        proc.kill()
+        for f in (proc.stdout, proc.stderr):
+            try:
+                f.close()
+            except OSError:
+                pass
+    except Exception:  # noqa: BLE001 — undecodable output etc.: the timeout verdict still stands
+        return ""
+    lines = (_text(out) + _text(err)).strip().splitlines()
+    return "\n".join(lines[-8:])
 
 
 def tree_state() -> dict:
@@ -97,10 +121,14 @@ def _run_one(test: str):
             out, err = proc.communicate(timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
             _killpg(proc.pid)
-            proc.communicate()
-            return test, 124, f"timeout after {TIMEOUT}s"
+            return test, 124, f"timeout after {TIMEOUT}s\n{_drain(proc)}"
         finally:
             _killpg(proc.pid)
+            if proc.returncode is None:
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
         rc = proc.returncode
     finally:
         _rmtree(d)

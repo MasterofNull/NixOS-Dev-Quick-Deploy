@@ -269,9 +269,19 @@ def now():
     return time.time()
 
 
+def env_float_or(name, default):
+    try:
+        return float(os.environ[name])
+    except (KeyError, ValueError):
+        return default
+
+
 def nap(seconds):
     if os.environ.get("AQ_LAND_VIRTUAL_CLOCK") == "1":
-        _VCLOCK[0] = now() + seconds
+        # AQ_LAND_VIRTUAL_STEP_S (tests) fixes the virtual advance per nap so a deadline test does a bounded number of
+        # polls; the floor keeps a zero/negative poll interval from freezing virtual time and spinning forever.
+        step = env_float_or("AQ_LAND_VIRTUAL_STEP_S", seconds)
+        _VCLOCK[0] = now() + max(step, 0.05)
     else:
         time.sleep(seconds)
 

@@ -56,3 +56,9 @@ The virtual clock does not exercise real sleeping in the poll loops, so a regres
 ## Hint Feedback
 
 None.
+
+## Review follow-up (Gemini REQUEST_CHANGES on acb74e116)
+
+- `AQ_LAND_VIRTUAL_STEP_S` (tests: 0.25) fixes the virtual advance per `nap()`, so deadline tests do at most 8 polls (was 21-81); the 3/4/5 s check-timeout overrides became 2. `test-aq-land.py` runtime: 75-79 s before, 67-70 s after on the same host.
+- `nap()` under the virtual clock advances at least 0.05, so a zero/negative poll cannot freeze time.
+- `test_real_clock_deadline_still_times_out` runs the production wall-clock path.

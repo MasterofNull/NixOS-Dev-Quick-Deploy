@@ -34,3 +34,8 @@ A test that daemonizes with `setsid` escapes the process group and can still out
 ## Hint Feedback
 
 None.
+
+## Review follow-up (Gemini REQUEST_CHANGES on acb74e116)
+
+- A `setsid` grandchild holding stdout/stderr made the post-kill `communicate()` hang. It is now a 5 s bounded drain; on expiry the pipes are closed, the leader is killed and reaped, and the partial output is kept in the FAIL reason (test (c)).
+- `_rmtree` treats ENOENT from an inner entry as retryable and returns only when the path itself is gone (test (d)).

@@ -12,7 +12,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[2]
 
 
-def run_group(tests: dict[str, str], env_extra: dict[str, str] | None = None):
+def run_group(tests: dict[str, str], env_extra: dict[str, str] | None = None, timeout: float | None = None):
     with tempfile.TemporaryDirectory(prefix="aq-rtg-iso-") as d:
         repo = Path(d)
         for rel in ("scripts/testing/run-test-group.py", "scripts/governance/lib/clean_git_env.py"):
@@ -26,7 +26,7 @@ def run_group(tests: dict[str, str], env_extra: dict[str, str] | None = None):
         subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "b"], cwd=repo, check=True)
         r = subprocess.run([sys.executable, str(repo / "scripts/testing/run-test-group.py"), "g"],
-                           cwd=repo, capture_output=True, text=True, env={**os.environ, **(env_extra or {})})
+                           cwd=repo, capture_output=True, text=True, env={**os.environ, **(env_extra or {})}, timeout=timeout)
         return r
 
 
@@ -73,4 +73,52 @@ BADOUT = "import sys\nsys.stdout.buffer.write(b'\\xff\\xfe\\n')\n"
 exc = run_group({"t_bad.py": BADOUT, "t_ok.py": CLEAN})
 assert exc.returncode == 1 and "Traceback" not in exc.stderr, exc.stderr
 assert "FAIL t_bad.py rc=1" in exc.stderr and "runner error" in exc.stderr and "1/2 passed" in exc.stdout, (exc.stdout, exc.stderr)
+# (c) A timed-out file whose grandchild escaped into its own session and still holds stdout/stderr: the group must
+# still finish within a bound, keep the output captured so far, and report rc=124.
+with tempfile.TemporaryDirectory(prefix="aq-rtg-pid2-") as pd:
+    pidfile = Path(pd) / "gc.pid"
+    ESCAPEE = ("import subprocess, sys, time\n"
+               f"c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)\n"
+               f"open({str(pidfile)!r}, 'w').write(str(c.pid))\n"
+               "print('PARTIAL-MARK', flush=True)\n"
+               "time.sleep(600)\n")
+    t0 = time.monotonic()
+    try:
+        esc = run_group({"t_esc.py": ESCAPEE, "t_ok.py": CLEAN}, {"AQ_TEST_GROUP_TIMEOUT": "2"}, timeout=30)
+    except subprocess.TimeoutExpired:
+        esc = None
+    finally:
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), 9)
+            except ProcessLookupError:
+                pass
+    assert esc is not None, "group hung on a setsid grandchild holding the pipes"
+    assert time.monotonic() - t0 < 25, time.monotonic() - t0
+    assert "FAIL t_esc.py rc=124" in esc.stderr and "1/2 passed" in esc.stdout and "Traceback" not in esc.stderr, (esc.stdout, esc.stderr)
+    assert "PARTIAL-MARK" in esc.stderr, esc.stderr
+
+# (d) _rmtree: a FileNotFoundError from an inner entry (child unlinking mid-walk) is retried until the dir is gone.
+import importlib.util
+spec = importlib.util.spec_from_file_location("rtg", SRC / "scripts/testing/run-test-group.py")
+assert spec is not None and spec.loader is not None
+rtg = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rtg)
+with tempfile.TemporaryDirectory(prefix="aq-rtg-rm-") as td:
+    victim = Path(td) / "v"
+    (victim / "sub").mkdir(parents=True)
+    (victim / "sub" / "f").write_text("x")
+    real, calls = shutil.rmtree, [0]
+
+    def racing(path, *a, **k):
+        calls[0] += 1
+        if calls[0] == 1:
+            raise FileNotFoundError(2, "No such file", str(victim / "sub" / "gone"))
+        return real(path, *a, **k)
+    rtg.shutil.rmtree = racing
+    try:
+        rtg._rmtree(str(victim))
+    finally:
+        rtg.shutil.rmtree = real
+    assert not victim.exists() and calls[0] == 2, (victim.exists(), calls[0])
 print("PASS test-run-test-group-state-isolation")
