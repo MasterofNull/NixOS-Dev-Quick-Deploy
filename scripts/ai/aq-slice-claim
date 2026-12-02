@@ -54,7 +54,8 @@ from pathlib import Path
 from typing import Any
 
 REPO = Path(__file__).resolve().parents[2]
-CLAIMS_DIR = REPO / ".agent" / "collaboration" / "slice-claims"
+# AQ_SLICE_CLAIMS_DIR lets a caller whose worktrees must share one store (aq-land) point every worktree at it.
+CLAIMS_DIR = Path(os.environ.get("AQ_SLICE_CLAIMS_DIR") or REPO / ".agent" / "collaboration" / "slice-claims")
 
 DEFAULT_TTL_SECONDS = 4 * 60 * 60  # 4h — long enough for a bounded implementer slice
 
@@ -99,6 +100,36 @@ def _is_expired(claim: dict[str, Any]) -> bool:
     if not isinstance(expires, (int, float)):
         return False
     return _now() >= expires
+
+
+def _pid_dead(claim: dict[str, Any]) -> bool:
+    """True only when the claim names a pid on THIS host that no longer exists (a crashed holder).
+    Unknown pid or another host is treated as alive: never take over on a guess."""
+    pid, host = claim.get("pid"), claim.get("host")
+    if not isinstance(pid, int) or host != os.uname().nodename:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _reenter(path: Path, record: dict[str, Any]) -> dict[str, Any] | None:
+    """Same-owner re-entry (a resume or a heartbeat refresh): replace the claim with `record` when the
+    existing one is the same owner's and its holder is this very pid or is dead. Atomic under the claim lock."""
+    with _locked_claim(path):
+        existing = _load_claim(path)
+        if not existing or existing.get("_corrupt") or existing.get("owner") != record["owner"]:
+            return None
+        if existing.get("pid") != record.get("pid") and not _pid_dead(existing):
+            return None
+        tmp = path.with_name(f".{path.name}.reenter.{os.getpid()}.{uuid.uuid4().hex}")
+        tmp.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+        return existing
 
 
 def _emit(payload: dict[str, Any], as_json: bool) -> int:
@@ -275,6 +306,8 @@ def cmd_acquire(args: argparse.Namespace) -> int:
         "acquired_at": _now(),
         "expires": _now() + ttl,
         "ttl_seconds": ttl,
+        "pid": getattr(args, "holder_pid", None),
+        "host": os.uname().nodename,
     }
 
     try:
@@ -298,6 +331,16 @@ def cmd_acquire(args: argparse.Namespace) -> int:
             },
             args.json,
         )
+
+    if getattr(args, "reenter", False) and record["pid"] is not None:
+        try:
+            prior = _reenter(path, record)
+        except OSError as exc:
+            return _emit({"ok": False, "reason": "cas-error", "error": str(exc), "slice_id": slice_id}, args.json)
+        if prior is not None:
+            return _emit({"ok": True, "slice_id": slice_id, "owner": owner, "claim": _rel(path),
+                          "expires": record["expires"], "reason": "re-entered",
+                          "previous_pid": prior.get("pid")}, args.json)
 
     # Claim file already exists — inspect it. It may be held (fail with the
     # current owner's identity) or stale/expired (reclaim once, then retry
@@ -360,6 +403,7 @@ def cmd_acquire(args: argparse.Namespace) -> int:
             "slice_id": slice_id,
             "current_owner": existing.get("owner"),
             "current_head": existing.get("head"),
+            "current_pid": existing.get("pid"),
             "held_since": existing.get("ts"),
             "expires": existing.get("expires"),
         },
@@ -466,6 +510,10 @@ def build_parser() -> argparse.ArgumentParser:
     acquire.add_argument("--owner", required=True)
     acquire.add_argument("--head", default=None, help="Commit/hash the claim is scoped to")
     acquire.add_argument("--ttl", type=int, default=DEFAULT_TTL_SECONDS, help="Claim TTL in seconds")
+    acquire.add_argument("--holder-pid", type=int, default=None,
+                         help="pid of the holding process (recorded; lets --reenter tell a crashed holder from a live one)")
+    acquire.add_argument("--reenter", action="store_true",
+                         help="same owner may re-take or refresh its claim when the recorded holder pid is this pid or dead (needs --holder-pid)")
     acquire.add_argument("--json", action="store_true")
     acquire.set_defaults(func=cmd_acquire)
 
