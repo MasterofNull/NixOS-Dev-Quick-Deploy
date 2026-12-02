@@ -171,6 +171,28 @@ def budget_missing(sb):
     sb.commit()
 
 
+def rust_pin_files(sb, toml="1.95.0", step_extra="          toolchain: 1.95.0\n"):
+    sb.put("Cargo.toml", "[workspace]\n")
+    sb.put("rust-toolchain.toml", f'[toolchain]\nchannel = "{toml}"\n')
+    sb.put(".github/workflows/rust.yml",
+           "jobs:\n  rust:\n    steps:\n      - uses: dtolnay/rust-toolchain@abc  # 1.95.0\n"
+           f"        with:\n{step_extra}          components: clippy\n      - run: cargo test\n")
+    sb.commit()
+    return {"env": {"FLAKE_RUSTC_VERSION": "1.95.0"}}
+
+
+def rust_pin_good(sb):
+    return rust_pin_files(sb)
+
+
+def rust_pin_floating_ci(sb):
+    return rust_pin_files(sb, step_extra="")
+
+
+def rust_pin_toml_skew(sb):
+    return rust_pin_files(sb, toml="1.100.0")
+
+
 def evidence_msg(sb, text):
     sb.commit()
     sb.put("_msg.txt", text)
@@ -347,6 +369,10 @@ CASES = [
     Case("check-instruction-budget.sh", "good: five files under 200 lines", budget_good, "pass", r"within line budget"),
     Case("check-instruction-budget.sh", "bad: CLAUDE.md at 201 lines", budget_over, "fail", r"CLAUDE\.md exceeds budget \(201 > 200"),
     Case("check-instruction-budget.sh", "bad: required instruction file missing", budget_missing, "fail", r"AGENTS\.md does not exist"),
+
+    Case("check-rust-toolchain-pin.sh", "good: CI, rust-toolchain.toml and flake agree", rust_pin_good, "pass", r"PASS: CI, rust-toolchain\.toml and flake all at rustc 1\.95\.0"),
+    Case("check-rust-toolchain-pin.sh", "bad: CI toolchain floats (no toolchain input)", rust_pin_floating_ci, "fail", r"toolchain '<unset, floats>' != flake rustc 1\.95\.0"),
+    Case("check-rust-toolchain-pin.sh", "bad: rust-toolchain.toml differs from flake", rust_pin_toml_skew, "fail", r"channel 1\.100\.0 != flake rustc 1\.95\.0"),
 
     Case("check-commit-evidence-warn.sh", "good: message with review trailers is silent",
          lambda sb: evidence_msg(sb, "feat: x\n\nReviewed-by: someone\n"), "pass", r"^(?!.*WARN)"),
