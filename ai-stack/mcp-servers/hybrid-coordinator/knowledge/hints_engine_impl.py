@@ -562,7 +562,7 @@ class HintsEngine:
             return (h.type or "unknown").strip().lower() or "unknown"
 
         def is_fallback(h: Hint) -> bool:
-            return any(str(tag).strip().lower() == "fallback" for tag in (h.tags or ()))
+            return any(str(tag).strip().lower() == "fallback_only" for tag in (h.tags or ()))
 
         def can_take(h: Hint) -> bool:
             t = hint_type(h)
@@ -2747,7 +2747,7 @@ class HintsEngine:
                 # Keep unrelated background tool errors visible only as low-priority
                 # fallback so they do not crowd out domain-relevant hints.
                 err_score = min(0.40, 0.26 + min(count, 4) * 0.03)
-                hint_tags = ["runtime", "tooling", "errors", tool.lower(), "fallback"]
+                hint_tags = ["runtime", "tooling", "errors", tool.lower(), "fallback_only"]
             hints.append(
                 Hint(
                     id=f"runtime_tool_error_{re.sub(r'[^a-z0-9]+', '_', tool.lower())}",

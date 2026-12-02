@@ -284,11 +284,14 @@ def test_max_hints_1_prefers_matching_workflow_rule_over_unrelated_tool_error() 
         gaps_log.write_text("", encoding="utf-8")
         empty_feedback = tmpdir / "hint-feedback.jsonl"
         empty_feedback.write_text("", encoding="utf-8")
+        report_json = tmpdir / "latest-aq-report.json"
+        report_json.write_text("{}", encoding="utf-8")
 
         engine = HintsEngine(
             gaps_jsonl_path=gaps_log,
             audit_log_path=audit_log,
             hint_feedback_path=empty_feedback,
+            report_json_path=report_json,
         )
 
         ranked = engine.rank("how do I configure NixOS systemd services", max_hints=1, agent_type="human")
@@ -307,6 +310,51 @@ def test_max_hints_1_prefers_matching_workflow_rule_over_unrelated_tool_error() 
         )
 
 
+def test_provider_fallback_pressure_retains_runtime_signal_slot_under_max_hints_1() -> None:
+    with tempfile.TemporaryDirectory(prefix="aq-hints-provider-fallback-") as tmp:
+        tmpdir = Path(tmp)
+        audit_log = tmpdir / "tool-audit.jsonl"
+        audit_log.write_text("", encoding="utf-8")
+        gaps_log = tmpdir / "query-gaps.jsonl"
+        gaps_log.write_text("", encoding="utf-8")
+        empty_feedback = tmpdir / "hint-feedback.jsonl"
+        empty_feedback.write_text("", encoding="utf-8")
+        report_json = tmpdir / "latest-aq-report.json"
+        report_json.write_text(
+            json.dumps(
+                {
+                    "provider_fallback_recovery": {
+                        "available": True,
+                        "recovered_count": 3,
+                        "diagnosis": "provider_fallback_pressure",
+                        "status_counts": [["429", 3]],
+                        "actions": ["Prefer local-first routing"],
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        engine = HintsEngine(
+            gaps_jsonl_path=gaps_log,
+            audit_log_path=audit_log,
+            hint_feedback_path=empty_feedback,
+            report_json_path=report_json,
+        )
+
+        ranked = engine.rank("how do I configure NixOS systemd services", max_hints=1, agent_type="human")
+        assert_true(len(ranked) == 1, f"expected exactly 1 hint for max_hints=1, got: {ranked}")
+        top = ranked[0]
+        assert_true(
+            top.id == "runtime_provider_fallback_pressure" and top.type == "runtime_signal",
+            f"expected runtime_provider_fallback_pressure to keep primary runtime_signal slot, got: {top.id} ({top.type})",
+        )
+        assert_true(
+            "fallback" in top.tags and "fallback_only" not in top.tags,
+            f"expected 'fallback' tag without 'fallback_only' on provider fallback hint, got: {top.tags}",
+        )
+
+
 def main() -> int:
     test_cli_no_advisor_warning_and_relevant_ranking()
     test_hermetic_engine_relevance_over_unrelated_errors_and_gaps()
@@ -314,6 +362,7 @@ def main() -> int:
     test_llm_router_server_mode_raises_under_strict_env()
     test_bidirectional_singular_plural_gap_matching()
     test_max_hints_1_prefers_matching_workflow_rule_over_unrelated_tool_error()
+    test_provider_fallback_pressure_retains_runtime_signal_slot_under_max_hints_1()
     print("PASS: aq-hints emits no advisor_detector warning and ranks relevant NixOS/service hints first")
     return 0
 
