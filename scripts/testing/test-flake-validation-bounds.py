@@ -50,6 +50,12 @@ def check(workflow: Path) -> list[str]:
     if "MEM_FLOOR_MB" not in run or "pkill" not in run:
         errors.append("sampler needs a memory floor that stops nix before the runner is lost")
 
+    names = [x.get("name") for x in job["steps"]]
+    if "Add 4G swap" in names and names.index("Add 4G swap") > names.index("Flake show/check"):
+        errors.append("swap step must run before the flake evals")
+    if "Add 4G swap" in names and "swapon" not in steps["Add 4G swap"].get("run", ""):
+        errors.append("swap step must enable swap")
+
     upload = steps.get("Upload flake validation resource samples")
     if not upload or str(upload.get("if", "")).strip() != "always()":
         errors.append("resource samples must be uploaded with if: always()")

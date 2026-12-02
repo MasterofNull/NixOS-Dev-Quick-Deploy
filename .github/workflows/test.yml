@@ -151,6 +151,13 @@ jobs:
         with:
           nix_path: nixpkgs=channel:nixos-25.11
 
+      - name: Add 4G swap
+        # `nix flake show` + `nix flake check --offline --no-build` peaks above 7 GB RAM
+        # on ubuntu-latest; provision 4G swap before evaluation and log root disk headroom.
+        run: |
+          df -h /
+          sudo fallocate -l 4G /swapfile-ci && sudo chmod 600 /swapfile-ci && sudo mkswap /swapfile-ci >/dev/null && sudo swapon /swapfile-ci && free -g
+
       # Coverage: `nix flake show` (output structure) plus a per-output eval of every
       # nixosConfiguration toplevel, homeConfiguration activationPackage, check, package
       # and devShell for the runner system, each in its own nix process. This replaces a
