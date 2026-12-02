@@ -7,6 +7,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 
@@ -208,14 +209,51 @@ elif cmd == "pr merge":
     suicide("after_merge")
 elif cmd == "repo view":
     print(json.dumps({"nameWithOwner": "o/r"}))
+elif cmd == "run view":
+    seq = st.get("run_status", ["completed"])
+    if st.get("run_view_fail"):
+        sys.stderr.write("HTTP 502: bad gateway\n")
+        sys.exit(1)
+    if st.get("run_view_raw") is not None:
+        print(st["run_view_raw"])
+    else:
+        print(json.dumps({"status": seq[0], "attempt": st.get("attempt", 1)}))
+    if len(seq) > 1:
+        seq.pop(0)
+        save()
 elif cmd == "run rerun":
+    st.setdefault("rerun_calls", []).append(a[2])
+    save()
+    if st.get("rerun_fail"):
+        sys.stderr.write("HTTP 403: cannot rerun\n")
+        sys.exit(1)
     st.setdefault("reruns", []).append(a[2])
+    st.setdefault("rerun_unresolved", []).append(sum(st.get("annotation_error_jobs", {}).values()))  # lookups still failing when --failed fired
+    st["attempt"] = st.get("attempt", 1) + 1
+    st["run_status"] = ["in_progress", "completed"]  # a rerun restarts the run
+    st.setdefault("rerun_args", []).append(a[3:])
     save()
 elif a[0] == "api":
     if "required_status_checks" in a[1]:
         if st.get("required") is None:
             sys.exit(1)
         print(json.dumps({"contexts": st["required"], "strict": st.get("strict", False)}))
+    elif a[1].endswith("/annotations"):
+        ej = st.get("annotation_error_jobs", {})
+        if ej.get(a[1].split("/")[-2], 0) > 0:
+            ej[a[1].split("/")[-2]] -= 1
+            save()
+            sys.stderr.write("HTTP 502: bad gateway\n")
+            sys.exit(1)
+        if st.get("annotation_errors", 0) > 0:
+            st["annotation_errors"] -= 1
+            save()
+            sys.stderr.write("HTTP 502: bad gateway\n")
+            sys.exit(1)
+        if st.get("annotations_raw") is not None:
+            print(st["annotations_raw"])
+        else:
+            print(json.dumps(st.get("annotations", {}).get(a[1].split("/")[-2], [])))
     else:
         print(json.dumps(st["jobs"][a[1].rsplit("/", 1)[1]]))
 else:
@@ -230,6 +268,12 @@ open(f"{S}/receipt.log", "a").write(" ".join(a) + "\n")
 if a[0] == "mint":
     rid = a[a.index("--run-id") + 1]
     lane = rid.split("-")[0]
+    if os.path.exists(f"{S}/mint_reject_lanes") and lane in json.load(open(f"{S}/mint_reject_lanes")):
+        sys.stderr.write("mint FAILED: output has no substantive review (need a Findings section or no-findings statement naming a file)\n")
+        sys.exit(1)
+    if os.path.exists(f"{S}/mint_fail_generic"):
+        sys.stderr.write("mint FAILED: cannot bind head to tree/base/repo\n")
+        sys.exit(1)
     json.dump({"run_id": rid, "reviewer_lane": "local-direct" if lane == "local" else lane, "reviewed_head_sha": a[a.index("--head") + 1]},
               open(a[a.index("--out") + 1], "w"))
 elif a[0] == "verify":
@@ -301,8 +345,10 @@ class Base(unittest.TestCase):
                     "AQ_LAND_STATE_DIR": str(self.S / "state"),
                     # without this record_outcome writes the stub PR to the live outcome-receipts.jsonl
                     "AQ_DELEGATION_DIR": str(self.S / "deleg"),
+                    # without this collect-verified-trajectories.py invokes the real `gh pr view 77` over the network
+                    "AQ_TRAJECTORY_COLLECT": "0", "AQ_LAND_VIRTUAL_CLOCK": "1", "AQ_LAND_VIRTUAL_STEP_S": "0.25",
                     "AQ_LAND_WORKTREE_DIR": str(self.S / "wts"), "AQ_LAND_POLL_S": "0.05", "AQ_LAND_STALL_S": "2",
-                    "AQ_LAND_REVIEW_TIMEOUT_S": "4", "AQ_LAND_CHECKS_TIMEOUT_S": "5", "AQ_LAND_LOCK_WAIT_S": "1"}
+                    "AQ_LAND_REVIEW_TIMEOUT_S": "4", "AQ_LAND_CHECKS_TIMEOUT_S": "1", "AQ_LAND_LOCK_WAIT_S": "1"}
         self.registry({lane: "2999-01-01T00:00:00Z" for lane in ("gemini", "codex", "opus", "sonnet")})
         self.env["AQ_LANE_ELIGIBILITY_REGISTRY"] = str(self.S / "lane-registry.json")
         self.env.pop("AQ_LAND_SAME_VENDOR_FALLBACK", None)
@@ -1406,6 +1452,22 @@ class Checks(Base):
         self.assertIn("still failing", self.stop_line(r))
         self.assertNotIn("merges", self.ghs())
 
+    def test_real_clock_deadline_still_times_out(self):
+        # production path: no virtual clock, so the deadline is wall time and nap() really sleeps
+        self.env.pop("AQ_LAND_VIRTUAL_CLOCK")
+        self.env.pop("AQ_LAND_VIRTUAL_STEP_S")
+        self.env.update({"AQ_LAND_CHECKS_TIMEOUT_S": "1", "AQ_LAND_POLL_S": "0.2"})
+        t0 = time.monotonic()
+        r = self.run_checks([[]], required=None, review=False, expect=1)
+        self.assertIn("timed out waiting for: review-disposition", self.stop_line(r))
+        self.assertGreaterEqual(time.monotonic() - t0, 1.0)
+        self.assertNotIn("merges", self.ghs())
+
+    def test_virtual_clock_always_advances_even_with_a_zero_poll(self):
+        self.env.update({"AQ_LAND_VIRTUAL_STEP_S": "0", "AQ_LAND_POLL_S": "0", "AQ_LAND_CHECKS_TIMEOUT_S": "1"})
+        r = self.run_checks([[]], required=None, review=False, expect=1)
+        self.assertIn("timed out waiting for", self.stop_line(r))
+
     def test_non_transient_gh_error_stops_at_once(self):
         r = self.run_checks([[]], flaky={"cmd": "pr view", "poll_only": True, "times": 100000, "msg": "HTTP 404: Not Found"}, expect=1)
         self.assertIn("STOP gh: gh pr view failed: HTTP 404", self.stop_line(r))
@@ -1498,6 +1560,277 @@ class Checks(Base):
         self.assertEqual(self.ghs()["merges"], 1)
 
 
+class SelfHealing(Base):
+    LOST = [{"message": "The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error."}]
+
+    def bad(self, job):
+        return {"name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": f"https://x/actions/runs/12/job/{job}"}
+
+    def kinds(self):
+        return [e["kind"] for e in self.failure_events()]
+
+    def reject(self, *lanes):
+        (self.S / "mint_reject_lanes").write_text(json.dumps(list(lanes)))
+
+    def test_non_substantive_pass_on_one_lane_moves_to_the_next_lane_and_lands(self):
+        self.reject("gemini")
+        r = self.land("--lanes", "gemini,codex", expect=0)
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(len(self.calls("codex")), 1)
+        self.assertEqual(self.ghs()["merges"], 1)
+        self.assertIn("Reviewed-by: codex", self.pr_body())
+        self.assertIn("trying the next eligible lane", r.stdout)
+        event, = self.failure_events()
+        self.assertEqual((event["stage"], event["kind"], event["lane"]), ("receipt", "mint_failed", "gemini"))
+        self.assertIn("no substantive review", event["detail"])
+
+    def test_every_lane_non_substantive_ends_in_review_exhausted(self):
+        self.reject("gemini", "codex")
+        r = self.land("--lanes", "gemini,codex", expect=1)
+        self.assertIn("STOP review: no eligible independent lane", self.stop_line(r))
+        self.assertEqual(self.kinds(), ["mint_failed", "mint_failed", "review_exhausted"])
+        self.assertIn("gemini: receipt mint rejected", self.failure_events()[-1]["detail"])
+        self.assertNotIn("merges", self.ghs())
+
+    def test_other_mint_failure_stops_with_one_mint_failed_event(self):
+        (self.S / "mint_fail_generic").write_text("")
+        r = self.land("--lanes", "gemini,codex", expect=1)
+        self.assertIn("STOP receipt: mint failed", self.stop_line(r))
+        self.assertEqual(self.calls("codex"), [])
+        event, = self.failure_events()
+        self.assertEqual((event["stage"], event["kind"], event["lane"], event["pr"]), ("receipt", "mint_failed", "gemini", 77))
+
+    def test_runner_lost_is_rerun_once_and_the_landing_waits(self):
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        r = self.land_checks([[self.bad(3)], [{"name": "test", "status": "IN_PROGRESS", "detailsUrl": "https://x/nojob"}], [ok]],
+                             annotations={"3": self.LOST}, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["rerun_args"], st["merges"]), (["12"], [["--failed"]], 1))
+        self.assertIn("hosted runner lost communication", r.stdout)
+        event, = self.failure_events()
+        self.assertEqual((event["stage"], event["kind"], event["pr"]), ("checks", "checks_infra_runner_lost", 77))
+
+    def test_second_runner_loss_on_the_same_head_stops(self):
+        r = self.land_checks([[self.bad(3)], [self.bad(4)]], annotations={"3": self.LOST, "4": self.LOST}, expect=1)
+        self.assertIn("lost communication again after one rerun", self.stop_line(r))
+        self.assertEqual(self.ghs()["reruns"], ["12"])
+        self.assertNotIn("merges", self.ghs())
+        self.assertEqual(self.kinds(), ["checks_infra_runner_lost", "checks_infra_runner_lost"])
+
+    def test_ordinary_failure_with_other_annotations_is_not_rerun(self):
+        r = self.land_checks([[self.bad(3)]], annotations={"3": [{"message": "Process completed with exit code 1."}]}, expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertNotIn("reruns", self.ghs())
+        self.assertEqual(self.kinds(), ["ci_checks_failed"])
+
+    def test_every_stop_path_writes_one_event_with_a_stable_kind(self):
+        r = self.land("--lanes", "bogus", expect=1)
+        self.assertIn("unknown lane", self.stop_line(r))
+        event, = self.failure_events()
+        self.assertEqual((event["stage"], event["kind"]), ("review", "review_stopped"))
+        self.tearDown_state()
+        (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink()
+        self.cfg({"gemini": {"mode": "negative"}})
+        self.land("--lanes", "gemini", expect=1)
+        self.assertEqual(self.kinds(), ["review_negative"])
+        self.tearDown_state()
+        (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink()
+        self.cfg({})
+        self.gh_state({"merge_error": "HTTP 405: not mergeable"})
+        self.land("--lanes", "gemini", expect=1)
+        self.assertEqual(self.kinds(), ["merge_failed"])
+
+    def test_rerun_waits_for_the_run_to_complete_then_happens_once(self):
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.land_checks([[self.bad(3)]] * 4 + [[ok]], annotations={"3": self.LOST}, run_status=["in_progress", "in_progress", "completed"], expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["merges"]), (["12"], 1))
+
+    def test_two_failed_jobs_in_one_run_are_one_rerun(self):
+        def job(name, j, ok=False):
+            return {"name": name, "status": "COMPLETED", "conclusion": "SUCCESS" if ok else "FAILURE", "detailsUrl": f"https://x/actions/runs/12/job/{j}"}
+        self.gh_state({"rollups": [[job("test", 3), job("lint", 5), RD_OK], [job("test", 3), job("lint", 5), RD_OK],
+                                   [job("test", 8, True), job("lint", 9, True), RD_OK]],
+                       "required": ["test", "lint"], "jobs": {}, "annotations": {"3": self.LOST, "5": self.LOST}})
+        self.land("--lanes", "gemini", expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["merges"]), (["12"], 1))
+
+    def test_failing_rerun_call_is_typed_and_bounded_not_a_crash(self):
+        r = self.land_checks([[self.bad(3)]], annotations={"3": self.LOST}, rerun_fail=True, expect=1)
+        self.assertIn("gh run rerun failed", self.stop_line(r))
+        self.assertEqual(self.kinds(), ["checks_infra_runner_lost", "checks_runner_rerun_failed", "checks_runner_rerun_failed", "checks_runner_rerun_failed"])
+
+    def test_annotation_api_error_is_unknown_not_a_loss(self):
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.land_checks([[self.bad(3)]] * 4 + [[ok]], annotations={"3": self.LOST}, annotation_errors=2, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["merges"]), (["12"], 1))
+        self.assertEqual(self.kinds(), ["checks_infra_runner_lost"])
+
+    def test_persistent_annotation_api_error_is_an_ordinary_failure(self):
+        r = self.land_checks([[self.bad(3)]], annotations={"3": self.LOST}, annotation_errors=1000, expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertNotIn("reruns", self.ghs())
+        self.assertEqual(self.kinds(), ["ci_checks_failed"])
+
+    def test_rejected_lane_stays_skipped_after_main_advances_during_review(self):
+        self.reject("gemini")
+        self.cfg({"gemini": {"mode": "ok", "side": "main_moves"}})
+        self.land("--lanes", "gemini,codex", expect=0)
+        self.assertEqual((len(self.calls("gemini")), len(self.calls("codex"))), (1, 1))
+        self.assertEqual(self.ghs()["merges"], 1)
+
+    def job(self, name, j):
+        return {"name": name, "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": f"https://x/actions/runs/12/job/{j}"}
+
+    def lc(self, rollups, required, expect, **extra):
+        rollups = [r + [RD_OK] for r in rollups]
+        self.gh_state({"rollups": rollups, "required": required, "jobs": {}, **extra})
+        return self.land("--lanes", "gemini", expect=expect)
+
+    def test_a_different_job_lost_on_attempt_two_is_rerun_again_not_a_hang(self):
+        ok = lambda n: {"name": n, "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.lc([[self.job("test", 3), ok("lint")], [ok("test"), self.job("lint", 5)], [ok("test"), self.job("lint", 5)], [ok("test"), ok("lint")]], ["test", "lint"], 0,
+                    annotations={"3": self.LOST, "5": self.LOST})
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["merges"]), (["12", "12"], 1))
+
+    def test_runner_loss_on_a_third_attempt_stops_with_the_typed_event_within_bounds(self):
+        ok = lambda n: {"name": n, "status": "COMPLETED", "conclusion": "SUCCESS"}
+        r = self.lc([[self.job("test", 3), ok("lint"), ok("docs")], [ok("test"), self.job("lint", 5), ok("docs")],
+                     [ok("test"), self.job("lint", 5), ok("docs")], [ok("test"), ok("lint"), self.job("docs", 7)]], ["test", "lint", "docs"], 1,
+                    annotations={"3": self.LOST, "5": self.LOST, "7": self.LOST})
+        self.assertIn("exhausted", self.stop_line(r))
+        self.assertEqual(self.ghs()["reruns"], ["12", "12"])
+        self.assertEqual(self.kinds()[-1], "checks_runner_rerun_failed")
+        self.assertNotIn("merges", self.ghs())
+
+    def test_non_list_annotation_json_is_unknown_with_an_event_not_a_crash(self):
+        for raw in ("null", '{"message": "Not Found"}', '"x"'):
+            self.tearDown_state()
+            (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink(missing_ok=True)
+            r = self.lc([[self.bad(3)]], ["test"], 1, annotations_raw=raw)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertIn("failed: test", self.stop_line(r))
+            self.assertNotIn("reruns", self.ghs())
+            self.assertEqual(self.kinds()[0], "checks_runner_lost_unknown")
+            self.assertIn("not a JSON list", self.failure_events()[0]["detail"])
+
+    def test_unusable_run_view_is_bounded_one_event_then_an_ordinary_failure(self):
+        cases = ({"run_view_fail": True}, {"run_view_raw": "null"}, {"run_view_raw": "[]"}, {"run_view_raw": '{"status": "completed"}'},
+                 {"run_view_raw": '{"status": "completed", "attempt": true}'}, {"run_view_raw": '{"status": "completed", "attempt": 0}'})
+        for extra in cases:
+            self.tearDown_state()
+            (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink(missing_ok=True)
+            r = self.lc([[self.bad(3)]], ["test"], 1, annotations={"3": self.LOST}, **extra)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertEqual(self.stop_line(r), "aq-land: STOP checks: failed: test", extra)
+            self.assertNotIn("reruns", self.ghs())
+            self.assertEqual(self.kinds(), ["checks_infra_runner_lost", "checks_runner_rerun_unknown", "ci_checks_failed"], extra)
+
+    def test_many_lost_jobs_of_one_run_make_one_failing_rerun_call_per_poll(self):
+        names = ["a-job", "b-job", "c-job"]
+        r = self.lc([[self.job(n, 3 + i) for i, n in enumerate(names)]], names, 1, rerun_fail=True,
+                    annotations={"3": self.LOST, "4": self.LOST, "5": self.LOST})
+        self.assertIn("gh run rerun failed 3 times", self.stop_line(r))
+        self.assertEqual(self.ghs()["rerun_calls"], ["12", "12", "12"])
+        self.assertEqual(self.kinds().count("checks_runner_rerun_failed"), 3)
+
+    def test_cancelled_job_is_infra_even_when_the_annotation_lookup_keeps_failing(self):
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.land_checks([[self.cancelled(3)]] * 5 + [[ok]], annotation_errors=1000, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["merges"]), (["12"], 1))
+
+    def test_mixed_lost_and_ordinary_failures_never_rerun_in_either_sort_order(self):
+        for lost_name, plain_name in (("a-lost", "z-plain"), ("z-lost", "a-plain")):
+            self.tearDown_state()
+            self.lc([[self.job(lost_name, 3), self.job(plain_name, 5)]], [lost_name, plain_name], 1,
+                    annotations={"3": self.LOST, "5": [{"message": "Process completed with exit code 1."}]})
+            self.assertNotIn("reruns", self.ghs())
+            self.assertEqual(self.kinds()[-1], "ci_checks_failed")
+            (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink(missing_ok=True)
+
+    def test_old_boolean_runs_checkpoint_resumes_counts_toward_the_cap_and_is_rewritten(self):
+        ok = lambda n: {"name": n, "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "2"
+        self.lc([[self.job("test", 3), ok("lint"), ok("docs")]], ["test", "lint", "docs"], 1, annotations={"3": self.LOST})
+        cp_file = next((self.S / "state").glob("*/checkpoint.json"))
+        cp = json.loads(cp_file.read_text())
+        runs = cp["runner_lost"]["runs"]
+        self.assertEqual(list(runs.values()), [{"attempt": 1, "count": 1}])
+        cp["runner_lost"]["runs"] = {k: True for k in runs}  # the previous slice's shape
+        cp_file.write_text(json.dumps(cp))
+        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "2"
+        g = self.ghs()
+        g.update({"rollups": [[ok("test"), self.job("lint", 5), ok("docs"), RD_OK], [ok("test"), self.job("lint", 5), ok("docs"), RD_OK],
+                              [ok("test"), ok("lint"), self.job("docs", 7), RD_OK]],
+                  "attempt": 2, "run_status": ["completed"], "reruns": [], "annotations": {"5": self.LOST, "7": self.LOST}})
+        self.gh_state(g)
+        r = self.land("--lanes", "gemini", expect=1)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertNotIn("unexpected", r.stderr)
+        self.assertIn("exhausted", self.stop_line(r))  # the old boolean counted as one spent rerun
+        self.assertEqual(self.ghs()["reruns"], ["12"])
+        self.assertEqual(self.kinds()[-1], "checks_runner_rerun_failed")
+        self.assertEqual(list(json.loads(cp_file.read_text())["runner_lost"]["runs"].values()), [{"attempt": 2, "count": 2}])
+
+    PLAIN = [{"message": "Process completed with exit code 1."}]
+
+    def mixed(self, lost_first, unknown_notes, expect):
+        lost_name, unk_name = ("a-job", "z-job") if lost_first else ("z-job", "a-job")
+        ok = lambda n: {"name": n, "status": "COMPLETED", "conclusion": "SUCCESS"}
+        return self.lc([[self.job(lost_name, 3), self.job(unk_name, 5)]] * 4 + [[ok(lost_name), ok(unk_name)]], [lost_name, unk_name], expect,
+                       annotations={"3": self.LOST, "5": unknown_notes}, annotation_error_jobs={"5": 2})
+
+    def test_rerun_waits_for_an_unknown_sibling_then_happens_once_when_it_resolves_as_lost(self):
+        for lost_first in (True, False):
+            self.tearDown_state()
+            self.mixed(lost_first, self.LOST, 0)
+            st = self.ghs()
+            self.assertEqual((st["reruns"], st["rerun_unresolved"], st["merges"]), (["12"], [0], 1), lost_first)
+
+    def test_unknown_sibling_that_resolves_as_ordinary_stops_without_a_rerun(self):
+        for lost_first in (True, False):
+            self.tearDown_state()
+            (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink(missing_ok=True)
+            self.mixed(lost_first, self.PLAIN, 1)
+            self.assertNotIn("reruns", self.ghs(), lost_first)
+            self.assertEqual(self.kinds()[-1], "ci_checks_failed")
+
+    def test_unknown_sibling_that_never_resolves_becomes_an_ordinary_failure_without_a_rerun(self):
+        self.tearDown_state()
+        self.lc([[self.job("a-job", 3), self.job("z-job", 5)]], ["a-job", "z-job"], 1, annotations={"3": self.LOST}, annotation_error_jobs={"5": 1000})
+        self.assertNotIn("reruns", self.ghs())
+        self.assertEqual(self.kinds()[-1], "ci_checks_failed")
+
+    def cancelled(self, job):
+        return {**self.job("test", job), "conclusion": "CANCELLED"}
+
+    def test_cancelled_job_on_the_same_head_without_annotation_is_infra_rerun_once(self):
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.land_checks([[self.cancelled(3)], [self.cancelled(3)], [ok]], annotations={"3": []}, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["rerun_args"], st["merges"]), (["12"], [["--failed"]], 1))
+        self.assertEqual(self.kinds(), ["checks_infra_runner_lost"])
+
+    def test_second_cancellation_counts_toward_the_cap_and_stops(self):
+        r = self.land_checks([[self.cancelled(3)], [self.cancelled(4)]], annotations={"3": [], "4": []}, expect=1)
+        self.assertIn("again after one rerun", self.stop_line(r))
+        self.assertEqual(self.ghs()["reruns"], ["12"])
+
+    def test_failure_conclusion_without_annotation_is_still_ordinary(self):
+        self.land_checks([[self.bad(3)]], annotations={"3": []}, expect=1)
+        self.assertNotIn("reruns", self.ghs())
+        self.assertEqual(self.kinds(), ["ci_checks_failed"])
+
+    def land_checks(self, rollups, expect, **extra):
+        rollups = [r + [RD_OK] for r in rollups]
+        self.gh_state({"rollups": rollups, "required": ["test"], "jobs": {}, **extra})
+        return self.land("--lanes", "gemini", expect=expect)
+
+
 class MergeFreshness(Base):
     """G0: a PR whose CI ran on an older main is updated and re-checked, never merged on stale results."""
     OK = [{"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}, RD_OK]
@@ -1552,6 +1885,7 @@ class MergeFreshness(Base):
         self.assertEqual(self.ghs()["post_merge_views"], views)
 
     def test_behind_pr_is_updated_rechecked_then_merged(self):
+        self.env["AQ_LAND_POLL_S"] = "0.5"  # extra_ci_wait_s is virtual-clock time: one pending poll after the update must span a rounded tenth
         self.gh_state({"main_moves_at_wait": True, "after_update_rollups": [[{"name": "test", "status": "IN_PROGRESS", "detailsUrl": "https://x/nojob"}, RD_OK], self.OK]})
         r = self.land(expect=0)
         st = self.ghs()
@@ -1628,7 +1962,7 @@ class MergeFreshness(Base):
         self.assertEqual(merges, "1")
 
     def test_after_an_update_the_ordinary_checks_must_reappear(self):
-        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "4"
+        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "2"
         # protection requires ONLY review-disposition: the wait for "test" can come solely from the carry-forward
         self.gh_state({"required": ["review-disposition"], "main_moves_at_wait": True, "after_update_rollups": [[RD_OK]]})
         r = self.land(expect=1)
@@ -1636,7 +1970,7 @@ class MergeFreshness(Base):
         self.assertNotIn("merges", self.ghs())
 
     def test_carried_checks_survive_an_interrupted_run(self):
-        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "3"
+        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "2"
         self.gh_state({"required": ["review-disposition"], "main_moves_at_wait": True, "after_update_rollups": [[RD_OK]]})
         self.land(expect=1)  # updated, then stopped waiting for the ordinary check
         cp = json.loads(next(self.S.glob("**/checkpoint.json")).read_text())
@@ -1785,20 +2119,42 @@ def _flatten(suite):
             yield t
 
 
+def _run_one_test(test_name: str) -> tuple[str, bool, str]:
+    import io
+    suite = unittest.defaultTestLoader.loadTestsFromName(test_name, sys.modules["__main__"])
+    buf = io.StringIO()
+    res = unittest.TextTestRunner(stream=buf, verbosity=1).run(suite)
+    return test_name, res.wasSuccessful(), buf.getvalue()
+
+
 def _run_sharded():
-    """Each test owns a private tempdir/bare origin and shares nothing, so the ~80 subprocess-heavy tests run in parallel
-    shards; serially they exceed the 120 s per-file CI limit (run-test-group.py). AQ_LAND_TEST_JOBS=1 runs serially."""
-    shard = os.environ.get("AQ_LAND_TEST_SHARD")
-    if shard:
-        k, n = map(int, shard.split("/"))
-        tests = sorted(_flatten(unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"])), key=lambda t: t.id())
-        res = unittest.TextTestRunner(verbosity=1).run(unittest.TestSuite(tests[k::n]))
-        sys.exit(0 if res.wasSuccessful() else 1)
+    """Each test owns a private tempdir/bare origin and shares nothing, so the subprocess-heavy tests run in a
+    dynamic process pool; serially they exceed the 120 s per-file CI limit (run-test-group.py). AQ_LAND_TEST_JOBS=1 runs serially."""
+    import concurrent.futures
+    import time
+
     jobs = int(os.environ.get("AQ_LAND_TEST_JOBS", "0")) or min(8, os.cpu_count() or 1)
     if jobs <= 1 or len(sys.argv) > 1:  # selectors and unittest flags need plain unittest semantics
         unittest.main()
-    procs = [subprocess.Popen([sys.executable, __file__], env={**os.environ, "AQ_LAND_TEST_SHARD": f"{k}/{jobs}"}) for k in range(jobs)]
-    sys.exit(1 if any(p.wait() for p in procs) else 0)
+    # Schedule DepFastLane first so multi-subTest methods never land at the tail of the pool.
+    names = sorted(
+        (t.id().removeprefix("__main__.") for t in _flatten(unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"]))),
+        key=lambda n: (0 if n.startswith("DepFastLane.") else 1, n),
+    )
+    t0 = time.monotonic()
+    failed: list[tuple[str, str]] = []
+    with concurrent.futures.ProcessPoolExecutor(max_workers=jobs) as pool:
+        for name, ok, out in pool.map(_run_one_test, names):
+            sys.stderr.write("." if ok else "F")
+            sys.stderr.flush()
+            if not ok:
+                failed.append((name, out))
+    dt = time.monotonic() - t0
+    sys.stderr.write(f"\n----------------------------------------------------------------------\nRan {len(names)} tests in {dt:.3f}s\n\n")
+    for _, out in failed:
+        sys.stderr.write(out + "\n")
+    sys.stderr.write("OK\n" if not failed else f"FAILED (failures={len(failed)})\n")
+    sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":
