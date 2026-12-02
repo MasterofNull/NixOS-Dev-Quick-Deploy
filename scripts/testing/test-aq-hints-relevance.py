@@ -196,10 +196,78 @@ def test_llm_router_cli_import_silent_under_strict_env() -> None:
     )
 
 
+def test_llm_router_server_mode_raises_under_strict_env() -> None:
+    env = dict(os.environ)
+    env["MCP_SERVER_MODE"] = "http"
+    env["AI_STRICT_ENV"] = "true"
+    env.pop("QDRANT_URL", None)
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            f"import sys; sys.path.insert(0, {str(HYBRID_DIR)!r}); import knowledge.llm_router",
+        ],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert_true(
+        proc.returncode != 0,
+        f"expected llm_router import to fail in strict HTTP server mode, got exit 0:\n{proc.stdout}\n{proc.stderr}",
+    )
+    assert_true(
+        "RuntimeError" in proc.stderr,
+        f"expected RuntimeError in stderr for strict HTTP server mode, got:\n{proc.stderr}",
+    )
+
+
+def test_bidirectional_singular_plural_gap_matching() -> None:
+    with tempfile.TemporaryDirectory(prefix="aq-hints-gap-stems-") as tmp:
+        tmpdir = Path(tmp)
+        audit_log = tmpdir / "tool-audit.jsonl"
+        audit_log.write_text("", encoding="utf-8")
+        empty_feedback = tmpdir / "hint-feedback.jsonl"
+        empty_feedback.write_text("", encoding="utf-8")
+        gaps_log = tmpdir / "query-gaps.jsonl"
+        gaps_log.write_text(
+            "\n".join(
+                [
+                    json.dumps({"query_text": "restarting systemd services after deployment"}),
+                    json.dumps({"query_text": "restarting systemd service"}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        engine = HintsEngine(
+            gaps_jsonl_path=gaps_log,
+            audit_log_path=audit_log,
+            hint_feedback_path=empty_feedback,
+        )
+
+        singular_ids = [h.id for h in engine.rank("service", max_hints=20, agent_type="human")]
+        assert_true(
+            "gap_restarting_systemd_services_after_deploy" in singular_ids,
+            f"singular query 'service' should match plural gap: {singular_ids}",
+        )
+
+        plural_ids = [h.id for h in engine.rank("services", max_hints=20, agent_type="human")]
+        assert_true(
+            "gap_restarting_systemd_service" in plural_ids,
+            f"plural query 'services' should match singular gap: {plural_ids}",
+        )
+
+
 def main() -> int:
     test_cli_no_advisor_warning_and_relevant_ranking()
     test_hermetic_engine_relevance_over_unrelated_errors_and_gaps()
     test_llm_router_cli_import_silent_under_strict_env()
+    test_llm_router_server_mode_raises_under_strict_env()
+    test_bidirectional_singular_plural_gap_matching()
     print("PASS: aq-hints emits no advisor_detector warning and ranks relevant NixOS/service hints first")
     return 0
 

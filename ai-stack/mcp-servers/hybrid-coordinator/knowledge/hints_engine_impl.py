@@ -2782,16 +2782,18 @@ class HintsEngine:
         short_tech_terms = {
             "pr", "ci", "kv", "ui", "ux", "db", "ip", "io", "os", "vm", "ml", "ai",
         }
+        def _expand_singular_stems(tokens: set[str]) -> set[str]:
+            return tokens | {
+                tok[:-1] for tok in tokens
+                if len(tok) >= 4 and tok.endswith("s") and not tok.endswith("ss")
+            }
+
         raw_query_tokens = set(re.findall(r"[a-z0-9]+", query_lower)) | set(query_tokens)
         meaningful_gap_query_tokens = {
             tok for tok in raw_query_tokens
             if (len(tok) >= 3 or tok in short_tech_terms) and tok not in gap_stopwords
         }
-        meaningful_gap_query_stems = {
-            tok[:-1] for tok in meaningful_gap_query_tokens
-            if len(tok) >= 4 and tok.endswith("s")
-        }
-        gap_match_terms = meaningful_gap_query_tokens | meaningful_gap_query_stems
+        gap_match_terms = _expand_singular_stems(meaningful_gap_query_tokens)
 
         hints: List[Hint] = []
         for gap_text, occurrences in gap_counts.items():
@@ -2800,7 +2802,7 @@ class HintsEngine:
             fuzzy_score = lcs_len / max(query_len, len(gap_lower), 1)
             fuzzy_score = min(1.0, fuzzy_score)
 
-            gap_tokens = set(re.findall(r"[a-z0-9]+", gap_lower))
+            gap_tokens = _expand_singular_stems(set(re.findall(r"[a-z0-9]+", gap_lower)))
             token_match = bool(gap_match_terms & gap_tokens)
 
             if fuzzy_score <= 0.25 and not token_match:

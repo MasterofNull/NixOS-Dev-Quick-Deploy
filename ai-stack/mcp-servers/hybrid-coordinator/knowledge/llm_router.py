@@ -35,13 +35,19 @@ for _extra_path in (_HYBRID_DIR, _MCP_ROOT):
         sys.path.insert(0, str(_extra_path))
 
 _SERVER_MODE = bool((os.getenv("MCP_SERVER_MODE") or "").strip())
+_STRICT_SERVER_MODE = (
+    os.environ.get("MCP_SERVER_MODE", "").strip().lower() == "http"
+    and os.environ.get("AI_STRICT_ENV", "").strip().lower() not in ("0", "false", "no", "off")
+)
 
 # Import advisor detector and config
 try:
     from advisor_detector import DecisionPointDetector, DecisionPoint
     from config import Config
     _ADVISOR_AVAILABLE = True
-except (ImportError, RuntimeError):
+except (ImportError, RuntimeError) as exc:
+    if isinstance(exc, RuntimeError) and _STRICT_SERVER_MODE:
+        raise
     if _SERVER_MODE:
         logger.warning("advisor_detector or config not available, advisor strategy disabled")
     else:
