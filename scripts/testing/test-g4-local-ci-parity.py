@@ -439,6 +439,24 @@ class GreenlightCiParityTests(unittest.TestCase):
         self.assertNotEqual(verify_mismatch.returncode, 0)
         self.assertIn("--ci-clean-env", verify_mismatch.stdout)
 
+    def test_default_verify_rejects_record_with_manifest_gate_override(self) -> None:
+        pass_cmd = shlex.join([sys.executable, "-c", "pass"])
+        run_proc = self.run_cli(
+            "--gate-cmd",
+            f"tier0_pre_commit={pass_cmd}",
+            "--gate-cmd",
+            f"ci_test_coverage={pass_cmd}",
+            "--gate-cmd",
+            "ci_manifest_checks=true",
+        )
+        self.assertEqual(run_proc.returncode, 0, run_proc.stdout + run_proc.stderr)
+        record = json.loads(run_proc.stdout)
+        self.assertTrue(record["passed"])
+        self.assertTrue(record["ci_manifest_overridden"])
+        verify = self.run_cli("--verify")
+        self.assertNotEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+        self.assertIn("ci_manifest_checks", verify.stdout + verify.stderr)
+
     def test_j5_clean_repo_parity_passes_locally_under_utc(self) -> None:
         """J5: unmodified main passes aq-greenlight locally with TZ=UTC and manifest checks."""
         self.git("checkout", "main")
@@ -598,6 +616,36 @@ class LoadDerivedTimeoutTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("timed out", stderr_buf.getvalue())
         self.assertIn("file count deadline exceeded", stderr_buf.getvalue())
+
+
+    def test_file_count_timeout_reports_json_and_exit_3(self) -> None:
+        driver = (
+            "import sys\n"
+            "from importlib.machinery import SourceFileLoader\n"
+            "import importlib.util\n"
+            f"loader = SourceFileLoader('scan_cli', {str(INTEGRITY_SCANNER)!r})\n"
+            "spec = importlib.util.spec_from_loader('scan_cli', loader)\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "loader.exec_module(mod)\n"
+            "def boom(*a, **k):\n"
+            "    raise TimeoutError('file count deadline exceeded')\n"
+            "mod.estimate_target_file_count = boom\n"
+            "sys.argv = ['aq-integrity-scan', '--json']\n"
+            "mod.main()\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", driver],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            env=os.environ | {"AQ_USAGE_TELEMETRY": "0"},
+        )
+        self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertIs(payload["meta"]["timed_out"], True)
+        self.assertIs(payload["meta"]["truncated"], True)
+        self.assertIn("file count deadline exceeded", payload["meta"]["timeout_reason"])
+        self.assertIn("FAIL: aq-integrity-scan timed out:", proc.stderr)
 
 
 class RoutingProfileRegistryParityTests(unittest.TestCase):

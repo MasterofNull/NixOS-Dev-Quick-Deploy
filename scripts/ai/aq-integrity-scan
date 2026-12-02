@@ -156,10 +156,15 @@ class IntegrityScanner:
         logical_baseline: Path | None = DEFAULT_LOGICAL_BASELINE,
     ):
         self.started_at = time.monotonic()
+        count_timeout: str | None = None
         if timeout_seconds is None:
-            derivation = derive_scan_timeout(
-                file_count=estimate_target_file_count(REPO_ROOT, include_logical=include_logical)
-            )
+            try:
+                derivation = derive_scan_timeout(
+                    file_count=estimate_target_file_count(REPO_ROOT, include_logical=include_logical)
+                )
+            except TimeoutError as exc:
+                count_timeout = str(exc)
+                derivation = {"mode": "file_count_timeout", "timeout_seconds": 0.1}
             self.timeout_seconds = max(0.1, float(derivation["timeout_seconds"]))
         else:
             self.timeout_seconds = max(0.1, float(timeout_seconds))
@@ -190,6 +195,7 @@ class IntegrityScanner:
             "truncated": False,
             "warnings": [],
         }
+        self.count_timeout = count_timeout
 
     def _empty_findings(self):
         return {
@@ -536,6 +542,12 @@ class IntegrityScanner:
         self.meta["timed_out"] = False
         self.meta["timeout_reason"] = None
         self.meta["warnings"] = []
+        if self.count_timeout:
+            self._record_timeout("file_count")
+            self.meta["timeout_reason"] = f"file_count_timeout_reached: {self.count_timeout}"
+            self.meta["elapsed_seconds"] = round(time.monotonic() - self.started_at, 3)
+            self.meta["finding_counts"] = {key: len(value) for key, value in self.findings.items()}
+            return {"meta": self.meta, "findings": self.findings}
         self.scan_doc_consistency()
         self.scan_coordinator_wiring()
         self.scan_logical_orphans()

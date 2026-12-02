@@ -262,6 +262,9 @@ def run(worktree: Path, *, base_ref: str = "origin/main", state_dir: str | None 
                 raise ValueError("Invalid greenlight record: declared gates did not all pass")
             if body_sha256 is not None and record.get("body_sha256") != body_sha256:
                 raise ValueError("Greenlight record body digest does not match --body-file")
+            if (record.get("ci_manifest_overridden") is True and
+                    "ci_manifest_checks" not in (overrides or {})):
+                raise ValueError("Greenlight record replaced ci_manifest_checks via --gate-cmd")
             if use_clean_env and record.get("ci_clean_env") is not True:
                 raise ValueError("Greenlight record was not produced with --ci-clean-env")
             check_commit_index(root, tree)
@@ -287,6 +290,8 @@ def run(worktree: Path, *, base_ref: str = "origin/main", state_dir: str | None 
         record["body_sha256"] = body_sha256
     if use_clean_env:
         record["ci_clean_env"] = True
+    if "ci_manifest_checks" in (overrides or {}):
+        record["ci_manifest_overridden"] = True
     with tempfile.TemporaryDirectory(prefix="aq-greenlight-") as temporary:
         target = Path(temporary) / "worktree"
         added = False

@@ -74,6 +74,13 @@ class GreenlightTests(unittest.TestCase):
         return (self.git("rev-parse", "HEAD"), self.git("write-tree"),
                 self.git("symbolic-ref", "HEAD"), self.git("status", "--porcelain"))
 
+    real_manifest = False
+
+    def manifest_override(self) -> list[str]:
+        if self.real_manifest:
+            return []
+        return ["--gate-cmd", "ci_manifest_checks=" + shlex.quote(sys.executable) + " -c pass"]
+
     def invoke(self, *args: str, tier: str | None = None,
                env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         before = self.snapshot()
@@ -85,7 +92,7 @@ class GreenlightTests(unittest.TestCase):
             [sys.executable, str(CLI), str(self.root), "--state-dir", str(self.state),
              "--json", "--gate-cmd", f"tier0_pre_commit={tier or shlex.quote(sys.executable) + ' -c pass'}",
              "--gate-cmd", "ci_test_coverage=" + shlex.quote(sys.executable) + " -c pass",
-             "--gate-cmd", "ci_manifest_checks=" + shlex.quote(sys.executable) + " -c pass", *args],
+             *self.manifest_override(), *args],
             capture_output=True, text=True, env=sub_env,
         )
         self.assertEqual(before, self.snapshot(), process.stdout + process.stderr)
@@ -379,7 +386,8 @@ class GreenlightTests(unittest.TestCase):
         record = self.record()
         self.assertEqual(set(record), {"schema", "branch", "staged_tree_sha", "parent_sha",
                                       "main_sha", "merged_tree_sha", "gate_list", "results",
-                                      "passed", "tool_version", "at"})
+                                      "passed", "tool_version", "at",
+                                      "ci_manifest_overridden"})
         path = next(self.state.glob("*.json"))
         self.assertTrue(path.name.startswith("feat%2Fx%2Fy-"))
         self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
@@ -418,7 +426,7 @@ class GreenlightTests(unittest.TestCase):
         sub_env.update(env or {})
         return subprocess.run(
             [sys.executable, str(CLI), str(self.root), "--state-dir", str(self.state),
-             "--verify", "--audit", *args],
+             *self.manifest_override(), "--verify", "--audit", *args],
             capture_output=True, text=True, env=sub_env,
         )
 
@@ -589,6 +597,9 @@ class GreenlightTests(unittest.TestCase):
                      "scripts/governance/run-focused-ci-checks.sh"]:
             self.write(name, f"#!/bin/sh\necho {Path(name).name} >> {shlex.quote(str(calls))}\n")
             (self.root / name).chmod(0o755)
+        self.write("scripts/governance/run-ci-checks.sh", "#!/bin/sh\nexit 0\n")
+        (self.root / "scripts/governance/run-ci-checks.sh").chmod(0o755)
+        self.real_manifest = True
         gitleaks = Path(self.temp.name) / "bin/gitleaks"
         gitleaks.parent.mkdir()
         gitleaks.write_text(f"#!/bin/sh\necho gitleaks >> {shlex.quote(str(calls))}\n")
