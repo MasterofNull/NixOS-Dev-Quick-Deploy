@@ -1,0 +1,20 @@
+{
+  "schema": 2,
+  "pr": 921,
+  "reviewed_head_sha": "53dd1e165146f991c87ecc2dbf366529dfdb26ce",
+  "run_id": "codex-20261202-014714-iacjx1",
+  "reviewer_lane": "codex",
+  "author_lane": "gemini",
+  "verdict": "PASS",
+  "reviewer_instance": "Simurg@codex/unknown#codex-20",
+  "author_instance": "Simurg@gemini/unknown",
+  "output_file": ".agents/delegation/outputs/codex-20261202-014714-iacjx1.log",
+  "output_sha256": "6ab64b690be6d31611a72951b0710658fada01ed4110670076f2bcc351b17a7b",
+  "output_bytes": 37804,
+  "registry_output_sha256": "6ab64b690be6d31611a72951b0710658fada01ed4110670076f2bcc351b17a7b",
+  "created_at": "2026-12-02T09:49:57Z",
+  "repo": "MasterofNull/NixOS-Dev-Quick-Deploy",
+  "policy_version": "review-receipts/1",
+  "tree": "7dcfcead8dba1e5440d2e629f0bb3030713ddddc",
+  "base_commit": "08ac9ae7a7269b4bc140dd1a7ab2b1d0c1cc57e0"
+}
