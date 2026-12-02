@@ -32,3 +32,4 @@ LICENSE-MIT-historical
 NOTICE
 ruff.toml
 .python-version
+rust-toolchain.toml
