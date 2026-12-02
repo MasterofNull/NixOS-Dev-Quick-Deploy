@@ -191,6 +191,69 @@ class GreenlightCiParityTests(unittest.TestCase):
         self.assertEqual(manifest_result["status"], "FAIL")
         self.assertIn("[FAIL] needs-missing-tool: missing tool: definitely-missing-ci-tool-g4", manifest_result["detail"])
 
+    def test_identical_edit_on_main_and_branch_still_selects_manifest_check(self) -> None:
+        pass_cmd = shlex.join([sys.executable, "-c", "pass"])
+        self.write(
+            "scripts/governance/run-ci-checks.sh",
+            (REPO_ROOT / "scripts/governance/run-ci-checks.sh").read_text(encoding="utf-8"),
+            executable=True,
+        )
+        self.write(
+            "scripts/governance/lib/clean_git_env.py",
+            (REPO_ROOT / "scripts/governance/lib/clean_git_env.py").read_text(encoding="utf-8"),
+        )
+        self.write(
+            "scripts/governance/check-readme-parity.sh",
+            "#!/usr/bin/env bash\necho 'readme-parity-check-ran'\nexit 0\n",
+            executable=True,
+        )
+        self.write(
+            "config/ci-checks.json",
+            json.dumps(
+                {
+                    "checks": [
+                        {
+                            "id": "readme-parity",
+                            "paths": ["README.md"],
+                            "cmd": "scripts/governance/check-readme-parity.sh",
+                        }
+                    ]
+                }
+            )
+            + "\n",
+        )
+        self.git("add", ".")
+        self.git("commit", "-m", "add manifest check for README.md")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        base_sha = self.git("rev-parse", "HEAD")
+
+        # Advance origin/main with an edit to README.md.
+        self.git("checkout", "main")
+        self.git("reset", "--hard", base_sha)
+        self.write("README.md", "identical edit\n")
+        self.git("add", "README.md")
+        self.git("commit", "-m", "main edits README.md")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+        # Feature branch independently makes the exact same edit to README.md.
+        self.git("checkout", "feat/g4-parity")
+        self.write("README.md", "identical edit\n")
+        self.git("add", "README.md")
+
+        proc = self.run_cli(
+            "--gate-cmd",
+            f"tier0_pre_commit={pass_cmd}",
+            "--gate-cmd",
+            f"ci_test_coverage={pass_cmd}",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        record = json.loads(proc.stdout)
+        self.assertTrue(record["passed"])
+        manifest_result = record["results"]["ci_manifest_checks"]
+        self.assertEqual(manifest_result["status"], "PASS")
+        self.assertIn("[PASS] readme-parity:", manifest_result["detail"])
+        self.assertNotIn("no checks selected", manifest_result["detail"])
+
     def test_staging_deletion_of_run_ci_checks_fails_closed(self) -> None:
         pass_cmd = shlex.join([sys.executable, "-c", "pass"])
         self.write(

@@ -77,12 +77,16 @@ class GreenlightTests(unittest.TestCase):
     def invoke(self, *args: str, tier: str | None = None,
                env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         before = self.snapshot()
+        sub_env = os.environ.copy()
+        sub_env.pop("AQ_GREENLIGHT_CI_CLEAN_ENV", None)
+        sub_env.update(env or {})
+        sub_env["AQ_USAGE_TELEMETRY"] = "0"
         process = subprocess.run(
             [sys.executable, str(CLI), str(self.root), "--state-dir", str(self.state),
              "--json", "--gate-cmd", f"tier0_pre_commit={tier or shlex.quote(sys.executable) + ' -c pass'}",
              "--gate-cmd", "ci_test_coverage=" + shlex.quote(sys.executable) + " -c pass",
              "--gate-cmd", "ci_manifest_checks=" + shlex.quote(sys.executable) + " -c pass", *args],
-            capture_output=True, text=True, env=os.environ | (env or {}) | {"AQ_USAGE_TELEMETRY": "0"},
+            capture_output=True, text=True, env=sub_env,
         )
         self.assertEqual(before, self.snapshot(), process.stdout + process.stderr)
         self.assertEqual(len(self.git("worktree", "list", "--porcelain").split("worktree ")) - 1, 1)
@@ -274,10 +278,13 @@ class GreenlightTests(unittest.TestCase):
                 self.assertIn("body digest does not match", process.stdout)
 
     def test_missing_ci_coverage_gate_fails_closed(self) -> None:
+        sub_env = os.environ.copy()
+        sub_env.pop("AQ_GREENLIGHT_CI_CLEAN_ENV", None)
+        sub_env["AQ_USAGE_TELEMETRY"] = "0"
         process = subprocess.run(
             [sys.executable, str(CLI), str(self.root), "--state-dir", str(self.state), "--json",
              "--gate-cmd", "tier0_pre_commit=" + shlex.quote(sys.executable) + " -c pass"],
-            capture_output=True, text=True, env=os.environ | {"AQ_USAGE_TELEMETRY": "0"},
+            capture_output=True, text=True, env=sub_env,
         )
         self.assertNotEqual(process.returncode, 0, process.stdout + process.stderr)
         record = self.record()
@@ -351,14 +358,16 @@ class GreenlightTests(unittest.TestCase):
     def test_empty_xdg_state_home_uses_home(self) -> None:
         home = Path(self.temp.name) / "home"
         home.mkdir()
+        sub_env = os.environ.copy()
+        sub_env.pop("AQ_GREENLIGHT_CI_CLEAN_ENV", None)
+        sub_env.update({"HOME": str(home), "XDG_STATE_HOME": "",
+                        "AQ_GREENLIGHT_DIR": "", "AQ_USAGE_TELEMETRY": "0"})
         process = subprocess.run(
             [sys.executable, str(CLI), str(self.root), "--json",
              "--gate-cmd", "tier0_pre_commit=" + shlex.quote(sys.executable) + " -c pass",
              "--gate-cmd", "ci_test_coverage=" + shlex.quote(sys.executable) + " -c pass",
              "--gate-cmd", "ci_manifest_checks=" + shlex.quote(sys.executable) + " -c pass"],
-            capture_output=True, text=True,
-            env=os.environ | {"HOME": str(home), "XDG_STATE_HOME": "",
-                              "AQ_GREENLIGHT_DIR": "", "AQ_USAGE_TELEMETRY": "0"},
+            capture_output=True, text=True, env=sub_env,
         )
         self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
         self.assertEqual(len(list((home / ".local/state/aq/greenlight").glob("*.json"))), 1)
@@ -403,11 +412,14 @@ class GreenlightTests(unittest.TestCase):
 
     def verify(self, *args: str, env: dict[str, str] | None = None
                ) -> subprocess.CompletedProcess[str]:
+        sub_env = os.environ.copy()
+        sub_env.pop("AQ_GREENLIGHT_CI_CLEAN_ENV", None)
+        sub_env["AQ_USAGE_TELEMETRY"] = "0"
+        sub_env.update(env or {})
         return subprocess.run(
             [sys.executable, str(CLI), str(self.root), "--state-dir", str(self.state),
              "--verify", "--audit", *args],
-            capture_output=True, text=True,
-            env=os.environ | {"AQ_USAGE_TELEMETRY": "0"} | (env or {}),
+            capture_output=True, text=True, env=sub_env,
         )
 
     def greenlight_slice(self) -> str:
@@ -592,8 +604,11 @@ class GreenlightTests(unittest.TestCase):
     def commit(self, calls: Path, *args: str, env: dict[str, str] | None = None
                ) -> tuple[str, list[str]]:
         calls.write_text("")
+        sub_env = os.environ.copy()
+        sub_env.pop("AQ_GREENLIGHT_CI_CLEAN_ENV", None)
+        sub_env.update(env or {})
         process = subprocess.run(["git", "-C", str(self.root), "commit", "-m", "slice", *args],
-                                 capture_output=True, text=True, env=os.environ | (env or {}))
+                                 capture_output=True, text=True, env=sub_env)
         self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
         ran = calls.read_text().split()
         for guard in ("gitleaks", "lint-color-echo-usage.sh", "repo-structure-lint.sh",

@@ -306,8 +306,16 @@ def run(worktree: Path, *, base_ref: str = "origin/main", state_dir: str | None 
                 conflicts = git(target, "diff", "--name-only", "--diff-filter=U")
                 results["merge"] = result(merge.returncode, conflicts or merge.stdout + merge.stderr)
             else:
+                # Capture branch-side changes (merge-base..candidate tree) before resetting HEAD to
+                # main, then union with the merged-staged diff so identical edits on main and the
+                # branch still select manifest checks as in PR CI.
+                branch_changed = git(target, "-c", "core.quotepath=false",
+                                     "diff", "--name-only", f"{main}...{commit}").splitlines()
                 record["merged_tree_sha"] = git(target, "write-tree")
                 git(target, "reset", "--soft", main)
+                merged_changed = git(target, "-c", "core.quotepath=false",
+                                     "diff", "--cached", "--name-only").splitlines()
+                changed_files = "\n".join(sorted({p for p in (*branch_changed, *merged_changed) if p}))
                 for gate in gates:
                     if gate == "evidence_sections":
                         results[gate] = evidence(target)
@@ -321,8 +329,11 @@ def run(worktree: Path, *, base_ref: str = "origin/main", state_dir: str | None 
                           not (target / manifest_script).exists()):
                         results[gate] = result(1, f"Missing required gate script: {manifest_script}")
                     else:
+                        gate_env = ci_gate_env()
+                        if gate == "ci_manifest_checks" and changed_files:
+                            gate_env["CI_CHECKS_CHANGED_FILES"] = changed_files
                         process = subprocess.run(shlex.split(commands[gate]), cwd=target,
-                                                 capture_output=True, text=True, env=ci_gate_env())
+                                                 capture_output=True, text=True, env=gate_env)
                         results[gate] = result(process.returncode, process.stdout + process.stderr)
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             results["runner"] = result(1, str(exc))
