@@ -45,6 +45,7 @@ def _is_nixos_service_hint(hint: dict[str, object]) -> bool:
 def test_cli_no_advisor_warning_and_relevant_ranking() -> None:
     query = "how do I configure NixOS services"
     env = dict(os.environ)
+    env.pop("AI_STRICT_ENV", None)
     env.pop("MCP_SERVER_MODE", None)
     env.pop("QDRANT_URL", None)
 
@@ -89,6 +90,11 @@ def test_cli_no_advisor_warning_and_relevant_ranking() -> None:
         "prompt_coaching_continue_rescue" not in hint_ids,
         f"unrelated Continue/editor coaching should not fire on NixOS service query: {hint_ids}",
     )
+    tool_suggestions = payload.get("tool_suggestions", [])
+    assert_true(
+        isinstance(tool_suggestions, list) and len(tool_suggestions) >= 1,
+        f"expected non-empty tool_suggestions in aq-hints json output, got: {payload}",
+    )
 
 
 def test_hermetic_engine_relevance_over_unrelated_errors_and_gaps() -> None:
@@ -105,7 +111,14 @@ def test_hermetic_engine_relevance_over_unrelated_errors_and_gaps() -> None:
         )
         gaps_log = tmpdir / "query-gaps.jsonl"
         gaps_log.write_text(
-            json.dumps({"query_text": "KV cache compression"}) + "\n",
+            "\n".join(
+                [
+                    json.dumps({"query_text": "KV cache compression"}),
+                    json.dumps({"query_text": "MCP transport negotiation"}),
+                    json.dumps({"query_text": "Nix flake evaluation"}),
+                ]
+            )
+            + "\n",
             encoding="utf-8",
         )
         empty_feedback = tmpdir / "hint-feedback.jsonl"
@@ -144,6 +157,18 @@ def test_hermetic_engine_relevance_over_unrelated_errors_and_gaps() -> None:
                 ranked_ids.index("runtime_tool_error_recall_agent_memory") > 0,
                 f"unrelated runtime tool error must not outrank NixOS/service hint: {ranked_ids}",
             )
+
+        mcp_ranked_ids = [h.id for h in engine.rank("MCP", max_hints=6, agent_type="human")]
+        assert_true(
+            "gap_mcp_transport_negotiation" in mcp_ranked_ids,
+            f"short technical query 'MCP' should match MCP gap: {mcp_ranked_ids}",
+        )
+
+        nix_ranked_ids = [h.id for h in engine.rank("Nix", max_hints=6, agent_type="human")]
+        assert_true(
+            "gap_nix_flake_evaluation" in nix_ranked_ids,
+            f"short technical query 'Nix' should match Nix gap: {nix_ranked_ids}",
+        )
 
 
 def test_llm_router_cli_import_silent_under_strict_env() -> None:
