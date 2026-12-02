@@ -289,24 +289,74 @@ while :; do sleep 1; done
 
 
 class AqLandDoesNotMisclassifyAdvisory(Base):
-    def test_successful_over_cap_run_is_not_a_local_cap_refusal(self):
+    NAMES = ("LOCAL_CAP", "STRONG_QUOTA", "TRANSPORT", "QUOTA")
+
+    def classifiers(self) -> dict:
+        """aq-land's live classification regexes, evaluated from its source (no copy to drift)."""
+        import ast
         import re
-        src = (AI / "aq-land").read_text()
-        m = re.search(r'^LOCAL_CAP = re\.compile\(r"([^"]+)", re\.I\)', src, re.M)
-        if m is None:
-            self.fail("LOCAL_CAP pattern not found in aq-land")
-        local_cap = re.compile(m.group(1), re.I)
-        (self.deleg / "outputs" / "codex-over.log").write_text("tokens used\n2,000,000\n")
+        tree = ast.parse((AI / "aq-land").read_text())
+        found = {}
+        for node in tree.body:
+            if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+                continue
+            target = node.targets[0]
+            if isinstance(target, ast.Name) and target.id in self.NAMES:
+                code = compile(ast.Expression(node.value), "aq-land", "eval")
+                found[target.id] = eval(code, {"re": re})  # noqa: S307 - pattern literals only
+        self.assertEqual(sorted(found), sorted(self.NAMES), "classification regexes not found in aq-land")
+        return found
+
+    def over_cap_run(self, role: str, tokens: str, **extra):
+        (self.deleg / "outputs" / "codex-over.log").write_text(f"tokens used\n{tokens}\n")
         stub = executable(self.dir / "codex", "#!/usr/bin/env bash\necho done\n")
-        r = subprocess.run(["bash", str(CODEX), "--shared", "--wait", "--role", "review", "--prompt", "hi"],
-                           capture_output=True, text=True, timeout=120, env=dict(self.env, CODEX_BIN=str(stub)), cwd=self.dir)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("WARN", r.stderr)
-        self.assertIsNone(local_cap.search(r.stdout + r.stderr), "aq-land would classify this success as LOCAL_CAP")
-        refused = subprocess.run(["bash", str(CODEX), "--shared", "--wait", "--role", "review", "--prompt", "hi"],
-                                 capture_output=True, text=True, timeout=120, cwd=self.dir,
-                                 env=dict(self.env, CODEX_BIN=str(stub), DELEGATE_CODEX_ENFORCE_BUDGET="1"))
-        self.assertIsNotNone(local_cap.search(refused.stdout + refused.stderr), "real enforced refusals must still match")
+        return subprocess.run(["bash", str(CODEX), "--shared", "--wait", "--role", role, "--prompt", "hi"],
+                              capture_output=True, text=True, timeout=120, cwd=self.dir,
+                              env=dict(self.env, CODEX_BIN=str(stub), **extra))
+
+    def test_successful_over_cap_run_matches_no_aq_land_classifier(self):
+        cls = self.classifiers()
+        # total cap exceeded (review role), and implement limit exceeded without the total cap (implement role)
+        for role, tokens in (("review", "2,000,000"), ("implement", "700,000")):
+            with self.subTest(role=role):
+                r = self.over_cap_run(role, tokens)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("WARN", r.stderr)
+                text = r.stdout + r.stderr
+                for name, rx in cls.items():
+                    self.assertIsNone(rx.search(text), f"aq-land would classify this success as {name}: {rx.search(text)}")
+
+    def test_enforced_refusal_still_matches_local_cap(self):
+        refused = self.over_cap_run("review", "2,000,000", DELEGATE_CODEX_ENFORCE_BUDGET="1")
+        self.assertEqual(refused.returncode, 3)
+        self.assertIsNotNone(self.classifiers()["LOCAL_CAP"].search(refused.stdout + refused.stderr))
+
+
+class NestedKillReturnsPromptly(Base):
+    """A nested pgroup_kill signals once; the outermost leader owns the grace period and escalation."""
+
+    def test_nested_kill_does_not_wait_out_a_term_ignoring_child(self):
+        pids = self.dir / "pids"
+        stubborn = executable(self.dir / "stubborn",
+                              f"#!/usr/bin/env bash\ntrap '' TERM\necho $$ >> {pids}\nwhile :; do sleep 1; done\n")
+        driver = executable(self.dir / "driver", f"""#!/usr/bin/env bash
+source {AI / "lib/pgroup.sh"}
+pgroup_init
+pgroup_launch {stubborn} >/dev/null 2>&1 &
+for _ in $(seq 1 100); do [[ -s {pids} ]] && break; sleep 0.1; done
+t0=$(date +%s%N)
+pgroup_kill
+t1=$(date +%s%N)
+echo $(( (t1 - t0) / 1000000 ))
+trap - EXIT
+""")
+        env = dict(self.env, AQ_PGROUP_LEADER="1")
+        r = subprocess.run(["bash", str(driver)], capture_output=True, text=True, timeout=60, env=env)
+        if pids.exists():
+            self.leaked.extend(int(x) for x in pids.read_text().split())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertLess(int(r.stdout.strip().splitlines()[-1]), 1000,
+                        "nested pgroup_kill must not run its own grace loop on top of the outer one")
 
 
 if __name__ == "__main__":

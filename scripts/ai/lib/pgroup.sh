@@ -13,7 +13,8 @@
 # Nesting: AQ_PGROUP_LEADER is exported into the group. A pgroup_launch made from inside a group
 # (delegate-to-gemini -> gemini-quota-fallback.sh -> CLI) does NOT open a second session: a
 # nested session would escape a SIGKILL sent to the outer group. It runs in the existing group
-# (the outer kill reaches it) and its own kill walks the leader's process tree instead.
+# (the outer kill reaches it) and its own kill sends one TERM down the leader's process tree and
+# returns; the outermost leader owns the grace period and the SIGKILL escalation.
 _PGROUP_PIDF=""
 _PGROUP_RCF=""
 _PGROUP_NESTED=""
@@ -58,26 +59,15 @@ _pgroup_tree() {
     for c in $(ps -o pid= --ppid "$1" 2>/dev/null); do _pgroup_tree "$c"; done
 }
 
-_pgroup_alive() {  # a zombie awaiting its parent's wait is not alive
-    local st; st="$(<"/proc/$1/stat")" 2>/dev/null || return 1
-    [[ "${st##*) }" != Z* ]]
-}
-
 pgroup_kill() {
-    local pg i p pids alive
+    local pg i p
     [[ -n "$_PGROUP_PIDF" && -f "$_PGROUP_PIDF" ]] || return 0
     pg="$(<"$_PGROUP_PIDF")"
     [[ "$pg" =~ ^[0-9]+$ ]] || return 0
     if [[ -n "$_PGROUP_NESTED" ]]; then
-        pids="$(_pgroup_tree "$pg")"
-        for p in $pids; do kill -TERM "$p" 2>/dev/null || true; done
-        for i in 1 2 3 4 5 6 7 8 9 10; do
-            alive=0
-            for p in $pids; do _pgroup_alive "$p" && alive=1; done
-            [[ "$alive" -eq 1 ]] || return 0
-            sleep 0.2
-        done
-        for p in $pids; do kill -KILL "$p" 2>/dev/null || true; done
+        # Signal the tree once and return: the outermost leader owns the grace period and the SIGKILL
+        # escalation (it kills the whole group), so waiting here would only double the stop time.
+        for p in $(_pgroup_tree "$pg"); do kill -TERM "$p" 2>/dev/null || true; done
         return 0
     fi
     kill -TERM -- "-$pg" 2>/dev/null || return 0

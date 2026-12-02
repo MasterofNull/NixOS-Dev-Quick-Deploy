@@ -310,20 +310,21 @@ daily_budget_check() {
         echo "next free: ${next_free}"
     fi
 
-    local refuse=""
+    local refuse="" advisory=""
     if [[ $total_tokens -ge $budget ]]; then
         refuse="local headless cap reached (self-imposed, not provider quota; codex itself may still work): ${total_tokens}/${budget} tokens in the last ${window_h}h; reserving quota for interactive sessions. Headroom frees at ${next_free}. Route to another lane or set --force-budget."
+        advisory="local headless budget advisory (warn-only): ${total_tokens}/${budget} tokens in the last ${window_h}h. Headroom frees at ${next_free}."
     elif [[ "$role" != *review* && $total_tokens -ge $impl_limit ]]; then
         refuse="role '${role}' refused: ${total_tokens} tokens used >= implement limit ${impl_limit} (${reserve_pct}% of ${budget} reserved for review; review headroom ${review_room}). Implement headroom frees at ${next_free}. Route to another lane or set --force-budget."
+        advisory="local headless budget advisory (warn-only): role '${role}' is over the implement limit, ${total_tokens} used >= ${impl_limit} (${reserve_pct}% of ${budget} held for review; review headroom ${review_room}). Headroom frees at ${next_free}."
     fi
     if [[ -n "$refuse" ]]; then
         if [[ "${DELEGATE_CODEX_ENFORCE_BUDGET:-0}" != "1" ]]; then
             # Owner ruling 2026-11-19: the local cap is advisory. Usage is still measured and printed
             # (above); only the provider quota cooldown (.codex-quota-cooldown) may refuse a dispatch.
-            # Deliberately not the refusal wording: aq-land classifies "local headless cap reached" in review output as a refusal.
-            local advisory="${refuse/local headless cap reached/local headless budget advisory (warn-only)}"
-            advisory="${advisory/ refused:/ over the advisory limit:}"
-            advisory="${advisory/ Route to another lane or set --force-budget./}"
+            # The advisory text is separate from the refusal text on purpose: aq-land greps the merged review
+            # transcript for "local headless cap reached", "quota", "exhausted" and similar, and a successful
+            # run must match none of them (test-delegation-wrapper-root-fixes.py reads aq-land's live regexes).
             echo "[delegate-to-codex] WARN: ${advisory} Proceeding; set DELEGATE_CODEX_ENFORCE_BUDGET=1 to enforce." >&2
         elif [[ "$force_budget" != "true" ]]; then
             die_budget "$refuse"
