@@ -2,39 +2,52 @@
 
 ## Objective
 
-Fix RUST-TOOLCHAIN-SKEW-LOCAL-VS-CI: local tier0 linted with the flake's rustc/clippy 1.95 while CI (`rust.yml`) floated on dtolnay `stable` (1.100), so new lints (`clippy::chunks_exact_to_as_chunks`, PR #898) failed only after review. CI now pins the same version as the flake, and a tier0.d check fails on skew.
+Fix RUST-TOOLCHAIN-SKEW-LOCAL-VS-CI: local tier0 linted with the flake's rustc/clippy 1.95 while CI (`rust.yml`) floated on dtolnay `stable` (1.100), so new lints (`clippy::chunks_exact_to_as_chunks`, PR #898) failed only after review. CI now pins the flake's version, and a tier0.d check fails on skew.
 
 ## Workflow/Session IDs
 
-Delegated worktree session agent-a6c821f541a10dee0 (Simurg@claude/sonnet-5.5). Branch from origin/main c4c8538e9. Nothing committed; changes staged only.
+Delegated worktree session agent-a6c821f541a10dee0 (Simurg@claude/sonnet-5.5). Round 1 committed as 5ca5a09cc; round 2 (Gemini REQUEST_CHANGES on f9dfd0b3b) is staged on top of it.
 
 ## Delegation Decision
 
-Bounded single-slice implementation by a delegated sub-agent. Running cargo through nix in CI was rejected as slower and needing a new nix-installer action; a version pin plus an enforcing check gives the same guarantee (identical rustc release) at lower cost.
+Bounded single-slice implementation by a delegated sub-agent. Alternative considered: run cargo in CI through `nix develop .#rust` (removes the drift class). The repo already uses `cachix/install-nix-action` (nix-build.yml, test.yml), so the action is not the obstacle. Measured instead: the devShell's rust closures are large (clippy 1.6 GiB, rustc-wrapper 1.6 GiB, cargo 2.2 GiB, rustfmt 2.3 GiB per `nix path-info -Sh`, overlapping), and the flake lock has 25 nodes to fetch on each cold runner. CI wall time was not measured (no CI run was made here), so that cost is unquantified. The pin plus an enforcing gate gives the same version guarantee without those cold downloads; revisit with a measured CI run if the gate proves insufficient.
 
 ## Commands Executed
 
-- `nix develop .#rust -c rustc --version` -> rustc 1.95.0
-- `gh api repos/dtolnay/rust-toolchain/git/ref/heads/1.95.0` -> SHA used to pin the action
-- `bash scripts/governance/tier0.d/check-rust-toolchain-pin.sh` (real, and with `REPO_ROOT`/`FLAKE_RUSTC_VERSION` overrides on a temp copy)
-- `nix develop .#rust -c cargo clippy --workspace --all-targets -- -D warnings`
-- YAML parse, `scripts/governance/check-workflow-masks.py`, `tier0-validation-gate.sh --pre-commit`
+- `nix develop .#rust -c rustc --version` -> rustc 1.95.0 (2.7 s warm)
+- `nix eval --raw .#devShells.x86_64-linux.rust.nativeBuildInputs --apply ...` -> 1.95.0 (0.76 s warm; used by the gate)
+- `gh api repos/dtolnay/rust-toolchain/git/ref/heads/master` -> SHA pinned in rust.yml (only master honors the `toolchain` input; per-version branches do not)
+- `bash scripts/governance/tier0.d/check-rust-toolchain-pin.sh`
+- `python3 scripts/testing/test-tier0d-gate-mutation.py`
+- YAML parse of rust.yml; `nix develop .#rust -c cargo clippy --workspace --all-targets -- -D warnings`
+- `scripts/governance/tier0-validation-gate.sh --pre-commit`
 
 ## Validation Evidence
 
-- Pass: `PASS: CI, rust-toolchain.toml and flake all at rustc 1.95.0`.
-- Fail-before (origin/main rust.yml, flake 1.95.0): `FAIL: rust.yml:26 toolchain '<unset, floats>' != flake rustc 1.95.0`, rc=1.
-- Fail on mismatch (flake 1.100.0 vs pins 1.95.0): two FAIL lines (rust-toolchain.toml and rust.yml:28), rc=1.
-- clippy `-D warnings` under the flake toolchain: Finished, no warnings.
-- YAML parses; check-workflow-masks PASS. `scripts/governance/check-workflow-trust.py` does not exist in this repo, so it could not be run.
+Real tree: `PASS: CI, rust-toolchain.toml and flake all at rustc 1.95.0`.
+
+Mutation suite, final: `gate-mutation: 45/45 passed, 0 skipped, 0 failed`. The gate's cases:
+
+```
+PASS good: CI, rust-toolchain.toml and flake agree (rc=0)
+PASS good: inline YAML comment after the version (rc=0)
+PASS bad: rust-toolchain.toml missing (rc=1)
+PASS bad: commented-out toolchain input (rc=1)
+PASS bad: job runs cargo with no pinned toolchain (rc=1)
+PASS bad: nix present but flake eval fails (rc=1)
+PASS bad: CI toolchain floats (no toolchain input) (rc=1)
+PASS bad: rust-toolchain.toml differs from flake (rc=1)
+```
+
+Fail-before: the same suite against the round-1 gate gave 40/45; five cases failed (inline comment falsely rejected, missing toml exited 2 silently, commented toolchain accepted, cargo job without a pin accepted, broken nix reported as pass). All pass with the round-2 gate.
 
 ## Rollback Plan
 
-Revert the change: restore `dtolnay/rust-toolchain@stable` in rust.yml and remove `rust-toolchain.toml` and `tier0.d/check-rust-toolchain-pin.sh`.
+Revert the change: restore `dtolnay/rust-toolchain@stable` in rust.yml and remove `rust-toolchain.toml` and `tier0.d/check-rust-toolchain-pin.sh` with its mutation cases.
 
 ## Residual Risk
 
-A nixpkgs bump that changes rustc now fails tier0 until rust.yml and rust-toolchain.toml are bumped together (intended). Without nix the check compares CI to rust-toolchain.toml only and warns. Pinning stops CI discovering new lints early; bumps must be deliberate.
+A nixpkgs bump that changes rustc fails tier0 until rust.yml and rust-toolchain.toml are bumped together (intended). Without nix installed the gate compares CI against rust-toolchain.toml only and warns; with nix installed an eval failure now fails the gate. Pinning means CI no longer discovers new lints early; bumps must be deliberate. The master SHA of the dtolnay action must be re-chosen deliberately on its own bumps.
 
 ## Hint Feedback
 
