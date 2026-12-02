@@ -39,6 +39,10 @@ def clean_git_env() -> dict[str, str]:
 def ci_gate_env() -> dict[str, str]:
     env = clean_git_env()
     env["TZ"] = "UTC"
+    env["CI"] = "true"
+    env.pop("CI_CHECKS_CHANGED_FILES", None)
+    env.pop("CI_CHECKS_MANIFEST", None)
+    env.pop("MAINTENANCE_RUN", None)
     return env
 
 
@@ -221,14 +225,7 @@ def run(worktree: Path, *, base_ref: str = "origin/main", state_dir: str | None 
     main = git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}")
     path = state_path(root, state_dir, branch, tree)
     use_clean_env = _env_flag("AQ_GREENLIGHT_CI_CLEAN_ENV") if ci_clean_env is None else bool(ci_clean_env)
-    gates = ["tier0_pre_commit", "evidence_sections", "ci_test_coverage"]
-    include_manifest = (
-        use_clean_env
-        or (overrides is not None and "ci_manifest_checks" in overrides)
-        or (root / "scripts/governance/run-ci-checks.sh").exists()
-    )
-    if include_manifest:
-        gates.append("ci_manifest_checks")
+    gates = ["tier0_pre_commit", "evidence_sections", "ci_test_coverage", "ci_manifest_checks"]
     # `body` is the --body-file text, not a path; the digest covers the text the validator sees.
     body_sha256 = None
     if body is not None:
@@ -270,6 +267,8 @@ def run(worktree: Path, *, base_ref: str = "origin/main", state_dir: str | None 
             if audit:
                 append_audit(path, record)
         return record
+    if use_clean_env and overrides and "ci_manifest_checks" in overrides:
+        raise ValueError("Cannot override ci_manifest_checks when --ci-clean-env is enabled")
     manifest_script = "scripts/governance/ci-clean-env.sh" if use_clean_env else "scripts/governance/run-ci-checks.sh"
     default_commands = DEFAULT_GATES | {
         "ci_manifest_checks": f"bash {manifest_script} --changed --base {shlex.quote(main)}",

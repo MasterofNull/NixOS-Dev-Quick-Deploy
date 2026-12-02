@@ -80,7 +80,8 @@ class GreenlightTests(unittest.TestCase):
         process = subprocess.run(
             [sys.executable, str(CLI), str(self.root), "--state-dir", str(self.state),
              "--json", "--gate-cmd", f"tier0_pre_commit={tier or shlex.quote(sys.executable) + ' -c pass'}",
-             "--gate-cmd", "ci_test_coverage=" + shlex.quote(sys.executable) + " -c pass", *args],
+             "--gate-cmd", "ci_test_coverage=" + shlex.quote(sys.executable) + " -c pass",
+             "--gate-cmd", "ci_manifest_checks=" + shlex.quote(sys.executable) + " -c pass", *args],
             capture_output=True, text=True, env=os.environ | (env or {}) | {"AQ_USAGE_TELEMETRY": "0"},
         )
         self.assertEqual(before, self.snapshot(), process.stdout + process.stderr)
@@ -353,7 +354,8 @@ class GreenlightTests(unittest.TestCase):
         process = subprocess.run(
             [sys.executable, str(CLI), str(self.root), "--json",
              "--gate-cmd", "tier0_pre_commit=" + shlex.quote(sys.executable) + " -c pass",
-             "--gate-cmd", "ci_test_coverage=" + shlex.quote(sys.executable) + " -c pass"],
+             "--gate-cmd", "ci_test_coverage=" + shlex.quote(sys.executable) + " -c pass",
+             "--gate-cmd", "ci_manifest_checks=" + shlex.quote(sys.executable) + " -c pass"],
             capture_output=True, text=True,
             env=os.environ | {"HOME": str(home), "XDG_STATE_HOME": "",
                               "AQ_GREENLIGHT_DIR": "", "AQ_USAGE_TELEMETRY": "0"},

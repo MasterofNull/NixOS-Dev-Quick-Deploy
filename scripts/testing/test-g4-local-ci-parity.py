@@ -81,23 +81,28 @@ class GreenlightCiParityTests(unittest.TestCase):
 
     def test_ci_gate_env_sets_utc_and_strips_git_locators(self) -> None:
         mod = load_module("greenlight_g4_env", GREENLIGHT_LIB)
-        old_tz = os.environ.get("TZ")
-        old_git_dir = os.environ.get("GIT_DIR")
+        tracked = ("TZ", "CI", "GIT_DIR", "CI_CHECKS_CHANGED_FILES", "CI_CHECKS_MANIFEST", "MAINTENANCE_RUN")
+        saved = {key: os.environ.get(key) for key in tracked}
         try:
             os.environ["TZ"] = "America/Los_Angeles"
+            os.environ["CI"] = "false"
             os.environ["GIT_DIR"] = "/tmp/fake-git-dir"
+            os.environ["CI_CHECKS_CHANGED_FILES"] = ""
+            os.environ["CI_CHECKS_MANIFEST"] = "/tmp/fake-manifest.json"
+            os.environ["MAINTENANCE_RUN"] = "true"
             env = mod.ci_gate_env()
             self.assertEqual(env["TZ"], "UTC")
+            self.assertEqual(env["CI"], "true")
             self.assertNotIn("GIT_DIR", env)
+            self.assertNotIn("CI_CHECKS_CHANGED_FILES", env)
+            self.assertNotIn("CI_CHECKS_MANIFEST", env)
+            self.assertNotIn("MAINTENANCE_RUN", env)
         finally:
-            if old_tz is None:
-                os.environ.pop("TZ", None)
-            else:
-                os.environ["TZ"] = old_tz
-            if old_git_dir is None:
-                os.environ.pop("GIT_DIR", None)
-            else:
-                os.environ["GIT_DIR"] = old_git_dir
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
     def test_gate_subprocess_runs_with_tz_utc_and_clean_git_env(self) -> None:
         gate = shlex.join(
@@ -105,7 +110,9 @@ class GreenlightCiParityTests(unittest.TestCase):
                 sys.executable,
                 "-c",
                 "import os; assert os.environ.get('TZ') == 'UTC', os.environ.get('TZ'); "
-                "assert 'GIT_DIR' not in os.environ and 'GIT_INDEX_FILE' not in os.environ",
+                "assert os.environ.get('CI') == 'true', os.environ.get('CI'); "
+                "assert 'GIT_DIR' not in os.environ and 'GIT_INDEX_FILE' not in os.environ; "
+                "assert 'CI_CHECKS_CHANGED_FILES' not in os.environ and 'CI_CHECKS_MANIFEST' not in os.environ",
             ]
         )
         proc = self.run_cli(
@@ -113,15 +120,125 @@ class GreenlightCiParityTests(unittest.TestCase):
             f"tier0_pre_commit={gate}",
             "--gate-cmd",
             f"ci_test_coverage={gate}",
+            "--gate-cmd",
+            f"ci_manifest_checks={gate}",
             env={
                 "TZ": "America/Los_Angeles",
+                "CI": "false",
                 "GIT_DIR": str(self.root / ".git"),
                 "GIT_INDEX_FILE": str(self.root / ".git/index"),
+                "CI_CHECKS_CHANGED_FILES": "README.md",
+                "CI_CHECKS_MANIFEST": "/tmp/override.json",
             },
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         record = json.loads(proc.stdout)
         self.assertTrue(record["passed"])
+
+    def test_real_run_ci_checks_fails_closed_on_missing_tool_and_strips_ambient_overrides(self) -> None:
+        pass_cmd = shlex.join([sys.executable, "-c", "pass"])
+        self.write(
+            "scripts/governance/run-ci-checks.sh",
+            (REPO_ROOT / "scripts/governance/run-ci-checks.sh").read_text(encoding="utf-8"),
+            executable=True,
+        )
+        self.write(
+            "scripts/governance/lib/clean_git_env.py",
+            (REPO_ROOT / "scripts/governance/lib/clean_git_env.py").read_text(encoding="utf-8"),
+        )
+        self.write(
+            "config/ci-checks.json",
+            json.dumps(
+                {
+                    "checks": [
+                        {
+                            "id": "needs-missing-tool",
+                            "paths": ["README.md"],
+                            "needs": ["definitely-missing-ci-tool-g4"],
+                            "cmd": "scripts/governance/run-ci-checks.sh",
+                        }
+                    ]
+                }
+            )
+            + "\n",
+        )
+        self.git("add", ".")
+        self.git("commit", "-m", "add real run-ci-checks runner")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+        # Ambient empty manifest and empty changed-files list must be ignored by ci_gate_env().
+        ambient_manifest = Path(self.temp.name) / "empty-manifest.json"
+        ambient_manifest.write_text(json.dumps({"checks": []}) + "\n", encoding="utf-8")
+        self.write("README.md", "updated\n")
+        self.git("add", "README.md")
+
+        proc = self.run_cli(
+            "--gate-cmd",
+            f"tier0_pre_commit={pass_cmd}",
+            "--gate-cmd",
+            f"ci_test_coverage={pass_cmd}",
+            env={
+                "CI": "false",
+                "MAINTENANCE_RUN": "true",
+                "CI_CHECKS_CHANGED_FILES": "",
+                "CI_CHECKS_MANIFEST": str(ambient_manifest),
+            },
+        )
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        record = json.loads(proc.stdout)
+        self.assertFalse(record["passed"])
+        manifest_result = record["results"]["ci_manifest_checks"]
+        self.assertEqual(manifest_result["status"], "FAIL")
+        self.assertIn("[FAIL] needs-missing-tool: missing tool: definitely-missing-ci-tool-g4", manifest_result["detail"])
+
+    def test_staging_deletion_of_run_ci_checks_fails_closed(self) -> None:
+        pass_cmd = shlex.join([sys.executable, "-c", "pass"])
+        self.write(
+            "scripts/governance/run-ci-checks.sh",
+            "#!/usr/bin/env bash\nexit 0\n",
+            executable=True,
+        )
+        self.git("add", ".")
+        self.git("commit", "-m", "add run-ci-checks")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+        # Stage deletion of run-ci-checks.sh — gate must stay required and FAIL closed.
+        self.git("rm", "scripts/governance/run-ci-checks.sh")
+        proc = self.run_cli(
+            "--gate-cmd",
+            f"tier0_pre_commit={pass_cmd}",
+            "--gate-cmd",
+            f"ci_test_coverage={pass_cmd}",
+        )
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        record = json.loads(proc.stdout)
+        self.assertFalse(record["passed"])
+        self.assertIn("ci_manifest_checks", record["gate_list"])
+        self.assertEqual(record["results"]["ci_manifest_checks"]["status"], "FAIL")
+        self.assertIn("Missing required gate script: scripts/governance/run-ci-checks.sh", record["results"]["ci_manifest_checks"]["detail"])
+
+    def test_ci_clean_env_rejects_ci_manifest_checks_override(self) -> None:
+        pass_cmd = shlex.join([sys.executable, "-c", "pass"])
+        for label, extra_args, extra_env in [
+            ("flag", ("--ci-clean-env",), {}),
+            ("env", (), {"AQ_GREENLIGHT_CI_CLEAN_ENV": "1"}),
+        ]:
+            with self.subTest(mode=label):
+                proc = self.run_cli(
+                    "--gate-cmd",
+                    f"tier0_pre_commit={pass_cmd}",
+                    "--gate-cmd",
+                    f"ci_test_coverage={pass_cmd}",
+                    "--gate-cmd",
+                    f"ci_manifest_checks={pass_cmd}",
+                    *extra_args,
+                    env=extra_env,
+                )
+                self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                payload = json.loads(proc.stdout)
+                self.assertFalse(payload["passed"])
+                self.assertIn("ci_manifest_checks", payload["error"])
+                self.assertEqual(list(self.state.glob("*.json")), [])
 
     def test_ci_clean_env_flag_and_env_var_fail_closed_when_script_missing(self) -> None:
         pass_cmd = shlex.join([sys.executable, "-c", "pass"])
@@ -306,6 +423,38 @@ class LoadDerivedTimeoutTests(unittest.TestCase):
         payload = json.loads(proc.stdout)
         self.assertTrue(payload["meta"]["timed_out"])
         self.assertTrue(payload["meta"]["timeout_reason"])
+
+    def test_skip_logical_crossing_deadline_on_last_handler_read_marks_truncated(self) -> None:
+        mod = load_module("aq_integrity_scan_g4_last_read", INTEGRITY_SCANNER)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".agent").mkdir()
+            (root / "scripts/ai").mkdir(parents=True)
+            coord = root / "ai-stack/mcp-servers/hybrid-coordinator"
+            coord.mkdir(parents=True)
+            handler = coord / "sample_handlers.py"
+            handler.write_text("def register_routes(app):\n    pass\n", encoding="utf-8")
+            (coord / "router.py").write_text("import sample_handlers\n", encoding="utf-8")
+            mod.REPO_ROOT = root
+            mod.AI_STACK = root / "ai-stack"
+            mod.SCRIPTS_AI = root / "scripts/ai"
+            mod.DOCS_DIR = root / ".agent"
+
+            scanner = mod.IntegrityScanner(timeout_seconds=10.0, include_logical=False)
+            orig_read = scanner._safe_read_text
+
+            def slow_last_read(path: Path) -> str:
+                text = orig_read(path)
+                if path == handler:
+                    scanner.started_at -= 20.0
+                return text
+
+            scanner._safe_read_text = slow_last_read  # type: ignore[method-assign]
+            result = scanner.run()
+            self.assertTrue(result["meta"]["truncated"])
+            self.assertTrue(result["meta"]["timed_out"])
+            self.assertIn("scan_timeout_reached", result["meta"]["warnings"])
+            self.assertIsNotNone(result["meta"]["timeout_reason"])
 
 
 class RoutingProfileRegistryParityTests(unittest.TestCase):

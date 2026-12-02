@@ -527,6 +527,8 @@ class IntegrityScanner:
         self.scan_doc_consistency()
         self.scan_coordinator_wiring()
         self.scan_logical_orphans()
+        if not self.meta["timed_out"] and self._deadline_exceeded():
+            self._record_timeout("scan")
         self.meta["elapsed_seconds"] = round(time.monotonic() - self.started_at, 3)
         self.meta["finding_counts"] = {key: len(value) for key, value in self.findings.items()}
         return {"meta": self.meta, "findings": self.findings}
