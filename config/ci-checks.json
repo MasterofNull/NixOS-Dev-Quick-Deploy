@@ -2162,6 +2162,7 @@
         "scripts/testing/test-spec-variant-packs.py",
         "scripts/testing/test-state-authorities.py",
         "scripts/testing/test-stateful-downgrade-policy.py",
+        "scripts/testing/test-steering-honest-delivery.py",
         "scripts/testing/test-suggested-ai-repo-candidates.py",
         "scripts/testing/test-suspend-resume-contract.py",
         "scripts/testing/test-sweep-tests.py",
@@ -2275,6 +2276,7 @@
         "scripts/testing/test-spec-variant-packs.py",
         "scripts/testing/test-state-authorities.py",
         "scripts/testing/test-stateful-downgrade-policy.py",
+        "scripts/testing/test-steering-honest-delivery.py",
         "scripts/testing/test-suggested-ai-repo-candidates.py",
         "scripts/testing/test-suspend-resume-contract.py",
         "scripts/testing/test-sweep-gates.py",
@@ -2525,6 +2527,25 @@
       "needs": [
         "python3",
         "curl"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "registry-model-id-tests",
+      "cmd": "scripts/testing/test-registry-model-id.py",
+      "paths": [],
+      "needs": [
+        "python3",
+        "bash"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "l2b-write-golden-tests",
+      "cmd": "scripts/testing/test-l2b-write-golden.py",
+      "paths": [],
+      "needs": [
+        "python3"
       ],
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     },
