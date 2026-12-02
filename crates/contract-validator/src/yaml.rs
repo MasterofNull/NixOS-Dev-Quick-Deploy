@@ -67,11 +67,24 @@ pub fn parse_sections(text: &str, wanted: &[&str]) -> Result<Vec<Section>, Strin
     for (idx, raw) in text.lines().enumerate() {
         let no = idx + 1;
         let first = raw.chars().next();
+        // Anything at column 0 other than a plain key, a comment or a blank is a top-level form this
+        // subset parser does not fully understand (quoted or complex keys, `---`, a top-level list).
+        // PyYAML reads those and lets a later one override an earlier section, so fail closed.
+        if let Some(c) = first {
+            if !(c.is_ascii_alphabetic() || c == '_' || c == '#' || c.is_whitespace()) {
+                return Err(format!(
+                    "line {no}: unsupported top-level form starting with '{c}' (quoted keys and document markers are not allowed)"
+                ));
+            }
+        }
         if matches!(first, Some(c) if c.is_ascii_alphabetic() || c == '_') {
             let Some(colon) = raw.find(':') else {
                 return Err(format!("line {no}: top-level line without ':'"));
             };
             let key = raw[..colon].trim().to_string();
+            if key.contains(['"', '\'']) {
+                return Err(format!("line {no}: quote inside top-level key '{key}'"));
+            }
             if seen.contains(&key) {
                 return Err(format!("line {no}: duplicate top-level key '{key}'"));
             }
@@ -395,6 +408,21 @@ mod tests {
         assert!(parse_sections("a: 1\na: 2\n", &["a"]).is_err());
         assert!(parse_sections("a:\n  - &x 1\n", &["a"]).is_err());
         assert!(parse_sections("a:\n  k: |\n    text\n", &["a"]).is_err());
+    }
+
+    #[test]
+    fn quoted_and_unusual_top_level_keys_fail_closed() {
+        // PyYAML would let the quoted key override the earlier `decisions` section.
+        // The preceding section is one the subset parser skips, so before the fix the quoted key was
+        // silently absorbed into it and `decisions` kept its rows.
+        let doc = "decisions:\n  - id: D01\nauthorities:\n  x: 1\n\"decisions\": []\n";
+        assert!(parse_sections(doc, &["decisions"]).is_err());
+        assert!(parse_sections("a: 1\n'a': 2\n", &["a"]).is_err());
+        assert!(parse_sections("a: 1\n? a\n: 2\n", &["a"]).is_err());
+        assert!(parse_sections("---\na: 1\n", &["a"]).is_err());
+        assert!(parse_sections("a: 1\n- b\n", &["a"]).is_err());
+        // comments and blank lines at column 0 stay fine
+        assert!(parse_sections("# c\n\na: 1\n", &["a"]).is_ok());
     }
 
     #[test]

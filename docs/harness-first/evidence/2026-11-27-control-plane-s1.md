@@ -4,12 +4,12 @@
 
 Slice S1 of the control-plane consolidation plan (rev 5, amended to rev 5.1): a Rust contract guard driven by `config/system-state-authorities.yaml`, run always in tier0 and as a required CI check whose privileged half never builds or runs candidate code; a derived `CONFIG_SCHEMA_REGISTRY`; ADRs 0001-0015; the architecture summary and Phase 0 evidence moved under `docs/`; the stale switchboard schema path recorded as a dated exception. S1 was built in two parts: S1A (the crate, registry fields, tier0 check) and S1B (this document's CI trust boundary, derived registry, ADRs, docs, amendment).
 
-Not done here: GitHub branch protection must list `contracts-boundaries` as a required status check (repository setting, owner act); the real `model-coordinator` schema (S3); the other four dangling `$schema` references listed under Residual Risk.
+Not done here: GitHub branch protection must list `contracts-boundaries` and `contracts-candidate` as required status checks (repository setting, owner act); the real `model-coordinator` schema (S3); the other four dangling `$schema` references listed under Residual Risk.
 
 ## Workflow/Session IDs
 
 - Plan: `.agents/plans/control-plane-consolidation-20261122/` (DESIGN.md rev 5.1, REVIEW-R5.md "Amendment rev5.1").
-- Worktree: `.claude/worktrees/agent-a427f5668420a28de`, HEAD `1e0f03a59` (origin/main), changes staged and not committed.
+- Worktree: `.claude/worktrees/agent-a427f5668420a28de`, branch `worktree-agent-a427f5668420a28de`, PR #898; original base `1e0f03a59`; review round 2 fixes staged on top of head `569ad3870` (see "Review round 2" below).
 - Author: Simurg@claude/sonnet#s1-part-b (headless implementer, explicit `sonnet` override).
 - Reviewer: to be chosen from the lane-eligibility registry at review time (see Delegation Decision).
 
@@ -41,7 +41,7 @@ S1A mutation results (reproduced this session as the trusted corpus `tests/contr
 | n7-edited-published-schema | edit a locked schema | `changed since it was locked` | fails as required |
 | n5-dynamic-call-in-scope | unannotated `eval` in scanned scope | message contains `dynamic` | fails as required |
 
-Unit tests: `cargo test --workspace` 26 passed (includes n1, n3, n5, n6, n7 cases in `contracts.rs` and `boundaries.rs`); `cargo fmt` and `cargo clippy -D warnings` clean.
+Unit tests: `cargo test --workspace` 36 passed at the round 2 head (26 at first writing) (includes n1, n3, n5, n6, n7 cases in `contracts.rs` and `boundaries.rs`); `cargo fmt` and `cargo clippy -D warnings` clean.
 
 N2, N4, N8 (`scripts/testing/test-contracts-ci-trust.py`, PASS). Each runs the unfixed behaviour next to the fix:
 
@@ -63,6 +63,26 @@ Latency (2026-11-27, release build, whole repo): `contracts --base-ref` 33 ms, w
 Matrix counts (`harness-contracts decisions --count`): 28 rows; overlapping rows 7 verified, 4 carried, 5 unverified; excess-writer total unknown (17 rows lack a verified writer list), no upper bound; 6 verified orphans, 1 new, 5 single-owner.
 
 tier0 (`scripts/governance/tier0-validation-gate.sh --pre-commit`, full run in the worktree): first run failed 3 gates caused by this slice or S1A and fixed here (basedpyright on `test-contracts-ci-trust.py`; `check-contracts.sh` had no gate-mutation case and `check-config-contracts.sh`'s mutation sandbox lacked the registry YAML, both fixed in `test-tier0d-gate-mutation.py`, now 40/40; `test-plans-index.py` needed `.plan-classification.json`; `check-ci-test-coverage` needed `--only` entries in `test.yml`). Final run: Passed 76, Failed 0, exit 0. Non-blocking WARNs seen: lane-hook parity (2 gaps) and review-receipt audit items on PRs 868-877, none from this change.
+
+## Review round 2 (Gemini REQUEST_CHANGES on head 569ad3870)
+
+Fails-without-the-fix method: a detached worktree of `569ad3870` (and one of `d44b01381~1` for the dispatch fix) holds the NEW tests and the OLD code. Outputs below are from those runs; every new case is green on the fixed tree (`cargo test --workspace` 36 passed, `test-contracts-guard-cli.py` PASS, `test-contracts-ci-trust.py` PASS).
+
+| Finding | Fix | New test | Output on the old code |
+|---|---|---|---|
+| HIGH candidate and trusted corpus share a job | `contracts-candidate.yml` split: `build-candidate` (candidate checkout only, uploads the binary) and `contracts-candidate` (base checkout only, downloads the artifact, trusted tree read-only, tree-clean check after the run) | `candidate_workflow_isolation` in `test-contracts-ci-trust.py` | `isolation assert FAILS on HEAD workflow: candidate build and corpus run must be separate jobs` |
+| HIGH base ratchet ignores new contexts, added paths and modules | `check_base` rejects a new context, an added path or module, and a changed `contract_package`; narrowing `allowed_imports` stays allowed | `context_map_is_frozen_against_the_base` (new context K99, longer shadowing path, `lib/` rooting prefix, module, package) and two CLI cases | `test contracts::tests::context_map_is_frozen_against_the_base ... FAILED`; CLI: `PASS: contracts (...; base ratchet applied)` for both bypasses |
+| HIGH workflow-trust lint bypasses (substitution, variable or absolute-path scripts, env taint, `\|2` indicators, more) | post-materialisation steps are allowlist-only (read-only git, non-exec builtins, the prebuilt checker by exact path or an in-step `BIN`), no substitution, no `${{ }}`, no `shell:`, `uses:` limited to checkout and artifact actions, env-routed head refs taint the job, block scalar indicators parsed | 19 bypass workflows and 2 allowed shapes in `test-contracts-ci-trust.py` | 18 of the 19 bypasses are NOT detected by the old lint (the 19th, `. ./x`, was caught by the old `./` rule) |
+| MEDIUM quoted top-level key differential with PyYAML | any column-0 form other than a plain key, comment or blank fails closed; quotes inside a key fail | `quoted_and_unusual_top_level_keys_fail_closed` and a CLI case (`"decisions": []` after a skipped section) | `yaml::tests::quoted_and_unusual_top_level_keys_fail_closed ... FAILED`; CLI: `PASS: contracts (1 decisions ...)` (the override is silently ignored) |
+| MEDIUM `read_working` follows symlinks | the path is canonicalised and must stay inside the root, be a regular file and be under 16 MiB; the scan treats a dangling link as unreadable. In-repo tracked symlinks (three in `scripts/`) still read | CLI cases: symlink to `/dev/zero`, dangling symlink | `FAIL symlink in scope fails closed: timed out reading the /dev/zero symlink`; dangling: `PASS: boundaries (2 files scanned ...)` |
+| MEDIUM scope-gate CLI test cannot fail | asserts the diagnostic `scope-gate requires at least one owned path` | `--root contracts is a path, not the subcommand` | pre-`d44b01381` binary: `FAIL: unknown option 'scope-gate'` (the old assertion `rc != 0` also passed there) |
+| MEDIUM maintenance test never ran `maintenance: true` | test now calls `check` with `maintenance: true` and asserts the expiry failure | `expired_exception_warns_but_fails_in_maintenance` | Not a code bug: the maintenance behaviour was already correct, so the strengthened test passes on the old code too; the gap was the vacuous test, not the guard |
+| MEDIUM stale evidence | this section | n/a | n/a |
+| LOW temp directory leak | `mktemp()` registers each directory, removed at the end of `main` | n/a | n/a |
+
+Whole-tree guard drift fixed in the same round (not a review finding): main moved after the S1 baseline. `#904` added one `spec_from_file_location` call to `aistack.py` and `#903` a computed `getattr` in `oncalld_engine.py`, so `check-contracts.sh --ci` failed on the head with `baseline allows 21, found 22` and an unannotated `getattr`. The ratchet forbids growing a baseline count, so the fix is at the producer: `# contract: D20` on the control-channel loader, and `logging.getLevelNamesMapping()` in place of the computed `getattr`. After this, `check-contracts.sh --ci` reports `PASS: boundaries (1418 files scanned, 716 calls within the dated baseline, 0 new violations)`.
+
+Residual: the corpus job runs the candidate binary under the runner's own user with the base tree read-only plus a post-run clean-tree check; a binary that chmods and restores the tree is not prevented, only detected if it leaves a change. Both `contracts-boundaries` and `contracts-candidate` (and its `build-candidate` dependency) must be required status checks; that is an owner repository setting. Until `contracts-candidate` is required, a PR that neuters the checker passes `contracts-boundaries`.
 
 ## Rollback Plan
 

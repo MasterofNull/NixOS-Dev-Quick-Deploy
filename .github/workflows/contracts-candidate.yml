@@ -1,10 +1,17 @@
 name: contracts-candidate
 
 # Unprivileged half of the contracts-boundaries gate (control-plane consolidation S1, N2/N4).
-# Runs the CANDIDATE's own checker, so it is `pull_request` with `contents: read` and no secrets or
-# write token. The known-bad corpus and the runner come from the BASE checkout (trusted/), never from
-# the candidate, so a PR cannot weaken the corpus (N4) or ship a checker that returns success on known-bad
-# input (N2). The privileged, base-ref half is contracts-boundaries.yml.
+# Judges the CANDIDATE's own checker, so it is `pull_request` with `contents: read` and no secrets or
+# write token. Two jobs, two workspaces, so untrusted code never shares a job or a disk with the
+# trusted corpus and runner it is judged against:
+#   build-candidate  checks out ONLY the candidate, runs its tests and build (build.rs and test code are
+#                    untrusted and may do anything to this workspace), uploads the binary as an artifact.
+#   contracts-candidate  checks out ONLY the base commit (corpus and runner), downloads the binary, makes
+#                    the trusted tree read-only, runs the corpus, and fails if the trusted tree changed.
+#                    No candidate source is ever on that runner. It needs build-candidate.
+# The privileged, base-ref half is contracts-boundaries.yml. BOTH check names must be required status
+# checks: a PR that neuters the checker passes contracts-boundaries (it runs the base checker) and is
+# caught only here.
 on:
   pull_request:
     # No `paths:` filter: a required check that is skipped never reports, so it would block unrelated PRs.
@@ -13,15 +20,10 @@ permissions:
   contents: read
 
 jobs:
-  contracts-candidate:
-    name: contracts-candidate
+  build-candidate:
+    name: build-candidate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: trusted
-          persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           path: candidate
@@ -30,12 +32,44 @@ jobs:
         run: |
           cargo test --locked --manifest-path candidate/Cargo.toml -p harness-contracts
           cargo build --release --locked --manifest-path candidate/Cargo.toml -p harness-contracts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: candidate-checker
+          path: candidate/target/release/harness-contracts
+          if-no-files-found: error
+          retention-days: 1
+
+  contracts-candidate:
+    name: contracts-candidate
+    needs: build-candidate
+    runs-on: ubuntu-latest
+    steps:
+      # The base commit only: the corpus and runner are the trusted side of the comparison.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: candidate-checker
+          path: ${{ runner.temp }}/candidate-bin
       - name: Run the candidate checker on the trusted known-bad corpus
         run: |
           set -euo pipefail
+          BIN="$RUNNER_TEMP/candidate-bin/harness-contracts"
+          chmod +x "$BIN"
           if [[ ! -x trusted/scripts/governance/contracts-corpus.sh ]]; then
-            echo "::warning::base has no known-bad corpus yet (bootstrap PR); using the candidate's own copy once"
-            candidate/scripts/governance/contracts-corpus.sh candidate/target/release/harness-contracts candidate
-          else
-            trusted/scripts/governance/contracts-corpus.sh candidate/target/release/harness-contracts trusted
+            echo "::warning::base has no known-bad corpus yet (bootstrap PR); nothing to enforce until it lands"
+            exit 0
           fi
+          chmod -R a-w trusted
+          rc=0
+          trusted/scripts/governance/contracts-corpus.sh "$BIN" trusted || rc=$?
+          chmod -R u+w trusted
+          if [[ -n "$(git -C trusted status --porcelain --ignored)" ]]; then
+            echo "::error::the candidate checker modified the trusted corpus tree"
+            git -C trusted status --porcelain --ignored
+            exit 1
+          fi
+          exit "$rc"

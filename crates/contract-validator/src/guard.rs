@@ -71,11 +71,25 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     }
 }
 
+const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
 fn read_working(root: &Path, rel: &str) -> Option<Vec<u8>> {
     if registry::unsafe_path(rel) {
         return None;
     }
-    fs::read(root.join(rel)).ok()
+    // The worktree may be an untrusted candidate. In-repo symlinks are legitimate (the repo tracks
+    // some), so resolve the path and refuse anything that leaves the root (a link to /etc or /dev/zero),
+    // dangles, or is not a regular file; the size is capped before reading.
+    let base = root.canonicalize().ok()?;
+    let real = root.join(rel).canonicalize().ok()?;
+    if !real.starts_with(&base) {
+        return None;
+    }
+    let meta = fs::metadata(&real).ok()?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    fs::read(&real).ok()
 }
 
 fn read_index(root: &Path, rel: &str) -> Option<Vec<u8>> {
@@ -256,7 +270,7 @@ fn run_boundaries(
         };
         match bytes {
             Some(b) => files.push((name, b)),
-            None if !o.staged && !root.join(&name).exists() => {}
+            None if !o.staged && fs::symlink_metadata(root.join(&name)).is_err() => {}
             None => failures.push(format!(
                 "boundaries: {name}: unreadable; declared scope not scanned"
             )),

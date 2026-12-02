@@ -494,6 +494,21 @@ fn check_base(inp: &Inputs<'_>, base: &Base<'_>, out: &mut Outcome) {
                 for p in bc.paths.iter().filter(|p| !c.paths.contains(p)) {
                     fail(format!("context {} dropped owned path {p}", bc.id));
                 }
+                // The context map decides which context owns a file or import, so any change to it is a
+                // change to what every boundary check means. There is no owner-approved override path
+                // yet (S1), so it fails closed: a candidate may not add paths or modules to a context.
+                for m in c.modules.iter().filter(|m| !bc.modules.contains(m)) {
+                    fail(format!("context {} gained module {m}: the context map is frozen against the base (no owner-approved override path yet)", bc.id));
+                }
+                for p in c.paths.iter().filter(|p| !bc.paths.contains(p)) {
+                    fail(format!("context {} gained path {p}: the context map is frozen against the base (no owner-approved override path yet)", bc.id));
+                }
+                if c.contract_package != bc.contract_package {
+                    fail(format!(
+                        "context {} contract_package changed from {} to {}: the context map is frozen against the base",
+                        bc.id, bc.contract_package, c.contract_package
+                    ));
+                }
                 for i in c
                     .allowed_imports
                     .iter()
@@ -506,6 +521,13 @@ fn check_base(inp: &Inputs<'_>, base: &Base<'_>, out: &mut Outcome) {
                 }
             }
         }
+    }
+    for c in reg
+        .contexts
+        .iter()
+        .filter(|c| !b.contexts.iter().any(|bc| bc.id == c.id))
+    {
+        fail(format!("context {} is new against the base: the context map is frozen (no owner-approved override path yet)", c.id));
     }
     for bt in &b.tools {
         match reg.tools.iter().find(|t| t.id == bt.id) {
@@ -763,6 +785,59 @@ mod tests {
         let expired = BASE_YAML.replace("2027-03-31", "2026-01-01");
         let out = run(&expired, None, None, SCHEMA);
         assert!(out.failures.is_empty() && !out.warnings.is_empty());
+        let reg = parse(&expired).unwrap();
+        let read = |p: &str| {
+            (p == "contracts/k1/route/v1.schema.json").then(|| SCHEMA.as_bytes().to_vec())
+        };
+        let lock = render_lock(&reg, &read).unwrap_or_default();
+        let files = vec!["contracts/k1/route/v1.schema.json".to_string()];
+        let out = check(&Inputs {
+            registry: &reg,
+            read: &read,
+            contract_files: &files,
+            lock: Some(&lock),
+            base: None,
+            today: "2026-11-27",
+            maintenance: true,
+        });
+        assert!(has(&out, "expired"), "{:?}", out.failures);
+    }
+
+    #[test]
+    fn context_map_is_frozen_against_the_base() {
+        let base = "contexts:\n  - {id: K1, paths: [scripts/a/], modules: [m1]}\n  - {id: K2, paths: [scripts/b/]}\ndecisions:\n  - {id: D01, decision: route, context: K1, owner: c, contract: contracts/k1/route/v1.schema.json, tag: OK}\nscan_scope:\n  include: [scripts/]\n  exclude: []\n";
+        assert!(run(base, Some(base), None, SCHEMA).failures.is_empty());
+        for (from, to, needle) in [
+            // new context claiming a file of an existing one
+            (
+                "decisions:",
+                "  - {id: K99, paths: [scripts/b/file.py]}\ndecisions:",
+                "context K99 is new",
+            ),
+            // longer path added to K1 shadows K2's prefix (longest prefix wins in context_of)
+            (
+                "paths: [scripts/a/]",
+                "paths: [scripts/a/, scripts/b/file.py]",
+                "gained path scripts/b/file.py",
+            ),
+            // synthetic top-level prefix flips import_owner to path-rooted resolution
+            (
+                "paths: [scripts/a/]",
+                "paths: [scripts/a/, lib/]",
+                "gained path lib/",
+            ),
+            ("modules: [m1]", "modules: [m1, m2]", "gained module m2"),
+            (
+                "paths: [scripts/b/]}",
+                "paths: [scripts/b/], contract_package: contracts/x}",
+                "contract_package changed",
+            ),
+        ] {
+            let cand = base.replacen(from, to, 1);
+            assert_ne!(cand, base, "{from}");
+            let out = run(&cand, Some(base), None, SCHEMA);
+            assert!(has(&out, needle), "{needle}: {:?}", out.failures);
+        }
     }
 
     #[test]
