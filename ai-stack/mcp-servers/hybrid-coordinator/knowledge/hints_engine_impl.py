@@ -561,6 +561,9 @@ class HintsEngine:
         def hint_type(h: Hint) -> str:
             return (h.type or "unknown").strip().lower() or "unknown"
 
+        def is_fallback(h: Hint) -> bool:
+            return any(str(tag).strip().lower() == "fallback" for tag in (h.tags or ()))
+
         def can_take(h: Hint) -> bool:
             t = hint_type(h)
             max_for_type = self._div_type_max.get(t)
@@ -574,7 +577,7 @@ class HintsEngine:
             selected.append(h)
             selected_ids.add(h.id)
 
-        # Pass 1: satisfy per-type minimum quotas where candidates exist.
+        # Pass 1: satisfy per-type minimum quotas where primary (non-fallback) candidates exist.
         for req_type, req_count in self._div_type_min.items():
             if len(selected) >= max_hints:
                 break
@@ -582,10 +585,13 @@ class HintsEngine:
                 continue
             available = [
                 h for h in remaining
-                if hint_type(h) == req_type and h.id not in overused_ids and can_take(h)
+                if hint_type(h) == req_type and not is_fallback(h) and h.id not in overused_ids and can_take(h)
             ]
             if not available:
-                available = [h for h in remaining if hint_type(h) == req_type and can_take(h)]
+                available = [
+                    h for h in remaining
+                    if hint_type(h) == req_type and not is_fallback(h) and can_take(h)
+                ]
             if not available:
                 continue
             target = min(req_count, len(available), max_hints - len(selected))
@@ -602,9 +608,24 @@ class HintsEngine:
             if h.id not in selected_ids and h.id not in overused_ids and can_take(h)
         ]
 
-        # Pass 2: fill remaining with non-overused first while honoring type max.
+        # Pass 2: fill remaining with non-fallback, non-overused first while honoring type max.
         deferred_overused: List[Hint] = []
+        deferred_fallback: List[Hint] = []
         for h in remaining:
+            if len(selected) >= max_hints:
+                break
+            if h.id in selected_ids or not can_take(h):
+                continue
+            if is_fallback(h):
+                deferred_fallback.append(h)
+                continue
+            if h.id in overused_ids:
+                deferred_overused.append(h)
+                continue
+            take(h)
+
+        # Pass 2b: allow non-overused fallback hints only when budget remains.
+        for h in deferred_fallback:
             if len(selected) >= max_hints:
                 break
             if h.id in selected_ids or not can_take(h):
@@ -2721,10 +2742,12 @@ class HintsEngine:
             )
             if relevant or diagnostic_query:
                 err_score = min(0.92, 0.62 + min(count, 6) * 0.05)
+                hint_tags = ["runtime", "tooling", "errors", tool.lower()]
             else:
                 # Keep unrelated background tool errors visible only as low-priority
                 # fallback so they do not crowd out domain-relevant hints.
                 err_score = min(0.40, 0.26 + min(count, 4) * 0.03)
+                hint_tags = ["runtime", "tooling", "errors", tool.lower(), "fallback"]
             hints.append(
                 Hint(
                     id=f"runtime_tool_error_{re.sub(r'[^a-z0-9]+', '_', tool.lower())}",
@@ -2736,7 +2759,7 @@ class HintsEngine:
                         + (f" Top error: {top_error[:140]}" if top_error else "")
                     ),
                     reason="Derived from recent tool-audit error telemetry",
-                    tags=["runtime", "tooling", "errors", tool.lower()],
+                    tags=hint_tags,
                     agent_hints={},
                 )
             )

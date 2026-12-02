@@ -262,12 +262,58 @@ def test_bidirectional_singular_plural_gap_matching() -> None:
         )
 
 
+def test_max_hints_1_prefers_matching_workflow_rule_over_unrelated_tool_error() -> None:
+    with tempfile.TemporaryDirectory(prefix="aq-hints-max1-diversity-") as tmp:
+        tmpdir = Path(tmp)
+        audit_log = tmpdir / "tool-audit.jsonl"
+        audit_log.write_text(
+            "\n".join(
+                json.dumps(
+                    {
+                        "tool_name": "ai_coordinator_delegate",
+                        "outcome": "error",
+                        "error_message": "backend timeout",
+                    }
+                )
+                for _ in range(2)
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        gaps_log = tmpdir / "query-gaps.jsonl"
+        gaps_log.write_text("", encoding="utf-8")
+        empty_feedback = tmpdir / "hint-feedback.jsonl"
+        empty_feedback.write_text("", encoding="utf-8")
+
+        engine = HintsEngine(
+            gaps_jsonl_path=gaps_log,
+            audit_log_path=audit_log,
+            hint_feedback_path=empty_feedback,
+        )
+
+        ranked = engine.rank("how do I configure NixOS systemd services", max_hints=1, agent_type="human")
+        assert_true(len(ranked) == 1, f"expected exactly 1 hint for max_hints=1, got: {ranked}")
+        top = ranked[0]
+        assert_true(
+            top.type == "workflow_rule"
+            and _is_nixos_service_hint(
+                {"id": top.id, "title": top.title, "snippet": top.snippet, "tags": top.tags}
+            ),
+            f"expected matching NixOS/systemd workflow_rule for max_hints=1, got: {top.id} ({top.type})",
+        )
+        assert_true(
+            top.id != "runtime_tool_error_ai_coordinator_delegate",
+            f"unrelated tool error must not claim the only slot under max_hints=1: {top}",
+        )
+
+
 def main() -> int:
     test_cli_no_advisor_warning_and_relevant_ranking()
     test_hermetic_engine_relevance_over_unrelated_errors_and_gaps()
     test_llm_router_cli_import_silent_under_strict_env()
     test_llm_router_server_mode_raises_under_strict_env()
     test_bidirectional_singular_plural_gap_matching()
+    test_max_hints_1_prefers_matching_workflow_rule_over_unrelated_tool_error()
     print("PASS: aq-hints emits no advisor_detector warning and ranks relevant NixOS/service hints first")
     return 0
 
