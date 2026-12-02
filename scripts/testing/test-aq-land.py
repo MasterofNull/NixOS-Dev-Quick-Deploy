@@ -301,8 +301,10 @@ class Base(unittest.TestCase):
                     "AQ_LAND_STATE_DIR": str(self.S / "state"),
                     # without this record_outcome writes the stub PR to the live outcome-receipts.jsonl
                     "AQ_DELEGATION_DIR": str(self.S / "deleg"),
+                    # without this collect-verified-trajectories.py invokes the real `gh pr view 77` over the network
+                    "AQ_TRAJECTORY_COLLECT": "0",
                     "AQ_LAND_WORKTREE_DIR": str(self.S / "wts"), "AQ_LAND_POLL_S": "0.05", "AQ_LAND_STALL_S": "2",
-                    "AQ_LAND_REVIEW_TIMEOUT_S": "4", "AQ_LAND_CHECKS_TIMEOUT_S": "5", "AQ_LAND_LOCK_WAIT_S": "1"}
+                    "AQ_LAND_REVIEW_TIMEOUT_S": "4", "AQ_LAND_CHECKS_TIMEOUT_S": "1", "AQ_LAND_LOCK_WAIT_S": "1"}
         self.registry({lane: "2999-01-01T00:00:00Z" for lane in ("gemini", "codex", "opus", "sonnet")})
         self.env["AQ_LANE_ELIGIBILITY_REGISTRY"] = str(self.S / "lane-registry.json")
         self.env.pop("AQ_LAND_SAME_VENDOR_FALLBACK", None)
@@ -1785,20 +1787,42 @@ def _flatten(suite):
             yield t
 
 
+def _run_one_test(test_name: str) -> tuple[str, bool, str]:
+    import io
+    suite = unittest.defaultTestLoader.loadTestsFromName(test_name, sys.modules["__main__"])
+    buf = io.StringIO()
+    res = unittest.TextTestRunner(stream=buf, verbosity=1).run(suite)
+    return test_name, res.wasSuccessful(), buf.getvalue()
+
+
 def _run_sharded():
-    """Each test owns a private tempdir/bare origin and shares nothing, so the ~80 subprocess-heavy tests run in parallel
-    shards; serially they exceed the 120 s per-file CI limit (run-test-group.py). AQ_LAND_TEST_JOBS=1 runs serially."""
-    shard = os.environ.get("AQ_LAND_TEST_SHARD")
-    if shard:
-        k, n = map(int, shard.split("/"))
-        tests = sorted(_flatten(unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"])), key=lambda t: t.id())
-        res = unittest.TextTestRunner(verbosity=1).run(unittest.TestSuite(tests[k::n]))
-        sys.exit(0 if res.wasSuccessful() else 1)
+    """Each test owns a private tempdir/bare origin and shares nothing, so the subprocess-heavy tests run in a
+    dynamic process pool; serially they exceed the 120 s per-file CI limit (run-test-group.py). AQ_LAND_TEST_JOBS=1 runs serially."""
+    import concurrent.futures
+    import time
+
     jobs = int(os.environ.get("AQ_LAND_TEST_JOBS", "0")) or min(8, os.cpu_count() or 1)
     if jobs <= 1 or len(sys.argv) > 1:  # selectors and unittest flags need plain unittest semantics
         unittest.main()
-    procs = [subprocess.Popen([sys.executable, __file__], env={**os.environ, "AQ_LAND_TEST_SHARD": f"{k}/{jobs}"}) for k in range(jobs)]
-    sys.exit(1 if any(p.wait() for p in procs) else 0)
+    # Schedule DepFastLane first so multi-subTest methods never land at the tail of the pool.
+    names = sorted(
+        (t.id().removeprefix("__main__.") for t in _flatten(unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"]))),
+        key=lambda n: (0 if n.startswith("DepFastLane.") else 1, n),
+    )
+    t0 = time.monotonic()
+    failed: list[tuple[str, str]] = []
+    with concurrent.futures.ProcessPoolExecutor(max_workers=jobs) as pool:
+        for name, ok, out in pool.map(_run_one_test, names):
+            sys.stderr.write("." if ok else "F")
+            sys.stderr.flush()
+            if not ok:
+                failed.append((name, out))
+    dt = time.monotonic() - t0
+    sys.stderr.write(f"\n----------------------------------------------------------------------\nRan {len(names)} tests in {dt:.3f}s\n\n")
+    for _, out in failed:
+        sys.stderr.write(out + "\n")
+    sys.stderr.write("OK\n" if not failed else f"FAILED (failures={len(failed)})\n")
+    sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":
