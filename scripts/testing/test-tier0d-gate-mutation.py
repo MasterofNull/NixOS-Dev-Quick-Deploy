@@ -31,6 +31,7 @@ GATE_DIR = REPO / "scripts/governance/tier0.d"
 COVERED_ELSEWHERE = {
     "check-activation-manifest.sh": "scripts/testing/test-activation-manifest.py",
     "check-anti-fabrication.sh": "scripts/testing/test-anti-fabrication-lint.py",
+    "check-archive-size.sh": "scripts/testing/test-aq-archive.py",
     "check-ci-manifest-coverage.sh": "scripts/testing/test-ci-checks-manifest.py",
     "check-ci-test-coverage.sh": "scripts/testing/test-ci-test-coverage-gate.py",
     "check-color-echo.sh": "scripts/testing/test-tier0-color-echo-extension.sh",
