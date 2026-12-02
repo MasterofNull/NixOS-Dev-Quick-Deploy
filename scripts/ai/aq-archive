@@ -1,0 +1,681 @@
+#!/usr/bin/env python3
+"""aq-archive: verified zstd archiving, safe restore, and worktree retirement (S8).
+
+SSOT: .agents/plans/agent-work-durability-20261119/DESIGN.md
+(S8, Acceptance J7, Revision 1 F3/F4/F17, Revision 2 F3, Revision 3 Codex P1, Owner decisions 4 & 5).
+
+Exit codes: 0 ok; 1 refused/failed verification or quiescence; 2 usage error.
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import importlib.util as _aqu, os as _aqo
+    _aqs = _aqu.spec_from_file_location("aq_usage", _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"))
+    _aqm = _aqu.module_from_spec(_aqs); _aqs.loader.exec_module(_aqm); _aqm.record(__file__, __name__)  # pyright: ignore[reportArgumentType, reportOptionalMemberAccess]
+except Exception:
+    pass
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+
+import delegation_dir as dd  # noqa: E402
+import work_ledger as wl  # noqa: E402
+
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+DATE_FORMAT = "%Y%m%d"
+_HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+class ArchiveError(Exception):
+    """An archive, restore, or retirement operation failed or was refused."""
+
+
+def _now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _default_archive_dir() -> Path:
+    env_dir = os.environ.get("AQ_ARCHIVE_DIR")
+    if env_dir:
+        return Path(env_dir)
+    return dd.resolve_main_root(Path(__file__).resolve().parent) / ".agents" / "archive"
+
+
+def _parse_nonneg_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ArchiveError(f"{name} must be a non-negative integer, got {raw!r}") from exc
+    if value < 0:
+        raise ArchiveError(f"{name} must be a non-negative integer, got {raw!r}")
+    return value
+
+
+def _parse_nonneg_float_env(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ArchiveError(f"{name} must be a non-negative number, got {raw!r}") from exc
+    if value < 0:
+        raise ArchiveError(f"{name} must be a non-negative number, got {raw!r}")
+    return value
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _write_sha256_sidecar(tarball: Path, digest: str) -> Path:
+    sha_path = Path(f"{tarball}.sha256")
+    fd = os.open(sha_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, f"{digest}  {tarball.name}\n".encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return sha_path
+
+
+def _read_sha256_sidecar(sha_path: Path) -> str:
+    if not sha_path.is_file():
+        raise ArchiveError(f"missing sha256 sidecar: {sha_path}")
+    text = sha_path.read_text(encoding="utf-8").strip()
+    token = text.split()[0] if text else ""
+    if not _HEX64_RE.fullmatch(token):
+        raise ArchiveError(f"invalid sha256 sidecar content in {sha_path}")
+    return token.lower()
+
+
+def _snapshot_path(target: Path) -> tuple[float, int, int]:
+    """Return (latest_mtime, total_bytes, file_count) without following symlinks."""
+    st = os.lstat(target)
+    if not stat.S_ISDIR(st.st_mode):
+        return (st.st_mtime, st.st_size if stat.S_ISREG(st.st_mode) else 0, 1)
+
+    latest_mtime = st.st_mtime
+    total_bytes = 0
+    file_count = 0
+    for root, dirs, files in os.walk(target, followlinks=False):
+        root_path = Path(root)
+        try:
+            rst = os.lstat(root_path)
+            if rst.st_mtime > latest_mtime:
+                latest_mtime = rst.st_mtime
+        except OSError:
+            pass
+        for name in dirs:
+            p = root_path / name
+            try:
+                dst = os.lstat(p)
+                if dst.st_mtime > latest_mtime:
+                    latest_mtime = dst.st_mtime
+            except OSError:
+                pass
+        for name in files:
+            p = root_path / name
+            try:
+                fst = os.lstat(p)
+            except OSError:
+                continue
+            file_count += 1
+            if stat.S_ISREG(fst.st_mode):
+                total_bytes += fst.st_size
+            if fst.st_mtime > latest_mtime:
+                latest_mtime = fst.st_mtime
+    return (latest_mtime, total_bytes, file_count)
+
+
+def _check_open_fds(target: Path) -> list[int]:
+    """Best-effort /proc/*/fd scan for live processes holding open fds under target."""
+    resolved = str(target.resolve())
+    prefix = resolved + "/"
+    my_pid = os.getpid()
+    holders: set[int] = set()
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return []
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == my_pid:
+            continue
+        fd_dir = entry / "fd"
+        try:
+            fds = list(fd_dir.iterdir())
+        except OSError:
+            continue
+        for fd_link in fds:
+            try:
+                link_target = os.readlink(fd_link)
+            except OSError:
+                continue
+            if link_target == resolved or link_target.startswith(prefix):
+                holders.add(pid)
+                break
+    return sorted(holders)
+
+
+def _append_index_row(archive_dir: Path, row: dict[str, Any]) -> Path:
+    archive_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    index_path = archive_dir / "archive-index.jsonl"
+    fd = os.open(index_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            os.fchmod(fd, 0o600)
+            payload = (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+            view = memoryview(payload)
+            while view:
+                written = os.write(fd, view)
+                view = view[written:]
+            os.fsync(fd)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+    return index_path
+
+
+def _allocate_tarball_path(archive_dir: Path, source_name: str, now: datetime) -> Path:
+    clean_name = _SAFE_NAME_RE.sub("_", source_name).strip("._") or "archive"
+    date_prefix = now.strftime(DATE_FORMAT)
+    candidate = archive_dir / f"{date_prefix}-{clean_name}.tar.zst"
+    if not candidate.exists():
+        return candidate
+    stamp = now.strftime("%H%M%S")
+    candidate = archive_dir / f"{date_prefix}-{clean_name}-{stamp}.tar.zst"
+    counter = 1
+    while candidate.exists():
+        candidate = archive_dir / f"{date_prefix}-{clean_name}-{stamp}-{counter}.tar.zst"
+        counter += 1
+    return candidate
+
+
+def _verify_archive(tarball: Path, sha_path: Path) -> tuple[str, list[str]]:
+    """Verify sha256 sidecar and `tar --zstd -tf` listing. Returns (digest, members)."""
+    if not tarball.is_file():
+        raise ArchiveError(f"archive not found: {tarball}")
+    expected = _read_sha256_sidecar(sha_path)
+    actual = _sha256_file(tarball)
+    if actual != expected:
+        raise ArchiveError(f"sha256 mismatch for {tarball}: expected {expected}, got {actual}")
+    proc = subprocess.run(
+        ["tar", "--zstd", "-tf", str(tarball)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise ArchiveError(f"tar verification failed for {tarball}: {proc.stderr.strip()}")
+    members = [line for line in proc.stdout.splitlines() if line]
+    if not members:
+        raise ArchiveError(f"tar verification returned empty archive listing for {tarball}")
+    return (actual, members)
+
+
+def _cleanup_partial(*paths: Path) -> None:
+    for p in paths:
+        try:
+            if p.exists() or p.is_symlink():
+                p.unlink()
+        except OSError:
+            pass
+
+
+def archive_path(
+    raw_source: str,
+    *,
+    archive_dir: Path,
+    reason: str = "",
+    idle_age_secs: int = 0,
+    skip_quiescence: bool = False,
+) -> dict[str, Any]:
+    """Compress raw_source to verified .tar.zst + .sha256, remove source only after verification."""
+    src_input = Path(raw_source)
+    if src_input.is_symlink():
+        raise ArchiveError(f"refusing to archive symlink: {src_input}")
+    if not src_input.exists():
+        raise ArchiveError(f"source path does not exist: {src_input}")
+    src = src_input.resolve()
+    kind = "dir" if src.is_dir() else "file"
+
+    pre_mtime, pre_size, pre_count = _snapshot_path(src)
+    if not skip_quiescence:
+        age = time.time() - pre_mtime
+        if idle_age_secs > 0 and age < idle_age_secs:
+            raise ArchiveError(
+                f"quiescence check failed: {src} modified {age:.1f}s ago "
+                f"(requires idle >= {idle_age_secs}s)"
+            )
+        holders = _check_open_fds(src)
+        if holders:
+            raise ArchiveError(
+                f"quiescence check failed: open file descriptors under {src} held by PID(s) {holders}"
+            )
+
+    now = _now_utc()
+    archive_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tarball = _allocate_tarball_path(archive_dir, src.name, now)
+    sha_path = Path(f"{tarball}.sha256")
+
+    tar_cmd = [
+        "tar",
+        "--zstd",
+        "--sort=name",
+        f"--mtime=@{int(pre_mtime)}",
+        "-cf",
+        str(tarball),
+        "-C",
+        str(src.parent),
+        src.name,
+    ]
+    proc = subprocess.run(tar_cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        _cleanup_partial(tarball, sha_path)
+        raise ArchiveError(f"tar creation failed for {src}: {proc.stderr.strip()}")
+
+    try:
+        os.chmod(tarball, 0o600)
+    except OSError:
+        pass
+
+    if not skip_quiescence:
+        post_mtime, post_size, post_count = _snapshot_path(src)
+        if (post_mtime, post_size, post_count) != (pre_mtime, pre_size, pre_count):
+            _cleanup_partial(tarball, sha_path)
+            raise ArchiveError(
+                f"quiescence check failed: {src} mutated during archive "
+                f"(before={(pre_mtime, pre_size, pre_count)}, after={(post_mtime, post_size, post_count)})"
+            )
+
+    digest = _sha256_file(tarball)
+    _write_sha256_sidecar(tarball, digest)
+
+    try:
+        verified_digest, _ = _verify_archive(tarball, sha_path)
+    except ArchiveError:
+        _cleanup_partial(tarball, sha_path)
+        raise
+
+    size_after = tarball.stat().st_size
+    if kind == "dir":
+        shutil.rmtree(src)
+    else:
+        src.unlink()
+
+    row_id = tarball.name.removesuffix(".tar.zst")
+    row: dict[str, Any] = {
+        "id": row_id,
+        "original_path": str(src),
+        "archive_path": str(tarball.resolve()),
+        "sha256": verified_digest,
+        "size_before": pre_size,
+        "size_after": size_after,
+        "file_count": pre_count,
+        "date": now.strftime(TIME_FORMAT),
+        "reason": reason,
+        "kind": kind,
+    }
+    _append_index_row(archive_dir, row)
+    return row
+
+
+def _is_safe_tar_member(member: str) -> bool:
+    if not member or "\\" in member:
+        return False
+    if member.startswith("/"):
+        return False
+    parts = PurePosixPath(member).parts
+    if not parts:
+        return False
+    if any(part == ".." for part in parts):
+        return False
+    if parts[0].startswith("/") or ":" in parts[0]:
+        return False
+    return True
+
+
+def _resolve_restore_target(target: str, archive_dir: Path) -> Path:
+    direct = Path(target)
+    if direct.is_file():
+        return direct.resolve()
+    index_path = archive_dir / "archive-index.jsonl"
+    if not index_path.is_file():
+        raise ArchiveError(f"archive not found and no index at {index_path}: {target}")
+    matched: Path | None = None
+    for line in index_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        arch = row.get("archive_path")
+        if not isinstance(arch, str) or not arch:
+            continue
+        row_id = row.get("id") or Path(arch).name.removesuffix(".tar.zst")
+        if target in (row_id, arch, Path(arch).name):
+            matched = Path(arch)
+    if matched is None or not matched.is_file():
+        raise ArchiveError(f"no archive matching {target!r} in {index_path}")
+    return matched.resolve()
+
+
+def restore_archive(target: str, *, dest: Path, archive_dir: Path) -> dict[str, Any]:
+    """Verify .sha256, refuse path traversal, and extract archive into dest."""
+    tarball = _resolve_restore_target(target, archive_dir)
+    sha_path = Path(f"{tarball}.sha256")
+    digest, members = _verify_archive(tarball, sha_path)
+
+    dest_resolved = dest.resolve()
+    for member in members:
+        if not _is_safe_tar_member(member):
+            raise ArchiveError(f"refusing unsafe tar member (path traversal): {member!r}")
+        resolved_member = (dest_resolved / member).resolve()
+        if resolved_member != dest_resolved and not resolved_member.is_relative_to(dest_resolved):
+            raise ArchiveError(f"refusing tar member escaping destination: {member!r}")
+
+    dest_resolved.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["tar", "--zstd", "-xf", str(tarball), "-C", str(dest_resolved)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise ArchiveError(f"tar extract failed for {tarball}: {proc.stderr.strip()}")
+    return {
+        "archive_path": str(tarball),
+        "sha256": digest,
+        "dest": str(dest_resolved),
+        "member_count": len(members),
+    }
+
+
+def _git_run(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _active_ledger_worktrees(delegation_dir: Path) -> tuple[set[str], set[str]]:
+    """Return (resolved_worktree_paths, branch_names) for running ledger entries."""
+    paths: set[str] = set()
+    branches: set[str] = set()
+    for entry in wl.list_entries(delegation_dir):
+        if entry.get("status") != "running":
+            continue
+        wt = entry.get("worktree")
+        if isinstance(wt, str) and wt:
+            paths.add(str(Path(wt).resolve(strict=False)))
+        br = entry.get("branch")
+        if isinstance(br, str) and br:
+            branches.add(br)
+    return (paths, branches)
+
+
+def retire_worktrees(
+    *,
+    apply: bool,
+    idle_age_hours: float,
+    delegation_dir: Path,
+    archive_dir: Path,
+) -> dict[str, Any]:
+    """Inspect <delegation_dir>/worktrees/* and retire only idle, clean, merged, non-running ones."""
+    worktrees_root = delegation_dir / "worktrees"
+    active_paths, active_branches = _active_ledger_worktrees(delegation_dir)
+    now_ts = time.time()
+    idle_threshold_secs = idle_age_hours * 3600.0
+
+    results: list[dict[str, Any]] = []
+    if not worktrees_root.is_dir():
+        return {
+            "mode": "apply" if apply else "dry-run",
+            "delegation_dir": str(delegation_dir),
+            "idle_age_hours": idle_age_hours,
+            "items": results,
+            "retired_count": 0,
+            "eligible_count": 0,
+            "kept_count": 0,
+        }
+
+    for wt in sorted(p for p in worktrees_root.iterdir() if p.is_dir() and not p.is_symlink()):
+        wt_resolved = str(wt.resolve())
+        branch_proc = _git_run(wt, "rev-parse", "--abbrev-ref", "HEAD")
+        branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else ""
+
+        if wt_resolved in active_paths or (branch and branch != "HEAD" and branch in active_branches):
+            results.append({"worktree": wt_resolved, "branch": branch, "action": "keep", "reason": "active-ledger"})
+            continue
+
+        latest_mtime, size_before, file_count = _snapshot_path(wt)
+        age_secs = now_ts - latest_mtime
+        if age_secs < idle_threshold_secs:
+            results.append({
+                "worktree": wt_resolved,
+                "branch": branch,
+                "action": "keep",
+                "reason": "not-idle",
+                "idle_hours": round(age_secs / 3600.0, 2),
+            })
+            continue
+
+        status_proc = _git_run(wt, "status", "--porcelain")
+        if status_proc.returncode != 0:
+            results.append({"worktree": wt_resolved, "branch": branch, "action": "keep", "reason": "git-error"})
+            continue
+        if status_proc.stdout.strip():
+            results.append({"worktree": wt_resolved, "branch": branch, "action": "keep", "reason": "dirty"})
+            continue
+
+        origin_proc = _git_run(wt, "rev-parse", "--verify", "origin/main")
+        if origin_proc.returncode != 0:
+            results.append({"worktree": wt_resolved, "branch": branch, "action": "keep", "reason": "no-origin-main"})
+            continue
+
+        merged_proc = _git_run(wt, "merge-base", "--is-ancestor", "HEAD", "origin/main")
+        if merged_proc.returncode != 0:
+            results.append({
+                "worktree": wt_resolved,
+                "branch": branch,
+                "action": "keep",
+                "reason": "unpushed-or-unmerged",
+            })
+            continue
+
+        head_proc = _git_run(wt, "rev-parse", "HEAD")
+        head_sha = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
+        if not apply:
+            results.append({
+                "worktree": wt_resolved,
+                "branch": branch,
+                "head": head_sha,
+                "action": "would-retire",
+                "reason": "clean-merged-idle",
+                "size_before": size_before,
+                "file_count": file_count,
+            })
+            continue
+
+        common_proc = _git_run(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if common_proc.returncode != 0 or not common_proc.stdout.strip():
+            results.append({"worktree": wt_resolved, "branch": branch, "action": "error", "reason": "git-common-dir-failed"})
+            continue
+        main_root = Path(common_proc.stdout.strip()).parent
+
+        rm_proc = _git_run(main_root, "worktree", "remove", wt_resolved)
+        if rm_proc.returncode != 0:
+            results.append({
+                "worktree": wt_resolved,
+                "branch": branch,
+                "action": "error",
+                "reason": f"worktree-remove-failed: {rm_proc.stderr.strip()}",
+            })
+            continue
+
+        now = _now_utc()
+        row: dict[str, Any] = {
+            "id": f"{now.strftime(DATE_FORMAT)}-wt-{wt.name}",
+            "original_path": wt_resolved,
+            "archive_path": "",
+            "sha256": head_sha,
+            "size_before": size_before,
+            "size_after": 0,
+            "file_count": file_count,
+            "date": now.strftime(TIME_FORMAT),
+            "reason": f"worktree-retired (branch={branch})",
+            "kind": "worktree",
+        }
+        _append_index_row(archive_dir, row)
+        results.append({
+            "worktree": wt_resolved,
+            "branch": branch,
+            "head": head_sha,
+            "action": "retired",
+            "reason": "clean-merged-idle",
+            "size_before": size_before,
+            "file_count": file_count,
+        })
+
+    return {
+        "mode": "apply" if apply else "dry-run",
+        "delegation_dir": str(delegation_dir),
+        "idle_age_hours": idle_age_hours,
+        "items": results,
+        "retired_count": sum(1 for r in results if r["action"] == "retired"),
+        "eligible_count": sum(1 for r in results if r["action"] in ("would-retire", "retired")),
+        "kept_count": sum(1 for r in results if r["action"] == "keep"),
+    }
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="aq-archive",
+        description="Verified zstd archiving, safe restore, and worktree retirement (S8).",
+    )
+    p.add_argument("path", nargs="?", help="File or directory to archive")
+    p.add_argument("--archive-dir", metavar="DIR", help="Archive destination directory (default: <repo>/.agents/archive)")
+    p.add_argument("--reason", default="", help="Reason recorded in archive-index.jsonl")
+    p.add_argument("--idle-age-secs", type=int, default=None, help="Minimum idle age in seconds (env AQ_ARCHIVE_IDLE_AGE_SECS, default 0)")
+    p.add_argument("--skip-quiescence", action="store_true", help="Skip quiescence checks (for static test fixtures)")
+    p.add_argument("--restore", metavar="ARCHIVE_OR_ID", help="Restore an archive tarball path or index row id")
+    p.add_argument("--dest", metavar="DIR", help="Destination directory for --restore (default: cwd)")
+    p.add_argument("--retire-worktrees", action="store_true", help="Inspect/retire eligible delegation worktrees (dry-run by default)")
+    p.add_argument("--apply", action="store_true", help="Actually remove eligible worktrees in --retire-worktrees mode")
+    p.add_argument("--idle-age-hours", type=float, default=None, help="Minimum worktree idle age in hours (env AQ_WORKTREE_IDLE_HOURS, default 24)")
+    p.add_argument("--delegation-dir", metavar="DIR", help="Delegation directory (default: AQ_DELEGATION_DIR or main checkout's)")
+    p.add_argument("--json", action="store_true", help="Emit JSON output")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    modes = int(bool(args.path)) + int(bool(args.restore)) + int(bool(args.retire_worktrees))
+    if modes != 1:
+        parser.error("specify exactly one of: <path>, --restore <archive>, or --retire-worktrees")
+
+    try:
+        archive_dir = Path(args.archive_dir) if args.archive_dir else _default_archive_dir()
+
+        if args.restore:
+            dest = Path(args.dest) if args.dest else Path.cwd()
+            info = restore_archive(args.restore, dest=dest, archive_dir=archive_dir)
+            if args.json:
+                print(json.dumps(info, indent=2))
+            else:
+                print(f"restored {info['archive_path']} -> {info['dest']} ({info['member_count']} entries, sha256={info['sha256'][:12]}...)")
+            return 0
+
+        if args.retire_worktrees:
+            idle_hours = (
+                args.idle_age_hours
+                if args.idle_age_hours is not None
+                else _parse_nonneg_float_env("AQ_WORKTREE_IDLE_HOURS", 24.0)
+            )
+            if idle_hours < 0:
+                raise ArchiveError("--idle-age-hours must be non-negative")
+            delegation = (
+                Path(args.delegation_dir)
+                if args.delegation_dir
+                else dd.resolve_delegation_dir(Path(__file__).resolve().parent)
+            )
+            report = retire_worktrees(
+                apply=args.apply,
+                idle_age_hours=idle_hours,
+                delegation_dir=delegation,
+                archive_dir=archive_dir,
+            )
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                print(f"aq-archive --retire-worktrees ({report['mode']}): eligible={report['eligible_count']} retired={report['retired_count']} kept={report['kept_count']}")
+                for item in report["items"]:
+                    print(f"  {item['action']:12s}  {item['reason']:22s}  {item['worktree']}")
+            has_errors = any(item["action"] == "error" for item in report["items"])
+            return 1 if has_errors else 0
+
+        idle_secs = (
+            args.idle_age_secs
+            if args.idle_age_secs is not None
+            else _parse_nonneg_int_env("AQ_ARCHIVE_IDLE_AGE_SECS", 0)
+        )
+        if idle_secs < 0:
+            raise ArchiveError("--idle-age-secs must be non-negative")
+        row = archive_path(
+            args.path,
+            archive_dir=archive_dir,
+            reason=args.reason,
+            idle_age_secs=idle_secs,
+            skip_quiescence=args.skip_quiescence,
+        )
+        if args.json:
+            print(json.dumps(row, indent=2))
+        else:
+            print(f"archived {row['original_path']} -> {row['archive_path']} ({row['size_before']}B -> {row['size_after']}B, sha256={row['sha256'][:12]}...)")
+        return 0
+    except ArchiveError as exc:
+        print(f"aq-archive: error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

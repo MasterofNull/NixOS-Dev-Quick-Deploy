@@ -7,6 +7,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 
@@ -345,7 +346,7 @@ class Base(unittest.TestCase):
                     # without this record_outcome writes the stub PR to the live outcome-receipts.jsonl
                     "AQ_DELEGATION_DIR": str(self.S / "deleg"),
                     # without this collect-verified-trajectories.py invokes the real `gh pr view 77` over the network
-                    "AQ_TRAJECTORY_COLLECT": "0",
+                    "AQ_TRAJECTORY_COLLECT": "0", "AQ_LAND_VIRTUAL_CLOCK": "1", "AQ_LAND_VIRTUAL_STEP_S": "0.25",
                     "AQ_LAND_WORKTREE_DIR": str(self.S / "wts"), "AQ_LAND_POLL_S": "0.05", "AQ_LAND_STALL_S": "2",
                     "AQ_LAND_REVIEW_TIMEOUT_S": "4", "AQ_LAND_CHECKS_TIMEOUT_S": "1", "AQ_LAND_LOCK_WAIT_S": "1"}
         self.registry({lane: "2999-01-01T00:00:00Z" for lane in ("gemini", "codex", "opus", "sonnet")})
@@ -1451,6 +1452,22 @@ class Checks(Base):
         self.assertIn("still failing", self.stop_line(r))
         self.assertNotIn("merges", self.ghs())
 
+    def test_real_clock_deadline_still_times_out(self):
+        # production path: no virtual clock, so the deadline is wall time and nap() really sleeps
+        self.env.pop("AQ_LAND_VIRTUAL_CLOCK")
+        self.env.pop("AQ_LAND_VIRTUAL_STEP_S")
+        self.env.update({"AQ_LAND_CHECKS_TIMEOUT_S": "1", "AQ_LAND_POLL_S": "0.2"})
+        t0 = time.monotonic()
+        r = self.run_checks([[]], required=None, review=False, expect=1)
+        self.assertIn("timed out waiting for: review-disposition", self.stop_line(r))
+        self.assertGreaterEqual(time.monotonic() - t0, 1.0)
+        self.assertNotIn("merges", self.ghs())
+
+    def test_virtual_clock_always_advances_even_with_a_zero_poll(self):
+        self.env.update({"AQ_LAND_VIRTUAL_STEP_S": "0", "AQ_LAND_POLL_S": "0", "AQ_LAND_CHECKS_TIMEOUT_S": "1"})
+        r = self.run_checks([[]], required=None, review=False, expect=1)
+        self.assertIn("timed out waiting for", self.stop_line(r))
+
     def test_non_transient_gh_error_stops_at_once(self):
         r = self.run_checks([[]], flaky={"cmd": "pr view", "poll_only": True, "times": 100000, "msg": "HTTP 404: Not Found"}, expect=1)
         self.assertIn("STOP gh: gh pr view failed: HTTP 404", self.stop_line(r))
@@ -1745,7 +1762,7 @@ class SelfHealing(Base):
         self.assertEqual(list(runs.values()), [{"attempt": 1, "count": 1}])
         cp["runner_lost"]["runs"] = {k: True for k in runs}  # the previous slice's shape
         cp_file.write_text(json.dumps(cp))
-        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "5"
+        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "2"
         g = self.ghs()
         g.update({"rollups": [[ok("test"), self.job("lint", 5), ok("docs"), RD_OK], [ok("test"), self.job("lint", 5), ok("docs"), RD_OK],
                               [ok("test"), ok("lint"), self.job("docs", 7), RD_OK]],
@@ -1868,6 +1885,7 @@ class MergeFreshness(Base):
         self.assertEqual(self.ghs()["post_merge_views"], views)
 
     def test_behind_pr_is_updated_rechecked_then_merged(self):
+        self.env["AQ_LAND_POLL_S"] = "0.5"  # extra_ci_wait_s is virtual-clock time: one pending poll after the update must span a rounded tenth
         self.gh_state({"main_moves_at_wait": True, "after_update_rollups": [[{"name": "test", "status": "IN_PROGRESS", "detailsUrl": "https://x/nojob"}, RD_OK], self.OK]})
         r = self.land(expect=0)
         st = self.ghs()
@@ -1944,7 +1962,7 @@ class MergeFreshness(Base):
         self.assertEqual(merges, "1")
 
     def test_after_an_update_the_ordinary_checks_must_reappear(self):
-        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "4"
+        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "2"
         # protection requires ONLY review-disposition: the wait for "test" can come solely from the carry-forward
         self.gh_state({"required": ["review-disposition"], "main_moves_at_wait": True, "after_update_rollups": [[RD_OK]]})
         r = self.land(expect=1)
@@ -1952,7 +1970,7 @@ class MergeFreshness(Base):
         self.assertNotIn("merges", self.ghs())
 
     def test_carried_checks_survive_an_interrupted_run(self):
-        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "3"
+        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "2"
         self.gh_state({"required": ["review-disposition"], "main_moves_at_wait": True, "after_update_rollups": [[RD_OK]]})
         self.land(expect=1)  # updated, then stopped waiting for the ordinary check
         cp = json.loads(next(self.S.glob("**/checkpoint.json")).read_text())
