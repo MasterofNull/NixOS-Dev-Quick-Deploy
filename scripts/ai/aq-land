@@ -256,6 +256,10 @@ def env_int(name, default):
         return default
 
 
+def drain_flag_path() -> Path:
+    return Path(os.environ.get("AQ_DRAIN_FILE") or f"/run/user/{os.getuid()}/aq-drain")
+
+
 def say(msg):
     print(f"[aq-land] {msg}", flush=True)
 
@@ -404,7 +408,13 @@ class Land:
             return ls.startswith("100755")
         return True
 
+    def check_drain(self):
+        drain_path = drain_flag_path()
+        if drain_path.exists():
+            raise Stop("drain", f"drain flag active at {drain_path}; refusing to start new landing step")
+
     def preflight(self):
+        self.check_drain()
         run(["git", "-C", self.W, "fetch", "-q", "origin"], timeout=180, stage="preflight")
         paths = self.changed_paths()
         if not paths:
@@ -1366,6 +1376,7 @@ class Land:
         return self.gitrc("merge-base", "--is-ancestor", "refs/remotes/origin/main", "HEAD") != 0
 
     def locked(self):
+        self.check_drain()
         gated = self.stage_commit()
         while True:  # a lane whose PASS the receipt mint rejects is dropped for this head and the next lane reviews it
             for _ in range(4):  # main or the branch can move during a review; re-judge the evidence each round

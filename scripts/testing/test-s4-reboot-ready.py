@@ -16,6 +16,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 AQ_RESUME = REPO_ROOT / "scripts" / "ai" / "aq-resume"
+AQ_LAND = REPO_ROOT / "scripts" / "ai" / "aq-land"
 LIB_DIR = REPO_ROOT / "scripts" / "ai" / "lib"
 if str(LIB_DIR) not in sys.path:
     sys.path.insert(0, str(LIB_DIR))
@@ -329,6 +330,99 @@ class TestS4RebootReady(unittest.TestCase):
         res = _run_resume([])
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertIn("SESSION RESUME SIGNAL", res.stdout)
+
+    def test_nogo_when_ledger_dir_unreadable(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root bypasses chmod 000")
+        wl.append_event(
+            "dispatch-hidden-running",
+            "init",
+            delegation_dir=self.delegation_dir,
+            lane="codex",
+            role="implementer",
+            task="in-flight work",
+            pid=os.getpid(),
+            status="running",
+        )
+        ledger_dir = self.delegation_dir / "ledger"
+        os.chmod(ledger_dir, 0o000)
+        try:
+            res = _run_resume(self._base_args("--reboot-check", "--json"))
+        finally:
+            os.chmod(ledger_dir, 0o700)
+        self.assertEqual(res.returncode, 1, res.stderr + res.stdout)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["verdict"], "NO-GO")
+        self.assertFalse(data["ready"])
+        self.assertIn("ledger_unreadable", [b["category"] for b in data["blockers"]])
+
+    def test_drain_flag_blocks_aq_land(self) -> None:
+        _, wt = self._init_git_worktree_with_remote("feat-drain-land")
+        res_drain = _run_resume(self._base_args("--drain", "--drain-wait-secs", "0", "--json"))
+        self.assertEqual(res_drain.returncode, 0, res_drain.stderr + res_drain.stdout)
+        self.assertTrue(self.drain_file.exists())
+
+        res_land = subprocess.run(
+            [sys.executable, str(AQ_LAND), "--worktree", str(wt)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=_clean_env({
+                "AQ_DRAIN_FILE": str(self.drain_file),
+                "AQ_LAND_STATE_DIR": str(self.tmp / "land-state"),
+            }),
+        )
+        self.assertNotEqual(res_land.returncode, 0, res_land.stderr + res_land.stdout)
+        self.assertIn("STOP drain:", res_land.stderr)
+        self.assertIn("refusing to start new landing step", res_land.stderr)
+
+    def test_db_job_nogo_omits_cmdline_and_credentials(self) -> None:
+        proc = subprocess.Popen(
+            ["pg_dump", "-c", "import time; time.sleep(30)", "postgresql://user:secretpass@host/db"],
+            executable=sys.executable,
+        )
+        try:
+            res = _run_resume(
+                self._base_args("--reboot-check", "--json"),
+                extra_env={"AQ_REBOOT_SKIP_SYSTEM_PROBES": "0"},
+            )
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        self.assertEqual(res.returncode, 1, res.stderr + res.stdout)
+        self.assertNotIn("secretpass", res.stdout)
+        self.assertNotIn("cmdline", res.stdout)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["verdict"], "NO-GO")
+        self.assertIn("db_job", [b["category"] for b in data["blockers"]])
+        matched = [j for j in data["checks"]["db_jobs"] if j.get("pid") == proc.pid]
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(matched[0]["name"], "pg_dump")
+        self.assertNotIn("cmdline", matched[0])
+
+    def test_go_when_branch_tracking_origin_main_pushed_without_u(self) -> None:
+        _, wt = self._init_git_worktree_with_remote("feat-push-no-u")
+        self.assertEqual(_git(wt, "rev-parse", "--abbrev-ref", "@{upstream}"), "origin/main")
+
+        (wt / "work.txt").write_text("pushed without -u\n", encoding="utf-8")
+        _git(wt, "add", "work.txt")
+        _git(wt, "commit", "-m", "feat(test): commit on branch tracking origin/main")
+
+        res_nogo = _run_resume(self._base_args("--reboot-check", "--json"))
+        self.assertEqual(res_nogo.returncode, 1, res_nogo.stderr + res_nogo.stdout)
+        self.assertIn("worktree_unpushed", [b["category"] for b in json.loads(res_nogo.stdout)["blockers"]])
+
+        # Push to origin/<branch> without -u (upstream stays origin/main)
+        _git(wt, "push", "origin", "feat/test-branch")
+        self.assertEqual(_git(wt, "rev-parse", "--abbrev-ref", "@{upstream}"), "origin/main")
+
+        res_go = _run_resume(self._base_args("--reboot-check", "--json"))
+        self.assertEqual(res_go.returncode, 0, res_go.stderr + res_go.stdout)
+        self.assertEqual(json.loads(res_go.stdout)["verdict"], "GO")
 
 
 if __name__ == "__main__":

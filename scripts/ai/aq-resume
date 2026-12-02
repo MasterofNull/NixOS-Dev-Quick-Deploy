@@ -167,16 +167,17 @@ def clear_drain_flag(drain_path: Path) -> dict[str, Any]:
     }
 
 
-def _check_ledger(delegation_dir: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
-    """Return (live_running_entries, live_review_entries, warnings)."""
+def _check_ledger(
+    delegation_dir: Path,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], str | None]:
+    """Return (live_running_entries, live_review_entries, warnings, error)."""
     running: list[dict[str, Any]] = []
     reviews: list[dict[str, Any]] = []
     warnings: list[str] = []
     try:
         entries = wl.list_entries(delegation_dir)
     except (OSError, wl.LedgerError) as exc:
-        warnings.append(f"failed to read work ledger: {exc}")
-        return running, reviews, warnings
+        return running, reviews, warnings, f"failed to read work ledger: {exc}"
 
     for entry in entries:
         if entry.get("status") != "running":
@@ -202,7 +203,7 @@ def _check_ledger(delegation_dir: Path) -> tuple[list[dict[str, Any]], list[dict
         role_text = str(entry.get("role") or "").lower()
         if "review" in role_text:
             reviews.append({**item, "source": "ledger"})
-    return running, reviews, warnings
+    return running, reviews, warnings, None
 
 
 def _check_registry_reviews(
@@ -323,36 +324,25 @@ def _check_worktrees(delegation_dir: Path) -> tuple[dict[str, Any], list[str]]:
             warnings.append(f"worktree {wt.name}: git status failed: {exc}")
 
         try:
-            up = subprocess.run(
-                ["git", "-C", str(wt), "rev-list", "--count", "@{upstream}..HEAD"],
+            # Check reachability across all remote-tracking refs so a branch tracking
+            # origin/main that was pushed via `git push origin <branch>` (without -u)
+            # is recognized as pushed.
+            nr = subprocess.run(
+                ["git", "-C", str(wt), "rev-list", "--count", "HEAD", "--not", "--remotes"],
                 capture_output=True, text=True, timeout=10, env=git_env,
             )
-            if up.returncode == 0 and up.stdout.strip().isdigit():
-                ahead = int(up.stdout.strip())
+            if nr.returncode == 0 and nr.stdout.strip().isdigit():
+                ahead = int(nr.stdout.strip())
                 if ahead > 0:
                     unpushed.append({
                         "name": wt.name,
                         "path": str(wt),
                         "branch": branch,
                         "commits": ahead,
-                        "mode": "upstream",
+                        "mode": "remotes",
                     })
             else:
-                # No upstream configured: check commits not reachable from any remote ref.
-                nr = subprocess.run(
-                    ["git", "-C", str(wt), "rev-list", "--count", "HEAD", "--not", "--remotes"],
-                    capture_output=True, text=True, timeout=10, env=git_env,
-                )
-                if nr.returncode == 0 and nr.stdout.strip().isdigit():
-                    ahead = int(nr.stdout.strip())
-                    if ahead > 0:
-                        unpushed.append({
-                            "name": wt.name,
-                            "path": str(wt),
-                            "branch": branch,
-                            "commits": ahead,
-                            "mode": "no-remote",
-                        })
+                warnings.append(f"worktree {wt.name}: git rev-list exited {nr.returncode}")
         except (OSError, subprocess.SubprocessError) as exc:
             warnings.append(f"worktree {wt.name}: git rev-list failed: {exc}")
 
@@ -395,7 +385,6 @@ def _check_db_jobs() -> tuple[list[dict[str, Any]], list[str]]:
                         "kind": "process",
                         "name": matched,
                         "pid": pid,
-                        "cmdline": " ".join(argv)[:160],
                     })
         except OSError as exc:
             warnings.append(f"proc scan failed: {exc}")
@@ -473,7 +462,7 @@ def evaluate_reboot_readiness(
     explicit_delegation_dir: bool = False,
 ) -> dict[str, Any]:
     drain = _read_drain_state(drain_path)
-    running_ledger, ledger_reviews, ledger_warnings = _check_ledger(delegation_dir)
+    running_ledger, ledger_reviews, ledger_warnings, ledger_error = _check_ledger(delegation_dir)
     seen_ids = {str(e["id"]) for e in running_ledger if e.get("id")}
     seen_pids = {int(e["pid"]) for e in running_ledger if isinstance(e.get("pid"), int)}
     reg_reviews, reg_warnings = _check_registry_reviews(delegation_dir, seen_ids, seen_pids)
@@ -483,6 +472,12 @@ def evaluate_reboot_readiness(
     land_runner = _check_land_runner(delegation_dir, explicit_delegation_dir=explicit_delegation_dir)
 
     blockers: list[dict[str, Any]] = []
+    if ledger_error is not None:
+        blockers.append({
+            "category": "ledger_unreadable",
+            "summary": ledger_error,
+            "detail": {"error": ledger_error, "delegation_dir": str(delegation_dir)},
+        })
     for item in running_ledger:
         blockers.append({
             "category": "running_ledger",
@@ -554,7 +549,9 @@ def wait_for_drain(
     deadline = start + wait_secs
     poll_interval = min(1.0, max(0.05, wait_secs / 20.0))
     while True:
-        running_ledger, _, _ = _check_ledger(delegation_dir)
+        running_ledger, _, _, ledger_error = _check_ledger(delegation_dir)
+        if ledger_error is not None:
+            return round(time.monotonic() - start, 3)
         land = _check_land_runner(delegation_dir, explicit_delegation_dir=explicit_delegation_dir)
         if not running_ledger and not land["active"]:
             return round(time.monotonic() - start, 3)
