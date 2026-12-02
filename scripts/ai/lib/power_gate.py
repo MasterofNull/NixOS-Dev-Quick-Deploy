@@ -141,14 +141,21 @@ def read_cpu_temp(sys_root: Path) -> float | None:
     return max(temps) if temps else None
 
 
-def read_loads(proc_loadavg: Path) -> tuple[float | None, float | None]:
-    """Return (load1, load5) from /proc/loadavg; (None, None) when unreadable."""
-    raw = _read(proc_loadavg)
+def _parse_load(token: str) -> float | None:
     try:
-        parts = (raw or "").split()
-        return float(parts[0]), float(parts[1])
-    except (IndexError, ValueError):
+        v = float(token)
+    except ValueError:
+        return None
+    return v if math.isfinite(v) and v >= 0.0 else None
+
+
+def read_loads(proc_loadavg: Path) -> tuple[float | None, float | None]:
+    """Return (load1, load5) from /proc/loadavg; None when unreadable, negative, or non-finite."""
+    raw = _read(proc_loadavg)
+    parts = (raw or "").split()
+    if len(parts) < 2:
         return None, None
+    return _parse_load(parts[0]), _parse_load(parts[1])
 
 
 def read_load5(proc_loadavg: Path) -> float | None:
@@ -166,7 +173,7 @@ def _load_busy(
     enter = BUSY_ENTER * ncpu
     # Fast recovery: a low 1-min load proves a prior burst has finished even while
     # the 5-min EWMA is still decaying.
-    if load1 is not None and load1 <= leave:
+    if load1 is not None and math.isfinite(load1) and load1 >= 0.0 and load1 <= leave:
         busy = False
     else:
         busy = load5 > leave if prev else load5 >= enter

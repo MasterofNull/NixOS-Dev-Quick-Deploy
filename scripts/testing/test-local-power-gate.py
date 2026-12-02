@@ -255,6 +255,34 @@ class PowerGate(unittest.TestCase):
         self.set_load(load5=0.72 * 10, load1=0.70 * 10)
         self.assertFalse(self.run_gate(s, st)["ok"])
 
+    def test_negative_and_non_finite_load1_preserve_busy_state(self) -> None:
+        s = make_sys(self.tmp / "s_bad_load1")
+        st = self.tmp / "state" / "power-gate.state"
+        for raw_load1 in ("-1", "nan", "inf", "-inf"):
+            w(st, "busy")
+            w(self.load, f"{raw_load1} 8.0 7.0 1/100 1")
+            d = self.run_gate(s, st)
+            self.assertFalse(d["ok"], raw_load1)
+            self.assertIsNone(d["readings"]["load1"], raw_load1)
+            self.assertEqual(d["readings"]["load5"], 8.0, raw_load1)
+            self.assertEqual(st.read_text().strip(), "busy", raw_load1)
+        for bad_load1 in (-1.0, float("nan"), float("inf"), float("-inf")):
+            w(st, "busy")
+            self.assertTrue(power_gate._load_busy(8.0, 10, st, load1=bad_load1), bad_load1)
+            self.assertEqual(st.read_text().strip(), "busy", bad_load1)
+
+    def test_negative_and_non_finite_load5_fail_closed(self) -> None:
+        s = make_sys(self.tmp / "s_bad_load5")
+        st = self.tmp / "state" / "power-gate.state"
+        for raw_load5 in ("-1", "nan", "inf", "-inf"):
+            w(st, "busy")
+            w(self.load, f"0.1 {raw_load5} 7.0 1/100 1")
+            d = self.run_gate(s, st)
+            self.assertFalse(d["ok"], raw_load5)
+            self.assertIsNone(d["readings"]["load5"], raw_load5)
+            self.assertIn("loadavg unreadable", d["reasons"][0])
+            self.assertEqual(st.read_text().strip(), "busy", raw_load5)
+
     def _cli(
         self, sysroot: Path, *extra: str, env: dict | None = None
     ) -> subprocess.CompletedProcess:
