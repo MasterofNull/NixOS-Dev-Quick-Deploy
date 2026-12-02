@@ -207,7 +207,7 @@ wait
         reg = self.dir / "registry.jsonl"
         reg.write_text("")
         self.term_and_check(["bash", str(GEMINI_WORKER), str(out), "/bin/true", "http://127.0.0.1:1", str(reg),
-                             "gemini-x", "reviewer", "hi", "500", "--", str(self.stub)], dict(self.env))
+                             "gemini-x", "reviewer", "hi", "500", str(self.dir / "model.json"), "--", str(self.stub)], dict(self.env))
 
     def test_codex_background_worker(self):
         out = self.dir / "out.log"
@@ -216,6 +216,14 @@ wait
         self.term_and_check(["bash", str(CODEX_WORKER), str(out), "/bin/true", "http://127.0.0.1:1", str(reg),
                              "codex-x", "safe", "hi", str(CODEX), "", "", str(self.dir), "--", str(self.stub)],
                             dict(self.env))
+
+    def test_model_report_survives_the_process_group(self):
+        ok = executable(self.dir / "okcli", "#!/usr/bin/env bash\necho fine\n")
+        report = self.dir / "model.json"
+        r = subprocess.run(["bash", str(FALLBACK), str(ok), "-p", "hi", "--model", "gemini-4-hydrogen"],
+                           capture_output=True, text=True, timeout=30, env=dict(self.env, AQ_MODEL_REPORT=str(report)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('"gemini-4-hydrogen"', report.read_text())
 
     def test_wait_mode_still_returns_the_cli_exit_code(self):
         failing = executable(self.dir / "failcli", "#!/usr/bin/env bash\necho some-output\nexit 7\n")
