@@ -64,7 +64,15 @@ After (10 files, each serial, 4 running at once like the group pool, same loaded
 
 A full `run-test-group.py tests-aq` run on the same host before rebalancing the last two depfast files finished 95/99 with the slowest file 85 s; the only 4 failures are `test-approval-*` and `test-aq-approve-headless.py`, which fail on `ModuleNotFoundError: No module named 'fido2'` in this local environment and are unrelated to this change. All 10 aq-land files pass.
 
-Guard: `run-test-group.py` now times every file, prints `slowest <file> <s>s of 120s`, and emits a `::warning title=slow test file::` annotation (visible on the CI job) for any passing file at or above 75% of `TIMEOUT` (90 s). A timed-out file keeps its existing FAIL (no duplicate warning). `test-run-test-group-state-isolation.py` covers three cases with a shrunken limit: a slow passing file warns, a fast file does not, a hung file fails with the timeout message and no slow warning.
+Guard (revised after review of head 4235efd98): `run-test-group.py` times every file and prints, on stdout, a `::warning title=slow test file::<file> took <s>s ...` workflow command for any file that passed (rc 0) at or above 75% of `TIMEOUT` (90 s), plus one `::notice title=slowest test file::<group>: <file> <s>s of 120s` line per group. A timed-out file keeps its FAIL and gets no warning. CI-visibility claim, with source: CI runs `run-test-group.py` only through `scripts/governance/run-ci-checks.sh` (`.github/workflows/test.yml` and `scripts/governance/ci-merge-parity.sh` call it), and `run-ci-checks.sh` ran every check with `capture_output=True` and printed only `[PASS] <id>: <dt>` on rc 0, so the first version's stderr warning never reached the GitHub log. `run-ci-checks.sh` now re-prints only lines matching `::warning` / `::notice` from a passing check (all other output is still dropped). GitHub parses workflow commands from stdout.
+
+Fails-without-the-fix (`python3 scripts/testing/test-run-test-group-state-isolation.py`; the test lives in `tests-misc-n-r`):
+
+- Pre-fix `run-test-group.py` and `run-ci-checks.sh` (HEAD restored over both files): `AssertionError: run-test-group g: 1/1 passed; slowest t_slow.py 4s of 60s` on the assertion that the slow-file warning is on stdout (the old code wrote it to stderr).
+- Pre-fix `run-ci-checks.sh` only, fixed `run-test-group.py`: `AssertionError: [PASS] c: 0.0s` / `run-ci-checks: 1 pass, 0 fail, 0 warn` on the assertion that a passing check's `::warning` line reaches `run-ci-checks.sh` stdout.
+- With both fixes: `PASS test-run-test-group-state-isolation`.
+
+Test determinism: the slow case no longer sleeps 3 s against a 4 s limit. It uses a 60 s limit and a 0.05 threshold (3 s) with a 4 s sleep, so load can only make the file slower and the timeout is 56 s away. The hung case (2 s limit, 30 s sleep) is unchanged. The runner's own condition is now `rc == 0`, matching the description (it previously read `rc != 124`).
 
 `check-ci-test-coverage.sh`: PASS (834 tests: 747 declared, 87 exempt). `tier0-validation-gate.sh --pre-commit`: 75 passed, 0 failed (its Python type gate first flagged the 9 new loader stubs for an unchecked `spec`/`loader`; fixed with an `assert _spec is not None and _spec.loader is not None` line in each).
 

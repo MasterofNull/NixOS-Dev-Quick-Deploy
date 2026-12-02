@@ -86,7 +86,12 @@ def main(argv):
         interp = ["python3"] if parts[0].endswith(".py") else ["bash"]
         r = subprocess.run(interp + parts, capture_output=True, text=True, env={**clean_git_env(), **c.get("env", {})})
         dt = f"{time.time()-t:.1f}s"
-        if r.returncode == 0: results.append((c["id"], "PASS", dt))
+        if r.returncode == 0:
+            results.append((c["id"], "PASS", dt))
+            # A passing check's output is dropped, but GitHub workflow commands (::warning/::notice) are how a passing check
+            # asks for attention (e.g. run-test-group.py's slow-file warning), so only those lines are passed through.
+            for ln in (r.stdout + r.stderr).splitlines():
+                if re.match(r"::(warning|notice)[ :]", ln): print(ln, flush=True)
         else:
             lines = (r.stdout + r.stderr).strip().splitlines()
             tail = "\n".join(lines if ci else lines[-15:])  # CI keeps full output
