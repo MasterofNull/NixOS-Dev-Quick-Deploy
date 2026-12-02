@@ -46,6 +46,7 @@ COVERED_ELSEWHERE = {
     "check-plan-paths.py": "scripts/testing/test-check-plan-paths.py",
     "check-review-receipt-integrity.sh": "scripts/testing/test-aq-review-receipt.py",
     "check-stale-known-failing.py": "scripts/testing/test-tier0-stale-known-failing.py",
+    "check-work-ledger.sh": "scripts/testing/test-work-ledger.py",
 }
 
 
@@ -169,6 +170,62 @@ def budget_missing(sb):
     budget_files(sb)
     (sb.root / "AGENTS.md").unlink() if (sb.root / "AGENTS.md").exists() else None
     sb.commit()
+
+
+def rust_pin_files(sb, toml="1.95.0", step_extra="          toolchain: 1.95.0\n"):
+    sb.put("Cargo.toml", "[workspace]\n")
+    sb.put("rust-toolchain.toml", f'[toolchain]\nchannel = "{toml}"\n')
+    sb.put(".github/workflows/rust.yml",
+           "jobs:\n  rust:\n    steps:\n      - uses: dtolnay/rust-toolchain@abc  # 1.95.0\n"
+           f"        with:\n{step_extra}          components: clippy\n      - run: cargo test\n")
+    sb.commit()
+    return {"env": {"FLAKE_RUSTC_VERSION": "1.95.0"}}
+
+
+def rust_pin_missing_toml(sb):
+    rust_pin_files(sb)
+    (sb.root / "rust-toolchain.toml").unlink()
+    sb.commit()
+    return {"env": {"FLAKE_RUSTC_VERSION": "1.95.0"}}
+
+
+def rust_pin_commented_toolchain(sb):
+    # a commented-out toolchain input must not satisfy the pin
+    rust_pin_files(sb, step_extra="          # toolchain: 1.95.0\n")
+    return {"env": {"FLAKE_RUSTC_VERSION": "1.95.0"}}
+
+
+def rust_pin_inline_comment(sb):
+    rust_pin_files(sb, step_extra="          toolchain: 1.95.0  # match flake\n")
+    return {"env": {"FLAKE_RUSTC_VERSION": "1.95.0"}}
+
+
+def rust_pin_cargo_unpinned(sb):
+    rust_pin_files(sb)
+    sb.put(".github/workflows/rust.yml", "jobs:\n  rust:\n    steps:\n      - run: cargo test\n")
+    sb.commit()
+    return {"env": {"FLAKE_RUSTC_VERSION": "1.95.0"}}
+
+
+def rust_pin_nix_broken(sb):
+    rust_pin_files(sb)
+    fake = sb.root.parent / "fakebin"
+    fake.mkdir()
+    (fake / "nix").write_text("#!/bin/sh\necho 'error: flake eval exploded' >&2\nexit 1\n")
+    (fake / "nix").chmod(0o755)
+    return {"path_prefix": fake}
+
+
+def rust_pin_good(sb):
+    return rust_pin_files(sb)
+
+
+def rust_pin_floating_ci(sb):
+    return rust_pin_files(sb, step_extra="")
+
+
+def rust_pin_toml_skew(sb):
+    return rust_pin_files(sb, toml="1.100.0")
 
 
 def evidence_msg(sb, text):
@@ -347,6 +404,15 @@ CASES = [
     Case("check-instruction-budget.sh", "good: five files under 200 lines", budget_good, "pass", r"within line budget"),
     Case("check-instruction-budget.sh", "bad: CLAUDE.md at 201 lines", budget_over, "fail", r"CLAUDE\.md exceeds budget \(201 > 200"),
     Case("check-instruction-budget.sh", "bad: required instruction file missing", budget_missing, "fail", r"AGENTS\.md does not exist"),
+
+    Case("check-rust-toolchain-pin.sh", "good: CI, rust-toolchain.toml and flake agree", rust_pin_good, "pass", r"PASS: CI, rust-toolchain\.toml and flake all at rustc 1\.95\.0"),
+    Case("check-rust-toolchain-pin.sh", "good: inline YAML comment after the version", rust_pin_inline_comment, "pass", r"PASS: CI, rust-toolchain\.toml and flake all at rustc 1\.95\.0"),
+    Case("check-rust-toolchain-pin.sh", "bad: rust-toolchain.toml missing", rust_pin_missing_toml, "fail", r"FAIL: rust-toolchain\.toml missing"),
+    Case("check-rust-toolchain-pin.sh", "bad: commented-out toolchain input", rust_pin_commented_toolchain, "fail", r"toolchain '<unset, floats>' != flake rustc 1\.95\.0"),
+    Case("check-rust-toolchain-pin.sh", "bad: job runs cargo with no pinned toolchain", rust_pin_cargo_unpinned, "fail", r"runs cargo without a pinned"),
+    Case("check-rust-toolchain-pin.sh", "bad: nix present but flake eval fails", rust_pin_nix_broken, "fail", r"nix is present but evaluating.*flake eval exploded"),
+    Case("check-rust-toolchain-pin.sh", "bad: CI toolchain floats (no toolchain input)", rust_pin_floating_ci, "fail", r"toolchain '<unset, floats>' != flake rustc 1\.95\.0"),
+    Case("check-rust-toolchain-pin.sh", "bad: rust-toolchain.toml differs from flake", rust_pin_toml_skew, "fail", r"channel 1\.100\.0 != flake rustc 1\.95\.0"),
 
     Case("check-commit-evidence-warn.sh", "good: message with review trailers is silent",
          lambda sb: evidence_msg(sb, "feat: x\n\nReviewed-by: someone\n"), "pass", r"^(?!.*WARN)"),
