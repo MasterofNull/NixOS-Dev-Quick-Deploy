@@ -253,19 +253,7 @@
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },
     {
-      "id": "workflow-trust-boundary",
-      "cmd": "scripts/governance/check-workflow-trust.py",
-      "paths": [
-        ".github/workflows/**",
-        "scripts/governance/check-workflow-trust.py"
-      ],
-      "needs": [
-        "python3"
-      ],
-      "ci_workflow": ".github/workflows/test.yml#syntax"
-    },
-    {
-      "id": "check-workflow-trust-test",
+      "id": "contracts-ci-trust-test",
       "cmd": "scripts/testing/test-contracts-ci-trust.py",
       "paths": [],
       "needs": [
@@ -2853,7 +2841,7 @@
     },
     {
       "script": "scripts/governance/contracts-corpus.sh",
-      "reason": "Takes a checker binary and a trusted root as arguments; CI runs it from contracts-candidate.yml against the candidate-built checker, and check-workflow-trust-test (test-contracts-ci-trust.py) exercises it locally."
+      "reason": "Takes a checker binary and a trusted root as arguments; CI runs it from contracts-candidate.yml against the candidate-built checker, and contracts-ci-trust-test (test-contracts-ci-trust.py) exercises it locally."
     }
   ],
   "test_exempt": [

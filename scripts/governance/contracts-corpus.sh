@@ -27,7 +27,9 @@ for case_dir in "$CASES"/*/; do
     repo="$WORK/$name"
     mkdir -p "$repo"
     (cd "$TRUSTED" && git ls-files -z -- scripts ai-stack dashboard contracts config/schemas config/system-state-authorities.yaml \
-        | xargs -0 cp --parents -t "$repo") || { echo "contracts-corpus: FAIL: cannot stage trusted tree" >&2; exit 1; }
+        | xargs -0 cp --no-preserve=mode --parents -t "$repo") || { echo "contracts-corpus: FAIL: cannot stage trusted tree" >&2; exit 1; }
+    # The trusted tree may be read-only (CI chmod -R a-w); the throwaway case repo must be writable for mutate.sh.
+    chmod -R u+w "$repo"
     git -C "$repo" init -q
     git -C "$repo" -c user.name=corpus -c user.email=corpus@invalid add -A
     git -C "$repo" -c user.name=corpus -c user.email=corpus@invalid commit -qm base

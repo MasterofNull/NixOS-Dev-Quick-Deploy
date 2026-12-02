@@ -271,3 +271,35 @@ Every change:
 | local | not run | n/a | Power-gated (CPU >= 80C) in every round; not agreement; catch-up queued. |
 
 Disposition of the shared P3: the reviewer replies (delta reviews and buy-in rounds 1, 2, 3 and rev5.1) are copied verbatim, from the Verdict line on, to `docs/harness-first/evidence/2026-11-27-arch-rev5-phase0/reviews/`. DESIGN.md citations still name the original output paths, so the bound hash is unchanged. Repointing them to the evidence copies is follow-up F6, for the next re-reviewed amendment.
+
+## Amendment rev5.2 (owner decision B, 2026-12-02)
+
+Owner decision 2026-12-02 ("defaults", after Codex and Gemini both answered AGREE B) removes the privileged path from S1 and replaces it with an unprivileged job. It amends the bound files once more and needs re-review against the hashes below. Rev 5.1 hashes are the "old" column.
+
+| File | Old sha256 (rev 5.1) | New sha256 (rev 5.2) |
+|---|---|---|
+| `DESIGN.md` | `c759dbda5250205e7784e641fbad095364bf48f1c5873ea7052fb788604e3694` | `62f65c80d1cc7fc072b5e7035d8a0cc39723f7854090e19da310f62ec3e08a06` |
+| `tracker.json` | `e1048557770a912fa321df1e7b5830616ad1444cfc4e79b1d290662f5eb98746` | `0cf3f63dfa3beaf4fa3a7b41ef718fdbf88879c4138341ca7c4bd86decc4a7dc` |
+
+Every change:
+
+1. `DESIGN.md` "Gate wiring (S1)": the `pull_request_target` job is replaced by an unprivileged `pull_request` job named `contracts-boundaries` (name unchanged, so the owner's required-check plan is unchanged). It builds the checker from the exact base sha, fetches the exact head sha as data with hooks and filters disabled, and runs only the base-built binary; `permissions: contents: read`, `persist-credentials: false`, no secrets. The same-repo residual (the PR's own workflow file runs, so a PR can skip the checker and still report success) is stated as documented, not solved.
+2. `DESIGN.md` N2: restated for the unprivileged job, with the same residual.
+3. `DESIGN.md` N8: deferred from S1 to S1e. the removed N8 lint script (check-workflow-trust.py, removed from S1), its `workflow-trust-boundary` registration in `config/ci-checks.json` and the N8 half of `test-contracts-ci-trust.py` are removed from S1.
+4. `DESIGN.md` S1 row and A3: exit now N1-N7; the throwaway-PR refusal excludes the workflow-edit residual.
+5. `DESIGN.md` new slice S1e, "privileged contracts workflow (fixed, hash-pinned; option C)", a dated prerequisite of S12 due 2026-12-16: pin the sha256 of each allowed `pull_request_target` workflow and every base helper it invokes in the registry, checked on base; fail closed on any unpinned `pull_request_target` workflow; no `${{ }}` interpolation in `run:`; `contents: read` and `persist-credentials: false`; remove the `--guard-version` exit-0 bootstrap fallback; keep the N8 canary; prove a live refusal on a real bad PR before retiring the interim job; owner approval for workflow changes verified by the trusted review gate (depends on S2 and the owner-decision work); Codex's top risk, a PR that skips the checker yet reports success under the required name, is the S1e acceptance case.
+6. `DESIGN.md` S12 row: waits for S1e (due 2026-12-16).
+7. `tracker.json`: item S1e added (deps S1, S2); S12 deps gain S1e; MVP phase name lists S1e; S1 validation goal says N1-N7 with N8 moved to S1e. Format unchanged.
+8. Code in the S1 PR: `contracts-boundaries.yml` rewritten as above; `contracts-candidate.yml` comment updated; the `check-workflow-trust-test` registration renamed `contracts-ci-trust-test` (`config/ci-checks.json`, `test.yml`); secrets audit recorded in `docs/harness-first/evidence/2026-11-27-control-plane-s1.md`.
+9. Owner note 2026-12-02, added to the S1e requirements and the tracker S1e validation goal: when N8 returns, no backtracking regex (CodeQL ReDoS-clean); structural YAML parse (`yaml.safe_load`) plus a linear expression scan; the regex at the removed the removed N8 lint's line-35 regex is not reused.
+
+## Buy-in on rev5.2 (owner decision B)
+
+| Lane | Verdict | Reviewed DESIGN.md sha256 | Notes |
+| --- | --- | --- | --- |
+| codex | PLAN_READY_WITH_FOLLOWUPS | 62f65c80d1cc7fc072b5e7035d8a0cc39723f7854090e19da310f62ec3e08a06 | Matches option B; reverse-applied diffs reproduce the rev5.1 hashes; no unrelated scope change; workflow builds only from base, candidate as data. P3: say "LFS filters and hooks", not "Git filters". |
+| gemini | PLAN_READY | 62f65c80d1cc7fc072b5e7035d8a0cc39723f7854090e19da310f62ec3e08a06 | P3: duplicated-word typo at the removed-lint reference; MVP-order line should list S1e; residual applies to any pull_request (incl. approved forks); the `${{` test misses multiline run blocks (moot once S1e uses yaml.safe_load). |
+| local | not run | n/a | Power-gated or not dispatched; not agreement. |
+
+Shared top risk (both): until S1e (due 2026-12-16), contracts-boundaries and contracts-candidate run from the PR's own workflow copy, so a PR editing .github/workflows/contracts-*.yml can pass the check names without running the checker. Human review of workflow diffs is required until then.
+Followups F7-F10 (the P3s above) belong to S1e or the next re-reviewed amendment; DESIGN.md is unchanged by this section.

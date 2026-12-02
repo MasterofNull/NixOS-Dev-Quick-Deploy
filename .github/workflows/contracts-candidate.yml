@@ -9,9 +9,9 @@ name: contracts-candidate
 #   contracts-candidate  checks out ONLY the base commit (corpus and runner), downloads the binary, makes
 #                    the trusted tree read-only, runs the corpus, and fails if the trusted tree changed.
 #                    No candidate source is ever on that runner. It needs build-candidate.
-# The privileged, base-ref half is contracts-boundaries.yml. BOTH check names must be required status
-# checks: a PR that neuters the checker passes contracts-boundaries (it runs the base checker) and is
-# caught only here.
+# The base-built half is contracts-boundaries.yml (also unprivileged `pull_request`). BOTH check names
+# must be required status checks: a PR that neuters the checker passes contracts-boundaries (it runs the
+# base checker) and is caught only here.
 on:
   pull_request:
     # No `paths:` filter: a required check that is skipped never reports, so it would block unrelated PRs.

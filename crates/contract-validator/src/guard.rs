@@ -147,8 +147,14 @@ fn run_contracts(
     read: &dyn Fn(&str) -> Option<Vec<u8>>,
     today: &str,
 ) -> Result<String, Vec<String>> {
+    let contract_files = git(root, &["ls-files", "--", "contracts"])
+        .map(lines)
+        .map_err(|e| vec![e])?
+        .into_iter()
+        .filter(|p| p.ends_with(".schema.json"))
+        .collect::<Vec<_>>();
     if o.write_lock {
-        let text = contracts::render_lock(reg, read).map_err(|e| vec![e])?;
+        let text = contracts::render_lock(reg, read, &contract_files).map_err(|e| vec![e])?;
         fs::write(root.join(LOCK_PATH), &text)
             .map_err(|e| vec![format!("cannot write {LOCK_PATH}: {e}")])?;
         return Ok(format!(
@@ -156,12 +162,6 @@ fn run_contracts(
             text.lines().count() - 1
         ));
     }
-    let contract_files = git(root, &["ls-files", "--", "contracts"])
-        .map(lines)
-        .map_err(|e| vec![e])?
-        .into_iter()
-        .filter(|p| p.ends_with(".schema.json"))
-        .collect::<Vec<_>>();
     let lock = read(LOCK_PATH).map(|b| String::from_utf8_lossy(&b).to_string());
 
     let mut base_registry: Option<Registry> = None;

@@ -73,9 +73,20 @@ pub fn parse_lock(text: &str) -> Result<BTreeMap<String, String>, String> {
     Ok(map)
 }
 
-/// Render the lock for every referenced contract file (tool-generated, reviewed by PR).
-pub fn render_lock(reg: &Registry, read: Reader<'_>) -> Result<String, String> {
+/// Render the lock for every referenced contract file plus every still-published versioned schema
+/// (`published`), so a bump to v2 keeps the v1 entry that `check_base` forbids dropping.
+pub fn render_lock(
+    reg: &Registry,
+    read: Reader<'_>,
+    published: &[String],
+) -> Result<String, String> {
     let mut paths = referenced_contracts(reg);
+    paths.extend(
+        published
+            .iter()
+            .filter(|p| version_of(p).is_some())
+            .cloned(),
+    );
     paths.sort();
     paths.dedup();
     let mut out = String::from(
@@ -382,12 +393,24 @@ fn check_lock(inp: &Inputs<'_>, out: &mut Outcome) {
             _ => {}
         }
     }
-    for path in lock.keys() {
-        if !referenced.contains(path) {
-            out.failures.push(format!(
-                "contracts: {lock_path} entry {path} is not referenced by any decision or endpoint"
-            ));
+    for (path, want) in &lock {
+        if referenced.contains(path) {
+            continue;
         }
+        // A superseded published version (v1 after v2 lands) stays locked while its file exists.
+        if version_of(path).is_some() && inp.contract_files.contains(path) {
+            if let Some(data) = (inp.read)(path) {
+                if *want != hex_digest(&data) {
+                    out.failures.push(format!(
+                        "contracts: {path} changed since it was locked (published contract edited; add a new version or regenerate {lock_path} in a reviewed PR)"
+                    ));
+                }
+            }
+            continue;
+        }
+        out.failures.push(format!(
+            "contracts: {lock_path} entry {path} is not referenced by any decision or endpoint"
+        ));
     }
 }
 
@@ -655,7 +678,8 @@ mod tests {
                 None
             }
         };
-        let lock = lock_override.unwrap_or_else(|| render_lock(&reg, &read).unwrap_or_default());
+        let lock =
+            lock_override.unwrap_or_else(|| render_lock(&reg, &read, &[]).unwrap_or_default());
         let files = vec!["contracts/k1/route/v1.schema.json".to_string()];
         let out = check(&Inputs {
             registry: &reg,
@@ -756,13 +780,66 @@ mod tests {
         ));
         let reg = parse(BASE_YAML).unwrap();
         let read = |_: &str| Some(SCHEMA.as_bytes().to_vec());
-        let stale_lock = render_lock(&reg, &read).unwrap();
+        let stale_lock = render_lock(&reg, &read, &[]).unwrap();
         let relaxed = SCHEMA.replace("\"const\": 1", "\"const\": 1, \"relaxed\": true");
         let out = run(BASE_YAML, None, Some(stale_lock), &relaxed);
         assert!(
             has(&out, "changed since it was locked"),
             "{:?}",
             out.failures
+        );
+    }
+
+    fn bump_run(v1_data: &str, cand_lock_v1: &str) -> Outcome {
+        const V1: &str = "contracts/k1/route/v1.schema.json";
+        const V2: &str = "contracts/k1/route/v2.schema.json";
+        let v2_schema = SCHEMA
+            .replace("v1.schema.json", "v2.schema.json")
+            .replace("\"const\": 1", "\"const\": 2");
+        let base = parse(BASE_YAML).unwrap();
+        let cand_yaml = BASE_YAML.replace("v1.schema.json", "v2.schema.json");
+        let cand = parse(&cand_yaml).unwrap();
+        let (v1d, v2d) = (v1_data.to_string(), v2_schema);
+        let read = move |p: &str| match p {
+            V1 => Some(v1d.clone().into_bytes()),
+            V2 => Some(v2d.clone().into_bytes()),
+            "scripts/ai/x.py" => Some(Vec::new()),
+            _ => None,
+        };
+        let orig = |p: &str| (p == V1).then(|| SCHEMA.as_bytes().to_vec());
+        let base_lock = render_lock(&base, &orig, &[]).unwrap();
+        let files = vec![V1.to_string(), V2.to_string()];
+        let mut lock = render_lock(&cand, &read, &files).unwrap();
+        lock = lock.replace(
+            &format!("{}  {V1}", hex_digest(v1_data.as_bytes())),
+            &format!("{cand_lock_v1}  {V1}"),
+        );
+        check(&Inputs {
+            registry: &cand,
+            read: &read,
+            contract_files: &files,
+            lock: Some(&lock),
+            base: Some(Base {
+                registry: &base,
+                lock: Some(&base_lock),
+            }),
+            today: "2026-11-27",
+            maintenance: false,
+        })
+    }
+
+    #[test]
+    fn versioned_bump_passes_but_in_place_edit_is_refused() {
+        let ok = bump_run(SCHEMA, &hex_digest(SCHEMA.as_bytes()));
+        assert!(ok.failures.is_empty(), "{:?}", ok.failures);
+        let edited = SCHEMA.replace("\"const\": 1", "\"const\": 1, \"relaxed\": true");
+        let bad = bump_run(&edited, &hex_digest(edited.as_bytes()));
+        assert!(has(&bad, "edited in place"), "{:?}", bad.failures);
+        let stale = bump_run(&edited, &hex_digest(SCHEMA.as_bytes()));
+        assert!(
+            has(&stale, "changed since it was locked"),
+            "{:?}",
+            stale.failures
         );
     }
 
@@ -789,7 +866,7 @@ mod tests {
         let read = |p: &str| {
             (p == "contracts/k1/route/v1.schema.json").then(|| SCHEMA.as_bytes().to_vec())
         };
-        let lock = render_lock(&reg, &read).unwrap_or_default();
+        let lock = render_lock(&reg, &read, &[]).unwrap_or_default();
         let files = vec!["contracts/k1/route/v1.schema.json".to_string()];
         let out = check(&Inputs {
             registry: &reg,
