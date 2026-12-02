@@ -3,9 +3,7 @@
 Unit test verifying declarative Nix module and AppArmor profile for oncalld (Slice W2-S3).
 """
 
-import os
 import re
-import subprocess
 import unittest
 from pathlib import Path
 
@@ -55,7 +53,7 @@ class TestOncalldNixModule(unittest.TestCase):
         content = ONCALLD_NIX.read_text()
         self.assertIn("cfg.cloneDir != cfg.repoDir", content)
         self.assertIn("${cfg.repoDir}/** r,", content)
-        self.assertNotIn("/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/**", content)
+        self.assertNotRegex(content, r"[/]home/[^/\s]+/Documents/NixOS-Dev-Quick-Deploy/\*\*")
 
     def test_repairs_default_off_and_wired(self):
         content = ONCALLD_NIX.read_text()
