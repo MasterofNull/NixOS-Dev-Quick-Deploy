@@ -35,6 +35,9 @@ STATUSES = ("queued", "running", "checkpointed", "done", "failed", "abandoned",
 TERMINAL_STATUSES = ("done", "failed", "abandoned")
 RESUMABLE_STATUSES = ("queued", "checkpointed", "interrupted")
 RESUME_POLICIES = ("auto", "confirm", "never")
+FINDING_KINDS = ("root_cause", "fix", "test", "fact")
+_FINDING_OPTIONAL = ("evidence_ref", "command", "outcome", "commit_sha")
+_FINDING_FIELDS = ("schema", "at", "kind", "fact", *_FINDING_OPTIONAL)
 
 _INIT_REQUIRED = ("id", "lane", "role", "task")
 _INIT_OPTIONAL = ("model", "parent", "brief_path", "worktree", "branch", "findings_path")
@@ -56,14 +59,25 @@ def validate_dispatch_id(dispatch_id: str) -> str:
     return dispatch_id
 
 
-def ledger_dir(delegation_dir: str | os.PathLike[str] | None = None) -> Path:
+def _base_dir(delegation_dir: str | os.PathLike[str] | None = None) -> Path:
     # The resolver's git-less fallback expects a scripts/<area> directory, not scripts/<area>/lib.
-    base = Path(delegation_dir) if delegation_dir else resolve_delegation_dir(Path(_LIB_DIR).parent)
-    return base / "ledger"
+    return Path(delegation_dir) if delegation_dir else resolve_delegation_dir(Path(_LIB_DIR).parent)
+
+
+def ledger_dir(delegation_dir: str | os.PathLike[str] | None = None) -> Path:
+    return _base_dir(delegation_dir) / "ledger"
 
 
 def ledger_path(dispatch_id: str, delegation_dir: str | os.PathLike[str] | None = None) -> Path:
     return ledger_dir(delegation_dir) / f"{validate_dispatch_id(dispatch_id)}.jsonl"
+
+
+def findings_dir(delegation_dir: str | os.PathLike[str] | None = None) -> Path:
+    return _base_dir(delegation_dir) / "findings"
+
+
+def findings_path(dispatch_id: str, delegation_dir: str | os.PathLike[str] | None = None) -> Path:
+    return findings_dir(delegation_dir) / f"{validate_dispatch_id(dispatch_id)}.jsonl"
 
 
 def read_boot_id() -> str:
@@ -417,3 +431,149 @@ def list_entries(delegation_dir: str | os.PathLike[str] | None = None, *, curren
         except FileNotFoundError:
             continue  # archived between listing and reading
     return entries
+
+
+def validate_finding(record: object) -> str | None:
+    """Return why `record` is not a valid schema-1 finding, or None when it is valid."""
+    if not isinstance(record, dict):
+        return "finding record is not a JSON object"
+    if not _is_int(record.get("schema")) or record["schema"] != SCHEMA:
+        return f"unsupported schema {record.get('schema')!r}"
+    missing = [k for k in _FINDING_FIELDS if k not in record]
+    if missing:
+        return f"missing field(s): {', '.join(missing)}"
+    try:
+        _parse_time(record["at"])
+    except (TypeError, ValueError):
+        return f"invalid timestamp {record['at']!r}"
+    kind = record.get("kind")
+    if not isinstance(kind, str) or kind not in FINDING_KINDS:
+        return f"invalid kind {kind!r}"
+    fact = record.get("fact")
+    if not isinstance(fact, str) or not fact.strip():
+        return "fact must be a non-empty string"
+    bad_opt = [k for k in _FINDING_OPTIONAL if record[k] is not None and not isinstance(record[k], str)]
+    if bad_opt:
+        return f"{', '.join(bad_opt)} must be a string or null"
+    return None
+
+
+def append_finding(
+    dispatch_id: str,
+    kind: str,
+    fact: str,
+    *,
+    evidence_ref: str | None = None,
+    command: str | None = None,
+    outcome: str | None = None,
+    commit_sha: str | None = None,
+    delegation_dir: str | os.PathLike[str] | None = None,
+) -> dict[str, Any]:
+    """Append one durable facts-only finding under flock+fsync. Never mutates the ledger."""
+    path = findings_path(dispatch_id, delegation_dir)
+    record: dict[str, Any] = {
+        "schema": SCHEMA,
+        "at": datetime.now(timezone.utc).strftime(TIME_FORMAT),
+        "kind": kind,
+        "fact": fact,
+        "evidence_ref": evidence_ref,
+        "command": command,
+        "outcome": outcome,
+        "commit_sha": commit_sha,
+    }
+    error = validate_finding(record)
+    if error:
+        raise LedgerError(error)
+
+    _ensure_dir(path.parent)
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    was_empty = False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            record["at"] = datetime.now(timezone.utc).strftime(TIME_FORMAT)
+            data = _read_all(fd)
+            was_empty = len(data) == 0
+            torn = _torn_offset(data)
+            os.fchmod(fd, 0o600)
+            if torn is not None:
+                _quarantine_torn_tail(fd, path, data, torn)
+            line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
+            _write_all(fd, line.encode("utf-8", errors="replace"))
+            os.fsync(fd)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+    if was_empty:
+        _fsync_dir(path.parent)
+    return record
+
+
+def read_findings(
+    dispatch_id: str,
+    delegation_dir: str | os.PathLike[str] | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Read findings for `dispatch_id`. Returns (findings, torn_tail)."""
+    path = findings_path(dispatch_id, delegation_dir)
+    try:
+        data = _read_locked(path)
+    except FileNotFoundError:
+        return [], False
+    if not data:
+        return [], False
+
+    lines = data.split(b"\n")
+    if lines[-1] == b"":
+        lines.pop()
+    torn_tail = _torn_offset(data) is not None
+    if torn_tail and lines:
+        lines.pop()
+
+    findings: list[dict[str, Any]] = []
+    for index, line in enumerate(lines):
+        decoded, record = _decode_line(line)
+        if not decoded or validate_finding(record) is not None:
+            if index == len(lines) - 1:
+                torn_tail = True
+                break
+            raise LedgerError(f"corrupt finding record at line {index + 1} in {path}")
+        findings.append(record)
+    return findings, torn_tail
+
+
+def render_resume_brief(
+    dispatch_id: str,
+    delegation_dir: str | os.PathLike[str] | None = None,
+) -> str:
+    """Format a deterministic, facts-only verbatim re-dispatch brief for `dispatch_id`."""
+    entry = reduce_ledger_file(ledger_path(dispatch_id, delegation_dir))
+    findings, torn_tail = read_findings(dispatch_id, delegation_dir)
+    recorded_findings_path = entry.get("findings_path") or str(findings_path(dispatch_id, delegation_dir))
+    lines = [
+        f"dispatch_id: {entry['id']}",
+        f"status: {entry['status']}",
+        f"resume_policy: {entry['resume_policy']}",
+        f"lane: {entry['lane']}",
+        f"role: {entry['role']}",
+        f"task: {entry['task']}",
+        f"worktree: {entry['worktree'] or '-'}",
+        f"branch: {entry['branch'] or '-'}",
+        f"findings_path: {recorded_findings_path}",
+    ]
+    if entry.get("interrupted_reason"):
+        lines.append(f"interrupted_reason: {entry['interrupted_reason']}")
+    if torn_tail:
+        lines.append("torn_tail: true")
+    lines.append("findings:")
+    if not findings:
+        lines.append("  (none recorded)")
+    else:
+        for idx, item in enumerate(findings, start=1):
+            lines.append(f"  [{idx}] kind={item['kind']} at={item['at']}")
+            lines.append(f"    fact: {item['fact']}")
+            for opt in _FINDING_OPTIONAL:
+                if item.get(opt) is not None:
+                    lines.append(f"    {opt}: {item[opt]}")
+    lines.append("instruction: Verify these recorded facts; do not re-derive them from scratch.")
+    return "\n".join(lines)

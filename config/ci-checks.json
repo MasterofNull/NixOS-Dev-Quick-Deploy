@@ -253,33 +253,13 @@
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },
     {
-      "id": "contracts-ci-trust-test",
-      "cmd": "scripts/testing/test-contracts-ci-trust.py",
-      "paths": [],
-      "needs": [
-        "python3",
-        "cargo",
-        "git"
+      "id": "flake-validation-bounds-test",
+      "cmd": "scripts/testing/test-flake-validation-bounds.py",
+      "paths": [
+        ".github/workflows/test.yml"
       ],
-      "ci_workflow": ".github/workflows/test.yml#syntax"
-    },
-    {
-      "id": "config-schema-derived-test",
-      "cmd": "scripts/testing/test-config-schema-derived.py",
-      "paths": [],
       "needs": [
         "python3"
-      ],
-      "ci_workflow": ".github/workflows/test.yml#syntax"
-    },
-    {
-      "id": "contracts-guard-cli-test",
-      "cmd": "scripts/testing/test-contracts-guard-cli.py",
-      "paths": [],
-      "needs": [
-        "python3",
-        "cargo",
-        "git"
       ],
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },
@@ -957,7 +937,8 @@
         "scripts/ai/lib/greenlight.py",
         "scripts/ai/aq-archive",
         "scripts/governance/tier0.d/check-archive-size.sh",
-        "scripts/testing/test-aq-archive.py"
+        "scripts/testing/test-aq-archive.py",
+        "scripts/testing/test-s2-findings.py"
       ],
       "needs": [
         "python3",
@@ -1057,7 +1038,8 @@
         "scripts/testing/test-rsi-convene-rounds.py",
         "scripts/testing/test-work-ledger.py",
         "scripts/testing/test-aq-greenlight.py",
-        "scripts/testing/test-aq-archive.py"
+        "scripts/testing/test-aq-archive.py",
+        "scripts/testing/test-s2-findings.py"
       ]
     },
     {
@@ -2672,6 +2654,37 @@
         "git"
       ],
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "contracts-ci-trust-test",
+      "cmd": "scripts/testing/test-contracts-ci-trust.py",
+      "paths": [],
+      "needs": [
+        "python3",
+        "cargo",
+        "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#syntax"
+    },
+    {
+      "id": "config-schema-derived-test",
+      "cmd": "scripts/testing/test-config-schema-derived.py",
+      "paths": [],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#syntax"
+    },
+    {
+      "id": "contracts-guard-cli-test",
+      "cmd": "scripts/testing/test-contracts-guard-cli.py",
+      "paths": [],
+      "needs": [
+        "python3",
+        "cargo",
+        "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#syntax"
     }
   ],
   "ci_exempt": [

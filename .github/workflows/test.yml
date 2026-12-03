@@ -140,6 +140,8 @@ jobs:
   flake-validation:
     name: Flake Validation
     runs-on: ubuntu-latest
+    # Normal run is ~6 min; a hang must fail fast (a runner-lost job sat 46 min).
+    timeout-minutes: 40
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -156,32 +158,77 @@ jobs:
           df -h /
           sudo fallocate -l 4G /swapfile-ci && sudo chmod 600 /swapfile-ci && sudo mkswap /swapfile-ci >/dev/null && sudo swapon /swapfile-ci && free -g
 
+      # Coverage: `nix flake show` (output structure) plus a per-output eval of every
+      # nixosConfiguration toplevel, homeConfiguration activationPackage, check, package
+      # and devShell for the runner system, each in its own nix process. This replaces a
+      # single `nix flake check --no-build`, which evaluated all 12 hosts in one process
+      # (11.2 GB peak RSS measured; 14.6 GB on the 16 GB runner, with the runner lost on
+      # the worst runs). Building the closure stays with "Build NixOS Configuration" and
+      # the closure scan; this job is eval-only.
       - name: Flake show/check
         env:
           NIXPKGS_ALLOW_UNFREE: 1
           SAMPLE_INTERVAL: "60"
+          GUARD_INTERVAL: "5"
+          MEM_FLOOR_MB: "200"
+          NIX_CONFIG: |
+            max-jobs = 1
+            cores = 2
         run: |
           mkdir -p .reports
+          samples=.reports/resource-samples.log
           (
             set +e +o pipefail
             sleep_pid=""
             trap '[[ -n "$sleep_pid" ]] && kill "$sleep_pid" 2>/dev/null; exit 0' TERM
+            tick=0
+            log_every=$(( ${SAMPLE_INTERVAL:-60} / ${GUARD_INTERVAL:-5} ))
             while :; do
-              mem=$(free -m | awk '/^Mem:/{print "mem_used_mb="$3" mem_avail_mb="$7}')
-              swap=$(free -m | awk '/^Swap:/{print "swap_used_mb="$3}')
-              disk=$(df -BG / | awk 'END{print "root_avail_gb="$4}')
-              load=$(awk '{print "load="$1","$2","$3}' /proc/loadavg)
-              top=$(ps -eo rss=,comm= --sort=-rss | awk 'NR==1{p=$2":"int($1/1024)"MB"} END{print "top_rss="p}')
-              printf '%s %s %s %s %s %s\n' "$(date -u +%FT%TZ)" "$mem" "$swap" "$disk" "$load" "$top" | tee -a .reports/resource-samples.log
-              sleep "${SAMPLE_INTERVAL:-60}" &
+              avail=$(free -m | awk '/^Mem:/{print $7}')
+              if (( tick % log_every == 0 )); then
+                mem=$(free -m | awk '/^Mem:/{print "mem_used_mb="$3" mem_avail_mb="$7}')
+                swap=$(free -m | awk '/^Swap:/{print "swap_used_mb="$3}')
+                disk=$(df -BG / | awk 'END{print "root_avail_gb="$4}')
+                load=$(awk '{print "load="$1","$2","$3}' /proc/loadavg)
+                top=$(ps -eo rss=,comm= --sort=-rss | awk 'NR==1{p=$2":"int($1/1024)"MB"} END{print "top_rss="p}')
+                printf '%s %s %s %s %s %s\n' "$(date -u +%FT%TZ)" "$mem" "$swap" "$disk" "$load" "$top" | tee -a "$samples"
+              fi
+              if [[ -n "$avail" ]] && (( avail < ${MEM_FLOOR_MB:-200} )); then
+                echo "::error::mem_avail_mb=$avail is below ${MEM_FLOOR_MB:-200}; stopping nix so the step fails with logs instead of the runner being lost" | tee -a "$samples"
+                pkill -TERM -x nix
+              fi
+              tick=$((tick + 1))
+              sleep "${GUARD_INTERVAL:-5}" &
               sleep_pid=$!
               wait "$sleep_pid" 2>/dev/null
             done
           ) </dev/null &
           sampler_pid=$!
           trap 'kill "$sampler_pid" 2>/dev/null || :; wait "$sampler_pid" 2>/dev/null || :' EXIT
+          set -euo pipefail
+
           nix flake show --no-write-lock-file .
-          nix flake check --offline --no-build --no-write-lock-file .
+
+          # One nix process per output keeps peak memory at the size of one host.
+          attrs() { nix eval --offline --raw "$1" --apply 'x: builtins.concatStringsSep "\n" (builtins.attrNames x)'; }
+          # Names are captured with $(...) first so a failed listing fails the step.
+          names=$(attrs .#nixosConfigurations)
+          while read -r t; do
+            echo "eval nixosConfigurations.$t"
+            nix eval --offline --raw ".#nixosConfigurations.${t}.config.system.build.toplevel.drvPath" >/dev/null
+          done <<<"$names"
+          names=$(attrs .#homeConfigurations)
+          while read -r t; do
+            echo "eval homeConfigurations.$t"
+            nix eval --offline --raw ".#homeConfigurations.\"${t}\".activationPackage.drvPath" >/dev/null
+          done <<<"$names"
+          for out in checks packages devShells; do
+            names=$(attrs ".#${out}.x86_64-linux")
+            while read -r t; do
+              echo "eval ${out}.x86_64-linux.$t"
+              nix eval --offline --raw ".#${out}.x86_64-linux.\"${t}\".drvPath" >/dev/null
+            done <<<"$names"
+          done
 
       - name: Profile eval smoke tests
         run: |
@@ -628,6 +675,7 @@ jobs:
             --only contracts-ci-trust-test \
             --only config-schema-derived-test \
             --only contracts-guard-cli-test \
+            --only flake-validation-bounds-test \
             --only tier0-gate-placement-tests \
             --only gate-lane-findings-tests \
             --only registry-model-id-tests \
