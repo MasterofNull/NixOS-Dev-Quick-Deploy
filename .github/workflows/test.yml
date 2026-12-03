@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Enforce repository structure policy
         run: |
@@ -95,7 +95,7 @@ jobs:
       pull-requests: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Enforce platform-owner approval for harness-first path policy
         env:
@@ -108,7 +108,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Run skill source-of-truth lint
         run: |
@@ -130,7 +130,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Lint placeholder proliferation
         run: |
@@ -140,21 +140,95 @@ jobs:
   flake-validation:
     name: Flake Validation
     runs-on: ubuntu-latest
+    # Normal run is ~6 min; a hang must fail fast (a runner-lost job sat 46 min).
+    timeout-minutes: 40
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Install Nix
         uses: cachix/install-nix-action@08dcb3a5e62fa31e2da3d490afc4176ef55ecd72  # v30
         with:
           nix_path: nixpkgs=channel:nixos-25.11
 
+      - name: Add 4G swap
+        # `nix flake show` + `nix flake check --offline --no-build` peaks above 7 GB RAM
+        # on ubuntu-latest; provision 4G swap before evaluation and log root disk headroom.
+        run: |
+          df -h /
+          sudo fallocate -l 4G /swapfile-ci && sudo chmod 600 /swapfile-ci && sudo mkswap /swapfile-ci >/dev/null && sudo swapon /swapfile-ci && free -g
+
+      # Coverage: `nix flake show` (output structure) plus a per-output eval of every
+      # nixosConfiguration toplevel, homeConfiguration activationPackage, check, package
+      # and devShell for the runner system, each in its own nix process. This replaces a
+      # single `nix flake check --no-build`, which evaluated all 12 hosts in one process
+      # (11.2 GB peak RSS measured; 14.6 GB on the 16 GB runner, with the runner lost on
+      # the worst runs). Building the closure stays with "Build NixOS Configuration" and
+      # the closure scan; this job is eval-only.
       - name: Flake show/check
         env:
           NIXPKGS_ALLOW_UNFREE: 1
+          SAMPLE_INTERVAL: "60"
+          GUARD_INTERVAL: "5"
+          MEM_FLOOR_MB: "200"
+          NIX_CONFIG: |
+            max-jobs = 1
+            cores = 2
         run: |
+          mkdir -p .reports
+          samples=.reports/resource-samples.log
+          (
+            set +e +o pipefail
+            sleep_pid=""
+            trap '[[ -n "$sleep_pid" ]] && kill "$sleep_pid" 2>/dev/null; exit 0' TERM
+            tick=0
+            log_every=$(( ${SAMPLE_INTERVAL:-60} / ${GUARD_INTERVAL:-5} ))
+            while :; do
+              avail=$(free -m | awk '/^Mem:/{print $7}')
+              if (( tick % log_every == 0 )); then
+                mem=$(free -m | awk '/^Mem:/{print "mem_used_mb="$3" mem_avail_mb="$7}')
+                swap=$(free -m | awk '/^Swap:/{print "swap_used_mb="$3}')
+                disk=$(df -BG / | awk 'END{print "root_avail_gb="$4}')
+                load=$(awk '{print "load="$1","$2","$3}' /proc/loadavg)
+                top=$(ps -eo rss=,comm= --sort=-rss | awk 'NR==1{p=$2":"int($1/1024)"MB"} END{print "top_rss="p}')
+                printf '%s %s %s %s %s %s\n' "$(date -u +%FT%TZ)" "$mem" "$swap" "$disk" "$load" "$top" | tee -a "$samples"
+              fi
+              if [[ -n "$avail" ]] && (( avail < ${MEM_FLOOR_MB:-200} )); then
+                echo "::error::mem_avail_mb=$avail is below ${MEM_FLOOR_MB:-200}; stopping nix so the step fails with logs instead of the runner being lost" | tee -a "$samples"
+                pkill -TERM -x nix
+              fi
+              tick=$((tick + 1))
+              sleep "${GUARD_INTERVAL:-5}" &
+              sleep_pid=$!
+              wait "$sleep_pid" 2>/dev/null
+            done
+          ) </dev/null &
+          sampler_pid=$!
+          trap 'kill "$sampler_pid" 2>/dev/null || :; wait "$sampler_pid" 2>/dev/null || :' EXIT
+          set -euo pipefail
+
           nix flake show --no-write-lock-file .
-          nix flake check --offline --no-build --no-write-lock-file .
+
+          # One nix process per output keeps peak memory at the size of one host.
+          attrs() { nix eval --offline --raw "$1" --apply 'x: builtins.concatStringsSep "\n" (builtins.attrNames x)'; }
+          # Names are captured with $(...) first so a failed listing fails the step.
+          names=$(attrs .#nixosConfigurations)
+          while read -r t; do
+            echo "eval nixosConfigurations.$t"
+            nix eval --offline --raw ".#nixosConfigurations.${t}.config.system.build.toplevel.drvPath" >/dev/null
+          done <<<"$names"
+          names=$(attrs .#homeConfigurations)
+          while read -r t; do
+            echo "eval homeConfigurations.$t"
+            nix eval --offline --raw ".#homeConfigurations.\"${t}\".activationPackage.drvPath" >/dev/null
+          done <<<"$names"
+          for out in checks packages devShells; do
+            names=$(attrs ".#${out}.x86_64-linux")
+            while read -r t; do
+              echo "eval ${out}.x86_64-linux.$t"
+              nix eval --offline --raw ".#${out}.x86_64-linux.\"${t}\".drvPath" >/dev/null
+            done <<<"$names"
+          done
 
       - name: Profile eval smoke tests
         run: |
@@ -274,17 +348,25 @@ jobs:
 
       - name: Upload flake validation report
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: flake-validation-report
           path: .reports/flake-validation-report.*
+
+      - name: Upload flake validation resource samples
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: flake-validation-resource-samples
+          path: .reports/resource-samples.log
+          if-no-files-found: ignore
 
   nix-static-analysis:
     name: Nix Static Analysis
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Install Nix
         uses: cachix/install-nix-action@08dcb3a5e62fa31e2da3d490afc4176ef55ecd72  # v30
@@ -302,7 +384,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Install shellcheck
         run: |
@@ -356,7 +438,7 @@ jobs:
 
       - name: Upload shellcheck results
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: shellcheck-results
           path: shellcheck.log
@@ -366,7 +448,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 2
 
@@ -383,7 +465,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Check bash syntax
         run: |
@@ -465,6 +547,8 @@ jobs:
           ./scripts/governance/run-ci-checks.sh --all --only prsi-phase7-static-gates
 
       - name: Validate Harness-First static gates
+        env:
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           chmod +x scripts/governance/run-ci-checks.sh scripts/governance/ci-clean-env.sh
           ./scripts/governance/ci-clean-env.sh --all --only harness-first-static-gates
@@ -492,12 +576,12 @@ jobs:
           done
 
       - name: Set up Python (activation chain test)
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.11"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
 
       - name: Install activation chain test dependencies
         run: |
@@ -532,17 +616,17 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           # 3.13 is the production interpreter (NixOS python3.13); sources use 3.12+ syntax (PEP 701 f-strings)
           # and 3.11's wait_for cancellation semantics differ from what the dashboard code is written for.
           python-version: "3.13"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
 
       - name: Install Nix
         # Same pinned action/config as nix-build.yml. Tests evaluate the flake (`nix eval`, `nix build --expr`).
@@ -580,14 +664,26 @@ jobs:
           ./scripts/governance/run-ci-checks.sh --all \
             --only pm-tracker-untrusted-hold \
             --only pm-tracker-activation-cap \
+            --only ai-stack-health-monitor-tests \
+            --only aq-baseline-test \
             --only sweep-tracker-claims \
             --only sweep-tracker-claims-test \
+            --only source-trust-tests \
             --only pm-tracker-owner-acceptance \
+            --only health-monitor-stale-checkout \
             --only check-workflow-masks-test \
+            --only flake-validation-bounds-test \
             --only tier0-gate-placement-tests \
             --only gate-lane-findings-tests \
+            --only registry-model-id-tests \
+            --only l2b-write-golden-tests \
+            --only gemini-quota-fallback-tests \
+            --only gemini-model-guard-tests \
             --only timer-stagger-regression-tests \
+            --only qa-phase0-bounded-tests \
+            --only llama-post-switch-validate-tests \
             --only activation-manifest-tests \
+            --only lean-ctx-shell-security \
             --only rea-sandbox-tests \
             --only intelligence-classifier-tests \
             --only delegate-headless-budget-tests \
@@ -596,11 +692,18 @@ jobs:
             --only local-power-gate-tests \
             --only delegation-dir-resolution-tests \
             --only aq-review-request-tests \
+            --only aq-transcribe-acquisition-tests \
             --only llm-speed-probe-tests \
             --only hook-git-env-isolation \
             --only delegate-sleep-inhibit \
             --only mobility-sleep-resilience \
             --only ci-test-coverage-gate \
+            --only bash-tool-policy-test \
+            --only tier0-host-only-tests-gate \
+            --only tier0-stale-known-failing-gate \
+            --only claude-dispatch-payload-safety-test \
+            --only delegate-to-claude-lifecycle-test \
+            --only qa-provider-probe-lifecycle-test \
             --only service-manager-sudo-commands-test \
             --only tier0-qa-admission-test \
             --only tier0-focused-ci-output-test \
@@ -632,7 +735,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Check required files
         run: |
@@ -703,7 +806,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Install bats
         run: |
@@ -720,7 +823,7 @@ jobs:
     needs: [syntax, validate-structure]
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Ensure scripts are executable
         run: |
@@ -809,10 +912,10 @@ jobs:
     needs: [syntax]
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Setup Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
 
@@ -833,10 +936,10 @@ jobs:
     needs: [syntax]
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Setup Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
 
@@ -859,7 +962,7 @@ jobs:
     needs: [syntax]
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Install Nix
         uses: cachix/install-nix-action@08dcb3a5e62fa31e2da3d490afc4176ef55ecd72  # v30
@@ -867,7 +970,7 @@ jobs:
           nix_path: nixpkgs=channel:nixos-25.11
 
       - name: Setup Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
 
@@ -879,6 +982,10 @@ jobs:
           python -m pip install pyyaml
 
       - name: Run advanced parity suite
+        env:
+          # The suite re-runs check-harness-first-pr-evidence-gate.sh, whose Dependabot
+          # manifest exemption keys on PR_AUTHOR (same as the harness-first step above).
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           chmod +x scripts/automation/*.sh scripts/testing/*.sh scripts/security/*.sh scripts/data/*.sh scripts/ai/*.sh 2>/dev/null || true  # NON-GATING: unmatched glob is fine; missing exec bit fails the run step
           ./scripts/automation/run-advanced-parity-suite.sh
@@ -888,7 +995,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Check for hardcoded secrets
         run: |
@@ -946,7 +1053,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Create release package
         run: |
@@ -971,7 +1078,7 @@ jobs:
           cat nixos-dev-quick-deploy-${{ github.ref_name }}.tar.gz.sha256
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: release-package
           path: |

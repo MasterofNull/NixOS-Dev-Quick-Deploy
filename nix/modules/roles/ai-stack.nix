@@ -884,6 +884,28 @@ in {
     # When llamaCpp.useSymlink = true, the llama-server always loads from the
     # stable symlink path. The activation script seeds the symlink on first apply.
     # Subsequent swaps are performed by aq-model-switch (no rebuild required).
+    # Rule 13: ~/.lean-ctx/config.toml is a mutable hand/lean-ctx-written file, so
+    # shell_security is re-asserted each activation. Cause: lean-ctx 3.12.4's
+    # default allowlist blocks harness tools (aq-pin-watch, systemctl status, ...).
+    (lib.mkIf (cfg.leanCtx.shellSecurity != null) {
+      system.activationScripts.leanCtxShellSecurity = {
+        deps = ["users"];
+        text = ''
+          LCX_USER_HOME=${lib.escapeShellArg config.users.users.${cfg.primaryUser}.home}
+          LCX_HOME="$LCX_USER_HOME/.lean-ctx"
+          if [ -d "$LCX_USER_HOME" ]; then
+            # Runs as the user: root must never touch a user-controlled path
+            # (symlink -> privileged file). Editor also refuses symlinks/foreign uid.
+            ${pkgs.util-linux}/bin/runuser -u ${lib.escapeShellArg cfg.primaryUser} -- \
+              ${pkgs.coreutils}/bin/mkdir -p "$LCX_HOME" || true
+            ${pkgs.util-linux}/bin/runuser -u ${lib.escapeShellArg cfg.primaryUser} -- \
+              ${pkgs.python3}/bin/python3 ${../../../scripts/deploy/lean-ctx-set-shell-security.py} \
+              "$LCX_HOME/config.toml" ${cfg.leanCtx.shellSecurity} || true
+          fi
+        '';
+      };
+    })
+
     (lib.mkIf (roleEnabled && llama.useSymlink) {
       mySystem.aiStack.llamaCpp.model = lib.mkForce "${dataDir}/models/active.gguf";
       # Rule 14: something resets /var/lib/llama-cpp to 0700 (root cause open,
@@ -1030,6 +1052,15 @@ in {
       ];
     })
 
+    # iGPU offload patch default from host facts: an APU (accelerationClass *-apu-*)
+    # or an iGPU with no dGPU. A dGPU+iGPU host keeps upstream device selection.
+    (lib.mkIf roleEnabled {
+      mySystem.aiStack.llamaCpp.vulkanAllowIgpuOffload = lib.mkDefault (
+        (cfg.hardware.gpuVendor == "none" && cfg.hardware.igpuVendor != "none")
+        || (cfg.hardware.accelerationClass != null && lib.hasInfix "-apu-" cfg.hardware.accelerationClass)
+      );
+    })
+
     # ── Phase 20.1 — llama.cpp version tracking overlay ────────────────────────
     # When trackLatest = true, build llama.cpp from source using the pinned
     # version in nix/pins/llama-cpp.json. This allows tracking upstream releases
@@ -1044,6 +1075,7 @@ in {
           enableVulkan = resolvedAccel == "vulkan";
           enableRocm = resolvedAccel == "rocm"; # Phase B: Enabled via nixos-rocm
           enableCuda = resolvedAccel == "cuda";
+          vulkanAllowIgpuOffload = llama.vulkanAllowIgpuOffload;
           inherit rocmGpuTargets;
         })
       ];
@@ -1186,7 +1218,24 @@ in {
               "--cache-type-v"
               llama.kvCacheType
             ])
-            ++ (lib.optionals llama.mlock ["--mlock"])
+            # b12503+ replaced --mmap/--mlock with --load-mode, and its "auto" mode drops
+            # mmap when a device reports no mmap support (RADV Renoir iGPU does). The CPU
+            # layers then land in a pinned Vulkan_Host buffer larger than GTT, and the
+            # model load ends in "device lost". Force mmap, as older builds did by default.
+            # Gated on the built package version: the b9222 fallback pin and nixpkgs' llama-cpp
+            # reject --load-mode, mmap is their default, and they still take --mlock.
+            ++ (
+              if lib.versionAtLeast pkgs.llama-cpp.version "12503"
+              then [
+                "--load-mode"
+                (
+                  if llama.mlock
+                  then "mmap+mlock"
+                  else "mmap"
+                )
+              ]
+              else lib.optionals llama.mlock ["--mlock"]
+            )
             ++ (map lib.escapeShellArg llamaArgs));
         };
       };
@@ -1853,8 +1902,6 @@ in {
       environment.systemPackages = [
         aiHarnessCliWrappers
         (pkgs.callPackage ../../pkgs/agentic-tools.nix {})
-        # Phase 164 Stage B: RTK shell output compression for run_command tool
-        (pkgs.callPackage ../../pkgs/rtk.nix {})
         # Rust owned-path scope gate used by tier0.d/check-owned-scope.sh
         (pkgs.callPackage ../../pkgs/harness-contracts.nix {})
         # Phase 164 Stage D: lean-ctx MCP server (62 tools, 10 read modes)
@@ -2112,7 +2159,7 @@ in {
         wants = ["ai-hybrid-coordinator.service"];
         # bwrap: execution-cell checks (0.10.44) need it; it was only in the user
         # profile, so the unit reported skipped-no-bwrap and failed.
-        path = [pkgs.bubblewrap];
+        path = [pkgs.bubblewrap pkgs.git];
         serviceConfig = {
           Type = "oneshot";
           User = cfg.primaryUser;
@@ -2146,9 +2193,8 @@ in {
           # TimeoutStartSec: must exceed harness subprocess timeout + margin for cleanup.
           # Subprocess timeout is 705s; add 60s margin = 765s (< 15min timer period).
           TimeoutStartSec = "765";
-          # MemoryMax: measured MemoryPeak 551M with all checks running (2026-10-08);
-          # ~1.6x headroom.
-          MemoryMax = "1280M";
+          # MemoryMax: measured MemoryPeak 1.2G with all checks running (2026-11-26); 2048M ~1.7x headroom, a kill would silence the alert pipeline.
+          MemoryMax = "2048M";
         };
       };
 
@@ -2159,6 +2205,49 @@ in {
           OnBootSec = "5min";
           OnUnitActiveSec = "15min";
           Persistent = false;
+        };
+      };
+    })
+
+    # Keep the live main checkout (the code every repoPath unit executes) at origin/main.
+    # Fast-forward only; the script skips on non-main, in-progress git ops or dirty build files.
+    (lib.mkIf (roleEnabled && cfg.deployment.mainSync.enable) {
+      systemd.services.aq-main-sync = {
+        description = "Fast-forward the live main checkout to origin/main (ff-only, skips when unsafe)";
+        after = ["network-online.target"];
+        wants = ["network-online.target"];
+        path = [pkgs.git pkgs.gnused pkgs.coreutils];
+        serviceConfig = {
+          Type = "oneshot";
+          User = cfg.primaryUser;
+          WorkingDirectory = cfg.mcpServers.repoPath;
+          # Git needs the owner's HOME for its config and credentials (read-only under ProtectHome).
+          Environment = [
+            "HOME=${config.users.users.${cfg.primaryUser}.home}"
+            "GIT_TERMINAL_PROMPT=0"
+          ];
+          ExecStart = "${pkgs.bash}/bin/bash ${cfg.mcpServers.repoPath}/scripts/maintenance/aq-main-sync --repo ${cfg.mcpServers.repoPath}";
+          StandardOutput = "journal";
+          StandardError = "journal";
+          NoNewPrivileges = true;
+          ProtectSystem = "strict";
+          ProtectHome = "read-only";
+          # fetch writes .git; the merge rewrites tracked files anywhere in the checkout.
+          ReadWritePaths = [cfg.mcpServers.repoPath];
+          PrivateTmp = true;
+          TimeoutStartSec = "120";
+          MemoryMax = "256M";
+        };
+      };
+
+      systemd.timers.aq-main-sync = {
+        description = "Live main checkout sync timer (every 15 min)";
+        wantedBy = ["timers.target"];
+        timerConfig = {
+          OnCalendar = "*:0/15";
+          RandomizedDelaySec = "2min";
+          Persistent = true;
+          Unit = "aq-main-sync.service";
         };
       };
     })
@@ -2220,6 +2309,8 @@ in {
           ExecStart = let
             script = "${cfg.mcpServers.repoPath}/scripts/ai/aq-report";
           in "${pkgs.python3}/bin/python3 ${script} --since=7d --format=md --aidb-import";
+          # Weekly skill utility/prune-candidate report to the journal (read-only; "-" = never fails the report).
+          ExecStartPost = "-${pkgs.python3}/bin/python3 ${cfg.mcpServers.repoPath}/scripts/ai/aq-skill-eval";
           StandardOutput = "journal";
           StandardError = "journal";
           NoNewPrivileges = true;
@@ -2253,6 +2344,8 @@ in {
         path = [promptEvalPython];
         serviceConfig = {
           Type = "oneshot";
+          # 75 = aq-prompt-eval deferred (inference saturated); retry next timer, not a failure.
+          SuccessExitStatus = [0 75];
           User = cfg.primaryUser;
           WorkingDirectory = cfg.mcpServers.repoPath;
           ExecStart = "${promptEvalPython}/bin/python3 ${cfg.mcpServers.repoPath}/scripts/ai/aq-prompt-eval";
@@ -2578,7 +2671,10 @@ in {
         description = "Dispatch PRSI when a new incident is recorded";
         wantedBy = ["multi-user.target"];
         pathConfig = {
-          PathChanged = "${mutableRsiDir}/rsi-incidents.json";
+          # Marker rewritten only when an incident is newly opened (rsi_lifecycle.failure). The ledger
+          # itself is rewritten every ~25s by health-spider count/last_seen bumps, which wedged this path
+          # in unit-start-limit-hit (2026-11-25). The 5-minute timer remains the lost-event backstop.
+          PathChanged = "${mutableRsiDir}/rsi-incidents.new";
           Unit = "ai-prsi-rsi-dispatch.service";
         };
       };

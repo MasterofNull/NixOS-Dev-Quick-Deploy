@@ -55,6 +55,24 @@
 
 set -euo pipefail
 
+# Work ledger (agent-work-durability S1): lifecycle record only; a ledger error never breaks a delegation.
+ledger() {
+    python3 "$(dirname "${BASH_SOURCE[0]}")/aq-ledger" --delegation-dir "${AQ_DELEGATION_DIR:-}" "$@" >/dev/null 2>&1 || true
+}
+
+# Internal re-entry (not public CLI): a background launch runs its command through this so the ledger gets
+# a terminal status. Stays above all setup so the command inherits an untouched environment and cwd.
+if [[ "${1:-}" == "--internal-ledger-run" ]]; then
+    _ledger_id="$2"; shift 2
+    trap 'ledger status --id="$_ledger_id" --status=failed --reason=signal --pid="$$"; exit 143' TERM INT HUP
+    _ledger_rc=0
+    "$@" || _ledger_rc=$?
+    _ledger_status=failed
+    [[ "$_ledger_rc" -ne 0 ]] || _ledger_status="done"
+    ledger status --id="$_ledger_id" --status="$_ledger_status" --reason="exit=$_ledger_rc" --pid="$$"
+    exit "$_ledger_rc"
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -62,7 +80,11 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "${SCRIPT_DIR}/lib/delegation-dir.sh" 2>/dev/null || resolve_delegation_dir() { echo "WARN: delegation-dir.sh not sourceable; delegation dir falls back to script-relative path" >&2; echo "$(cd "$1/../.." && pwd)/.agents/delegation"; }
 DELEGATION_DIR="${AQ_DELEGATION_DIR:-$(resolve_delegation_dir "$SCRIPT_DIR")}"
 export AQ_DELEGATION_DIR="$DELEGATION_DIR"
+export AQ_INSTANCE_LANE="codex"
 OUTPUTS_DIR="$DELEGATION_DIR/outputs"
+if [[ -n "${DELEGATE_OUTPUTS_DIR:-}" ]]; then
+    validate_durable_artifact_path "$DELEGATE_OUTPUTS_DIR" "DELEGATE_OUTPUTS_DIR" "$DELEGATION_DIR" || exit 1
+fi
 REGISTRY="$DELEGATION_DIR/registry.jsonl"
 CODEX_BIN="${CODEX_BIN:-$HOME/.npm-global/bin/codex}"
 # delegate-codex-quota-precheck: single ISO-8601 UTC timestamp = the parsed
@@ -229,6 +251,7 @@ cmd_worktree_handback() {
 
 record_worktree_handback_failure() {
     local task_id="$1" mode="$2"
+    ledger status --id="$task_id" --status=failed --reason=worktree_handback_failed --pid="$$"
     update_registry "$REGISTRY" "$task_id" "status" "failed"
     update_registry "$REGISTRY" "$task_id" "terminal_reason" "worktree_handback_failed"
     audit_event_end "codex" "$task_id" "error" "1" "worktree_handback_failed" "$mode"
@@ -476,7 +499,7 @@ resolve_context_profile() {
 }
 
 build_codex_prompt() {
-    local profile="$1" prompt="$2" grounding
+    local profile="$1" prompt="$2" findings_block="${3:-}" grounding
     grounding="$(harness_grounding codex "$profile" 2>/dev/null || true)"
     if [[ "$profile" == "lean" ]]; then
         printf '%s\n\n' "${grounding}"
@@ -498,6 +521,7 @@ build_codex_prompt() {
 === END CONSTRAINTS ===
 
 LEAN_EOF
+        [[ -z "$findings_block" ]] || printf '%s\n\n' "$findings_block"
         printf '%s' "$prompt"
         return 0
     fi
@@ -538,6 +562,7 @@ LEAN_EOF
 === END CONSTRAINTS ===
 
 FULL_EOF
+    [[ -z "$findings_block" ]] || printf '%s\n\n' "$findings_block"
     printf '%s' "$prompt"
 }
 
@@ -576,9 +601,19 @@ cmd_delegate() {
     info "Mode:            $mode"
     info "Output file:     $output_file"
 
+    local findings_path="$DELEGATION_DIR/findings/${id}.jsonl"
+    local ledger_path="$DELEGATION_DIR/ledger/${id}.jsonl"
+    local findings_block=""
+    if [[ -f "$SCRIPT_DIR/aq-ledger" ]]; then
+        findings_block="=== DURABLE FINDINGS CHECKPOINT ===
+ledger_path: ${ledger_path} | findings_path: ${findings_path}
+Append verified facts as you go (root_cause, fix+commit_sha, test pass/fail, fact — no speculation):
+scripts/ai/aq-ledger finding --id ${id} --kind <root_cause|fix|test|fact> --fact \"<verified fact>\""
+    fi
+
     local profile; profile="$(resolve_context_profile "$CONTEXT_PROFILE" "$ROLE" "$prompt")"
     # Sentinel keeps the prompt's trailing newlines: $(...) alone would strip them.
-    local full_prompt; full_prompt="$(build_codex_prompt "$profile" "$prompt"; printf x)"; full_prompt="${full_prompt%x}"
+    local full_prompt; full_prompt="$(build_codex_prompt "$profile" "$prompt" "$findings_block"; printf x)"; full_prompt="${full_prompt%x}"
     info "Context profile: ${profile} (wrapper-injected $(( ${#full_prompt} - ${#prompt} )) bytes, ~$(( (${#full_prompt} - ${#prompt}) / 4 )) tokens)"
 
     # CS-1: isolate this dispatch in its own git worktree by default so codex
@@ -616,6 +651,13 @@ cmd_delegate() {
     registry_append "$id" "$prompt" "$rel_output" "$model_flag" "$effort"
     audit_event_start "codex" "$id" "${prompt:0:200}"
 
+    local ledger_task="${prompt:0:120}"
+    local ledger_args=(init --id="$id" --lane=codex --role="$ROLE" --task="${ledger_task//$'\n'/ }"
+        --pid="$$" --resume-policy=confirm --findings-path="$findings_path")
+    [[ -z "$PROMPT_FILE" ]] || ledger_args+=(--brief-path="$PROMPT_FILE")
+    [[ -z "$wt_path" ]] || ledger_args+=(--worktree="$wt_path" --branch="$wt_branch")
+    ledger "${ledger_args[@]}"
+
     if [[ "$wait_mode" == "true" ]]; then
         info "Running in blocking mode..."
         # < /dev/null: codex exec reads stdin by default; close it so it doesn't block
@@ -635,6 +677,7 @@ cmd_delegate() {
             ( cd "${AQ_DELEGATE_CWD:-$REPO_ROOT}" && "${cmd[@]}" < /dev/null ) 2>&1 | tee "$output_file" || exit_code="${PIPESTATUS[0]}"
         fi
         quota_capture_from_output "$output_file" || true
+        python3 "$SCRIPT_DIR/lib/registry-update.py" model-codex "$REGISTRY" "$id" "$output_file" "$model_flag" || true
         # CS-1: hand back the isolated worktree's changes (patch + commit on
         # its own delegate/<id> branch) and tear it down — regardless of
         # exit_code, so a failed/partial run's edits are still captured.
@@ -645,10 +688,12 @@ cmd_delegate() {
             return 1
         fi
         if [[ "$exit_code" -eq 0 ]]; then
+            ledger status --id="$id" --status=done --pid="$$"
             update_registry "$REGISTRY" "$id" "status" "done"
             audit_event_end "codex" "$id" "success" "0" "completed: ${prompt:0:100}" "$mode"
             audit_save_session "codex" "$id" "$prompt" "$output_file"
         else
+            ledger status --id="$id" --status=failed --reason="exit=$exit_code" --pid="$$"
             update_registry "$REGISTRY" "$id" "status" "failed"
             audit_event_end "codex" "$id" "error" "0" "failed exit=${exit_code}: ${prompt:0:100}" "$mode"
             audit_save_session "codex" "$id" "$prompt" "$output_file"
@@ -665,13 +710,15 @@ cmd_delegate() {
         # Background: dynamic values travel as argv to a fixed worker (never re-parsed by a
         # shell). Launch errors go to the task output file, not /dev/null.
         if source "$SCRIPT_DIR/lib/sleep-inhibit.sh" 2>/dev/null; then aq_sleep_inhibit_prefix "$id"; else AQ_INHIBIT_PREFIX=(); echo "WARN: sleep-inhibit.sh not sourceable; task runs without an idle inhibitor" >&2; fi
+        cmd=(bash "$SCRIPT_PATH" --internal-ledger-run "$id" "${cmd[@]}")
         # own session: `aq-delegation-registry stop` signals the whole group, never the caller's
-        setsid nohup "${AQ_INHIBIT_PREFIX[@]}" bash "$SCRIPT_DIR/lib/codex-background-worker.sh" \
+        AQ_CODEX_MODEL_FLAG="$model_flag" setsid nohup "${AQ_INHIBIT_PREFIX[@]}" bash "$SCRIPT_DIR/lib/codex-background-worker.sh" \
             "$output_file" "$_audit_helper" "$_coord_url" "$REGISTRY" "$id" "$mode" "$prompt" \
             "$SCRIPT_PATH" "$wt_path" "$wt_branch" "$_cd_dir" -- "${cmd[@]}" \
             </dev/null >> "$output_file" 2>&1 &
         local pid=$!
         disown "$pid"
+        ledger heartbeat --id="$id" --pid="$pid"  # rebind the entry to the worker process
         update_registry "$REGISTRY" "$id" "pid" "$pid"
 
         info "Task $id started in background (pid $pid)"
@@ -760,6 +807,7 @@ case "${SUBCMD:-}" in
         ;;
     "")
         if [[ -n "$PROMPT_FILE" ]]; then
+            validate_durable_artifact_path "$PROMPT_FILE" "--prompt-file" "$DELEGATION_DIR" || exit 1
             [[ -f "$PROMPT_FILE" ]] || die "Prompt file not found: $PROMPT_FILE"
             PROMPT="$(cat "$PROMPT_FILE")"
         fi

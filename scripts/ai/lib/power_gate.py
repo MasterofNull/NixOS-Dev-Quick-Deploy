@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Power/thermal gate for local llama.cpp work. Fail closed on any unreadable sensor.
 
-Rule: run only if (AC online OR battery >= MIN_BATTERY_PCT) AND 5-min loadavg is not "busy"
-(hysteresis: enter at >= 0.70*ncpu, leave at <= 0.55*ncpu) AND CPU temp < max temp.
+Rule: run only if (AC online OR battery >= MIN_BATTERY_PCT) AND loadavg is not "busy"
+(hysteresis on 5-min load: enter at >= 0.70*ncpu, leave at <= 0.55*ncpu, with fast
+recovery whenever 1-min load <= 0.55*ncpu) AND CPU temp < max temp.
 
 Limits are not hardwired to one machine:
   AQ_POWER_GATE_MIN_BATTERY_PCT  battery floor, default 50 (clamped 0..100)
   AQ_POWER_GATE_MAX_TEMP_C       temp ceiling; default = lowest CPU critical/high trip point
                                  (thermal_zone trip_point_*_temp, hwmon temp*_crit/_max)
-                                 minus AQ_POWER_GATE_TEMP_MARGIN_C (default 15), clamped to
-                                 [50, 100]; falls back to 80 C when no trip point is readable.
+                                 minus AQ_POWER_GATE_TEMP_MARGIN_C (default 15), capped at
+                                 100 (never raised above trip minus margin); falls back to 88 C when no trip point is readable.
 Sensor parsing mirrors scripts/ai/aq-keep-awake (an extensionless script, so not
 importable); the CPU-specific temp source here avoids its all-zones max, which
 includes non-CPU board sensors.
@@ -31,9 +32,8 @@ DEFER_EXIT = 5
 MIN_BATTERY_PCT = 50  # default; AQ_POWER_GATE_MIN_BATTERY_PCT overrides
 BUSY_ENTER = 0.70
 BUSY_LEAVE = 0.55
-MAX_TEMP_C = 80.0  # fallback when no trip point is readable; AQ_POWER_GATE_MAX_TEMP_C overrides
+MAX_TEMP_C = 88.0  # fallback when no trip point is readable (e.g. k10temp without crit/max); AQ_POWER_GATE_MAX_TEMP_C overrides
 TEMP_MARGIN_C = 15.0
-TEMP_FLOOR_C = 50.0
 TEMP_CEIL_C = 100.0
 TRIP_TYPES = ("critical", "hot", "high")
 CPU_HWMON = ("k10temp", "coretemp", "zenpower")
@@ -103,7 +103,7 @@ def max_temp_c(sys_root: Path = Path("/sys")) -> float:
         return MAX_TEMP_C
     margin = _env_float("AQ_POWER_GATE_TEMP_MARGIN_C")
     margin = TEMP_MARGIN_C if margin is None else max(0.0, margin)
-    return min(TEMP_CEIL_C, max(TEMP_FLOOR_C, min(trips) - margin))
+    return min(TEMP_CEIL_C, min(trips) - margin)
 
 
 def read_power(root: Path) -> tuple[bool | None, int | None]:
@@ -141,17 +141,42 @@ def read_cpu_temp(sys_root: Path) -> float | None:
     return max(temps) if temps else None
 
 
-def read_load5(proc_loadavg: Path) -> float | None:
-    raw = _read(proc_loadavg)
+def _parse_load(token: str) -> float | None:
     try:
-        return float((raw or "").split()[1])
-    except (IndexError, ValueError):
+        v = float(token)
+    except ValueError:
         return None
+    return v if math.isfinite(v) and v >= 0.0 else None
 
 
-def _load_busy(load5: float, ncpu: int, state_file: Path | None) -> bool:
+def read_loads(proc_loadavg: Path) -> tuple[float | None, float | None]:
+    """Return (load1, load5) from /proc/loadavg; None when unreadable, negative, or non-finite."""
+    raw = _read(proc_loadavg)
+    parts = (raw or "").split()
+    if len(parts) < 2:
+        return None, None
+    return _parse_load(parts[0]), _parse_load(parts[1])
+
+
+def read_load5(proc_loadavg: Path) -> float | None:
+    return read_loads(proc_loadavg)[1]
+
+
+def _load_busy(
+    load5: float,
+    ncpu: int,
+    state_file: Path | None,
+    load1: float | None = None,
+) -> bool:
     prev = state_file is not None and _read(state_file) == "busy"
-    busy = load5 > BUSY_LEAVE * ncpu if prev else load5 >= BUSY_ENTER * ncpu
+    leave = BUSY_LEAVE * ncpu
+    enter = BUSY_ENTER * ncpu
+    # Fast recovery: a low 1-min load proves a prior burst has finished even while
+    # the 5-min EWMA is still decaying.
+    if load1 is not None and math.isfinite(load1) and load1 >= 0.0 and load1 <= leave:
+        busy = False
+    else:
+        busy = load5 > leave if prev else load5 >= enter
     if state_file is not None:
         try:
             state_file.parent.mkdir(parents=True, exist_ok=True)
@@ -170,10 +195,11 @@ def evaluate(
     ncpu = ncpu or os.cpu_count() or 1
     ac, bat = read_power(sys_root / "class/power_supply")
     temp = read_cpu_temp(sys_root)
-    load5 = read_load5(proc_loadavg)
+    load1, load5 = read_loads(proc_loadavg)
     readings = {
         "ac": ac,
         "battery_pct": bat,
+        "load1": load1,
         "load5": load5,
         "ncpu": ncpu,
         "cpu_temp_c": temp,
@@ -188,9 +214,14 @@ def evaluate(
         reasons.append(f"on battery below {min_bat}% (battery={bat})")
     if load5 is None:
         reasons.append("loadavg unreadable")
-    elif _load_busy(load5, ncpu, state_file):
+    elif _load_busy(load5, ncpu, state_file, load1=load1):
+        load_desc = (
+            f"load5 {load5:.2f} (load1 {load1:.2f})"
+            if load1 is not None
+            else f"load5 {load5:.2f}"
+        )
         reasons.append(
-            f"load5 {load5:.2f} busy (ncpu={ncpu}, enter>={BUSY_ENTER * ncpu:.2f}, "
+            f"{load_desc} busy (ncpu={ncpu}, enter>={BUSY_ENTER * ncpu:.2f}, "
             f"leave<={BUSY_LEAVE * ncpu:.2f})"
         )
     if temp is None:
@@ -219,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
     d = evaluate(a.sys_root, a.proc_loadavg, state_file=a.state_file)
     r = d["readings"]
     line = (
-        f"ac={r['ac']} battery={r['battery_pct']}% load5={r['load5']}/{r['ncpu']}cpu "
+        f"ac={r['ac']} battery={r['battery_pct']}% load1={r['load1']} load5={r['load5']}/{r['ncpu']}cpu "
         f"cpu_temp={r['cpu_temp_c']}C"
     )
     if d["ok"]:

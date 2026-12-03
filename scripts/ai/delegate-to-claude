@@ -35,12 +35,32 @@ set -euo pipefail
 # re-execute the arg parser.
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
+# Work ledger (agent-work-durability S1): lifecycle record only; a ledger error never breaks a delegation.
+ledger() {
+    python3 "$(dirname "${BASH_SOURCE[0]}")/aq-ledger" --delegation-dir "${AQ_DELEGATION_DIR:-}" "$@" >/dev/null 2>&1 || true
+}
+
+# Internal re-entry (not public CLI): a background launch runs its command through this so the ledger gets
+# a terminal status. Stays above all setup so the command inherits an untouched environment and cwd.
+if [[ "${1:-}" == "--internal-ledger-run" ]]; then
+    _ledger_id="$2"; shift 2
+    trap 'ledger status --id="$_ledger_id" --status=failed --reason=signal --pid="$$"; exit 143' TERM INT HUP
+    _ledger_rc=0
+    "$@" || _ledger_rc=$?
+    _ledger_status=failed
+    [[ "$_ledger_rc" -ne 0 ]] || _ledger_status="done"
+    ledger status --id="$_ledger_id" --status="$_ledger_status" --reason="exit=$_ledger_rc" --pid="$$"
+    exit "$_ledger_rc"
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_PATH="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # shellcheck source=lib/delegation-dir.sh
 source "${SCRIPT_DIR}/lib/delegation-dir.sh" 2>/dev/null || resolve_delegation_dir() { echo "WARN: delegation-dir.sh not sourceable; delegation dir falls back to script-relative path" >&2; echo "$(cd "$1/../.." && pwd)/.agents/delegation"; }
 DELEGATION_DIR="${AQ_DELEGATION_DIR:-$(resolve_delegation_dir "$SCRIPT_DIR")}"
 export AQ_DELEGATION_DIR="$DELEGATION_DIR"
+export AQ_INSTANCE_LANE="claude"
 OUTPUTS_DIR="$DELEGATION_DIR/outputs"
 REGISTRY="$DELEGATION_DIR/registry.jsonl"
 CLAUDE_BIN="${CLAUDE_BIN:-$HOME/.local/bin/claude}"
@@ -139,6 +159,7 @@ with open(registry + ".lock", "a") as lk:
            "tokens_in": None, "tokens_out": None,
            "requested_model_tier": tier or None, "resolved_model": model or None,
            "model_requested": tier or "unknown", "model_effective": model or "unknown",
+           "model_id": model or None, "model_source": "cli_flag" if model else "unknown",
            "created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
     sys.path.insert(0, os.environ["AQ_LIB_DIR"])
     try:
@@ -215,9 +236,15 @@ record_terminal() {
     [[ "$TERMINAL_RECORDED" == "true" ]] && return 0
     TERMINAL_RECORDED=true
     local ts; ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    ledger status --id="$CURRENT_TASK_ID" --status="$status" --reason="${reason:-provider_exit_$code}" --pid="$$"
     reg_update "$CURRENT_TASK_ID" "status=$status" "exit_code=$code" "finished_at=$ts" \
         "terminal_reason=${reason:-provider_exit_$code}" "heartbeat_at=$ts" \
         || echo "[delegate-to-claude] WARN: terminal registry write failed for $CURRENT_TASK_ID" >&2
+    # Review receipts bind to this hash (aq-review-receipt mint recomputes it).
+    if [[ "$status" == "done" ]]; then
+        python3 "$SCRIPT_DIR/lib/registry-update.py" stamp "$REGISTRY" "$CURRENT_TASK_ID" \
+            || echo "[delegate-to-claude] WARN: output hash not recorded for $CURRENT_TASK_ID" >&2
+    fi
 }
 
 on_exit_reconcile() {
@@ -415,12 +442,24 @@ cmd_delegate() {
         resolved_model="$(resolve_model_tier "$model_tier")" || die "Unable to resolve Claude model tier '$model_tier'"
     fi
 
+    local findings_path="$DELEGATION_DIR/findings/${id}.jsonl"
+    local ledger_path="$DELEGATION_DIR/ledger/${id}.jsonl"
+    local findings_block=""
+    if [[ -f "$SCRIPT_DIR/aq-ledger" ]]; then
+        findings_block="=== DURABLE FINDINGS CHECKPOINT ===
+ledger_path: ${ledger_path} | findings_path: ${findings_path}
+Append verified facts as you go (root_cause, fix+commit_sha, test pass/fail, fact — no speculation):
+scripts/ai/aq-ledger finding --id ${id} --kind <root_cause|fix|test|fact> --fact \"<verified fact>\"
+
+"
+    fi
+
     # Phase 33.5: prepend role tag so Claude knows its specialization
     local full_prompt="${grounding:+$grounding
 
 }[ROLE: ${role}]
 
-${prompt}"
+${findings_block}${prompt}"
 
     info "Delegating task: $id"
     info "Role:            $role"
@@ -455,6 +494,11 @@ ${prompt}"
     trap on_exit_reconcile EXIT
     trap 'exit 143' TERM
     trap 'exit 130' INT
+    local ledger_task="${prompt:0:120}"
+    local ledger_args=(init --id="$id" --lane=claude --role="$role" --task="${ledger_task//$'\n'/ }"
+        --pid="$$" --resume-policy=confirm --findings-path="$findings_path")
+    [[ -z "$PROMPT_FILE" ]] || ledger_args+=(--brief-path="$PROMPT_FILE")
+    ledger "${ledger_args[@]}"
     audit_event_start "claude" "$id" "${prompt:0:200}" || true
 
     if [[ "$wait_mode" == "true" ]]; then
@@ -500,6 +544,7 @@ ${prompt}"
         local _coord_url="${HYBRID_COORDINATOR_URL:-http://127.0.0.1:8003}"
         local _audit_helper; _audit_helper="$SCRIPT_DIR/lib/audit-post.sh"
         if source "$SCRIPT_DIR/lib/sleep-inhibit.sh" 2>/dev/null; then aq_sleep_inhibit_prefix "$id"; else AQ_INHIBIT_PREFIX=(); echo "WARN: sleep-inhibit.sh not sourceable; task runs without an idle inhibitor" >&2; fi
+        cmd=(bash "$SCRIPT_PATH" --internal-ledger-run "$id" "${cmd[@]}")
         # own session: `aq-delegation-registry stop` signals the whole group, never the caller's
         setsid nohup "${AQ_INHIBIT_PREFIX[@]}" bash "$SCRIPT_DIR/lib/claude-background-worker.sh" \
             "$output_file" "$_audit_helper" "$_coord_url" "$REGISTRY" "$id" "$role" "$prompt" \
@@ -509,6 +554,7 @@ ${prompt}"
         release_slot
         # Worker is the lifecycle owner from here; it writes the terminal state.
         TERMINAL_RECORDED=true
+        ledger heartbeat --id="$id" --pid="$pid"  # rebind the entry to the worker process
         python3 "$SCRIPT_DIR/lib/registry-update.py" set "$REGISTRY" "$id" pid "$pid" || true  # records pid_start_time
         reg_update "$id" "pid=$pid" "heartbeat_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" || true
 
@@ -564,6 +610,7 @@ case "${SUBCMD:-}" in
     budget) ensure_dirs; budget_check_only "$ROLE" "$FORCE_BUDGET" ;;
     "")
         if [[ -n "$PROMPT_FILE" ]]; then
+            validate_durable_artifact_path "$PROMPT_FILE" "--prompt-file" "$DELEGATION_DIR" || exit 1
             [[ -f "$PROMPT_FILE" ]] || die "Prompt file not found: $PROMPT_FILE"
             PROMPT="$(cat "$PROMPT_FILE")"
         fi

@@ -74,9 +74,13 @@ LANE_TO_REGISTRY_LANES: dict[str, list[str]] = {
 # antigravity-implementer hard-ineligibility is load-bearing governance and
 # must still apply. Antigravity has no dedicated routing lane today — it is
 # reached only via the "gemini" lane's alias set — so the backstop blocks
-# that lane for the implementer role specifically.
+# that lane for the implementer role specifically. Gemini is also revoked for
+# orchestrator and binding-acceptance (owner decision 2026-11-25, after the
+# 2026-11-19 receipt incident); a registry read failure must not restore it.
 HARDCODED_BACKSTOP_BLOCKS: dict[str, set[str]] = {
     "implementer": {"gemini"},
+    "orchestrator": {"gemini"},
+    "binding-acceptance": {"gemini"},
 }
 
 # Lane identity: canonical id, aliases an --exclude token may name (matched
@@ -89,7 +93,7 @@ LANES: dict[str, dict[str, Any]] = {
     "claude": {
         "aliases": {
             "claude", "claude-flagship", "claude-fable-5", "claude-opus-4-8",
-            "claude-sonnet-4-6", "claude-haiku-4-5-20251001", "claude-orchestrator",
+            "claude-sonnet-4-6", "claude-haiku-4-5-20251001", "claude-haiku-5-5", "claude-orchestrator",
             "claude-reasoning", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5", "claude-sonnet-5-5",
         },
         "coordinator_model_key": "claude-orchestrator",

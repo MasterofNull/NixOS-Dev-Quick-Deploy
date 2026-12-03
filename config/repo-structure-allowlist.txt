@@ -266,6 +266,7 @@ scripts/maintenance/aq-update
 scripts/maintenance/aq-auto-update
 scripts/maintenance/aq-pin-watch
 scripts/maintenance/aq-update-tiers
+scripts/maintenance/aq-main-sync
 scripts/mangohud-profile.sh
 scripts/nix-static-analysis.sh
 scripts/npm-security-monitor.sh
@@ -299,6 +300,8 @@ scripts/testing/check-harness-first-platform-owner-approval.py
 scripts/testing/check-harness-first-pr-evidence-gate.sh
 scripts/testing/check-harness-first-runbook.sh
 scripts/testing/check-timer-stagger.py
+scripts/testing/llama-post-switch-validate.sh
+scripts/testing/test-llama-post-switch-validate.py
 scripts/testing/check-harness-first-static-gates.sh
 scripts/testing/check-mcp-health.sh
 scripts/testing/check-mcp-integrity.sh

@@ -17,6 +17,7 @@ parallel.
 import contextlib
 import errno
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -33,7 +34,7 @@ from typing import Optional
 _LIB_DIR = str(Path(__file__).resolve().parent)
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
-from dispatch_evidence import normalize_row, summarize as summarize_dispatch_evidence  # noqa: E402
+from dispatch_evidence import model_fields, normalize_row, summarize as summarize_dispatch_evidence  # noqa: E402
 
 
 def proc_start_time(pid: object) -> Optional[int]:
@@ -52,6 +53,7 @@ _STOP_TERMINAL = frozenset({"done", "completed", "failed", "cancelled", "stale",
 _MAX_COMPLETED = 750    # max completed/failed entries in PENDING.json
 _MAX_HANDOFF_LINES = 300  # max delegation tracking lines in HANDOFF.md
 _LOCAL_DIRECT_ANSWER_INSPECTION_BYTES = 64 * 1024
+_OUTPUT_STAMP_MAX_BYTES = 16 * 1024 * 1024
 _LOCAL_DIRECT_PROGRESS_RECEIPT_BYTES = 64 * 1024
 _LOCAL_PRODUCER_TIMING_RECEIPT_BYTES = 4096
 _LOCAL_PRODUCER_TIMING_SCHEMA = "aq.local-producer-timing/v1"
@@ -159,7 +161,8 @@ def _read_bounded_regular_file(path: Path | str, maximum_bytes: int) -> Optional
         initial = path.lstat()
         if not _stat.S_ISREG(initial.st_mode):
             return None
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        # A regular file can be replaced by a FIFO between lstat and open.
+        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
         descriptor = os.open(path, flags)
     except OSError:
         return None
@@ -171,7 +174,16 @@ def _read_bounded_regular_file(path: Path | str, maximum_bytes: int) -> Optional
             or before.st_size > maximum_bytes
         ):
             return None
-        data = os.read(descriptor, maximum_bytes + 1)
+        chunks: list[bytes] = []
+        total = 0
+        limit = maximum_bytes + 1
+        while total < limit:
+            chunk = os.read(descriptor, limit - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        data = b"".join(chunks)
         after = os.fstat(descriptor)
         if (
             len(data) > maximum_bytes
@@ -391,7 +403,7 @@ class TaskRegistry:
                 fcntl.flock(fh, fcntl.LOCK_UN)
         return entries
 
-    def _update_registry(self, task_id: str, updates: dict) -> None:
+    def _update_registry(self, task_id: str, updates: dict, stamp: bool = False) -> None:
         """Apply updates dict to the entry matching task_id."""
         self.registry_file.parent.mkdir(parents=True, exist_ok=True)
         # Read under shared lock, then rewrite under exclusive lock
@@ -409,13 +421,34 @@ class TaskRegistry:
                     continue
                 if isinstance(e, dict) and e.get("id") == task_id:
                     e.update(updates)
+                    if stamp or updates.get("status") in ("done", "completed"):
+                        e.update(self._output_stamp(e))
                     line = json.dumps(e)
                 lines.append(line)
             _atomic_write_bytes(self.registry_file, ("\n".join(lines) + "\n").encode("utf-8"))
 
+    def _output_stamp(self, entry: dict) -> dict:
+        """sha256 + byte length of bounded regular output when a wrapper marks a run done.
+
+        `aq-review-receipt mint` recomputes it, so a hand-appended row must also carry the hash of a
+        real log. Tamper-evident only: any lane on this Unix user can still write a matching hash.
+        """
+        rel = entry.get("output_file")
+        if not rel:
+            return {}
+        path = Path(rel) if Path(rel).is_absolute() else self.repo_root / rel
+        data = _read_bounded_regular_file(path, _OUTPUT_STAMP_MAX_BYTES)
+        if data is None:
+            return {}
+        return {"output_sha256": hashlib.sha256(data).hexdigest(), "output_bytes": len(data), "output_recorded_at": _now()}
+
     def update_fields_atomic(self, task_id: str, updates: dict) -> None:
         """Public transactional field update (shared lock + atomic replace) for shell wrappers."""
         self._update_registry(task_id, updates)
+
+    def stamp_output(self, task_id: str) -> None:
+        """Record the output hash of an already-terminal row (for wrappers with their own status writer)."""
+        self._update_registry(task_id, {}, stamp=True)
 
     def append_row_atomic(self, row: dict) -> None:
         """Public append under the same sibling lock the rewriters use."""
@@ -464,6 +497,10 @@ class TaskRegistry:
             updates["tokens_out"] = tokens_out
         if updates:
             self._update_registry(task_id, updates)
+
+    def update_model(self, task_id: str, served: Optional[str], source: str = "llama_response") -> None:
+        """Record the model that served the run; null + source "unknown" when it was not reported."""
+        self._update_registry(task_id, model_fields(served, source))
 
     def update_finish_reason(self, task_id: str, finish_reason: Optional[str]) -> None:
         """Record llama.cpp's stop type; "length" means the output hit the token limit (cut off mid-answer)."""

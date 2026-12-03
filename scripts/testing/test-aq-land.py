@@ -7,7 +7,9 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TOOL = ROOT / "scripts/ai/aq-land"
@@ -74,11 +76,33 @@ body = {"cantrun": "I am unable to proceed: every command timed out. Please chec
         "finding": "scripts/ai/aq-land:365 drops valid rejections when a command timed out.\n",
         "prose": "The lock is released twice, which corrupts state. I was also unable to access one file.\n",
         "mixed": "The lock is released twice, which corrupts state. I am unable to proceed because subsequent commands timed out.\n",
-        "bullet": "- The retry loop never stops after the command timed out.\n"}.get(mode, "looks fine\n")
-text = f"{body}Reviewed-head-sha: {shown}\nReview-Disposition: {verdict}\n"
-open(out, "w").write(text)
+        "bullet": "- The retry loop never stops after the command timed out.\n",
+        "missing_upstream_evidence": "## Upstream changes reviewed\n- package and range reviewed; looks fine.\n",
+        "missing_package": "## Upstream changes reviewed\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: lock input matched the deployed closure.\n",
+        "missing_old": "## Upstream changes reviewed\n- Package and range: pkg -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: git diff --no-index /tmp/closure-before /tmp/closure-after; exit 0 (no differences).\n",
+        "multi_package": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0; other 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: git diff --no-index /tmp/closure-before /tmp/closure-after; exit 0 (no differences).\n",
+        "negated_runtime": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: changed\n- Closure evidence: nix store diff-closures /nix/store/old /nix/store/new; differences found.\n- Deployed runtime: no deployed service was run.\n- Runtime result: passed\n",
+        "no_deployed_runtime": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: changed\n- Closure evidence: nix store diff-closures /nix/store/old /nix/store/new; differences found.\n- Runtime result: passed\n",
+        "placeholder_authority": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: <Nix or manifest>\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: lock input matched the deployed closure.\n",
+        "negated_authority": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: not Nix\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: lock input matched the deployed closure.\n",
+        "placeholder_closure": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: <changed or unchanged>\n- Closure evidence: lock input matched the deployed closure.\n",
+        "negated_closure": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: no closure evidence was collected.\n",
+        "failed_active": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: changed\n- Closure evidence: nix store diff-closures /nix/store/old /nix/store/new; differences found.\n- Deployed runtime: systemctl is-active pkg.service\n- Runtime result: failed but active\n",
+        "unhealthy_active": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: changed\n- Closure evidence: nix store diff-closures /nix/store/old /nix/store/new; differences found.\n- Deployed runtime: systemctl is-active pkg.service\n- Runtime result: active but unhealthy\n",
+        "changed_without_operands": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: changed\n- Closure evidence: nix store diff-closures; differences found.\n- Deployed runtime: systemctl is-active pkg.service\n- Runtime result: active\n",
+        "changed_exit_zero": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: changed\n- Closure evidence: nix store diff-closures /nix/store/old /nix/store/new; exit 0, differences found.\n- Deployed runtime: systemctl is-active pkg.service\n- Runtime result: active\n",
+        "changed_operand_only": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: changed\n- Closure evidence: nix store diff-closures /nix/store/old-changed /nix/store/new\n- Deployed runtime: systemctl is-active pkg.service\n- Runtime result: active\n",
+        "timed_out_active": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: changed\n- Closure evidence: nix store diff-closures /nix/store/old /nix/store/new; exit 0, differences found.\n- Deployed runtime: systemctl is-active pkg.service\n- Runtime result: timed out but active\n",
+        "unchanged_operand_only": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: git diff --no-index /tmp/unchanged /tmp/closure-after\n",
+        "changed_no_differences": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: changed\n- Closure evidence: nix store diff-closures /nix/store/old /nix/store/new; no differences found.\n- Deployed runtime: systemctl is-active pkg.service\n- Runtime result: active\n",
+        "unchanged_explicitly_changed": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: git diff --no-index /tmp/closure-before /tmp/closure-after; differences found.\n",
+        "arbitrary_closure": "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: lock input matched the deployed closure.\n",
+        "wrong_package_range": "## Upstream changes reviewed\n- Package and range: other 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: git diff --no-index /tmp/closure-before /tmp/closure-after; exit 0 (no differences).\n"}.get(mode, "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: git diff --no-index /tmp/closure-before /tmp/closure-after; exit 0 (no differences).\n")
+body = c.get("body", body)
+trailers = f"Reviewed-head-sha: {shown}\nReview-Disposition: {verdict}\n"
+open(out, "w").write(body + trailers)
 print(f"Output file: {out}")
-print(text)
+print(c.get("stdout_body", body) + trailers)
 '''
 
 STUB_GH = r'''#!/usr/bin/env python3
@@ -104,9 +128,19 @@ def bump(k):
 st.setdefault("calls", []).append(" ".join(a[:3]))
 cmd = " ".join(a[:2])
 fl = st.get("flaky")
-if fl and cmd == fl["cmd"] and bump("n_flaky") <= fl["times"]:
+is_check_poll = "statusCheckRollup" in (flag("--json") or "")
+if fl and cmd == fl["cmd"] and (not fl.get("poll_only") or is_check_poll) and bump("n_flaky") <= fl["times"]:
     sys.stderr.write(fl["msg"] + "\n")
     sys.exit(1)
+def move_main(msg):
+    c = f"{S}/cm-{st.get('n_moves', 0)}"
+    st["n_moves"] = st.get("n_moves", 0) + 1
+    save()
+    subprocess.run(["git", "clone", "-q", f"{S}/origin.git", c], check=True)
+    open(f"{c}/moved{st['n_moves']}.txt", "w").write("m\n")
+    subprocess.run(["git", "-C", c, "add", "."], check=True)
+    subprocess.run(["git", "-C", c, "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "-m", msg], check=True)
+    subprocess.run(["git", "-C", c, "push", "-q", "origin", "HEAD:main"], check=True)
 branch_head = lambda b: subprocess.run(["git", "--git-dir", f"{S}/origin.git", "rev-parse", f"refs/heads/{b}"], capture_output=True, text=True).stdout.strip()
 if cmd == "pr list":
     if bump("n_list") == 2:
@@ -114,36 +148,112 @@ if cmd == "pr list":
     print(json.dumps([{"number": p["number"], "state": p["state"]} for p in st["prs"] if p["branch"] == flag("--head")]))
 elif cmd == "pr create":
     n = 77
-    st["prs"].append({"number": n, "state": "OPEN", "branch": flag("--head"), "body": open(flag("--body-file")).read()})
+    st["prs"].append({"number": n, "state": "OPEN", "branch": flag("--head"), "body": open(flag("--body-file")).read(), "draft": "--draft" in a})
     st["creates"] = st.get("creates", 0) + 1
     save()
     print(f"https://github.com/o/r/pull/{n}")
     suicide("after_create")
 elif cmd == "pr view":
     pr = [p for p in st["prs"] if p["number"] == int(a[2])][0]
+    if flag("--json") == "state,headRefOid" and st.get("post_merge_views"):
+        view = st["post_merge_views"].pop(0)
+        pr["state"] = view["state"]
+        save()
+        print(json.dumps({"headRefOid": branch_head(pr["branch"]), **view}))
+        sys.exit(0)
     seq = st.get("rollups", [[]])
-    roll = seq.pop(0) if len(seq) > 1 else seq[0]
-    save()
-    print(json.dumps({"headRefOid": st.get("head_override") or branch_head(pr["branch"]), "state": pr["state"], "body": pr["body"], "statusCheckRollup": roll}))
+    roll = seq[0]
+    if "statusCheckRollup" in flag("--json") and len(seq) > 1:
+        seq.pop(0)  # only a status poll consumes the rollup sequence, never a head-only view
+        save()
+    if "mergeStateStatus" in flag("--json"):
+        print(json.dumps({"headRefOid": branch_head(pr["branch"]), "mergeStateStatus": st.get("merge_state", "CLEAN"), "baseRefOid": branch_head("main")}), flush=True)
+        if st.get("move_after_state_view") == bump("n_state"):
+            move_main("main moved between the freshness check and the merge")
+        sys.exit(0)
+    if st.get("main_moves_at_wait") and "statusCheckRollup" in flag("--json") and bump("n_wait") == 1:
+        move_main("main moved after CI")
+    head_override = st.get("head_override")
+    if is_check_poll:
+        head_override = st.get("check_head_override") or head_override
+    print(json.dumps({"headRefOid": head_override or branch_head(pr["branch"]), "state": pr["state"], "isDraft": pr.get("draft", False), "body": pr["body"], "statusCheckRollup": roll}))
+elif cmd == "pr update-branch":
+    bump("updates")
+    pr = [p for p in st["prs"] if p["number"] == int(a[2])][0]
+    c = f"{S}/c3-{st['updates']}"
+    subprocess.run(["git", "clone", "-q", "-b", pr["branch"], f"{S}/origin.git", c], check=True)
+    subprocess.run(["git", "-C", c, "-c", "user.name=x", "-c", "user.email=x@x", "merge", "-q", "--no-ff", "-m", "Merge main", "origin/main"], check=True)
+    subprocess.run(["git", "-C", c, "push", "-q", "origin", "HEAD"], check=True)
+    if st.get("after_update_rollups"):
+        st["rollups"] = st.pop("after_update_rollups")
+        save()
+    if st.get("keep_moving"):
+        move_main("main moved again")
 elif cmd == "pr edit":
     [p for p in st["prs"] if p["number"] == int(a[2])][0]["body"] = open(flag("--body-file")).read()
+    save()
+elif cmd == "pr ready":
+    pr = [p for p in st["prs"] if p["number"] == int(a[2])][0]
+    assert pr["draft"]
+    pr["draft"] = False
     save()
 elif cmd == "pr merge":
     st["merges"] = st.get("merges", 0) + 1
     assert flag("--match-head-commit")
+    if st.get("merge_error"):
+        save()
+        print(st["merge_error"], file=sys.stderr)
+        sys.exit(1)
     [p for p in st["prs"] if p["number"] == int(a[2])][0]["state"] = "MERGED"
     save()
     suicide("after_merge")
 elif cmd == "repo view":
     print(json.dumps({"nameWithOwner": "o/r"}))
+elif cmd == "run view":
+    seq = st.get("run_status", ["completed"])
+    if st.get("run_view_fail"):
+        sys.stderr.write("HTTP 502: bad gateway\n")
+        sys.exit(1)
+    if st.get("run_view_raw") is not None:
+        print(st["run_view_raw"])
+    else:
+        print(json.dumps({"status": seq[0], "attempt": st.get("attempt", 1)}))
+    if len(seq) > 1:
+        seq.pop(0)
+        save()
 elif cmd == "run rerun":
+    st.setdefault("rerun_calls", []).append(a[2])
+    save()
+    if st.get("rerun_fail"):
+        sys.stderr.write("HTTP 403: cannot rerun\n")
+        sys.exit(1)
     st.setdefault("reruns", []).append(a[2])
+    st.setdefault("rerun_unresolved", []).append(sum(st.get("annotation_error_jobs", {}).values()))  # lookups still failing when --failed fired
+    st["attempt"] = st.get("attempt", 1) + 1
+    st["run_status"] = ["in_progress", "completed"]  # a rerun restarts the run
+    st.setdefault("rerun_args", []).append(a[3:])
     save()
 elif a[0] == "api":
     if "required_status_checks" in a[1]:
         if st.get("required") is None:
             sys.exit(1)
-        print(json.dumps({"contexts": st["required"]}))
+        print(json.dumps({"contexts": st["required"], "strict": st.get("strict", False)}))
+    elif a[1].endswith("/annotations"):
+        ej = st.get("annotation_error_jobs", {})
+        if ej.get(a[1].split("/")[-2], 0) > 0:
+            ej[a[1].split("/")[-2]] -= 1
+            save()
+            sys.stderr.write("HTTP 502: bad gateway\n")
+            sys.exit(1)
+        if st.get("annotation_errors", 0) > 0:
+            st["annotation_errors"] -= 1
+            save()
+            sys.stderr.write("HTTP 502: bad gateway\n")
+            sys.exit(1)
+        if st.get("annotations_raw") is not None:
+            print(st["annotations_raw"])
+        else:
+            print(json.dumps(st.get("annotations", {}).get(a[1].split("/")[-2], [])))
     else:
         print(json.dumps(st["jobs"][a[1].rsplit("/", 1)[1]]))
 else:
@@ -158,8 +268,27 @@ open(f"{S}/receipt.log", "a").write(" ".join(a) + "\n")
 if a[0] == "mint":
     rid = a[a.index("--run-id") + 1]
     lane = rid.split("-")[0]
+    if os.path.exists(f"{S}/mint_reject_lanes") and lane in json.load(open(f"{S}/mint_reject_lanes")):
+        sys.stderr.write("mint FAILED: output has no substantive review (need a Findings section or no-findings statement naming a file)\n")
+        sys.exit(1)
+    if os.path.exists(f"{S}/mint_fail_generic"):
+        sys.stderr.write("mint FAILED: cannot bind head to tree/base/repo\n")
+        sys.exit(1)
     json.dump({"run_id": rid, "reviewer_lane": "local-direct" if lane == "local" else lane, "reviewed_head_sha": a[a.index("--head") + 1]},
               open(a[a.index("--out") + 1], "w"))
+elif a[0] == "verify":
+    g = json.load(open(f"{S}/gh.json"))
+    draft = g["prs"][0].get("draft")
+    if draft:
+        assert a[1:] == ["--require-revocation-check", "--pr", "77", "--head", a[-1]]
+        g.setdefault("calls", []).append("RECEIPT verify")
+        if g.get("move_head_on_verify"):
+            g["head_override"] = "f" * 40
+        json.dump(g, open(f"{S}/gh.json", "w"))
+    if os.path.exists(f"{S}/draft_verify_fail" if draft else f"{S}/verify_fail"):
+        sys.stderr.write("verify FAILED: receipt REVOKED: test\\n")
+        sys.exit(1)
+    sys.exit(0)
 else:
     if a[0] == "publish":
         g = json.load(open(f"{S}/gh.json")); g.setdefault("calls", []).append("RECEIPT publish"); json.dump(g, open(f"{S}/gh.json", "w"))
@@ -176,7 +305,7 @@ else:
         os.kill(os.getppid(), 9)
 '''
 
-STUB_TIER0 = '#!/bin/sh\necho tier0 >> "$STUB_DIR/tier0.log"\n[ -e "$STUB_DIR/tier0.fail" ] && { echo "FAIL: stub gate"; exit 1; }\nexit 0\n'
+STUB_TIER0 = '#!/bin/sh\necho tier0 >> "$STUB_DIR/tier0.log"\n[ -e "$STUB_DIR/tier0.fail" ] && { echo "FAIL: stub gate"; echo "stub-secret-stderr" >&2; exit 1; }\nexit 0\n'
 
 RD_OK = {"name": "review-disposition", "status": "COMPLETED", "conclusion": "SUCCESS"}
 BODY = "## Details\n- scope\n\n## What\nw\n\n## How\nh\n\n## Why\ny\n"
@@ -200,11 +329,12 @@ class Base(unittest.TestCase):
             self.g("config", k, v)
         self.g("remote", "add", "origin", str(self.origin))
         (self.wd / "shared.txt").write_text("base\n")
+        (self.wd / "requirements.txt").write_text("pkg>=1.0\n")
         self.g("add", "."); self.g("commit", "-qm", "base"); self.g("push", "-q", "origin", "main")
         self.g("checkout", "-qb", "feat/x")
         self.change("scripts/foo.py", "print(1)\n")
         (self.S / "body.md").write_text(BODY)
-        for name, src in (("delegate-to-gemini", STUB_DELEGATE), ("delegate-to-codex", STUB_DELEGATE), ("delegate-to-local", STUB_DELEGATE),
+        for name, src in (("delegate-to-gemini", STUB_DELEGATE), ("delegate-to-codex", STUB_DELEGATE), ("delegate-to-local", STUB_DELEGATE), ("delegate-to-claude", STUB_DELEGATE),
                           ("gh", STUB_GH), ("receipt", STUB_RECEIPT), ("tier0", STUB_TIER0)):
             (self.S / name).write_text(src)
             (self.S / name).chmod(0o755)
@@ -215,8 +345,21 @@ class Base(unittest.TestCase):
                     "AQ_LAND_STATE_DIR": str(self.S / "state"),
                     # without this record_outcome writes the stub PR to the live outcome-receipts.jsonl
                     "AQ_DELEGATION_DIR": str(self.S / "deleg"),
+                    # without this collect-verified-trajectories.py invokes the real `gh pr view 77` over the network
+                    "AQ_TRAJECTORY_COLLECT": "0", "AQ_LAND_VIRTUAL_CLOCK": "1", "AQ_LAND_VIRTUAL_STEP_S": "0.25",
                     "AQ_LAND_WORKTREE_DIR": str(self.S / "wts"), "AQ_LAND_POLL_S": "0.05", "AQ_LAND_STALL_S": "2",
-                    "AQ_LAND_REVIEW_TIMEOUT_S": "4", "AQ_LAND_CHECKS_TIMEOUT_S": "5", "AQ_LAND_LOCK_WAIT_S": "1"}
+                    "AQ_LAND_REVIEW_TIMEOUT_S": "4", "AQ_LAND_CHECKS_TIMEOUT_S": "1", "AQ_LAND_LOCK_WAIT_S": "1"}
+        self.registry({lane: "2999-01-01T00:00:00Z" for lane in ("gemini", "codex", "opus", "sonnet")})
+        self.env["AQ_LANE_ELIGIBILITY_REGISTRY"] = str(self.S / "lane-registry.json")
+        self.env.pop("AQ_LAND_SAME_VENDOR_FALLBACK", None)
+        self.env.pop("AQ_LAND_GEMINI_MODEL", None)
+        self.env.pop("AQ_LAND_GEMINI_FALLBACK_MODELS", None)
+        self.env.pop("AQ_LAND_MERGE_POLL_TIMEOUT_S", None)
+
+    def registry(self, expiries):
+        """Fixture lane-eligibility registry: lane -> reviewer-grant expiry (None = no reviewer grant)."""
+        lanes = {lane: {"eligible": ({"reviewer": {"expires_at": exp}} if exp else {})} for lane, exp in expiries.items()}
+        (self.S / "lane-registry.json").write_text(json.dumps({"lanes": lanes}))
 
     def tearDown_state(self):
         for n in ("calls.log", "published", "receipt.log"):
@@ -243,6 +386,10 @@ class Base(unittest.TestCase):
 
     def ghs(self):
         return json.loads((self.S / "gh.json").read_text())
+
+    def failure_events(self):
+        journal = self.S / "deleg/outputs/aq-land/failure-events.jsonl"
+        return [json.loads(line) for line in journal.read_text().splitlines()]
 
     def calls(self, lane):
         p = self.S / "calls.log"
@@ -292,12 +439,13 @@ class Landing(Base):
         edits = lambda: [c for c in self.ghs()["calls"] if c.startswith("pr edit")]
         self.gh_state({"required": ["never-reported"]})
         self.land(expect=1)
-        self.assertEqual(edits(), [])
+        publication_edits = edits()
+        self.assertEqual(len(publication_edits), 1)
         self.land(expect=1)
-        self.assertEqual(edits(), [])  # unchanged body: no edit
+        self.assertEqual(edits(), publication_edits)
         (self.S / "body.md").write_text(BODY.replace("- scope", "- scope corrected"))
         self.land(expect=1)
-        self.assertEqual(len(edits()), 1)
+        self.assertEqual(len(edits()), len(publication_edits) + 1)
         self.assertIn("scope corrected", self.pr_body())
 
     def test_resume_after_kill_never_duplicates(self):
@@ -495,6 +643,12 @@ class Manifests(Base):
 
 
 class Lanes(Base):
+    gemini_lane = json.loads((ROOT / "config/model-coordinator.json").read_text())["tiers"]["google"]["gemini_lane"]
+    gemini_models = (gemini_lane["role_map"]["reviewer"], gemini_lane["fallback"], gemini_lane["baseline_fallback"])
+
+    def gemini_model_calls(self):
+        return [call.split("--model ", 1)[1].split()[0] for call in self.calls("gemini")]
+
     def test_stall_and_budget_fall_through_to_local_and_are_recorded(self):
         self.cfg({"codex": {"mode": "silent"}, "local": {"mode": "ok"}})
         self.land("--lanes", "codex,local", expect=0)
@@ -518,31 +672,51 @@ class Lanes(Base):
 
     def test_gemini_gets_an_explicit_model_default_and_override(self):
         self.land(expect=0)
-        self.assertIn("--model gemini-3.8-flash-high", self.calls("gemini")[0])
+        self.assertEqual(self.gemini_model_calls(), [self.gemini_models[0]])
         self.tearDown_state(); self.gh_state({})
         self.env["AQ_LAND_GEMINI_MODEL"] = "gemini-x-custom"
         self.land(expect=0)
-        self.assertIn("--model gemini-x-custom", self.calls("gemini")[-1])
+        self.assertEqual(self.gemini_model_calls(), ["gemini-x-custom"])
 
     def test_gemini_quota_retries_once_on_the_fallback_model_and_records_it(self):
-        self.cfg({"gemini": {"mode": "ok", "quota_models": ["gemini-3.8-flash-high"]}})
+        primary, fallback, _ = self.gemini_models
+        self.cfg({"gemini": {"mode": "ok", "quota_models": [primary]}})
         self.land(expect=0)
-        calls = self.calls("gemini")
-        self.assertEqual(len(calls), 2, calls)
-        self.assertIn("--model gemini-3.8-flash-high", calls[0])
-        self.assertIn("--model gemini-3.8-flash-medium", calls[1])
+        self.assertEqual(self.gemini_model_calls(), [primary, fallback])
         body = self.pr_body()
-        self.assertIn("gemini: model gemini-3.8-flash-high quota error; retried with gemini-3.8-flash-medium", body)
+        self.assertIn(f"gemini: model {primary} quota error; retried with {fallback}", body)
         self.assertIn("Reviewed-by: gemini", body)
 
-    def test_gemini_quota_on_both_models_leaves_the_lane_after_one_retry(self):
+    def test_gemini_quota_on_all_models_falls_through_to_local(self):
+        primary, fallback, baseline = self.gemini_models
         self.cfg({"gemini": {"mode": "quota"}, "local": {"mode": "ok"}})
         self.land("--lanes", "gemini,local", expect=0)
-        self.assertEqual(len(self.calls("gemini")), 2)
+        self.assertEqual(self.gemini_model_calls(), list(self.gemini_models))
         body = self.pr_body()
-        self.assertIn("retried with gemini-3.8-flash-medium", body)
+        self.assertIn(f"gemini: model {primary} quota error; retried with {fallback}", body)
+        self.assertIn(f"gemini: model {fallback} quota error; retried with {baseline}", body)
         self.assertIn("gemini: quota error", body)
         self.assertIn("Reviewed-by: local-direct", body)
+
+    def test_gemini_quota_walks_all_configured_pools_before_leaving_lane(self):
+        primary, fallback, baseline = self.gemini_models
+        self.cfg({"gemini": {"mode": "ok", "quota_models": [primary, fallback]}})
+        self.land("--lanes", "gemini", expect=0)
+        self.assertEqual(self.gemini_model_calls(), list(self.gemini_models))
+        body = self.pr_body()
+        self.assertIn(f"gemini: model {primary} quota error; retried with {fallback}", body)
+        self.assertIn(f"gemini: model {fallback} quota error; retried with {baseline}", body)
+        self.assertIn("Reviewed-by: gemini", body)
+
+    def test_gemini_fallback_override_is_ordered_deduplicated_and_capped(self):
+        self.env["AQ_LAND_GEMINI_MODEL"] = "gemini-custom-primary"
+        self.env["AQ_LAND_GEMINI_FALLBACK_MODELS"] = (
+            " gemini-custom-primary, gemini-custom-first, , gemini-custom-first, gemini-custom-second, gemini-custom-third "
+        )
+        self.cfg({"gemini": {"mode": "quota"}, "local": {"mode": "ok"}})
+        self.land("--lanes", "gemini,local", expect=0)
+        self.assertEqual(self.gemini_model_calls(), ["gemini-custom-primary", "gemini-custom-first", "gemini-custom-second"])
+        self.assertIn("Reviewed-by: local-direct", self.pr_body())
 
     def test_reviewer_prompt_points_at_the_worktree_and_runs_there(self):
         self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
@@ -553,6 +727,10 @@ class Lanes(Base):
         self.assertIn("main checkout", text)
         self.assertIn("out of date", text)
         self.assertIn("Do not run test suites", text)
+        self.assertIn("## Findings", text)
+        self.assertIn("No findings.", text)
+        self.assertIn("Reviewed files:", text)
+        self.assertLess(text.index("## Findings"), text.index("Review-Disposition:"))
         cwd = [l for l in (self.S / "cwd.log").read_text().splitlines() if l.startswith("gemini ")][0].split(" ", 1)[1]
         self.assertEqual(os.path.realpath(cwd), os.path.realpath(wd))
         self.tearDown_state(); self.gh_state({})
@@ -594,6 +772,11 @@ class Lanes(Base):
         with open(self.S / "state/lock", "a+") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if still held
         self.assertEqual(self.ghs()["prs"], [])
+        event, = self.failure_events()
+        self.assertEqual((event["stage"], event["kind"]), ("review", "review_exhausted"))
+        self.assertIn("gemini: quota error", event["detail"])
+        self.assertIn("codex: budget refused (exit 3)", event["detail"])
+        self.assertIn("local: quota error", event["detail"])
 
     def test_never_the_authors_lane(self):
         r = self.land("--author-lane", "gemini", "--lanes", "gemini", expect=1)
@@ -605,6 +788,9 @@ class Lanes(Base):
         r = self.land(expect=1)
         self.assertIn("returned REQUEST_CHANGES", self.stop_line(r))
         self.assertEqual(self.calls("codex") + self.calls("local"), [])
+        event, = self.failure_events()
+        self.assertEqual((event["stage"], event["kind"]), ("review", "review_negative"))
+        self.assertEqual((event["lane"], event["run_id"], event["detail"]), ("gemini", "gemini-20261106-120001-abc1", "REQUEST_CHANGES"))
 
     def test_could_not_run_request_changes_stops_with_a_rerun_hint_never_falls_through(self):
         self.cfg({"gemini": {"mode": "real"}, "codex": {"mode": "ok"}, "local": {"mode": "ok"}})
@@ -653,6 +839,395 @@ class Lanes(Base):
         self.assertEqual(self.calls("local"), [])
 
 
+class RegistryLanes(Base):
+    """Claude review lanes (opus, sonnet) gated by the lane-eligibility registry and by author independence."""
+
+    LIVE = "2999-01-01T00:00:00Z"
+
+    def down(self, *lanes):
+        self.cfg({lane: ({"budget_rc": 3} if lane == "codex" else {"mode": "quota"}) for lane in lanes})
+
+    def claude_calls(self):
+        return self.calls("claude")
+
+    def cp(self):
+        return json.loads(next((self.S / "state").glob("*/checkpoint.json")).read_text())
+
+    def test_generic_claude_author_excludes_every_anthropic_lane(self):
+        self.down("gemini", "codex")
+        self.land("--lanes", "gemini,codex,opus,sonnet", expect=1)
+        self.assertEqual(self.claude_calls(), [])
+        detail = self.failure_events()[-1]["detail"]
+        self.assertIn("opus: author's lane", detail)
+        self.assertIn("sonnet: author's lane", detail)
+
+    def test_specific_author_model_falls_back_to_the_other_claude_lane_and_flags_it(self):
+        self.down("gemini", "codex")
+        self.land("--author-lane", "sonnet", expect=0)
+        calls = self.claude_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--model-tier flagship_fallback", calls[0])  # opus, never the author's own sonnet
+        body = self.pr_body()
+        self.assertIn("same_vendor_fallback: true", body)
+        self.assertIn("Reviewer-model: opus", body)
+        self.assertIn("Reviewed-by: claude", body)
+        rec = self.cp()["review"]
+        self.assertEqual((rec["same_vendor_fallback"], rec["reviewer_model"]), (True, "opus"))
+
+    def test_other_vendor_lane_is_tried_before_same_vendor(self):
+        self.down("gemini")
+        self.land("--author-lane", "sonnet", expect=0)
+        self.assertEqual(self.claude_calls(), [])
+        self.assertNotIn("same_vendor_fallback", self.pr_body())
+
+    def test_same_vendor_fallback_switch_off_leaves_no_lane(self):
+        self.down("gemini", "codex")
+        self.env["AQ_LAND_SAME_VENDOR_FALLBACK"] = "0"
+        self.land("--author-lane", "sonnet", "--lanes", "gemini,codex,opus,sonnet", expect=1)
+        self.assertEqual(self.claude_calls(), [])
+        self.assertIn("same-vendor fallback disabled", self.failure_events()[-1]["detail"])
+
+    def test_claude_lane_is_other_vendor_for_a_non_anthropic_author(self):
+        self.down("gemini", "codex")
+        self.land("--author-lane", "codex", "--lanes", "gemini,opus", expect=0)
+        self.assertEqual(len(self.claude_calls()), 1)
+        self.assertNotIn("same_vendor_fallback", self.pr_body())
+
+    def test_expired_or_missing_registry_grant_skips_the_lane_with_a_reason(self):
+        self.down("gemini", "codex")
+        for opus, sonnet, want in (("2020-01-01T00:00:00Z", self.LIVE, "opus: no live registry grant for reviewer (expired)"),
+                                   (self.LIVE, None, "sonnet: no live registry grant for reviewer (not-listed)")):
+            self.tearDown_state(); self.gh_state({})
+            (self.S / "calls.log").unlink(missing_ok=True)
+            self.registry({"gemini": self.LIVE, "codex": self.LIVE, "opus": opus, "sonnet": sonnet})
+            self.land("--author-lane", "haiku", "--lanes", "gemini,codex,opus,sonnet", expect=0)
+            self.assertIn(want, self.pr_body())
+            self.assertEqual(len(self.claude_calls()), 1)  # only the lane that still has a grant ran
+
+    def test_expired_codex_grant_skips_codex(self):
+        self.registry({"gemini": self.LIVE, "codex": "2020-01-01T00:00:00Z"})
+        self.down("gemini")
+        self.land("--lanes", "gemini,codex,local", expect=0)
+        self.assertEqual(self.calls("codex"), [])
+        self.assertIn("codex: no live registry grant", self.pr_body())
+
+    def test_unreadable_registry_keeps_only_the_original_three_lanes(self):
+        self.down("gemini", "codex")
+        self.env["AQ_LANE_ELIGIBILITY_REGISTRY"] = str(self.S / "missing.json")
+        self.land("--author-lane", "haiku", "--lanes", "gemini,codex,opus,sonnet,local", expect=0)
+        self.assertEqual(self.claude_calls(), [])
+        self.assertIn("opus: lane-eligibility registry unreadable", self.pr_body())
+        self.assertEqual(len(self.calls("local")), 1)  # the original three-lane behaviour is untouched
+
+    def test_trust_critical_change_still_excludes_local_with_claude_lanes_present(self):
+        self.change("scripts/governance/new-gate.sh", "#!/bin/sh\n")
+        self.cfg({"gemini": {"mode": "quota"}, "codex": {"budget_rc": 3}, "claude": {"mode": "quota"}, "local": {"mode": "ok"}})
+        self.land("--author-lane", "haiku", expect=1)
+        self.assertIn("needs codex or gemini", self.failure_events()[-1]["detail"])
+        self.assertEqual(self.calls("local"), [])
+        self.assertEqual(len(self.claude_calls()), 2)  # opus and sonnet were tried, both unavailable
+
+    def test_claude_budget_refusal_falls_through(self):
+        self.cfg({"gemini": {"mode": "quota"}, "codex": {"budget_rc": 3}, "claude": {"budget_rc": 3}, "local": {"mode": "ok"}})
+        self.land("--author-lane", "haiku", expect=0)
+        self.assertIn("opus: budget refused (exit 3)", self.pr_body())
+        self.assertEqual(len(self.calls("local")), 1)
+
+
+class DepFastLane(Base):
+    UPSTREAM_HEADING = "## Upstream changes reviewed\n"
+    UPSTREAM_FIELDS = (
+        "- Package and range: pkg 1.0 -> 2.0\n"
+        "- Release notes: https://example.test/pkg/releases/2.0\n"
+        "- Authority: Nix\n"
+        "- Input path: flake.lock\n"
+    )
+    UNCHANGED_EVIDENCE = (
+        "- Closure evidence: git diff --no-index /tmp/closure-before /tmp/closure-after; exit 0 (no differences).\n"
+    )
+
+    def dep_branch(self, path="requirements.txt"):
+        self.g("reset", "-q", "--hard", "origin/main")
+        self.change(path, "pkg>=2.0\n")
+
+    def cp(self):
+        return json.loads(next((self.S / "state").glob("*/checkpoint.json")).read_text())
+
+    def assert_upstream_review(self, body, *, accepted, **delegate_options):
+        self.tearDown_state()
+        self.gh_state({})
+        self.cfg({"gemini": {"mode": "ok", "body": body, **delegate_options}, "codex": {"mode": "ok"}})
+        self.land("--author-lane", "dependabot", expect=0)
+        self.assertEqual(self.cp()["fast_lane"], "dependency-bump")
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(len(self.calls("codex")), 0 if accepted else 1)
+
+    def test_duplicated_reply_keeps_preamble_out_of_upstream_evidence(self):
+        self.dep_branch()
+        preamble = "Authority: Nix\n" + self.UNCHANGED_EVIDENCE.removeprefix("- ")
+        incomplete = self.UPSTREAM_HEADING + self.UPSTREAM_FIELDS + "- Closure: unchanged\n"
+        self.assert_upstream_review(preamble + incomplete + self.UNCHANGED_EVIDENCE, accepted=True)
+        self.assert_upstream_review(preamble + incomplete, accepted=False)
+
+    def test_closure_comparison_rejects_flag_operands(self):
+        self.dep_branch()
+        for comparison in (
+            "diff -u /tmp/only-one",
+            "diff -u -r /tmp/only-one",
+            "git diff --stat --cached HEAD",
+            "nix store diff-closures --help /nix/store/a",
+            "nix-store --diff-closures -v /nix/store/a",
+        ):
+            with self.subTest(comparison=comparison):
+                body = self.UPSTREAM_HEADING + self.UPSTREAM_FIELDS + "- Closure: unchanged\n"
+                self.assert_upstream_review(body + f"- Closure evidence: {comparison}; no differences.\n", accepted=False)
+
+    def test_closure_comparison_accepts_two_operands(self):
+        self.dep_branch()
+        for comparison in (
+            "diff -u /tmp/a /tmp/b",
+            "git diff --stat main HEAD",
+            "nix store diff-closures /nix/store/a /nix/store/b",
+        ):
+            with self.subTest(comparison=comparison):
+                body = self.UPSTREAM_HEADING + self.UPSTREAM_FIELDS + "- Closure: unchanged\n"
+                self.assert_upstream_review(body + f"- Closure evidence: {comparison}; no differences.\n", accepted=True)
+
+    def test_output_file_supplies_evidence_when_stdout_differs(self):
+        self.dep_branch()
+        complete = self.UPSTREAM_HEADING + self.UPSTREAM_FIELDS + "- Closure: unchanged\n" + self.UNCHANGED_EVIDENCE
+        self.assert_upstream_review("Summary only.\n", accepted=False, stdout_body=complete)
+
+    def test_last_upstream_section_includes_subheadings(self):
+        self.dep_branch()
+        incomplete = self.UPSTREAM_HEADING + self.UPSTREAM_FIELDS + "- Closure: unchanged\n"
+        complete = (
+            self.UPSTREAM_HEADING + "### pkg 1.0 -> 2.0\n" + self.UPSTREAM_FIELDS
+            + "- Closure: unchanged\n" + self.UNCHANGED_EVIDENCE
+        )
+        self.assert_upstream_review(complete, accepted=True)
+        self.assert_upstream_review(incomplete + complete, accepted=True)
+        self.assert_upstream_review(complete + incomplete, accepted=False)
+
+    def test_upstream_evidence_stops_at_heading_trailer_or_wrapper(self):
+        self.dep_branch()
+        incomplete = self.UPSTREAM_HEADING + self.UPSTREAM_FIELDS + "- Closure: unchanged\n"
+        for boundary in ("## Findings", "Reviewed-by: Gemini", "[delegate-to-gemini] done", "Output file: review.log"):
+            with self.subTest(boundary=boundary):
+                self.assert_upstream_review(incomplete + boundary + "\n" + self.UNCHANGED_EVIDENCE, accepted=False)
+
+    def test_deployed_runtime_distinguishes_flags_and_names_from_negation(self):
+        self.dep_branch()
+        changed = self.UPSTREAM_HEADING + self.UPSTREAM_FIELDS + (
+            "- Closure: changed\n"
+            "- Closure evidence: nix store diff-closures /nix/store/old /nix/store/new; differences found.\n"
+        )
+        for runtime, accepted in (
+            ("systemctl --no-pager is-active ai-hybrid-coordinator.service", True),
+            ("nix build --no-write-lock-file .#runtime", True),
+            ("systemctl --no-legend is-active ai-no-cache-not-ready.service", True),
+            ("no deployed service was run", False),
+            ("systemctl is-active pkg.service (no check performed)", False),
+            ("not run", False),
+        ):
+            with self.subTest(runtime=runtime):
+                self.assert_upstream_review(
+                    changed + f"- Deployed runtime: {runtime}\n- Runtime result: passed\n",
+                    accepted=accepted,
+                )
+
+    def test_empty_dependency_lanes_uses_default_remote_order(self):
+        self.dep_branch()
+        self.env["AQ_LAND_DEP_LANES"] = ""
+        self.cfg({"gemini": {"mode": "cap"}, "codex": {"mode": "ok"}, "local": {"mode": "ok"}})
+        self.land("--author-lane", "dependabot", expect=0)
+        self.assertEqual(self.cp()["fast_lane"], "dependency-bump")
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(len(self.calls("codex")), 1)
+        self.assertEqual(self.calls("local"), [])
+
+    def test_dependency_lane_exhaustion_stops_without_local(self):
+        self.dep_branch()
+        self.env["AQ_LAND_DEP_LANES"] = ""
+        self.cfg({"gemini": {"mode": "cap"}, "codex": {"mode": "cap"}, "local": {"mode": "ok"}})
+        r = self.land("--author-lane", "dependabot", expect=1)
+        self.assertIn("STOP review: no eligible independent lane", self.stop_line(r))
+        self.assertEqual(self.cp()["fast_lane"], "dependency-bump")
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(len(self.calls("codex")), 1)
+        self.assertEqual(self.calls("local"), [])
+
+    def test_dependabot_manifest_only_uses_fast_lane(self):
+        self.dep_branch()
+        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
+        r = self.land("--author-lane", "Dependabot", expect=0)
+        self.assertIn("fast-lane: dependency-bump (pkg 1.0 -> 2.0)", r.stdout)
+        self.assertEqual(self.cp()["fast_lane"], "dependency-bump")
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(self.calls("local"), [])
+        self.assertIn("Upstream changes reviewed", (self.S / "prompt-gemini.txt").read_text())
+
+    def test_fast_lane_malformed_pass_tries_next_lane(self):
+        self.dep_branch()
+        self.cfg({"gemini": {"mode": "missing_upstream_evidence"}, "codex": {"mode": "ok"}})
+        self.land("--author-lane", "dependabot", expect=0)
+        self.assertEqual(self.cp().get("rc_rounds", 0), 0)
+        self.assertEqual(len(self.calls("codex")), 1)
+        self.assertTrue(any(note.startswith("gemini: malformed PASS") for note in self.cp()["review"]["notes"]))
+
+    def test_fast_lane_malformed_dependency_evidence_tries_next_lane(self):
+        for mode in ("missing_package", "negated_runtime", "no_deployed_runtime", "placeholder_authority",
+                     "negated_authority", "placeholder_closure", "negated_closure", "missing_old",
+                     "multi_package", "failed_active", "unhealthy_active", "changed_without_operands",
+                     "changed_no_differences", "unchanged_explicitly_changed", "arbitrary_closure",
+                     "changed_operand_only", "unchanged_operand_only", "timed_out_active"):
+            with self.subTest(mode=mode):
+                self.tearDown_state(); self.gh_state({})
+                self.dep_branch()
+                self.cfg({"gemini": {"mode": mode}, "codex": {"mode": "ok"}})
+                self.land("--author-lane", "dependabot", expect=0)
+                self.assertEqual(len(self.calls("codex")), 1)
+
+    def test_multi_package_diff_uses_normal_review_path(self):
+        self.dep_branch()
+        self.change("requirements.txt", "pkg>=2.0\nother>=2.0\n")
+        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
+        r = self.land("--author-lane", "dependabot", expect=0)
+        self.assertIn("fast-lane: ambiguous or unsupported dependency diff, normal review path", r.stdout)
+        self.assertEqual(self.cp().get("fast_lane", ""), "")
+        self.assertNotIn("Upstream changes reviewed", (self.S / "prompt-gemini.txt").read_text())
+
+    def test_header_like_lines_in_hunk_use_normal_review_path(self):
+        self.g("checkout", "-q", "main")
+        self.change("requirements.txt", "pkg>=1.0\n-- extra\n")
+        self.g("push", "-q", "origin", "main")
+        self.g("checkout", "-q", "feat/x")
+        for updated in ("pkg>=2.0\n", "pkg>=2.0\n++ extra\n-- extra\n"):
+            with self.subTest(requirements=updated):
+                self.tearDown_state()
+                self.gh_state({})
+                self.g("reset", "-q", "--hard", "origin/main")
+                self.change("requirements.txt", updated)
+                self.cfg({"gemini": {"mode": "ok"}})
+                r = self.land("--author-lane", "dependabot", expect=0)
+                self.assertIn("fast-lane: ambiguous or unsupported dependency diff, normal review path", r.stdout)
+                self.assertEqual(self.cp()["fast_lane"], "")
+
+    def test_evidence_package_and_range_must_match_actual_diff(self):
+        self.dep_branch()
+        self.cfg({"gemini": {"mode": "wrong_package_range"}, "codex": {"mode": "ok"}})
+        self.land("--author-lane", "dependabot", expect=0)
+        self.assertEqual(len(self.calls("codex")), 1)
+
+    def test_criteria_file_help_is_additive(self):
+        r = subprocess.run([sys.executable, str(TOOL), "--help"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("added to dependency-bump criteria", r.stdout)
+
+    def test_fast_lane_accepts_explicit_unchanged_closure_evidence(self):
+        self.dep_branch()
+        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
+        self.land("--author-lane", "dependabot", expect=0)
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(self.calls("codex"), [])
+
+    def test_fast_lane_accepts_changed_closure_reported_with_successful_comparison(self):
+        self.dep_branch()
+        self.cfg({"gemini": {"mode": "changed_exit_zero"}, "codex": {"mode": "ok"}})
+        self.land("--author-lane", "dependabot", expect=0)
+        self.assertEqual(self.calls("codex"), [])
+
+    def test_unsupported_version_constraint_uses_normal_review_path(self):
+        for requirement in ("pkg==2.0", "pkg>=2.0,<3"):
+            with self.subTest(requirement=requirement):
+                self.tearDown_state()
+                self.gh_state({})
+                self.dep_branch()
+                self.change("requirements.txt", requirement + "\n")
+                self.cfg({"gemini": {"mode": "ok"}})
+                self.land("--author-lane", "dependabot", expect=0)
+                self.assertEqual(self.cp()["fast_lane"], "")
+
+    def test_non_manifest_file_means_normal_path(self):
+        self.dep_branch()
+        self.change("scripts/foo2.py", "print(2)\n")
+        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
+        r = self.land("--author-lane", "dependabot", expect=0)
+        self.assertNotIn("fast-lane", r.stdout)
+        self.assertEqual(self.cp().get("fast_lane", ""), "")
+        self.assertNotIn("Upstream changes reviewed", (self.S / "prompt-gemini.txt").read_text())
+
+    def test_default_criteria_reach_every_reviewer_prompt(self):
+        self.dep_branch()
+        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
+        self.land("--author-lane", "claude", expect=0)
+        text = (self.S / "prompt-gemini.txt").read_text()
+        self.assertIn("Fails-without-the-fix", text)
+        self.assertIn("Claims cite measurements", text)
+        self.assertNotIn("Upstream changes reviewed", text)
+
+    def test_missing_default_criteria_file_warns_and_falls_back(self):
+        # a copy of the tool in a tree without config/review-criteria/default.md (ROOT is derived from the tool's location)
+        tree = self.S / "tool-tree"
+        (tree / "scripts" / "ai").mkdir(parents=True)
+        (tree / "scripts" / "ai" / "lib").symlink_to(ROOT / "scripts/ai/lib")
+        (tree / "scripts" / "governance").symlink_to(ROOT / "scripts/governance")
+        copy = tree / "scripts" / "ai" / "aq-land"
+        copy.write_text(TOOL.read_text())
+        self.dep_branch()
+        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
+        with unittest.mock.patch.object(sys.modules[__name__], "TOOL", copy):
+            r = self.land("--author-lane", "claude", expect=0)
+        self.assertIn("WARN default review criteria unreadable", r.stdout)
+        text = (self.S / "prompt-gemini.txt").read_text()
+        self.assertIn("Check correctness, tests, and security of the change.", text)
+        self.assertNotIn("Fails-without-the-fix", text)
+
+    def test_non_dependabot_author_is_not_fast_laned(self):
+        self.dep_branch()
+        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
+        r = self.land("--author-lane", "claude", expect=0)
+        self.assertNotIn("fast-lane", r.stdout)
+        self.assertEqual(self.cp().get("fast_lane", ""), "")
+
+    def test_explicit_lanes_win_and_custom_criteria_retains_dependency_baseline(self):
+        self.dep_branch()
+        crit = self.S / "crit.md"
+        crit.write_text("MY CRITERIA\n")
+        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}, "local": {"mode": "ok"}})
+        r = self.land("--author-lane", "dependabot", "--lanes", "local", "--criteria-file", str(crit), expect=0)
+        self.assertIn("fast-lane: dependency-bump", r.stdout)
+        self.assertEqual(self.calls("gemini"), [])
+        self.assertEqual(len(self.calls("local")), 1)
+        text = (self.S / "prompt-local.txt").read_text()
+        self.assertIn("MY CRITERIA", text)
+        self.assertIn("Upstream changes reviewed", text)
+
+    def test_staged_non_manifest_change_committed_before_review_means_normal_path(self):
+        self.dep_branch()
+        self.change("scripts/foo3.py", "print(3)\n", commit=False)
+        msg = self.S / "msg.txt"
+        msg.write_text("feat: x\n")
+        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
+        r = self.land("--author-lane", "dependabot", "--commit-msg-file", str(msg), expect=0)
+        self.assertNotIn("fast-lane: dependency-bump", r.stdout)
+        self.assertEqual(self.cp()["fast_lane"], "")
+        self.assertNotIn("Upstream changes reviewed", (self.S / "prompt-gemini.txt").read_text())
+
+    def test_malformed_policy_globs_use_the_normal_path(self):
+        for bad in (None, "*", ["*"], [""]):
+            with self.subTest(globs=bad):
+                self.tearDown_state(); self.gh_state({})
+                pol = self.S / "policy.json"
+                pol.write_text(json.dumps({"dependabot_manifest_exemption": {"author": "dependabot[bot]", "manifest_globs": bad}}))
+                self.env["AQ_LAND_POLICY_FILE"] = str(pol)
+                self.dep_branch()
+                self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
+                r = self.land("--author-lane", "dependabot", expect=0)
+                self.assertIn("fast-lane: policy invalid, normal review path", r.stdout)
+                self.assertEqual(self.cp()["fast_lane"], "")
+
+
 class Preflight(Base):
     def test_docs_only_change_is_refused_unless_allowed(self):
         self.g("reset", "-q", "--hard", "origin/main")
@@ -696,6 +1271,8 @@ class Preflight(Base):
         self.assertIn("FAIL: stub gate", line)  # the blocker, never just "tier0 failed"
         log = line.split("full output ")[1]
         self.assertIn("FAIL: stub gate", pathlib.Path(log).read_text())
+        event, = self.failure_events()
+        self.assertEqual((event["kind"], event["head_sha"], event["log_path"]), ("tier0_failed", before, log))
         self.assertEqual(self.g("rev-parse", "HEAD"), before)
         (self.S / "tier0.fail").unlink()
         hook = self.wd / ".git/hooks/pre-commit"
@@ -704,6 +1281,28 @@ class Preflight(Base):
         self.land("--commit-msg-file", str(msg), expect=0)
         self.assertNotEqual(self.g("rev-parse", "HEAD"), before)
         self.assertTrue((self.S / "hook.log").exists())  # hooks ran: no --no-verify
+
+    def test_failed_gate_on_committed_head_reaches_the_outcome_receipt(self):
+        marker = self.S / "tier0.fail"
+        marker.write_text("")
+        head = self.g("rev-parse", "HEAD")
+        r = self.land(expect=1)
+        line = self.stop_line(r)
+        self.assertIn("STOP tier0", line)
+        journal = self.S / "deleg/outputs/aq-land/failure-events.jsonl"
+        self.assertEqual(journal.stat().st_mode & 0o777, 0o600)
+        event, = self.failure_events()
+        self.assertEqual((event["schema"], event["stage"], event["kind"]), (1, "tier0", "tier0_failed"))
+        self.assertEqual((event["head_sha"], event["detail"]), (head, "exit 1"))
+        self.assertEqual(event["log_path"], line.split("full output ")[1])
+        output = pathlib.Path(event["log_path"]).read_text()
+        for marker_text in ("FAIL: stub gate", "stub-secret-stderr"):
+            self.assertIn(marker_text, output)
+            self.assertNotIn(marker_text, journal.read_text())
+        marker.rename(self.S / "tier0.fixed")
+        self.land(expect=0)
+        receipts = (self.S / "deleg/outcome-receipts.jsonl").read_text().splitlines()
+        self.assertEqual([json.loads(receipt)["tier0_failures"] for receipt in receipts], [1])
 
     def test_failing_commit_hook_shows_its_output_and_a_log(self):
         self.change("scripts/bar.py", "print(2)\n", commit=False)
@@ -835,18 +1434,42 @@ class Checks(Base):
     def test_transient_network_error_is_retried_within_the_deadline(self):
         self.env["AQ_LAND_RETRY_S"] = "0.05"
         r = self.run_checks([[{"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}]],
-                            flaky={"cmd": "pr view", "times": 3, "msg": "error connecting to api.github.com\nCheck your internet connection"})
+                            flaky={"cmd": "pr view", "poll_only": True, "times": 3, "msg": "error connecting to api.github.com\nCheck your internet connection"})
         self.assertEqual(self.ghs()["merges"], 1)
         self.assertEqual(r.stdout.count("transient gh error"), 1)  # one line for the whole outage
 
+    def test_transient_graphql_query_error_is_retried(self):
+        self.env["AQ_LAND_RETRY_S"] = "0.05"
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        r = self.run_checks([[ok]], flaky={"cmd": "pr view", "times": 2,
+                                         "msg": "GraphQL: Something went wrong while executing your query"})
+        self.assertEqual(r.stdout.count("transient gh error"), 1)
+        self.assertEqual(self.ghs()["merges"], 1)
+
     def test_persistent_network_failure_stops_at_the_deadline(self):
         self.env.update({"AQ_LAND_RETRY_S": "0.05", "AQ_LAND_CHECKS_TIMEOUT_S": "1"})
-        r = self.run_checks([[]], flaky={"cmd": "pr view", "times": 100000, "msg": "error connecting to api.github.com"}, expect=1)
+        r = self.run_checks([[]], flaky={"cmd": "pr view", "poll_only": True, "times": 100000, "msg": "error connecting to api.github.com"}, expect=1)
         self.assertIn("still failing", self.stop_line(r))
         self.assertNotIn("merges", self.ghs())
 
+    def test_real_clock_deadline_still_times_out(self):
+        # production path: no virtual clock, so the deadline is wall time and nap() really sleeps
+        self.env.pop("AQ_LAND_VIRTUAL_CLOCK")
+        self.env.pop("AQ_LAND_VIRTUAL_STEP_S")
+        self.env.update({"AQ_LAND_CHECKS_TIMEOUT_S": "1", "AQ_LAND_POLL_S": "0.2"})
+        t0 = time.monotonic()
+        r = self.run_checks([[]], required=None, review=False, expect=1)
+        self.assertIn("timed out waiting for: review-disposition", self.stop_line(r))
+        self.assertGreaterEqual(time.monotonic() - t0, 1.0)
+        self.assertNotIn("merges", self.ghs())
+
+    def test_virtual_clock_always_advances_even_with_a_zero_poll(self):
+        self.env.update({"AQ_LAND_VIRTUAL_STEP_S": "0", "AQ_LAND_POLL_S": "0", "AQ_LAND_CHECKS_TIMEOUT_S": "1"})
+        r = self.run_checks([[]], required=None, review=False, expect=1)
+        self.assertIn("timed out waiting for", self.stop_line(r))
+
     def test_non_transient_gh_error_stops_at_once(self):
-        r = self.run_checks([[]], flaky={"cmd": "pr view", "times": 100000, "msg": "HTTP 404: Not Found"}, expect=1)
+        r = self.run_checks([[]], flaky={"cmd": "pr view", "poll_only": True, "times": 100000, "msg": "HTTP 404: Not Found"}, expect=1)
         self.assertIn("STOP gh: gh pr view failed: HTTP 404", self.stop_line(r))
         self.assertEqual(self.ghs()["n_flaky"], 1)
 
@@ -885,6 +1508,29 @@ class Checks(Base):
         self.run_checks([[pend], [pend], [ok]])
         self.assertEqual(self.ghs()["merges"], 1)
 
+    def test_success_duplicate_cannot_mask_a_pending_check(self):
+        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "1"
+        pending = {"name": "test", "status": "IN_PROGRESS", "detailsUrl": "https://x/actions/runs/45"}
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://x/actions/runs/46"}
+        r = self.run_checks([[pending, ok]], expect=1)
+        self.assertIn("timed out waiting for: test", self.stop_line(r))
+        self.assertNotIn("merges", self.ghs())
+        event, = self.failure_events()
+        self.assertEqual((event["stage"], event["kind"], event["pr"]), ("checks", "ci_checks_timeout", 77))
+        self.assertEqual(event["detail"], "timed out waiting for: test")
+        self.assertEqual(event["checks"], [{"name": "test", "run_id": "45", "status": "pending"}])
+
+    def test_success_duplicate_cannot_mask_a_failed_check(self):
+        bad = {"name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://x/actions/runs/47"}
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://x/actions/runs/48"}
+        r = self.run_checks([[bad, ok]], expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertNotIn("merges", self.ghs())
+        event, = self.failure_events()
+        self.assertEqual((event["stage"], event["kind"], event["pr"]), ("checks", "ci_checks_failed", 77))
+        self.assertEqual(event["detail"], "failed: test")
+        self.assertEqual(event["checks"], [{"name": "test", "run_id": "47", "status": "fail"}])
+
     def test_failed_and_missing_required_checks_block_the_merge(self):
         bad = {"name": "test", "status": "COMPLETED", "conclusion": "FAILURE"}
         r = self.run_checks([[bad]], expect=1)
@@ -902,7 +1548,7 @@ class Checks(Base):
         self.land("--optional-check", "flaky", expect=0)
 
     def test_head_that_is_not_the_one_landed_never_reuses_a_green(self):
-        r = self.run_checks([[{"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}]], head_override="e" * 40, expect=1)
+        r = self.run_checks([[{"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}]], check_head_override="e" * 40, expect=1)
         self.assertIn("refusing to reuse checks for another head", self.stop_line(r))
         self.assertNotIn("merges", self.ghs())
 
@@ -912,6 +1558,432 @@ class Checks(Base):
         self.run_checks([[bad], [ok]], required=["review-disposition"])
         self.assertEqual(self.ghs()["reruns"], ["12"])
         self.assertEqual(self.ghs()["merges"], 1)
+
+
+class SelfHealing(Base):
+    LOST = [{"message": "The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error."}]
+
+    def bad(self, job):
+        return {"name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": f"https://x/actions/runs/12/job/{job}"}
+
+    def kinds(self):
+        return [e["kind"] for e in self.failure_events()]
+
+    def reject(self, *lanes):
+        (self.S / "mint_reject_lanes").write_text(json.dumps(list(lanes)))
+
+    def test_non_substantive_pass_on_one_lane_moves_to_the_next_lane_and_lands(self):
+        self.reject("gemini")
+        r = self.land("--lanes", "gemini,codex", expect=0)
+        self.assertEqual(len(self.calls("gemini")), 1)
+        self.assertEqual(len(self.calls("codex")), 1)
+        self.assertEqual(self.ghs()["merges"], 1)
+        self.assertIn("Reviewed-by: codex", self.pr_body())
+        self.assertIn("trying the next eligible lane", r.stdout)
+        event, = self.failure_events()
+        self.assertEqual((event["stage"], event["kind"], event["lane"]), ("receipt", "mint_failed", "gemini"))
+        self.assertIn("no substantive review", event["detail"])
+
+    def test_every_lane_non_substantive_ends_in_review_exhausted(self):
+        self.reject("gemini", "codex")
+        r = self.land("--lanes", "gemini,codex", expect=1)
+        self.assertIn("STOP review: no eligible independent lane", self.stop_line(r))
+        self.assertEqual(self.kinds(), ["mint_failed", "mint_failed", "review_exhausted"])
+        self.assertIn("gemini: receipt mint rejected", self.failure_events()[-1]["detail"])
+        self.assertNotIn("merges", self.ghs())
+
+    def test_other_mint_failure_stops_with_one_mint_failed_event(self):
+        (self.S / "mint_fail_generic").write_text("")
+        r = self.land("--lanes", "gemini,codex", expect=1)
+        self.assertIn("STOP receipt: mint failed", self.stop_line(r))
+        self.assertEqual(self.calls("codex"), [])
+        event, = self.failure_events()
+        self.assertEqual((event["stage"], event["kind"], event["lane"], event["pr"]), ("receipt", "mint_failed", "gemini", 77))
+
+    def test_runner_lost_is_rerun_once_and_the_landing_waits(self):
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        r = self.land_checks([[self.bad(3)], [{"name": "test", "status": "IN_PROGRESS", "detailsUrl": "https://x/nojob"}], [ok]],
+                             annotations={"3": self.LOST}, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["rerun_args"], st["merges"]), (["12"], [["--failed"]], 1))
+        self.assertIn("hosted runner lost communication", r.stdout)
+        event, = self.failure_events()
+        self.assertEqual((event["stage"], event["kind"], event["pr"]), ("checks", "checks_infra_runner_lost", 77))
+
+    def test_second_runner_loss_on_the_same_head_stops(self):
+        r = self.land_checks([[self.bad(3)], [self.bad(4)]], annotations={"3": self.LOST, "4": self.LOST}, expect=1)
+        self.assertIn("lost communication again after one rerun", self.stop_line(r))
+        self.assertEqual(self.ghs()["reruns"], ["12"])
+        self.assertNotIn("merges", self.ghs())
+        self.assertEqual(self.kinds(), ["checks_infra_runner_lost", "checks_infra_runner_lost"])
+
+    def test_ordinary_failure_with_other_annotations_is_not_rerun(self):
+        r = self.land_checks([[self.bad(3)]], annotations={"3": [{"message": "Process completed with exit code 1."}]}, expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertNotIn("reruns", self.ghs())
+        self.assertEqual(self.kinds(), ["ci_checks_failed"])
+
+    def test_every_stop_path_writes_one_event_with_a_stable_kind(self):
+        r = self.land("--lanes", "bogus", expect=1)
+        self.assertIn("unknown lane", self.stop_line(r))
+        event, = self.failure_events()
+        self.assertEqual((event["stage"], event["kind"]), ("review", "review_stopped"))
+        self.tearDown_state()
+        (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink()
+        self.cfg({"gemini": {"mode": "negative"}})
+        self.land("--lanes", "gemini", expect=1)
+        self.assertEqual(self.kinds(), ["review_negative"])
+        self.tearDown_state()
+        (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink()
+        self.cfg({})
+        self.gh_state({"merge_error": "HTTP 405: not mergeable"})
+        self.land("--lanes", "gemini", expect=1)
+        self.assertEqual(self.kinds(), ["merge_failed"])
+
+    def test_rerun_waits_for_the_run_to_complete_then_happens_once(self):
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.land_checks([[self.bad(3)]] * 4 + [[ok]], annotations={"3": self.LOST}, run_status=["in_progress", "in_progress", "completed"], expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["merges"]), (["12"], 1))
+
+    def test_two_failed_jobs_in_one_run_are_one_rerun(self):
+        def job(name, j, ok=False):
+            return {"name": name, "status": "COMPLETED", "conclusion": "SUCCESS" if ok else "FAILURE", "detailsUrl": f"https://x/actions/runs/12/job/{j}"}
+        self.gh_state({"rollups": [[job("test", 3), job("lint", 5), RD_OK], [job("test", 3), job("lint", 5), RD_OK],
+                                   [job("test", 8, True), job("lint", 9, True), RD_OK]],
+                       "required": ["test", "lint"], "jobs": {}, "annotations": {"3": self.LOST, "5": self.LOST}})
+        self.land("--lanes", "gemini", expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["merges"]), (["12"], 1))
+
+    def test_failing_rerun_call_is_typed_and_bounded_not_a_crash(self):
+        r = self.land_checks([[self.bad(3)]], annotations={"3": self.LOST}, rerun_fail=True, expect=1)
+        self.assertIn("gh run rerun failed", self.stop_line(r))
+        self.assertEqual(self.kinds(), ["checks_infra_runner_lost", "checks_runner_rerun_failed", "checks_runner_rerun_failed", "checks_runner_rerun_failed"])
+
+    def test_annotation_api_error_is_unknown_not_a_loss(self):
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.land_checks([[self.bad(3)]] * 4 + [[ok]], annotations={"3": self.LOST}, annotation_errors=2, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["merges"]), (["12"], 1))
+        self.assertEqual(self.kinds(), ["checks_infra_runner_lost"])
+
+    def test_persistent_annotation_api_error_is_an_ordinary_failure(self):
+        r = self.land_checks([[self.bad(3)]], annotations={"3": self.LOST}, annotation_errors=1000, expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertNotIn("reruns", self.ghs())
+        self.assertEqual(self.kinds(), ["ci_checks_failed"])
+
+    def test_rejected_lane_stays_skipped_after_main_advances_during_review(self):
+        self.reject("gemini")
+        self.cfg({"gemini": {"mode": "ok", "side": "main_moves"}})
+        self.land("--lanes", "gemini,codex", expect=0)
+        self.assertEqual((len(self.calls("gemini")), len(self.calls("codex"))), (1, 1))
+        self.assertEqual(self.ghs()["merges"], 1)
+
+    def job(self, name, j):
+        return {"name": name, "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": f"https://x/actions/runs/12/job/{j}"}
+
+    def lc(self, rollups, required, expect, **extra):
+        rollups = [r + [RD_OK] for r in rollups]
+        self.gh_state({"rollups": rollups, "required": required, "jobs": {}, **extra})
+        return self.land("--lanes", "gemini", expect=expect)
+
+    def test_a_different_job_lost_on_attempt_two_is_rerun_again_not_a_hang(self):
+        ok = lambda n: {"name": n, "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.lc([[self.job("test", 3), ok("lint")], [ok("test"), self.job("lint", 5)], [ok("test"), self.job("lint", 5)], [ok("test"), ok("lint")]], ["test", "lint"], 0,
+                    annotations={"3": self.LOST, "5": self.LOST})
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["merges"]), (["12", "12"], 1))
+
+    def test_runner_loss_on_a_third_attempt_stops_with_the_typed_event_within_bounds(self):
+        ok = lambda n: {"name": n, "status": "COMPLETED", "conclusion": "SUCCESS"}
+        r = self.lc([[self.job("test", 3), ok("lint"), ok("docs")], [ok("test"), self.job("lint", 5), ok("docs")],
+                     [ok("test"), self.job("lint", 5), ok("docs")], [ok("test"), ok("lint"), self.job("docs", 7)]], ["test", "lint", "docs"], 1,
+                    annotations={"3": self.LOST, "5": self.LOST, "7": self.LOST})
+        self.assertIn("exhausted", self.stop_line(r))
+        self.assertEqual(self.ghs()["reruns"], ["12", "12"])
+        self.assertEqual(self.kinds()[-1], "checks_runner_rerun_failed")
+        self.assertNotIn("merges", self.ghs())
+
+    def test_non_list_annotation_json_is_unknown_with_an_event_not_a_crash(self):
+        for raw in ("null", '{"message": "Not Found"}', '"x"'):
+            self.tearDown_state()
+            (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink(missing_ok=True)
+            r = self.lc([[self.bad(3)]], ["test"], 1, annotations_raw=raw)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertIn("failed: test", self.stop_line(r))
+            self.assertNotIn("reruns", self.ghs())
+            self.assertEqual(self.kinds()[0], "checks_runner_lost_unknown")
+            self.assertIn("not a JSON list", self.failure_events()[0]["detail"])
+
+    def test_unusable_run_view_is_bounded_one_event_then_an_ordinary_failure(self):
+        cases = ({"run_view_fail": True}, {"run_view_raw": "null"}, {"run_view_raw": "[]"}, {"run_view_raw": '{"status": "completed"}'},
+                 {"run_view_raw": '{"status": "completed", "attempt": true}'}, {"run_view_raw": '{"status": "completed", "attempt": 0}'})
+        for extra in cases:
+            self.tearDown_state()
+            (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink(missing_ok=True)
+            r = self.lc([[self.bad(3)]], ["test"], 1, annotations={"3": self.LOST}, **extra)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertEqual(self.stop_line(r), "aq-land: STOP checks: failed: test", extra)
+            self.assertNotIn("reruns", self.ghs())
+            self.assertEqual(self.kinds(), ["checks_infra_runner_lost", "checks_runner_rerun_unknown", "ci_checks_failed"], extra)
+
+    def test_many_lost_jobs_of_one_run_make_one_failing_rerun_call_per_poll(self):
+        names = ["a-job", "b-job", "c-job"]
+        r = self.lc([[self.job(n, 3 + i) for i, n in enumerate(names)]], names, 1, rerun_fail=True,
+                    annotations={"3": self.LOST, "4": self.LOST, "5": self.LOST})
+        self.assertIn("gh run rerun failed 3 times", self.stop_line(r))
+        self.assertEqual(self.ghs()["rerun_calls"], ["12", "12", "12"])
+        self.assertEqual(self.kinds().count("checks_runner_rerun_failed"), 3)
+
+    def test_cancelled_job_is_infra_even_when_the_annotation_lookup_keeps_failing(self):
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.land_checks([[self.cancelled(3)]] * 5 + [[ok]], annotation_errors=1000, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["merges"]), (["12"], 1))
+
+    def test_mixed_lost_and_ordinary_failures_never_rerun_in_either_sort_order(self):
+        for lost_name, plain_name in (("a-lost", "z-plain"), ("z-lost", "a-plain")):
+            self.tearDown_state()
+            self.lc([[self.job(lost_name, 3), self.job(plain_name, 5)]], [lost_name, plain_name], 1,
+                    annotations={"3": self.LOST, "5": [{"message": "Process completed with exit code 1."}]})
+            self.assertNotIn("reruns", self.ghs())
+            self.assertEqual(self.kinds()[-1], "ci_checks_failed")
+            (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink(missing_ok=True)
+
+    def test_old_boolean_runs_checkpoint_resumes_counts_toward_the_cap_and_is_rewritten(self):
+        ok = lambda n: {"name": n, "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "2"
+        self.lc([[self.job("test", 3), ok("lint"), ok("docs")]], ["test", "lint", "docs"], 1, annotations={"3": self.LOST})
+        cp_file = next((self.S / "state").glob("*/checkpoint.json"))
+        cp = json.loads(cp_file.read_text())
+        runs = cp["runner_lost"]["runs"]
+        self.assertEqual(list(runs.values()), [{"attempt": 1, "count": 1}])
+        cp["runner_lost"]["runs"] = {k: True for k in runs}  # the previous slice's shape
+        cp_file.write_text(json.dumps(cp))
+        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "2"
+        g = self.ghs()
+        g.update({"rollups": [[ok("test"), self.job("lint", 5), ok("docs"), RD_OK], [ok("test"), self.job("lint", 5), ok("docs"), RD_OK],
+                              [ok("test"), ok("lint"), self.job("docs", 7), RD_OK]],
+                  "attempt": 2, "run_status": ["completed"], "reruns": [], "annotations": {"5": self.LOST, "7": self.LOST}})
+        self.gh_state(g)
+        r = self.land("--lanes", "gemini", expect=1)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertNotIn("unexpected", r.stderr)
+        self.assertIn("exhausted", self.stop_line(r))  # the old boolean counted as one spent rerun
+        self.assertEqual(self.ghs()["reruns"], ["12"])
+        self.assertEqual(self.kinds()[-1], "checks_runner_rerun_failed")
+        self.assertEqual(list(json.loads(cp_file.read_text())["runner_lost"]["runs"].values()), [{"attempt": 2, "count": 2}])
+
+    PLAIN = [{"message": "Process completed with exit code 1."}]
+
+    def mixed(self, lost_first, unknown_notes, expect):
+        lost_name, unk_name = ("a-job", "z-job") if lost_first else ("z-job", "a-job")
+        ok = lambda n: {"name": n, "status": "COMPLETED", "conclusion": "SUCCESS"}
+        return self.lc([[self.job(lost_name, 3), self.job(unk_name, 5)]] * 4 + [[ok(lost_name), ok(unk_name)]], [lost_name, unk_name], expect,
+                       annotations={"3": self.LOST, "5": unknown_notes}, annotation_error_jobs={"5": 2})
+
+    def test_rerun_waits_for_an_unknown_sibling_then_happens_once_when_it_resolves_as_lost(self):
+        for lost_first in (True, False):
+            self.tearDown_state()
+            self.mixed(lost_first, self.LOST, 0)
+            st = self.ghs()
+            self.assertEqual((st["reruns"], st["rerun_unresolved"], st["merges"]), (["12"], [0], 1), lost_first)
+
+    def test_unknown_sibling_that_resolves_as_ordinary_stops_without_a_rerun(self):
+        for lost_first in (True, False):
+            self.tearDown_state()
+            (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink(missing_ok=True)
+            self.mixed(lost_first, self.PLAIN, 1)
+            self.assertNotIn("reruns", self.ghs(), lost_first)
+            self.assertEqual(self.kinds()[-1], "ci_checks_failed")
+
+    def test_unknown_sibling_that_never_resolves_becomes_an_ordinary_failure_without_a_rerun(self):
+        self.tearDown_state()
+        self.lc([[self.job("a-job", 3), self.job("z-job", 5)]], ["a-job", "z-job"], 1, annotations={"3": self.LOST}, annotation_error_jobs={"5": 1000})
+        self.assertNotIn("reruns", self.ghs())
+        self.assertEqual(self.kinds()[-1], "ci_checks_failed")
+
+    def cancelled(self, job):
+        return {**self.job("test", job), "conclusion": "CANCELLED"}
+
+    def test_cancelled_job_on_the_same_head_without_annotation_is_infra_rerun_once(self):
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.land_checks([[self.cancelled(3)], [self.cancelled(3)], [ok]], annotations={"3": []}, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["rerun_args"], st["merges"]), (["12"], [["--failed"]], 1))
+        self.assertEqual(self.kinds(), ["checks_infra_runner_lost"])
+
+    def test_second_cancellation_counts_toward_the_cap_and_stops(self):
+        r = self.land_checks([[self.cancelled(3)], [self.cancelled(4)]], annotations={"3": [], "4": []}, expect=1)
+        self.assertIn("again after one rerun", self.stop_line(r))
+        self.assertEqual(self.ghs()["reruns"], ["12"])
+
+    def test_failure_conclusion_without_annotation_is_still_ordinary(self):
+        self.land_checks([[self.bad(3)]], annotations={"3": []}, expect=1)
+        self.assertNotIn("reruns", self.ghs())
+        self.assertEqual(self.kinds(), ["ci_checks_failed"])
+
+    def land_checks(self, rollups, expect, **extra):
+        rollups = [r + [RD_OK] for r in rollups]
+        self.gh_state({"rollups": rollups, "required": ["test"], "jobs": {}, **extra})
+        return self.land("--lanes", "gemini", expect=expect)
+
+
+class MergeFreshness(Base):
+    """G0: a PR whose CI ran on an older main is updated and re-checked, never merged on stale results."""
+    OK = [{"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}, RD_OK]
+    MERGE_IN_PROGRESS = "GraphQL: Merge already in progress (mergePullRequest)"
+
+    def jsonl(self):
+        p = self.S / "deleg/outputs/aq-land/merge-freshness.jsonl"
+        return [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
+
+    def test_up_to_date_pr_merges_without_update(self):
+        self.gh_state({})
+        self.land(expect=0)
+        st = self.ghs()
+        self.assertEqual((st["merges"], st.get("updates", 0)), (1, 0))
+        row = self.jsonl()[0]
+        self.assertEqual((row["pr"], row["was_behind"], row["updates"], row["extra_ci_wait_s"], row["merged"]), (77, False, 0, 0, True))
+
+    def test_merge_in_progress_completes_on_expected_head(self):
+        self.gh_state({"merge_error": self.MERGE_IN_PROGRESS, "post_merge_views": [{"state": "OPEN"}, {"state": "MERGED"}]})
+        result = self.land(expect=0)
+        self.assertIn("merge already in progress; waiting for merge completion", result.stdout)
+        state = self.ghs()
+        self.assertEqual(state["merges"], 1)
+        self.assertEqual(state["post_merge_views"], [])
+        self.assertIs(self.jsonl()[0]["merged"], True)
+        checkpoint = next((self.S / "state").glob("*/checkpoint.json"))
+        self.assertIsNone(json.loads(checkpoint.read_text())["expected_checks"])
+        receipts = (self.S / "deleg" / "outcome-receipts.jsonl").read_text().splitlines()
+        self.assertEqual([json.loads(line)["pr"] for line in receipts], [77])
+
+    def test_merge_in_progress_stops_if_head_changes(self):
+        self.gh_state({"merge_error": self.MERGE_IN_PROGRESS, "post_merge_views": [{"state": "MERGED", "headRefOid": "e" * 40}]})
+        result = self.land(expect=1)
+        self.assertIn("STOP merge: PR #77 head changed", self.stop_line(result))
+        self.assertFalse((self.S / "deleg" / "outcome-receipts.jsonl").exists())
+
+    def test_merge_in_progress_stops_on_timeout_or_closure(self):
+        self.env["AQ_LAND_MERGE_POLL_TIMEOUT_S"] = "0"
+        for state, message in (("OPEN", "is still OPEN after merge-in-progress"), ("CLOSED", "is CLOSED after merge-in-progress")):
+            with self.subTest(state=state):
+                self.tearDown_state()
+                self.gh_state({"merge_error": self.MERGE_IN_PROGRESS, "post_merge_views": [{"state": state}]})
+                result = self.land(expect=1)
+                self.assertIn(f"STOP merge: PR #77 {message}", self.stop_line(result))
+                self.assertFalse((self.S / "deleg" / "outcome-receipts.jsonl").exists())
+
+    def test_non_race_merge_error_stops_without_polling(self):
+        views = [{"state": "MERGED"}]
+        self.gh_state({"merge_error": "Pull Request is not mergeable", "post_merge_views": views})
+        result = self.land(expect=1)
+        self.assertIn("STOP gh: gh pr merge failed: Pull Request is not mergeable", self.stop_line(result))
+        self.assertEqual(self.ghs()["post_merge_views"], views)
+
+    def test_behind_pr_is_updated_rechecked_then_merged(self):
+        self.env["AQ_LAND_POLL_S"] = "0.5"  # extra_ci_wait_s is virtual-clock time: one pending poll after the update must span a rounded tenth
+        self.gh_state({"main_moves_at_wait": True, "after_update_rollups": [[{"name": "test", "status": "IN_PROGRESS", "detailsUrl": "https://x/nojob"}, RD_OK], self.OK]})
+        r = self.land(expect=0)
+        st = self.ghs()
+        self.assertEqual((st["updates"], st["merges"]), (1, 1))
+        self.assertIn("is behind origin/main; updating", r.stdout)
+        calls = st["calls"]
+        self.assertLess(calls.index("pr update-branch 77"), len(calls) - 1 - calls[::-1].index("pr merge 77"))
+        row = self.jsonl()[0]
+        self.assertEqual((row["was_behind"], row["updates"], row["merged"]), (True, 1, True))
+        self.assertGreater(row["extra_ci_wait_s"], 0)
+
+    def test_resumed_settled_path_also_updates_when_behind(self):
+        self.gh_state({"required": ["never-reported"]})
+        self.land(expect=1)  # PR pushed, reviewed, receipted; stops at checks
+        g = self.ghs()
+        g.update({"required": ["test"], "main_moves_at_wait": True, "after_update_rollups": [self.OK]})
+        (self.S / "gh.json").write_text(json.dumps(g))
+        r = self.land(expect=0)
+        self.assertIn("resuming PR #77", r.stdout)
+        st = self.ghs()
+        self.assertEqual((st["updates"], st["merges"], st["creates"]), (1, 1, 1))
+        self.assertEqual(len(self.calls("gemini")), 1)  # the update kept the review; no second one
+
+    def test_update_bound_exhausted_stops_without_merging(self):
+        self.gh_state({"main_moves_at_wait": True, "keep_moving": True, "after_update_rollups": [self.OK]})
+        r = self.land("--max-updates", "1", expect=1)
+        self.assertIn("still behind origin/main after 1 update(s)", self.stop_line(r))
+        st = self.ghs()
+        self.assertEqual(st["updates"], 1)
+        self.assertNotIn("merges", st)
+        row = self.jsonl()[0]
+        self.assertEqual((row["was_behind"], row["merged"]), (True, False))
+
+    def test_main_advancing_after_the_check_is_caught_by_the_final_recheck(self):
+        self.gh_state({"move_after_state_view": 1, "after_update_rollups": [self.OK]})
+        self.land(expect=0)
+        st = self.ghs()
+        self.assertEqual((st["updates"], st["merges"]), (1, 1))
+
+    def test_non_strict_protection_is_flagged_and_logged(self):
+        self.gh_state({})
+        r = self.land(expect=0)
+        self.assertIn("main protection is not strict", r.stdout)
+        self.assertIs(self.jsonl()[0]["strict"], False)
+
+    def test_strict_protection_has_no_warning(self):
+        self.gh_state({"strict": True})
+        r = self.land(expect=0)
+        self.assertNotIn("not strict", r.stdout)
+        self.assertIs(self.jsonl()[0]["strict"], True)
+
+    def test_resume_adopts_a_github_update_instead_of_a_second_merge(self):
+        self.gh_state({"required": ["never-reported"]})
+        self.land(expect=1)  # PR pushed, reviewed, receipted; stops at checks
+        c = self.S / "c9"
+        gi = ["git", "-C", str(c), "-c", "user.name=x", "-c", "user.email=x@x"]
+        subprocess.run(["git", "clone", "-q", str(self.S / "origin.git"), str(c)], check=True)
+        (c / "m.txt").write_text("m\n")
+        subprocess.run([*gi, "add", "."], check=True)
+        subprocess.run([*gi, "commit", "-qm", "main moves"], check=True)
+        subprocess.run([*gi, "push", "-q", "origin", "HEAD:main"], check=True)
+        subprocess.run([*gi, "checkout", "-q", "-b", "pr", "origin/" + self.g("rev-parse", "--abbrev-ref", "HEAD")], check=True)
+        subprocess.run([*gi, "merge", "-q", "--no-ff", "-m", "Merge main", "origin/main"], check=True)
+        subprocess.run([*gi, "push", "-q", "origin", "HEAD:" + self.g("rev-parse", "--abbrev-ref", "HEAD")], check=True)  # what GitHub update-branch did
+        g = self.ghs()
+        g.update({"required": ["test"]})
+        (self.S / "gh.json").write_text(json.dumps(g))
+        r = self.land(expect=0)
+        self.assertIn("adopted the PR branch update", r.stdout)
+        st = self.ghs()
+        self.assertEqual((st.get("updates", 0), st["merges"]), (0, 1))
+        self.assertEqual(len(self.calls("gemini")), 1)
+        merges = self.g("rev-list", "--merges", "--count", "origin/main..HEAD")
+        self.assertEqual(merges, "1")
+
+    def test_after_an_update_the_ordinary_checks_must_reappear(self):
+        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "2"
+        # protection requires ONLY review-disposition: the wait for "test" can come solely from the carry-forward
+        self.gh_state({"required": ["review-disposition"], "main_moves_at_wait": True, "after_update_rollups": [[RD_OK]]})
+        r = self.land(expect=1)
+        self.assertIn("timed out waiting for: test", self.stop_line(r))
+        self.assertNotIn("merges", self.ghs())
+
+    def test_carried_checks_survive_an_interrupted_run(self):
+        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "2"
+        self.gh_state({"required": ["review-disposition"], "main_moves_at_wait": True, "after_update_rollups": [[RD_OK]]})
+        self.land(expect=1)  # updated, then stopped waiting for the ordinary check
+        cp = json.loads(next(self.S.glob("**/checkpoint.json")).read_text())
+        self.assertEqual(cp["expected_checks"]["names"], ["test"])
+        g = self.ghs()
+        g.update({"rollups": [[RD_OK], [RD_OK], self.OK]})  # a rerun's first polls still lack "test"
+        (self.S / "gh.json").write_text(json.dumps(g))
+        self.land(expect=0)
+        st = self.ghs()
+        self.assertEqual(st["merges"], 1)
+        self.assertEqual(st["rollups"], [self.OK])  # the rerun polled past both review-only rollups instead of merging on the first
+        cp = json.loads(next(self.S.glob("**/checkpoint.json")).read_text())
+        self.assertIsNone(cp.get("expected_checks"))
 
 
 class Friction(Base):
@@ -952,9 +2024,70 @@ class Friction(Base):
         (self.S / "body.md").write_text(BODY.replace("- scope", "- scope v2"))
         self.land(expect=1)
         calls = self.ghs()["calls"]
-        edit = calls.index("pr edit 77")
-        self.assertEqual([i for i, c in enumerate(calls) if c == "RECEIPT publish"][-1] < edit, True, calls)
+        publication = ["RECEIPT publish", "pr edit 77"]
+        self.assertEqual([call for call in calls if call in publication], publication * 2)
         self.assertEqual(len(self.published()), 2)
+
+    def test_draft_resumes_only_after_published_receipt_verifies(self):
+        failure = self.S / "draft_verify_fail"
+        failure.write_text("1")
+        line = self.stop_line(self.land(expect=1))
+        self.assertIn("published receipt could not be verified", line)
+        state = self.ghs()
+        self.assertTrue(state["prs"][0]["draft"])
+        self.assertNotIn("pr ready 77", state["calls"])
+        self.assertEqual(len(self.published()), 1)
+        published_body = state["prs"][0]["body"]
+        self.assertNotIn("Review receipt publication is in progress.", published_body)
+        failure.unlink()
+        result = self.raw()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        state = self.ghs()
+        self.assertEqual(state["prs"][0]["body"], published_body)
+        calls = state["calls"]
+        self.assertEqual(calls.count("pr edit 77"), 1)
+        self.assertEqual(state["creates"], 1)
+        self.assertEqual(calls.count("RECEIPT publish"), 1)
+        self.assertLess(calls.index("RECEIPT publish"), calls.index("RECEIPT verify"))
+        self.assertLess(calls.index("RECEIPT verify"), calls.index("pr ready 77"))
+        self.assertEqual(calls.count("RECEIPT verify"), 2)
+        self.assertEqual(len(self.calls("gemini")), 1)
+
+    def test_changed_head_during_published_receipt_verification_stays_draft(self):
+        self.gh_state({"move_head_on_verify": True})
+        line = self.stop_line(self.land(expect=1))
+        self.assertIn("changed during receipt verification", line)
+        state = self.ghs()
+        self.assertTrue(state["prs"][0]["draft"])
+        self.assertNotIn("pr ready 77", state["calls"])
+
+    def test_merge_is_refused_when_receipt_verify_fails(self):
+        head = self.g("rev-parse", "HEAD")
+        (self.S / "verify_fail").write_text("1")
+        line = self.stop_line(self.land(expect=1))
+        self.assertIn("merge", line)
+        self.assertIn("receipt verify refused the merge", line)
+        self.assertEqual(self.ghs().get("merges", 0), 0)
+        receipt, = (self.S / "state").rglob(f"pr77-{head[:12]}.json")
+        self.assertIn(f"verify --require-revocation-check {receipt} --pr 77 --head {head}",
+                      (self.S / "receipt.log").read_text().splitlines())
+        (self.S / "verify_fail").unlink()
+        self.land(expect=0)  # a resume after the receipt verifies merges
+
+    def test_resume_without_local_receipt_verifies_the_published_one_and_fails_closed(self):
+        (self.S / "verify_fail").write_text("1")
+        self.land(expect=1)
+        gone = [f for f in (self.S / "state").rglob("pr*-*.json")]
+        self.assertTrue(gone)
+        for f in gone:
+            f.unlink()
+        (self.S / "receipt.log").write_text("")
+        line = self.stop_line(self.land(expect=1))
+        self.assertIn("receipt verify refused the merge", line)
+        self.assertEqual(self.ghs().get("merges", 0), 0)
+        self.assertRegex((self.S / "receipt.log").read_text(), r"verify --require-revocation-check --pr \d+ --head [0-9a-f]{40}")
+        (self.S / "verify_fail").unlink()
+        self.land(expect=0)
 
     def test_bad_body_format_stops_in_preflight_before_any_review_or_push(self):
         (self.S / "body.md").write_text(BODY.replace("## Details", "## Summary"))
@@ -978,5 +2111,51 @@ class Friction(Base):
         self.land(expect=0)
 
 
+def _flatten(suite):
+    for t in suite:
+        if isinstance(t, unittest.TestSuite):
+            yield from _flatten(t)
+        else:
+            yield t
+
+
+def _run_one_test(test_name: str) -> tuple[str, bool, str]:
+    import io
+    suite = unittest.defaultTestLoader.loadTestsFromName(test_name, sys.modules["__main__"])
+    buf = io.StringIO()
+    res = unittest.TextTestRunner(stream=buf, verbosity=1).run(suite)
+    return test_name, res.wasSuccessful(), buf.getvalue()
+
+
+def _run_sharded():
+    """Each test owns a private tempdir/bare origin and shares nothing, so the subprocess-heavy tests run in a
+    dynamic process pool; serially they exceed the 120 s per-file CI limit (run-test-group.py). AQ_LAND_TEST_JOBS=1 runs serially."""
+    import concurrent.futures
+    import time
+
+    jobs = int(os.environ.get("AQ_LAND_TEST_JOBS", "0")) or min(8, os.cpu_count() or 1)
+    if jobs <= 1 or len(sys.argv) > 1:  # selectors and unittest flags need plain unittest semantics
+        unittest.main()
+    # Schedule DepFastLane first so multi-subTest methods never land at the tail of the pool.
+    names = sorted(
+        (t.id().removeprefix("__main__.") for t in _flatten(unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"]))),
+        key=lambda n: (0 if n.startswith("DepFastLane.") else 1, n),
+    )
+    t0 = time.monotonic()
+    failed: list[tuple[str, str]] = []
+    with concurrent.futures.ProcessPoolExecutor(max_workers=jobs) as pool:
+        for name, ok, out in pool.map(_run_one_test, names):
+            sys.stderr.write("." if ok else "F")
+            sys.stderr.flush()
+            if not ok:
+                failed.append((name, out))
+    dt = time.monotonic() - t0
+    sys.stderr.write(f"\n----------------------------------------------------------------------\nRan {len(names)} tests in {dt:.3f}s\n\n")
+    for _, out in failed:
+        sys.stderr.write(out + "\n")
+    sys.stderr.write("OK\n" if not failed else f"FAILED (failures={len(failed)})\n")
+    sys.exit(1 if failed else 0)
+
+
 if __name__ == "__main__":
-    unittest.main()
+    _run_sharded()
