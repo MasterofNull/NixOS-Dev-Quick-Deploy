@@ -37,9 +37,9 @@ record_result() {
 
     TEST_RESULTS["$name"]="$status"
     case "$status" in
-        PASS) ((TEST_PASS++)) ;;
-        FAIL) ((TEST_FAIL++)) ;;
-        SKIP) ((TEST_SKIP++)) ;;
+        PASS) TEST_PASS=$((TEST_PASS + 1)) ;;
+        FAIL) TEST_FAIL=$((TEST_FAIL + 1)) ;;
+        SKIP) TEST_SKIP=$((TEST_SKIP + 1)) ;;
     esac
 
     if [[ "$status" == "PASS" ]]; then
@@ -126,16 +126,20 @@ test_boot() {
         -enable-kvm \
         -no-reboot >"$boot_log" 2>&1 || qemu_rc=$?
 
-    if [[ $qemu_rc -eq 0 || $qemu_rc -eq 124 ]] && grep -q "BOOT_SUCCESS" "$boot_log"; then
-        record_result "boot" "PASS"
-    else
+    # BOOT_SUCCESS is printed before the guest hands off to /bin/sh, so a later panic/oops must
+    # still fail the test: any fatal marker anywhere in the log overrides the success marker.
+    if grep -qE "Kernel panic|BUG:|Oops|end Kernel panic" "$boot_log"; then
         if grep -q "Kernel panic" "$boot_log"; then
             record_result "boot" "FAIL" "Kernel panic during boot"
         elif grep -q "BUG:" "$boot_log"; then
             record_result "boot" "FAIL" "Kernel BUG detected"
         else
-            record_result "boot" "FAIL" "Boot did not complete"
+            record_result "boot" "FAIL" "Kernel Oops detected"
         fi
+    elif [[ $qemu_rc -eq 0 || $qemu_rc -eq 124 ]] && grep -q "BOOT_SUCCESS" "$boot_log"; then
+        record_result "boot" "PASS"
+    else
+        record_result "boot" "FAIL" "Boot did not complete"
     fi
 
     rm -f "$initramfs" "$boot_log"
