@@ -442,12 +442,24 @@ cmd_delegate() {
         resolved_model="$(resolve_model_tier "$model_tier")" || die "Unable to resolve Claude model tier '$model_tier'"
     fi
 
+    local findings_path="$DELEGATION_DIR/findings/${id}.jsonl"
+    local ledger_path="$DELEGATION_DIR/ledger/${id}.jsonl"
+    local findings_block=""
+    if [[ -f "$SCRIPT_DIR/aq-ledger" ]]; then
+        findings_block="=== DURABLE FINDINGS CHECKPOINT ===
+ledger_path: ${ledger_path} | findings_path: ${findings_path}
+Append verified facts as you go (root_cause, fix+commit_sha, test pass/fail, fact — no speculation):
+scripts/ai/aq-ledger finding --id ${id} --kind <root_cause|fix|test|fact> --fact \"<verified fact>\"
+
+"
+    fi
+
     # Phase 33.5: prepend role tag so Claude knows its specialization
     local full_prompt="${grounding:+$grounding
 
 }[ROLE: ${role}]
 
-${prompt}"
+${findings_block}${prompt}"
 
     info "Delegating task: $id"
     info "Role:            $role"
@@ -484,7 +496,7 @@ ${prompt}"
     trap 'exit 130' INT
     local ledger_task="${prompt:0:120}"
     local ledger_args=(init --id="$id" --lane=claude --role="$role" --task="${ledger_task//$'\n'/ }"
-        --pid="$$" --resume-policy=confirm)
+        --pid="$$" --resume-policy=confirm --findings-path="$findings_path")
     [[ -z "$PROMPT_FILE" ]] || ledger_args+=(--brief-path="$PROMPT_FILE")
     ledger "${ledger_args[@]}"
     audit_event_start "claude" "$id" "${prompt:0:200}" || true

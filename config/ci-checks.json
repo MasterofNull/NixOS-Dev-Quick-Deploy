@@ -253,6 +253,17 @@
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },
     {
+      "id": "flake-validation-bounds-test",
+      "cmd": "scripts/testing/test-flake-validation-bounds.py",
+      "paths": [
+        ".github/workflows/test.yml"
+      ],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#syntax"
+    },
+    {
       "id": "validate-echo-colors",
       "cmd": "scripts/testing/validate-echo-colors.sh",
       "paths": [
@@ -830,9 +841,11 @@
         "scripts/ai/aq-gap-import",
         "scripts/ai/aq-knowledge-import.sh",
         "scripts/ai/aq-ledger",
+        "scripts/ai/aq-resume",
         "scripts/ai/lib/work_ledger.py",
         "scripts/governance/tier0.d/check-work-ledger.sh",
         "scripts/testing/test-work-ledger.py",
+        "scripts/testing/test-s4-reboot-ready.py",
         "scripts/testing/test-aq-a2a-audit.py",
         "scripts/testing/test-aq-context-packet.py",
         "scripts/testing/test-aq-agent-launcher.py",
@@ -924,7 +937,11 @@
         "scripts/testing/test-aq-approve-headless.py",
         "scripts/testing/test-aq-greenlight.py",
         "scripts/ai/aq-greenlight",
-        "scripts/ai/lib/greenlight.py"
+        "scripts/ai/lib/greenlight.py",
+        "scripts/ai/aq-archive",
+        "scripts/governance/tier0.d/check-archive-size.sh",
+        "scripts/testing/test-aq-archive.py",
+        "scripts/testing/test-s2-findings.py"
       ],
       "needs": [
         "python3",
@@ -1024,7 +1041,10 @@
         "scripts/testing/test-aq-worktree-reap.py",
         "scripts/testing/test-rsi-convene-rounds.py",
         "scripts/testing/test-work-ledger.py",
-        "scripts/testing/test-aq-greenlight.py"
+        "scripts/testing/test-s4-reboot-ready.py",
+        "scripts/testing/test-aq-greenlight.py",
+        "scripts/testing/test-aq-archive.py",
+        "scripts/testing/test-s2-findings.py"
       ]
     },
     {

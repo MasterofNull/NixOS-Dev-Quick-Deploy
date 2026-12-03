@@ -266,6 +266,40 @@ def env_int(name, default):
         return default
 
 
+def drain_flag_path() -> Path:
+    return Path(os.environ.get("AQ_DRAIN_FILE") or f"/run/user/{os.getuid()}/aq-drain")
+
+
+_VCLOCK = [None]  # [virtual now] when AQ_LAND_VIRTUAL_CLOCK=1, else None
+
+
+def now():
+    """Wall clock for the CI-check/merge deadlines. AQ_LAND_VIRTUAL_CLOCK=1 (tests only) replaces it with a clock that
+    moves only through nap(), so a deadline counts polls and not how loaded the host is."""
+    if os.environ.get("AQ_LAND_VIRTUAL_CLOCK") == "1":
+        if _VCLOCK[0] is None:
+            _VCLOCK[0] = time.time()
+        return _VCLOCK[0]
+    return time.time()
+
+
+def env_float_or(name, default):
+    try:
+        return float(os.environ[name])
+    except (KeyError, ValueError):
+        return default
+
+
+def nap(seconds):
+    if os.environ.get("AQ_LAND_VIRTUAL_CLOCK") == "1":
+        # AQ_LAND_VIRTUAL_STEP_S (tests) fixes the virtual advance per nap so a deadline test does a bounded number of
+        # polls; the floor keeps a zero/negative poll interval from freezing virtual time and spinning forever.
+        step = env_float_or("AQ_LAND_VIRTUAL_STEP_S", seconds)
+        _VCLOCK[0] = now() + max(step, 0.05)
+    else:
+        time.sleep(seconds)
+
+
 def say(msg):
     print(f"[aq-land] {msg}", flush=True)
 
@@ -374,11 +408,11 @@ class Land:
                     return None
                 raise Stop("gh", f"gh {' '.join(args[:2])} failed: {err[:200]}")
             tries += 1
-            if time.time() + delay > deadline:
+            if now() + delay > deadline:
                 raise Stop("checks", f"gh {' '.join(args[:2])} still failing after {tries} tries: {err[:150]}; re-run aq-land to resume")
             if tries == 1:
                 say(f"transient gh error ({err[:100]}); retrying with backoff until the checks deadline")
-            time.sleep(delay)
+            nap(delay)
             delay = min(delay * 2, 60)
 
     def ghjson_poll(self, deadline, *args):
@@ -418,7 +452,13 @@ class Land:
             return ls.startswith("100755")
         return True
 
+    def check_drain(self):
+        drain_path = drain_flag_path()
+        if drain_path.exists():
+            raise Stop("drain", f"drain flag active at {drain_path}; refusing to start new landing step")
+
     def preflight(self):
+        self.check_drain()
         run(["git", "-C", self.W, "fetch", "-q", "origin"], timeout=180, stage="preflight")
         paths = self.changed_paths()
         if not paths:
@@ -911,7 +951,7 @@ class Land:
 
     def stage_ready(self, n, rec, head):
         fields = "state,isDraft,headRefOid,body"
-        deadline = time.time() + min(300, env_int("AQ_LAND_CHECKS_TIMEOUT_S", 14400))
+        deadline = now() + min(300, env_int("AQ_LAND_CHECKS_TIMEOUT_S", 14400))
         live = self.ghjson_poll(deadline, "pr", "view", str(n), "--json", fields)
         if live["state"] == "MERGED":
             return
@@ -1149,7 +1189,7 @@ class Land:
             raise Stop("merge", f"receipt verify refused the merge: {(r.stderr or r.stdout).strip()[:300]}", kind="merge_receipt_refused")
 
     def wait_and_merge(self, n, head):
-        deadline = time.time() + env_int("AQ_LAND_CHECKS_TIMEOUT_S", 14400)
+        deadline = now() + env_int("AQ_LAND_CHECKS_TIMEOUT_S", 14400)
         self.guard_tree("merge")
         self.guard_pr_head(n, "merge", deadline)
         self.acquire_claim(ttl=env_int("AQ_LAND_CHECKS_TIMEOUT_S", 14400) + CLAIM_MARGIN_S, refresh=True)  # heartbeat: a live land never expires under itself
@@ -1230,12 +1270,12 @@ class Land:
                 continue
             if not pending:
                 pending = [REVIEW_CHECK]
-            if time.time() > deadline:
+            if now() > deadline:
                 detail = "timed out waiting for: " + ", ".join(pending)
                 checks = [{"name": name, "run_id": seen.get(name, ("", ""))[1] or "", "status": "pending"} for name in pending]
                 self.record_failure("checks", "ci_checks_timeout", pr=n, head=head, checks=checks, detail=detail)
                 raise Stop("checks", detail + "; re-run aq-land to resume")
-            time.sleep(poll)
+            nap(poll)
         self.guard_tree("merge")
         self.guard_pr_head(n, "merge", deadline)
         self.verify_receipt_before_merge(n, head)
@@ -1245,7 +1285,7 @@ class Land:
             if not re.search(r"merge already in progress", err, re.I):
                 raise Stop("gh", f"gh pr merge failed: {err[:200]}", kind="merge_failed")
             say(f"PR #{n} merge already in progress; waiting for merge completion")
-            merge_deadline = min(deadline, time.time() + env_int("AQ_LAND_MERGE_POLL_TIMEOUT_S", 60))
+            merge_deadline = min(deadline, now() + env_int("AQ_LAND_MERGE_POLL_TIMEOUT_S", 60))
             merge_poll = min(poll, 2.0)
             while True:
                 v = self.ghjson_poll(merge_deadline, "pr", "view", str(n), "--json", "state,headRefOid")
@@ -1255,9 +1295,9 @@ class Land:
                     break
                 if v.get("state") != "OPEN":
                     raise Stop("merge", f"PR #{n} is {v.get('state')} after merge-in-progress")
-                if time.time() >= merge_deadline:
+                if now() >= merge_deadline:
                     raise Stop("merge", f"PR #{n} is still OPEN after merge-in-progress; re-run aq-land to resume")
-                time.sleep(merge_poll)
+                nap(merge_poll)
         else:
             v = self.ghjson_poll(deadline, "pr", "view", str(n), "--json", "state,headRefOid")
             if v.get("state") != "MERGED":
@@ -1404,7 +1444,7 @@ class Land:
             d = resolve_delegation_dir(HERE) / "outputs" / "aq-land"
             d.mkdir(parents=True, exist_ok=True)
             row = {"pr": n, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "was_behind": fresh["was_behind"],
-                   "updates": fresh["updates"], "extra_ci_wait_s": round(time.time() - fresh["t0"], 1) if fresh["t0"] else 0, "merged": merged, "strict": getattr(self, "strict", None)}
+                   "updates": fresh["updates"], "extra_ci_wait_s": round(now() - fresh["t0"], 1) if fresh["t0"] else 0, "merged": merged, "strict": getattr(self, "strict", None)}
             with open(d / "merge-freshness.jsonl", "a") as fh:
                 fh.write(json.dumps(row) + "\n")
         except Exception as e:  # noqa: BLE001
@@ -1442,7 +1482,7 @@ class Land:
             self.log_freshness(n, fresh, False)
             raise Stop("merge", f"PR #{n} is still behind origin/main after {fresh['updates']} update(s) (--max-updates/AQ_LAND_MAX_UPDATES); not merging on checks from an older main")
         fresh["updates"] += 1
-        fresh["t0"] = fresh["t0"] or time.time()
+        fresh["t0"] = fresh["t0"] or now()
         say(f"PR #{n} is behind origin/main; updating the branch (update {fresh['updates']}/{self.a.max_updates})")
         self.gh("pr", "update-branch", str(n))
         poll = float(os.environ.get("AQ_LAND_POLL_S", "30"))
@@ -1450,9 +1490,9 @@ class Land:
             new = self.ghjson_poll(deadline, "pr", "view", str(n), "--json", "headRefOid")["headRefOid"]
             if new != head:
                 break
-            if time.time() > deadline:
+            if now() > deadline:
                 raise Stop("merge", f"PR #{n} head did not change after update-branch; re-run aq-land to resume")
-            time.sleep(poll)
+            nap(poll)
         run(["git", "-C", self.W, "fetch", "-q", "origin", branch], timeout=180, stage="merge")
         if self.git("rev-parse", f"refs/remotes/origin/{branch}") != new:
             raise Stop("merge", f"origin/{branch} is not the PR head {new[:12]} after update-branch")
@@ -1475,6 +1515,7 @@ class Land:
         return self.gitrc("merge-base", "--is-ancestor", "refs/remotes/origin/main", "HEAD") != 0
 
     def locked(self):
+        self.check_drain()
         gated = self.stage_commit()
         while True:  # a lane whose PASS the receipt mint rejects is dropped for this head and the next lane reviews it
             for _ in range(4):  # main or the branch can move during a review; re-judge the evidence each round

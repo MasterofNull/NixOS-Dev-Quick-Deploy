@@ -364,6 +364,9 @@ case "${SUBCMD:-}" in
         fi
         ID="$(task_id)"
         OUTPUT_FILE="$DELEGATION_DIR/outputs/${ID}.log"
+        _LEDGER_TASK="${PROMPT:0:120}"
+        FINDINGS_PATH="$DELEGATION_DIR/findings/${ID}.jsonl"
+        LEDGER_PATH="$DELEGATION_DIR/ledger/${ID}.jsonl"
 
         # Frugal-SOTA S1: attach a deterministic context packet for repo files the prompt names, so the
         # small local window gets signatures and target bodies instead of whole files. Fail-open: any
@@ -433,6 +436,10 @@ sys.exit(1)
         if [[ "$consult_blocked" == "true" ]]; then
             echo "REFUSED: subject '$CONSULT_SUBJECT' is already claimed by owner '$consult_owner' — not dispatching (see aq-slice-claim). Retry later, or pass --no-consult / AQ_NO_CONSULT=1 to override." >&2
             exit 2
+        fi
+
+        if [[ -f "$SCRIPT_DIR/aq-ledger" ]]; then
+            PROMPT="${PROMPT}"$'\n\n'"=== DURABLE FINDINGS CHECKPOINT ==="$'\n'"ledger_path: ${LEDGER_PATH} | findings_path: ${FINDINGS_PATH}"$'\n'"Append verified facts as you go (root_cause, fix+commit_sha, test pass/fail, fact — no speculation):"$'\n'"scripts/ai/aq-ledger finding --id ${ID} --kind <root_cause|fix|test|fact> --fact \"<verified fact>\""
         fi
 
         # ── Routing S1: context preflight (refuse before any launch) ───────
@@ -547,9 +554,8 @@ print(classify_mode(sys.argv[1]))
             )
         fi
 
-        _LEDGER_TASK="${PROMPT:0:120}"
         _LEDGER_ARGS=(init --id="$ID" --lane=local --role="$ROLE" --task="${_LEDGER_TASK//$'\n'/ }"
-            --pid="$$" --resume-policy=confirm)
+            --pid="$$" --resume-policy=confirm --findings-path="$FINDINGS_PATH")
         [[ -z "$PROMPT_FILE" ]] || _LEDGER_ARGS+=(--brief-path="$PROMPT_FILE")
         [[ -z "$WT_PATH" ]] || _LEDGER_ARGS+=(--worktree="$WT_PATH" --branch="$WT_BRANCH")
         ledger "${_LEDGER_ARGS[@]}"
