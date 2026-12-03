@@ -23,10 +23,11 @@ set_status() {
 source "$lib_dir/pgroup.sh"
 start_ms="$(date +%s%3N 2>/dev/null || echo 0)"
 # CLI chain in its own process group: a TERM to this worker kills the group, never orphans agy.
+unset AQ_PGROUP_LEADER  # a detached worker is an outermost group leader (it owns the SIGKILL escalation)
 pgroup_init
 trap 'pgroup_kill; set_status failed; exit 143' TERM INT HUP
-pgroup_launch "$@" >> "$output_file" 2>&1 &
-wait $! || true
+pgroup_launch "$@" >> "$output_file" 2>&1
+pgroup_wait_provider
 exit_code="$(pgroup_rc)"
 pgroup_release
 python3 "$lib_dir/registry-update.py" model-report "$registry" "$task_id" "$model_report" \

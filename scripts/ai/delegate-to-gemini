@@ -480,8 +480,11 @@ ${findings_block}${prompt}"
         # caller's timeout, kills the whole group instead of orphaning the CLI's forked helpers.
         set +e
         pgroup_init
-        pgroup_launch "${cmd[@]}" 2>&1 | tee "$output_file" &
+        local _pgfd
+        exec {_pgfd}> >(tee "$output_file")
         local _tee_pid=$!
+        pgroup_launch "${cmd[@]}" >&"$_pgfd" 2>&1 {_pgfd}>&-
+        exec {_pgfd}>&-
         pgroup_wait_provider   # the provider, not tee: a helper holding the pipe must not stall the release below
         local exit_code; exit_code="$(pgroup_rc)"
         pgroup_release

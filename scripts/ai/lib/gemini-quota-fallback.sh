@@ -31,10 +31,10 @@ report() {
 tmp="$(mktemp)"
 pgroup_init
 _fallback_cleanup() { rm -f "$tmp"; }
-pgroup_on_exit _fallback_cleanup  # composes with pgroup's own EXIT handler (which also drops its state files)
+pgroup_on_exit _fallback_cleanup  # composes with pgroup's own EXIT handler
 
 # Each attempt runs in its own process group so a TERM to this script also reaps the CLI's helpers.
-run_attempt() { pgroup_launch "$@" > "$tmp" 2>&1 & wait $! || true; return "$(pgroup_rc)"; }
+run_attempt() { pgroup_launch "$@" > "$tmp" 2>&1; pgroup_wait_provider; return "$(pgroup_rc)"; }
 
 # Buffer attempt 1: its quota error must not reach the caller's output when a retry follows,
 # otherwise two quota errors together look like "meaningful content" to the caller.

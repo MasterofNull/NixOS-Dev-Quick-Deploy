@@ -354,7 +354,7 @@ class NestedKillReturnsPromptly(Base):
         driver = executable(self.dir / "driver", f"""#!/usr/bin/env bash
 source {AI / "lib/pgroup.sh"}
 pgroup_init
-pgroup_launch {stubborn} >/dev/null 2>&1 &
+pgroup_launch {stubborn} >/dev/null 2>&1
 for _ in $(seq 1 100); do [[ -s {pids} ]] && break; sleep 0.1; done
 t0=$(date +%s%N)
 pgroup_kill
@@ -390,37 +390,109 @@ class CancellationRacesAndFinalization(Base):
             time.sleep(0.05)
         return predicate()
 
-    def cancel_before_pid(self, argv: list[str]):
-        marker = self.dir / "provider-started"
-        hold = self.dir / "hold"
-        proc = subprocess.Popen(argv, env=dict(self.env, AQ_PGROUP_TEST_HOLD=str(hold)), cwd=self.dir,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True)
-        try:
-            self.assertTrue(self.wait_for(lambda: Path(f"{hold}.reached").exists()), "group leader never started")
-            proc.send_signal(signal.SIGTERM)  # the leader exists but has not published its pid yet
-            proc.wait(timeout=30)
-            hold.write_text("go")  # release the leader only after the wrapper is gone
-            self.wait_for(marker.exists, 2.0)
-            self.leaked.extend(self.pid_list())
-            self.assertFalse(marker.exists(), "provider started after the wrapper had been cancelled")
-        finally:
-            hold.write_text("go")
-            if proc.poll() is None:
-                proc.kill()
+    def stubborn_stub(self, ledger: Path | None = None) -> Path:
+        return executable(self.dir / "stubborn-cli", f"""#!/usr/bin/env bash
+trap '' TERM
+sleep 300 &
+echo $! >> {ledger or self.pids}
+echo $$ >> {ledger or self.pids}
+while :; do sleep 1; done
+""")
 
     def provider_stub(self) -> Path:
-        return executable(self.dir / "cli", f"#!/usr/bin/env bash\n: > {self.dir / 'provider-started'}\necho $$ >> {self.pids}\nsleep 300\n")
+        return executable(self.dir / "cli", f"#!/usr/bin/env bash\necho $$ >> {self.pids}\nsleep 300\n")
 
-    def test_term_before_the_leader_publishes_its_pid_never_starts_the_provider(self):
-        self.cancel_before_pid(["bash", str(FALLBACK), str(self.provider_stub()), "-p", "hi"])
+    def assert_cancel_leaves_nothing(self, make_argv, delays=(0.0, 0.01, 0.03, 0.08, 0.15, 0.3, 0.6)):
+        """TERM the wrapper at staggered moments from launch onward: whenever it lands, once the wrapper
+        has exited no provider process may be left running or start later."""
+        for delay in delays:
+            self.pids.unlink(missing_ok=True)
+            proc = subprocess.Popen(make_argv(), env=self.env, cwd=self.dir, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            time.sleep(delay)
+            proc.send_signal(signal.SIGTERM)
+            proc.wait(timeout=60)
+            time.sleep(1.0)  # a provider started late by a lost cancel would be up by now
+            pids = self.pid_list()
+            self.leaked.extend(pids)
+            self.assertEqual([p for p in pids if alive(p)], [], f"provider survived a cancel after {delay}s")
 
-    def test_term_before_the_leader_publishes_its_pid_background_worker(self):
+    def test_cancel_at_any_moment_leaves_no_provider_behind_fallback(self):
+        self.assert_cancel_leaves_nothing(lambda: ["bash", str(FALLBACK), str(self.provider_stub()), "-p", "hi"])
+
+    def test_cancel_at_any_moment_leaves_no_provider_behind_background_worker(self):
         reg = self.dir / "registry.jsonl"
         reg.write_text("")
-        self.cancel_before_pid(["bash", str(GEMINI_WORKER), str(self.dir / "out.log"), "/bin/true", "http://127.0.0.1:1",
-                                str(reg), "gemini-x", "reviewer", "hi", "500", str(self.dir / "model.json"), "--",
-                                str(self.provider_stub())])
+        self.assert_cancel_leaves_nothing(lambda: [
+            "bash", str(GEMINI_WORKER), str(self.dir / "out.log"), "/bin/true", "http://127.0.0.1:1", str(reg),
+            "gemini-x", "reviewer", "hi", "500", str(self.dir / "model.json"), "--", str(self.provider_stub())])
+
+    def test_fallback_retry_sweeps_attempt_one_and_cancel_kills_attempt_two(self):
+        count = self.dir / "count"
+        stub = executable(self.dir / "twice", f"""#!/usr/bin/env bash
+n=$(( $(cat {count} 2>/dev/null || echo 0) + 1 )); echo $n > {count}
+trap '' TERM
+sleep 300 &
+echo "$n $!" >> {self.pids}
+echo "$n $$" >> {self.pids}
+if [ "$n" = 1 ]; then echo "error: Individual quota reached. RESOURCE_EXHAUSTED"; exit 1; fi
+while :; do sleep 1; done
+""")
+        proc = subprocess.Popen(["bash", str(FALLBACK), str(stub), "-p", "hi"], env=self.env, cwd=self.dir,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+
+        def by_attempt(n: str) -> list[int]:
+            rows = [ln.split() for ln in self.pids.read_text().splitlines()] if self.pids.exists() else []
+            return [int(r[1]) for r in rows if r[0] == n]
+        try:
+            self.assertTrue(self.wait_for(lambda: len(by_attempt("2")) == 2), "retry attempt never started")
+            first, second = by_attempt("1"), by_attempt("2")
+            self.leaked.extend(first + second)
+            self.assertEqual([p for p in first if alive(p)], [], "attempt 1's group was not swept before attempt 2")
+            self.assertTrue(all(alive(p) for p in second))
+            proc.send_signal(signal.SIGTERM)
+            proc.wait(timeout=60)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        self.assertEqual([p for p in first + second if alive(p)], [], "attempt 2 survived the cancel")
+
+    def test_wait_returns_when_the_leader_dies_before_doing_anything(self):
+        suicidal = executable(self.dir / "suicide", "#!/usr/bin/env bash\nkill -9 $$\n")
+        r = subprocess.run(["bash", str(FALLBACK), str(suicidal), "-p", "hi"], capture_output=True, text=True,
+                           timeout=30, env=self.env)
+        self.assertNotEqual(r.returncode, 0)
+        # the tee'd wait mode must return too (a rc/pid-file poll used to spin when the leader vanished)
+        r = subprocess.run(["bash", str(CODEX), "--shared", "--wait", "--role", "review", "--prompt", "hi"],
+                           capture_output=True, text=True, timeout=60, cwd=self.dir,
+                           env=dict(self.env, CODEX_BIN=str(suicidal)))
+        self.assertIn("failed", r.stdout, r.stdout + r.stderr)  # returned (no spin) and reported the failure
+
+    def test_detached_worker_that_inherited_the_group_marker_still_escalates_to_kill(self):
+        reg = self.dir / "registry.jsonl"
+        reg.write_text("")
+        for worker, argv in (
+            ("gemini", [str(GEMINI_WORKER), str(self.dir / "g.log"), "/bin/true", "http://127.0.0.1:1", str(reg),
+                        "gemini-x", "reviewer", "hi", "500", str(self.dir / "model.json"), "--"]),
+            ("codex", [str(CODEX_WORKER), str(self.dir / "c.log"), "/bin/true", "http://127.0.0.1:1", str(reg),
+                       "codex-x", "safe", "hi", str(CODEX), "", "", str(self.dir), "--"]),
+        ):
+            with self.subTest(worker=worker):
+                self.pids.unlink(missing_ok=True)
+                proc = subprocess.Popen(["bash", *argv, str(self.stubborn_stub())], env=dict(self.env, AQ_PGROUP_LEADER="1"),
+                                        cwd=self.dir, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, start_new_session=True)
+                try:
+                    self.assertTrue(self.wait_for(lambda: len(self.pid_list()) == 2), "provider never started")
+                    pids = self.pid_list()
+                    self.leaked.extend(pids)
+                    proc.send_signal(signal.SIGTERM)
+                    proc.wait(timeout=90)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                self.assertEqual([p for p in pids if alive(p)], [], f"{worker} worker left a TERM-ignoring provider alive")
 
     def test_codex_wait_mode_returns_when_the_provider_exits_even_if_a_helper_holds_the_pipe(self):
         stub = executable(self.dir / "codex", f"#!/usr/bin/env bash\nsleep 300 &\necho $! >> {self.pids}\necho done\nexit 0\n")

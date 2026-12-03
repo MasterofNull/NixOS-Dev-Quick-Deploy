@@ -16,14 +16,15 @@ lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$lib_dir/pgroup.sh"
 start_ms="$(date +%s%3N 2>/dev/null || echo 0)"
 # CLI chain in its own process group: a TERM to this worker kills the group, never orphans children.
+unset AQ_PGROUP_LEADER  # a detached worker is an outermost group leader (it owns the SIGKILL escalation)
 pgroup_init
 # Cancellation kills the group and then falls through to the normal finalization (quota capture,
 # handback of the isolated worktree, registry status) with exit status 143: exiting here would
 # leave an isolated task "running" with its partial edits stranded in the worktree.
 cancelled=0
 trap 'cancelled=1; pgroup_kill' TERM INT HUP
-pgroup_launch bash -c 'cd "$1" && shift && "$@"' _ "$cd_dir" "$@" >> "$output_file" 2>&1 &
-wait $! || true
+pgroup_launch bash -c 'cd "$1" && shift && "$@"' _ "$cd_dir" "$@" >> "$output_file" 2>&1
+pgroup_wait_provider
 exit_code="$(pgroup_rc)"
 [[ "$cancelled" -eq 0 ]] || exit_code=143
 pgroup_release

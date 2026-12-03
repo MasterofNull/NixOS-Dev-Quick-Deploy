@@ -693,8 +693,11 @@ scripts/ai/aq-ledger finding --id ${id} --kind <root_cause|fix|test|fact> --fact
         # trap fires while codex is still running; the exit code comes from the group leader.
         local _cd_wait="${wt_path:-${AQ_DELEGATE_CWD:-$REPO_ROOT}}"
         pgroup_init
-        pgroup_launch bash -c 'cd "$1" && shift && "$@" < /dev/null' _ "$_cd_wait" "${cmd[@]}" 2>&1 | tee "$output_file" &
+        local _pgfd
+        exec {_pgfd}> >(tee "$output_file")
         local _tee_pid=$!
+        pgroup_launch bash -c 'cd "$1" && shift && "$@" < /dev/null' _ "$_cd_wait" "${cmd[@]}" >&"$_pgfd" 2>&1 {_pgfd}>&-
+        exec {_pgfd}>&-
         pgroup_wait_provider   # the provider, not tee: a helper holding the pipe must not stall the release below
         local exit_code; exit_code="$(pgroup_rc)"
         pgroup_release
