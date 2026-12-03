@@ -572,19 +572,24 @@ def _check_flagship_cli(ctx: RunContext) -> list[CheckResult]:
     if not ctx.should_run(7):
         return results
     runner_path = ctx.repo_root / "scripts" / "testing" / "qa-provider-probe.py"
-    spec = importlib.util.spec_from_file_location("qa_provider_probe", runner_path)
-    if spec is None or spec.loader is None:
+    if not runner_path.is_file():
         return [failed(7, "0.6.1", "flagship agent CLI help smokes", "probe runner unavailable")]
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    aggregate = module.run_provider_probe(
-        repo_root=ctx.repo_root,
-        qa_invocation_id=ctx.qa_invocation_id,
-        executable_path=ctx.primary_user_path,
-        primary_home=ctx.primary_home,
-        canonical=True,
-    )
-    bad = [item for item in aggregate if item.get("result") != "pass"]
+    if not ctx.qa_invocation_id:
+        return [failed(7, "0.6.1", "flagship agent CLI help smokes", "reserved qa_invocation_id missing")]
+    # The probe lifecycle installs process-wide signal handlers, which only a main thread
+    # may do; phase 0 checks run in scheduler worker threads, so the probe runs as its own
+    # process (its own main thread) rather than being imported here.
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(runner_path), "--machine", "--qa-invocation-id", ctx.qa_invocation_id],
+            cwd=ctx.repo_root, text=True, capture_output=True, timeout=230, check=False,
+            env={**os.environ, "PATH": ctx.primary_user_path, "HOME": ctx.primary_home},
+        )
+        aggregate = json.loads(proc.stdout)["results"]
+    except (subprocess.TimeoutExpired, OSError, ValueError, KeyError) as exc:
+        return [failed(7, "0.6.1", "flagship agent CLI help smokes",
+                       f"probe runner failed: {type(exc).__name__}: {exc}"[:240])]
+    bad =[item for item in aggregate if item.get("result") != "pass"]
     if bad:
         heads = [
             f"{item.get('provider_id')}={item.get('failure_class')}(exit {item.get('exit_code')})"
