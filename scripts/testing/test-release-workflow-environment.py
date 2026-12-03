@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Static guard: harness-sdk-release.yml jobs that read secrets or mint OIDC tokens must run in the `release` environment.
 
-The `release` GitHub Environment is protected (owner reviewer; deploy only from main and harness-sdk-v* tags). Without
-`environment: release` a same-repo PR could edit the workflow and read NPM_TOKEN or mint an id-token.
+This checks the workflow binding only. It does not check the GitHub Environment settings (reviewers, deployment
+branch/tag policies); see the evidence doc for the recorded probe of those. Without `environment: release` a same-repo
+PR could edit the workflow and read NPM_TOKEN or mint an id-token.
 """
 from __future__ import annotations
 
-import copy
-import json
 import sys
 from pathlib import Path
 
@@ -32,11 +31,45 @@ def _has_id_token_write(perms: object) -> bool:
     return isinstance(perms, dict) and perms.get("id-token") == "write"
 
 
+_IDENT = set("abcdefghijklmnopqrstuvwxyz0123456789_-")
+
+
+def _has_token(text: str, start: int, end: int) -> bool:
+    low = text[start:end].lower()
+    pos = low.find("secrets")
+    while pos != -1:
+        before = low[pos - 1] if pos > 0 else ""
+        after = low[pos + 7] if pos + 7 < len(low) else ""
+        if before not in _IDENT and after not in _IDENT:
+            return True
+        pos = low.find("secrets", pos + 1)
+    return False
+
+
+def _reads_secrets(obj: object) -> bool:
+    """True if any `${{ ... }}` expression names the `secrets` context (any case, dot/bracket/whole-context form),
+    or any mapping has a `secrets` key (`secrets:` / `secrets: inherit`)."""
+    if isinstance(obj, dict):
+        return any(str(k).lower() == "secrets" or _reads_secrets(v) for k, v in obj.items())
+    if isinstance(obj, list):
+        return any(_reads_secrets(v) for v in obj)
+    if not isinstance(obj, str):
+        return False
+    pos = obj.find("${{")
+    while pos != -1:
+        end = obj.find("}}", pos + 3)
+        stop = len(obj) if end == -1 else end
+        if _has_token(obj, pos + 3, stop):
+            return True
+        pos = obj.find("${{", pos + 3)
+    return False
+
+
 def findings(doc: dict) -> list[str]:
     errs: list[str] = []
     jobs = doc.get("jobs") or {}
     top = {k: v for k, v in doc.items() if k != "jobs"}
-    if "secrets." in json.dumps(top):
+    if _reads_secrets(top):
         errs.append("top-level workflow config reads secrets.*; move it into a job bound to environment: " + ENVIRONMENT)
     if _has_id_token_write(top.get("permissions")):
         errs.append("top-level permissions grant id-token: write")
@@ -48,8 +81,7 @@ def findings(doc: dict) -> list[str]:
             errs.append(f"job {name} is not a mapping")
             continue
         sensitive = (
-            "secrets." in json.dumps(job)
-            or job.get("secrets") is not None
+            _reads_secrets(job)
             or _has_id_token_write(job.get("permissions"))
         )
         required = sensitive or name in PUBLISH_JOBS
@@ -58,25 +90,71 @@ def findings(doc: dict) -> list[str]:
     return errs
 
 
+def _synthetic() -> dict:
+    return {
+        "on": "push",
+        "jobs": {
+            "validate": {"runs-on": "x", "permissions": {"contents": "read"}, "steps": [{"run": "true"}]},
+            "publish-npm": {"environment": ENVIRONMENT, "runs-on": "x", "steps": [{"run": "true"}]},
+            "publish-pypi": {"environment": ENVIRONMENT, "runs-on": "x", "steps": [{"run": "true"}]},
+        },
+    }
+
+
+def _self_check() -> list[str]:
+    fails: list[str] = []
+    base = _synthetic()
+    if findings(base):
+        fails.append(f"synthetic baseline must be clean, got {findings(base)}")
+
+    def expect(label: str, mutate, needle: str) -> None:
+        doc = _synthetic()
+        mutate(doc)
+        got = findings(doc)
+        if not any(needle in g for g in got):
+            fails.append(f"{label}: expected a finding containing {needle!r}, got {got}")
+
+    expect("publish-npm without environment", lambda d: d["jobs"]["publish-npm"].pop("environment"),
+           "job publish-npm needs environment")
+    expect("publish job missing", lambda d: d["jobs"].pop("publish-pypi"), "publish job publish-pypi is missing")
+    expect("id-token on unbound job",
+           lambda d: d["jobs"]["validate"]["permissions"].update({"id-token": "write"}),
+           "job validate needs environment")
+    expect("top-level id-token", lambda d: d.update({"permissions": {"id-token": "write"}}),
+           "top-level permissions grant id-token")
+    expect("top-level secrets", lambda d: d.update({"env": {"T": "${{ secrets.X }}"}}),
+           "top-level workflow config reads secrets")
+    expect("secrets: inherit key", lambda d: d["jobs"]["validate"].update({"secrets": "inherit"}),
+           "job validate needs environment")
+    for form in (
+        "${{ secrets.NPM_TOKEN }}",
+        "${{ SECRETS.NPM_TOKEN }}",
+        "${{ Secrets.NPM_TOKEN }}",
+        "${{ secrets['NPM_TOKEN'] }}",
+        '${{ secrets["NPM_TOKEN"] }}',
+        "${{ toJSON(secrets) }}",
+        "${{ format('{0}', secrets) }}",
+    ):
+        expect(f"bypass form {form}", lambda d, f=form: d["jobs"]["validate"].update({"env": {"T": f}}),
+               "job validate needs environment")
+    clean = _synthetic()
+    clean["jobs"]["validate"]["env"] = {"T": "${{ github.ref }}", "U": "my-secrets-dir ${{ vars.secretsfoo }}"}
+    if findings(clean):
+        fails.append(f"non-secret expressions must not trigger: {findings(clean)}")
+    return fails
+
+
 def main() -> int:
     doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     errs = findings(doc)
-
-    bad = copy.deepcopy(doc)
-    bad["jobs"]["publish-npm"].pop("environment", None)
-    assert findings(bad), "removing environment from publish-npm must fail"
-
-    bad = copy.deepcopy(doc)
-    bad["jobs"]["validate"]["permissions"]["id-token"] = "write"
-    assert findings(bad), "id-token: write on an unbound job must fail"
-
-    bad = copy.deepcopy(doc)
-    bad["jobs"]["validate"]["env"] = {"TOKEN": "${{ secrets.NPM_TOKEN }}"}
-    assert findings(bad), "secrets.* on an unbound job must fail"
-
     if errs:
         for e in errs:
             print(f"test-release-workflow-environment: FAIL: {e}", file=sys.stderr)
+        return 1
+    bad = _self_check()
+    if bad:
+        for e in bad:
+            print(f"test-release-workflow-environment: SELF-CHECK FAIL: {e}", file=sys.stderr)
         return 1
     print("test-release-workflow-environment: PASS")
     return 0

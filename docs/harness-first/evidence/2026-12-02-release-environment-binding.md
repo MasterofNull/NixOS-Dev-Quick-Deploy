@@ -2,8 +2,8 @@
 
 ## Objective
 
-Bind the secret-reading and OIDC-minting publish jobs in `.github/workflows/harness-sdk-release.yml` to the protected
-GitHub Environment `release` (owner reviewer; deploy only from branch `main` and tags `harness-sdk-v*`), so that a
+Bind the secret-reading and OIDC-minting publish jobs in `.github/workflows/harness-sdk-release.yml` to the GitHub
+Environment `release` (settings probed 2026-12-02, see "GitHub Environment probe" below), so that a
 same-repo PR cannot read `NPM_TOKEN` or mint an id-token from its own workflow edit. Add a static test that keeps the
 binding enforced.
 
@@ -58,8 +58,19 @@ Job environments after the change: `validate` none (it reads no secrets and has 
 
 The test asserts three things on the parsed workflow: publish jobs must declare `environment: release`; any job that
 references `secrets.*` (or `secrets:`) or grants `id-token: write` (or `write-all`) must be bound to `release`; and the
-top-level config must not read secrets or grant id-token. It also self-checks that mutated copies of the workflow are
-rejected.
+top-level config must not read secrets or grant id-token. It also self-checks, on a synthetic workflow, that each mutation (including case, bracket and whole-context secrets forms) is
+rejected with a specific finding.
+
+## GitHub Environment probe
+
+Run by the orchestrator on 2026-12-02 (not by the static test):
+
+```
+gh api repos/MasterofNull/NixOS-Dev-Quick-Deploy/environments/release
+  -> protection_rules: required_reviewers (MasterofNull); branch_policy with custom_branch_policies: true
+gh api repos/MasterofNull/NixOS-Dev-Quick-Deploy/environments/release/deployment-branch-policies
+  -> branch main; tag harness-sdk-v*
+```
 
 ## Rollback Plan
 
@@ -72,10 +83,8 @@ the `if:` conditions alone, which is the state the secrets audit flagged.
 - NPM_TOKEN does not exist anywhere yet (not in repo secrets, not in the `release` environment). The npm job skips
   publishing when it is empty. If a token is ever added, it must be created as an environment secret on `release`,
   not a repository secret, so the binding actually protects it.
-- The `release` environment's protection rules (owner reviewer, branch and tag deployment restrictions) live in GitHub
-  settings and are not verified by this static test. The test only proves the workflow requests the environment.
-- The environment deployment-branch policy must include `main` and the `harness-sdk-v*` tag pattern, or tag-triggered
-  publishes will be refused. This must be confirmed in GitHub settings by the owner.
+- The `release` environment's settings are verified only by the dated probe above, not by the static test; the test
+  proves only that the workflow requests the environment. Settings drift after 2026-12-02 would not be caught.
 - Tier0 gates are static. No live release run was performed.
 
 ## Hint Feedback
