@@ -5,12 +5,15 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 EDGEAI="$ROOT/scripts/ai/edgeai"
 [[ -x "$EDGEAI" ]] || { echo "edgeai is not executable" >&2; exit 1; }
 bash -n "$EDGEAI"
-grep -q '^edgeai ' < <("$EDGEAI" --version)
-grep -q 'edgeai models list \[--json\]' < <("$EDGEAI" --help)
-grep -q 'edgeai models add --id ID' < <("$EDGEAI" --help)
-grep -q 'edgeai models delete <model-id>' < <("$EDGEAI" --help)
-grep -q 'edgeai chat \[--model MODEL\]' < <("$EDGEAI" --help)
-grep -q 'edgeai contracts check \[--json\]' < <("$EDGEAI" --help)
+# Capture first so a failing CLI fails the test (a producer exit status inside a pipe or <(...) is lost).
+version_out="$("$EDGEAI" --version)" || { echo "FAIL: edgeai --version exited non-zero" >&2; exit 1; }
+help_out="$("$EDGEAI" --help)" || { echo "FAIL: edgeai --help exited non-zero" >&2; exit 1; }
+grep -q '^edgeai ' <<<"$version_out"
+grep -q 'edgeai models list \[--json\]' <<<"$help_out"
+grep -q 'edgeai models add --id ID' <<<"$help_out"
+grep -q 'edgeai models delete <model-id>' <<<"$help_out"
+grep -q 'edgeai chat \[--model MODEL\]' <<<"$help_out"
+grep -q 'edgeai contracts check \[--json\]' <<<"$help_out"
 # Doctor JSON must be well-formed even if services are down.
 EDGEAI_COORDINATOR_URL=http://127.0.0.1:9 EDGEAI_DASHBOARD_URL=http://127.0.0.1:9 "$EDGEAI" doctor --json | python3 -m json.tool >/dev/null
 # Offline API commands should emit JSON error envelopes, not shell tracebacks.

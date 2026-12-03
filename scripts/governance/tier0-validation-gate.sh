@@ -891,7 +891,8 @@ print(f'Parsed {len(stmts)} statement(s) OK')
 # Gate 10: Repo structure validation
 gate_repo_structure() {
   log "Checking repo structure..."
-  if grep -q "PASS" < <("${SCRIPT_DIR}/repo-structure-lint.sh" --staged 2>&1); then
+  # Exit status decides; matching "PASS" in output would be satisfied by a staged file named PASS.md.
+  if "${SCRIPT_DIR}/repo-structure-lint.sh" --staged >/dev/null 2>&1; then
     pass "Repo structure valid"
   else
     fail "Repo structure violations detected"

@@ -70,8 +70,9 @@ hdr "2. Nix eval (syntax + type check)"
 if [[ "$SKIP_EVAL" == true ]]; then
   warn "Skipped (--skip-eval)"
 else
-  if grep -q 'derivation\|«derivation' < <(nix eval ".#nixosConfigurations.${FLAKE_TARGET}.config.system.build.toplevel" \
-       --no-update-lock-file 2>&1); then
+  # The eval must exit 0; an error message that merely mentions 'derivation' is not a pass.
+  if eval_out="$(nix eval ".#nixosConfigurations.${FLAKE_TARGET}.config.system.build.toplevel" \
+       --no-update-lock-file 2>&1)" && grep -q 'derivation\|«derivation' <<<"${eval_out}"; then
     ok "Nix eval produced a valid derivation"
   else
     fail "Nix eval failed — check for syntax or type errors in changed Nix files"

@@ -114,14 +114,19 @@ test_boot() {
     local boot_log
     boot_log=$(mktemp)
 
-    if grep -q "BOOT_SUCCESS" < <(timeout "$timeout" qemu-system-x86_64 \
+    # QEMU exits 0 on a clean guest poweroff, or 124 when the timeout kills a guest that already
+    # printed BOOT_SUCCESS; any other status is a failed boot. Wait for exit, then inspect the log.
+    local qemu_rc=0
+    timeout "$timeout" qemu-system-x86_64 \
         -kernel "$kernel" \
         -initrd "$initramfs" \
         -append "console=ttyS0 panic=1 init=/init" \
         -nographic \
         -m 512M \
         -enable-kvm \
-        -no-reboot 2>&1 | tee "$boot_log"); then
+        -no-reboot >"$boot_log" 2>&1 || qemu_rc=$?
+
+    if [[ $qemu_rc -eq 0 || $qemu_rc -eq 124 ]] && grep -q "BOOT_SUCCESS" "$boot_log"; then
         record_result "boot" "PASS"
     else
         if grep -q "Kernel panic" "$boot_log"; then
