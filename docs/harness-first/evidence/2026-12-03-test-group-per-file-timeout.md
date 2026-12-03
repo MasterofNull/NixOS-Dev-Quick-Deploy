@@ -152,3 +152,35 @@ After:
 PASS: test_maintenance_flag_missing_tool_surfaces_warn
 PASS: test_pass_keeps_per_file_timing_lines
 ```
+
+## Objective
+
+Stop `test-aq-land.py` tripping the 120 s group cap in CI by letting the manifest declare a per-file timeout with a reason.
+
+## Workflow/Session IDs
+
+Worktree `codex-20261202-222110-tljseg`, 2026-12-03. No harness run-start workflow ID was recorded for this slice.
+
+## Delegation Decision
+
+Bounded slice delegated by the orchestrator; independent review and landing go through `aq-land`.
+
+## Commands Executed
+
+The command blocks under 'Measure the suite', 'Reproduce with the original runner', 'Verify the change' and the two Round 3 sections.
+
+## Validation Evidence
+
+The verbatim output tails in the sections above: red before, green after, and two CI-style `tests-aq` measurements.
+
+## Rollback Plan
+
+Revert the commit; test-aq-land.py returns to the shared 120 s cap and the loaded-CI timeout returns.
+
+## Residual Risk
+
+The true worst-case wall of test-aq-land.py is censored at the 225 s cap; the 450 s override only absorbs load. Three other files also hit the 120 s default under load (test-aq-review-receipt.py, test-aq-update.py, test-work-ledger.py) and are recorded as follow-ups.
+
+## Hint Feedback
+
+None.
