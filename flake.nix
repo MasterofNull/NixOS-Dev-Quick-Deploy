@@ -33,6 +33,13 @@
       # Upstream declares this as a relative path input, which consumers cannot lock.
       inputs.enable-container-tests.url = "github:nixified-ai/flake?dir=flags/container-tests/disabled";
     };
+    # Host-local overrides (gitignored nix/hosts/<host>/deploy-options.local.nix). Default is an empty
+    # in-repo stub; scripts/maintenance/aq-deploy-current overrides it with path:<repo>/nix/hosts so a
+    # git-rev-pinned build still applies them. See nix/lib/host-local-modules.nix.
+    hostLocal = {
+      url = "path:./nix/hosts/local-stub";
+      flake = false;
+    };
     nixos-rocm = {
       url = "github:nixos-rocm/nixos-rocm";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -271,7 +278,11 @@
             imports = lib.optionals (builtins.pathExists (hostDeployOptionsPath hostName)) [(hostDeployOptionsPath hostName)];
           })
           ({lib, ...}: {
-            imports = lib.optionals (builtins.pathExists (hostDeployOptionsLocalPath hostName)) [(hostDeployOptionsLocalPath hostName)];
+            imports = import ./nix/lib/host-local-modules.nix {
+              hostLocalSrc = inputs.hostLocal;
+              inherit hostName;
+              inTreeLocalPath = hostDeployOptionsLocalPath hostName;
+            };
           })
         ]
         ++ extraModules;

@@ -83,14 +83,35 @@ fi
 # Build-affecting dirt already STOPped above, so the pinned tree equals what the working tree builds.
 FLAKE="git+file://$REPO?rev=$(git rev-parse HEAD)"
 
+# Host-local overrides (gitignored nix/hosts/<host>/deploy-options.local.nix) are not in a git-pinned
+# tree, so layer them in through flake input `hostLocal` (nix/lib/host-local-modules.nix). Only the
+# path is ever printed, never the file contents.
+HOST_NAME="${AQ_DEPLOY_HOST:-hyperd}"
+HOST_LOCAL_FILE="$REPO/nix/hosts/$HOST_NAME/deploy-options.local.nix"
+HOST_LOCAL_ARGS=()
+if [[ -f "$HOST_LOCAL_FILE" ]]; then
+  HOST_LOCAL_ARGS=(--override-input hostLocal "path:$REPO/nix/hosts")
+  HOST_LOCAL_STATE="applied"
+else
+  HOST_LOCAL_STATE="absent"
+fi
+echo "$TAG host-local overrides: $HOST_LOCAL_FILE: $HOST_LOCAL_STATE"
+
 # 5. guards exactly as nrs
 scripts/governance/check-deploy-source.sh || die "check-deploy-source.sh failed"
 scripts/governance/pre-rebuild-preflight.sh || die "pre-rebuild-preflight.sh failed"
 
 # 6. dry run
 if ((DRY)); then
-  nixos-rebuild dry-build --flake "$FLAKE#hyperd-ai-dev"
+  nixos-rebuild dry-build --flake "$FLAKE#hyperd-ai-dev" "${HOST_LOCAL_ARGS[@]}"
   nix build --no-link --print-out-paths "$FLAKE#homeConfigurations.hyperd.activationPackage"
+  if [[ "$HOST_LOCAL_STATE" == applied ]]; then
+    # Closure diff of the system with vs without overrides; nix prints package/version deltas only.
+    with_out="$(nix build --no-link --print-out-paths "${HOST_LOCAL_ARGS[@]}" "$FLAKE#nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel")"
+    without_out="$(nix build --no-link --print-out-paths "$FLAKE#nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel")"
+    echo "$TAG closure diff, without -> with host-local overrides:"
+    nix store diff-closures "$without_out" "$with_out" || true
+  fi
   echo "$TAG DRY RUN OK. A real run would: sudo nixos-rebuild switch --flake <HEAD-pinned>#hyperd-ai-dev;"
   echo "$TAG   home-manager switch --flake .#hyperd; then verify revision == $(git rev-parse --short=8 HEAD)."
   echo "$TAG   8b would reseed the MCP integrity baseline with audit diff and start its check after revision verification."
@@ -99,7 +120,7 @@ fi
 
 # 7. real switch
 started="$(date +%s)"
-sudo nixos-rebuild switch --flake "$FLAKE#hyperd-ai-dev"
+sudo nixos-rebuild switch --flake "$FLAKE#hyperd-ai-dev" "${HOST_LOCAL_ARGS[@]}"
 bash scripts/governance/check-deploy-source.sh "$REPO"
 bash scripts/governance/check-checkout-fresh.sh
 home-manager switch --flake "$FLAKE#hyperd"
