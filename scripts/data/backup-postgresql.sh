@@ -183,15 +183,24 @@ verify_backup() {
     local backup_file="$1"
     log "Verifying backup: $backup_file"
 
-    # Test decompression/decryption
-    if ! decompress_and_decrypt "$backup_file" | head -n 1 > /dev/null; then
+    # Decode the whole stream once. awk drains it to EOF (no early pipe close, so no SIGPIPE
+    # on large valid backups) while noting a SQL marker in the first 100 lines; the decoder's
+    # own exit status is recorded separately so a corrupt archive still fails.
+    local rc_file marker dec_rc
+    rc_file="$(mktemp)"
+    marker="$({ dec_rc=0; decompress_and_decrypt "$backup_file" || dec_rc=$?; echo "$dec_rc" > "$rc_file"; } |
+        awk 'NR <= 100 && /CREATE TABLE|INSERT INTO|PostgreSQL database dump/ { f = 1 } END { print f ? "found" : "missing" }')"
+    dec_rc="$(<"$rc_file")"
+    rm -f "$rc_file"
+
+    if [[ "$dec_rc" != "0" ]]; then
         error "Backup verification failed: cannot decompress/decrypt"
         update_metrics "verification" "$backup_file" 0 0 "failed"
         return 1
     fi
 
     # Test SQL syntax (first 100 lines)
-    if ! grep -q "CREATE TABLE\|INSERT INTO\|PostgreSQL database dump" < <(decompress_and_decrypt "$backup_file" | head -n 100); then
+    if [[ "$marker" != "found" ]]; then
         error "Backup verification failed: invalid SQL content"
         update_metrics "verification" "$backup_file" 0 0 "failed"
         return 1
