@@ -36,7 +36,7 @@ done < <(find "$REPO_ROOT/.agents/plans" -name "*tracker*.json" 2>/dev/null || t
 STAGED_DIFF=$(git -C "$REPO_ROOT" diff --cached --unified=0 2>/dev/null || true)
 if echo "$STAGED_DIFF" | grep -Ei '^\+.*owner.*ratification' >/dev/null 2>&1; then
     NEW_CLAIMS=$(echo "$STAGED_DIFF" | grep -Ei '^\+.*owner.*ratification')
-    if ! echo "$NEW_CLAIMS" | grep -Eq 'receipt(-id)?: [a-zA-Z0-9_-]+|approve-[0-9a-f]+|OWNER-RATIFICATION|RATIFICATION-[0-9]{8}' >/dev/null 2>&1; then
+    if ! grep -Eq 'receipt(-id)?: [a-zA-Z0-9_-]+|approve-[0-9a-f]+|OWNER-RATIFICATION|RATIFICATION-[0-9]{8}' <<<"$NEW_CLAIMS" >/dev/null 2>&1; then
         fail "Staged change introduces 'owner ... ratification' claim without an aq-approve receipt id or OWNER-RATIFICATION doc pointer"
     fi
 fi

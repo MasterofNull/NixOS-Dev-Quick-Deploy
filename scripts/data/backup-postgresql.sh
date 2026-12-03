@@ -191,7 +191,7 @@ verify_backup() {
     fi
 
     # Test SQL syntax (first 100 lines)
-    if ! decompress_and_decrypt "$backup_file" | head -n 100 | grep -q "CREATE TABLE\|INSERT INTO\|PostgreSQL database dump"; then
+    if ! grep -q "CREATE TABLE\|INSERT INTO\|PostgreSQL database dump" < <(decompress_and_decrypt "$backup_file" | head -n 100); then
         error "Backup verification failed: invalid SQL content"
         update_metrics "verification" "$backup_file" 0 0 "failed"
         return 1

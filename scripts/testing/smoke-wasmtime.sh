@@ -51,7 +51,7 @@ RESULT=$("$WASMTIME_BIN" run --invoke add "$WAT_FILE" 2 3 2>&1) || fail "wasmtim
 log "invoke result: $RESULT"
 
 # Result should contain "5"
-if echo "$RESULT" | grep -q "^5$"; then
+if grep -q "^5$" <<<"$RESULT"; then
   pass "wasmtime run --invoke add 2 3 = 5 (L2 WASM execution confirmed)"
 else
   fail "Expected result=5, got: $RESULT"
@@ -61,7 +61,7 @@ fi
 # --fuel N limits execution to N wasm instructions — a key sandbox knob
 FUEL_RESULT=$("$WASMTIME_BIN" run --fuel 100000 --invoke add "$WAT_FILE" 2 3 2>&1) || fail "wasmtime --fuel 100000 run failed"
 log "fuel-limited result: $FUEL_RESULT"
-if echo "$FUEL_RESULT" | grep -q "^5$"; then
+if grep -q "^5$" <<<"$FUEL_RESULT"; then
   pass "wasmtime --fuel 100000: execution completes within budget"
 else
   fail "Fuel-limited run gave unexpected output: $FUEL_RESULT"

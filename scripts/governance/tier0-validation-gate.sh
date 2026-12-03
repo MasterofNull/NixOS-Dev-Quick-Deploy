@@ -877,7 +877,7 @@ print(f'Parsed {len(stmts)} statement(s) OK')
 # Gate 10: Repo structure validation
 gate_repo_structure() {
   log "Checking repo structure..."
-  if "${SCRIPT_DIR}/repo-structure-lint.sh" --staged 2>&1 | grep -q "PASS"; then
+  if grep -q "PASS" < <("${SCRIPT_DIR}/repo-structure-lint.sh" --staged 2>&1); then
     pass "Repo structure valid"
   else
     fail "Repo structure violations detected"
@@ -955,7 +955,7 @@ gate_roadmap_verification() {
   log "Running roadmap verification..."
   local output
   output=$(clean_git_env_run "${REPO_ROOT}/scripts/testing/verify-flake-first-roadmap-completion.sh" 2>&1)
-  if echo "$output" | grep -q "Summary:.*pass, 0 fail"; then
+  if grep -q "Summary:.*pass, 0 fail" <<<"$output"; then
     local passes
     passes=$(echo "$output" | grep -oP '\d+(?= pass)' | head -1)
     pass "Roadmap verification (${passes} checks)"
@@ -1007,7 +1007,7 @@ gate_qa_phase0() {
   fi
   passes=$(echo "$output" | grep -oE '[0-9]+ passed' | head -1 | awk '{print $1}')
   # Anchor the zero: an unanchored "0 failed" also matched "10/20/30 failed" and let a red QA run pass.
-  if echo "$output" | grep -qE "[0-9]+ passed[^0-9]+0 failed"; then
+  if grep -qE "[0-9]+ passed[^0-9]+0 failed" <<<"$output"; then
     pass "QA phase 0 (${passes:-unknown} checks)"
     return 0
   fi
@@ -1028,7 +1028,7 @@ gate_qa_phase0() {
     non_xfail=""
     while IFS= read -r fid; do
       [[ -z "${fid}" ]] && continue
-      if ! echo "${xfail_ids}" | grep -qxF "${fid}"; then
+      if ! grep -qxF "${fid}" <<<"${xfail_ids}"; then
         non_xfail="${non_xfail} ${fid}"
       fi
     done <<< "${failing_ids}"
@@ -1085,11 +1085,11 @@ gate_qa_phase0() {
     live_list=""
     while IFS= read -r ffid; do
       [[ -z "${ffid}" ]] && continue
-      if echo "${xfail_ids:-}" | grep -qxF "${ffid}"; then continue; fi
+      if grep -qxF "${ffid}" <<<"${xfail_ids:-}"; then continue; fi
       base_id="${ffid%%:*}"
-      if echo "${FRESHNESS_CLASS_IDS}" | tr ' ' '\n' | grep -qxF "${base_id}"; then
+      if grep -qxF "${base_id}" < <(echo "${FRESHNESS_CLASS_IDS}" | tr ' ' '\n'); then
         fresh_list="${fresh_list},${ffid}"
-      elif echo "${LIVE_SERVICE_CLASS_IDS}" | tr ' ' '\n' | grep -qxF "${base_id}"; then
+      elif grep -qxF "${base_id}" < <(echo "${LIVE_SERVICE_CLASS_IDS}" | tr ' ' '\n'); then
         live_list="${live_list},${ffid}"
       else
         nonclass_failing="${nonclass_failing} ${ffid}"
@@ -1382,8 +1382,8 @@ if [[ "${MODE}" == "--pre-commit" && "${CI_MODE}" != "1" ]]; then
   _staged_all="$(git diff --cached --name-only --diff-filter=ACMRD 2>/dev/null || true)"
   _staged_exec="$(git diff --cached --raw --diff-filter=ACMRD 2>/dev/null | awk '$1 ~ /^:100755$/ || $2 == "100755" { print $NF }' || true)"
   if [[ -n "${_staged_all}" ]] \
-    && ! printf '%s\n' "${_staged_all}" | grep -qvE '^(docs/|\.agent/|\.agents/|[^/]+\.md$)' \
-    && ! printf '%s\n' "${_staged_all}" | grep -qE '\.(py|sh|nix|yml|yaml)$|(^|/)scripts/' \
+    && ! grep -qvE '^(docs/|\.agent/|\.agents/|[^/]+\.md$)' <<<"${_staged_all}" \
+    && ! grep -qE '\.(py|sh|nix|yml|yaml)$|(^|/)scripts/' <<<"${_staged_all}" \
     && [[ -z "${_staged_exec}" ]]; then
     TIER0_STAGED_NONCODE_ONLY=1
   fi
@@ -1395,7 +1395,7 @@ export TIER0_STAGED_NONCODE_ONLY
 skip_unless_staged() {
   local name="$1" regex="$2"
   [[ "${MODE}" == "--pre-commit" && "${CI_MODE}" != "1" ]] || return 1
-  if git diff --cached --name-only --diff-filter=ACMRD 2>/dev/null | grep -qE "${regex}"; then
+  if grep -qE "${regex}" < <(git diff --cached --name-only --diff-filter=ACMRD 2>/dev/null); then
     return 1
   fi
   skip "${name} not run: nothing it reads is staged (runs in --ci/--pre-deploy/--maintenance and CI)"

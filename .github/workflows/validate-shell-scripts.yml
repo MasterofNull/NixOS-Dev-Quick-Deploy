@@ -62,10 +62,6 @@ jobs:
 
       - name: Run ShellCheck
         uses: ludeeus/action-shellcheck@00b27aa7cb85167568cb48a3838b75f4265f2bca  # master
-        env:
-          # Tracked in SHELLCHECK-SC2337-UBUNTU-RUNNER-ROLLOUT (.agent/memory/issues-backlog.md):
-          # ubuntu-latest upgraded ShellCheck with new SC2337 warning on pre-existing untouched scripts.
-          SHELLCHECK_OPTS: --exclude=SC2337
         with:
           scandir: './scripts'
           severity: warning

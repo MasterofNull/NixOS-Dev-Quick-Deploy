@@ -70,8 +70,8 @@ hdr "2. Nix eval (syntax + type check)"
 if [[ "$SKIP_EVAL" == true ]]; then
   warn "Skipped (--skip-eval)"
 else
-  if nix eval ".#nixosConfigurations.${FLAKE_TARGET}.config.system.build.toplevel" \
-       --no-update-lock-file 2>&1 | grep -q 'derivation\|«derivation'; then
+  if grep -q 'derivation\|«derivation' < <(nix eval ".#nixosConfigurations.${FLAKE_TARGET}.config.system.build.toplevel" \
+       --no-update-lock-file 2>&1); then
     ok "Nix eval produced a valid derivation"
   else
     fail "Nix eval failed — check for syntax or type errors in changed Nix files"
@@ -84,8 +84,8 @@ secret_leak=false
 while IFS= read -r f; do
   [[ "$f" == *.nix ]] || continue
   # Check for patterns that look like real secrets (not option names or /run/secrets/ paths)
-  if git show ":$f" 2>/dev/null \
-      | grep -qP '(?<![a-z_/])(sk-|AIza|AKIA|ghp_|ghs_|glpat-)[A-Za-z0-9_\-]{10,}'; then
+  if grep -qP '(?<![a-z_/])(sk-|AIza|AKIA|ghp_|ghs_|glpat-)[A-Za-z0-9_\-]{10,}' \
+      < <(git show ":$f" 2>/dev/null); then
     fail "Possible hardcoded secret token in tracked Nix file: $f"
     secret_leak=true
   fi
@@ -96,7 +96,7 @@ $secret_leak || ok "No obvious secret tokens in staged Nix files"
 hdr "4. AppArmor profile validity"
 apparmor_changed=false
 while IFS= read -r f; do
-  if git show ":$f" 2>/dev/null | grep -q 'apparmor\|AppArmor'; then
+  if grep -q 'apparmor\|AppArmor' < <(git show ":$f" 2>/dev/null); then
     apparmor_changed=true; break
   fi
 done < <(git diff --cached --name-only --diff-filter=ACM 2>/dev/null | grep '\.nix$' || true)

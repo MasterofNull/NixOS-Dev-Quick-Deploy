@@ -5,12 +5,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 EDGEAI="$ROOT/scripts/ai/edgeai"
 [[ -x "$EDGEAI" ]] || { echo "edgeai is not executable" >&2; exit 1; }
 bash -n "$EDGEAI"
-"$EDGEAI" --version | grep -q '^edgeai '
-"$EDGEAI" --help | grep -q 'edgeai models list \[--json\]'
-"$EDGEAI" --help | grep -q 'edgeai models add --id ID'
-"$EDGEAI" --help | grep -q 'edgeai models delete <model-id>'
-"$EDGEAI" --help | grep -q 'edgeai chat \[--model MODEL\]'
-"$EDGEAI" --help | grep -q 'edgeai contracts check \[--json\]'
+grep -q '^edgeai ' < <("$EDGEAI" --version)
+grep -q 'edgeai models list \[--json\]' < <("$EDGEAI" --help)
+grep -q 'edgeai models add --id ID' < <("$EDGEAI" --help)
+grep -q 'edgeai models delete <model-id>' < <("$EDGEAI" --help)
+grep -q 'edgeai chat \[--model MODEL\]' < <("$EDGEAI" --help)
+grep -q 'edgeai contracts check \[--json\]' < <("$EDGEAI" --help)
 # Doctor JSON must be well-formed even if services are down.
 EDGEAI_COORDINATOR_URL=http://127.0.0.1:9 EDGEAI_DASHBOARD_URL=http://127.0.0.1:9 "$EDGEAI" doctor --json | python3 -m json.tool >/dev/null
 # Offline API commands should emit JSON error envelopes, not shell tracebacks.

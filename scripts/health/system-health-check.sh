@@ -84,7 +84,7 @@ check_http "Dashboard SPA root" "${DASHBOARD_URL%/}/index.html"
 # Accept healthy or degraded — both mean the API is running; degraded just
 # means some optional service probe is off. Reject only "unhealthy"/"down".
 check_http "Dashboard aggregate endpoint" "${DASHBOARD_API_URL%/}/api/health/aggregate"
-if systemctl list-unit-files --type=service --type=target 2>/dev/null | awk '{print $1}' | grep -qx "ai-switchboard.service"; then
+if grep -qx "ai-switchboard.service" < <(systemctl list-unit-files --type=service --type=target 2>/dev/null | awk '{print $1}'); then
   check_http_json_field "AI switchboard health" "${SWITCHBOARD_URL%/}/health" '.status' 'ok'
 fi
 
