@@ -8,6 +8,7 @@ import tempfile
 import threading
 import unittest
 import uuid
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -64,8 +65,8 @@ class FlagshipCliWorkerThreadTests(unittest.TestCase):
         self.assertEqual([d["provider_id"] for d in results[0].details], ["codex", "qwen", "claude", "pi"])
         self.assertEqual({d.get("invocation_id") for d in results[0].details}, {invocation_id})
         artifact = self.root / ".agent/qa/provider-probe-active.json"
-        if artifact.is_file():
-            self.assertIn(invocation_id, artifact.read_text(encoding="utf-8"))
+        self.assertTrue(artifact.is_file(), "canonical heartbeat artifact missing")
+        self.assertIn(invocation_id, artifact.read_text(encoding="utf-8"))
 
     def test_missing_invocation_id_fails_closed(self) -> None:
         results = self._run_in_worker(self._ctx(None))
@@ -95,6 +96,26 @@ class FlagshipCliWorkerThreadTests(unittest.TestCase):
         r = self._stub_probe("import json,sys\nprint(json.dumps({'results': []}))\nsys.exit(2)\n")
         self.assertEqual(r.status.name.upper(), "FAIL")
         self.assertIn("rc=2", r.reason)
+
+    def test_empty_results_with_zero_rc_fails_closed(self) -> None:
+        r = self._stub_probe("import json\nprint(json.dumps({'results': []}))\n")
+        self.assertEqual(r.status.name.upper(), "FAIL")
+        self.assertIn("empty 'results'", r.reason)
+
+    def test_timeout_with_long_argv_is_demoted(self) -> None:
+        long_root = self.root / ("d" * 120)
+        (long_root / "scripts/testing").mkdir(parents=True)
+        (long_root / "scripts/testing/qa-provider-probe.py").write_text("", encoding="utf-8")
+        ctx = self._ctx(str(uuid.uuid4()))
+        ctx.repo_root = long_root
+
+        def boom(*a, **k):
+            raise phase0.subprocess.TimeoutExpired(a[0], 230)
+
+        with mock.patch.object(phase0.subprocess, "run", boom):
+            r = self._run_in_worker(ctx)[0]
+        self.assertEqual(r.status.name.upper(), "FAIL")
+        self.assertTrue(phase0._is_timeout_failure(r, []))
 
 
 if __name__ == "__main__":

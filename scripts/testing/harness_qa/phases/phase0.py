@@ -593,7 +593,11 @@ def _check_flagship_cli(ctx: RunContext) -> list[CheckResult]:
             cwd=ctx.repo_root, text=True, capture_output=True, timeout=230, check=False,
             env={**os.environ, "PATH": ctx.primary_user_path, "HOME": ctx.primary_home},
         )
-    except (subprocess.TimeoutExpired, OSError) as exc:
+    except subprocess.TimeoutExpired:
+        res = _probe_failed("probe runner timed out after 230s")
+        res[0]._timed_out = True
+        return res
+    except OSError as exc:
         return _probe_failed(f"probe runner failed: {type(exc).__name__}: {exc}")
     try:
         payload = json.loads(proc.stdout)
@@ -602,6 +606,8 @@ def _check_flagship_cli(ctx: RunContext) -> list[CheckResult]:
     aggregate = payload.get("results") if isinstance(payload, dict) else None
     if not isinstance(aggregate, list) or not all(isinstance(i, dict) for i in aggregate):
         return _probe_failed("probe runner JSON is not an object with a list 'results'", proc)
+    if not aggregate:
+        return _probe_failed("probe runner returned an empty 'results' list", proc)
     if proc.returncode != 0 and not any(i.get("result") != "pass" for i in aggregate):
         return _probe_failed("probe runner exited non-zero without a failing result", proc)
     bad = [item for item in aggregate if item.get("result") != "pass"]
