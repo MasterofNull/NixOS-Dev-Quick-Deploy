@@ -316,7 +316,7 @@ class Land:
                 setattr(a, attr, str(Path(getattr(a, attr)).resolve()))
         os.chdir(self.W)
         self.t_start = time.time()  # wall clock, comparable with GitHub's completedAt
-        self.stale_reruns = {}  # check name -> completedAt of the stale failure already rerun this invocation
+        self.stale_reruns = {}  # check name -> completedAt of the stale failure whose run was already rerun this invocation
         self.gh_bin = os.environ.get("AQ_LAND_GH", "gh")
         self.delegates = Path(os.environ.get("AQ_LAND_DELEGATE_DIR", HERE))
         self.receipt_tool = os.environ.get("AQ_LAND_RECEIPT_TOOL", str(HERE / "aq-review-receipt"))
@@ -1046,29 +1046,47 @@ class Land:
             return None
         return any(RUNNER_LOST.search(str(x.get("message") or "")) for x in notes if isinstance(x, dict))
 
-    def stale_failure_rerun(self, n, name, run_id, completed):
-        """True when a failed check's conclusion predates this invocation or main's tip: rerun its failed jobs once (per check, per invocation) and treat the check as pending.
-        Pull-request CI runs on the merge ref, so a red from a flake or an older main says nothing about current main. Anything else (fresh, undated, rerun already spent) stays a failure."""
+    def stale_failure(self, name, run_id, completed):
+        """Why a failed check is stale, "spent" while our rerun of it is still unreflected in the rollup, else "".
+        Stale = its conclusion predates this invocation or main's tip. Pull-request CI runs on the merge ref, so a red from a flake or an older main says nothing about current main.
+        Fresh, undated, run-less, or already rerun (and judged again) stays an ordinary failure."""
         if name in self.stale_reruns:
-            return self.stale_reruns[name] == completed  # rollup not yet refreshed by our rerun; a new conclusion is judged as fresh
+            return "spent" if self.stale_reruns[name] == completed else ""
         if not run_id or not completed:
-            return False
+            return ""
         try:
             done = datetime.datetime.fromisoformat(completed.replace("Z", "+00:00")).timestamp()
         except ValueError:
-            return False
+            return ""
         tip = self.git("log", "-1", "--format=%ct", "refs/remotes/origin/main", check=False)
         tip_t = float(tip) if tip.isdigit() else 0.0
         if done >= max(self.t_start, tip_t):
-            return False
-        why = "before this invocation" if done < self.t_start else "before main tip"
-        self.stale_reruns[name] = completed
-        r = self.gh("run", "rerun", run_id, "--failed", check=False)
-        if r.returncode != 0:
-            say(f"{name}: stale failure from {completed}, {why}; gh run rerun {run_id} failed: {(r.stderr or r.stdout).strip()[:120]}")
-            return False
-        say(f"{name}: stale failure from {completed}, {why}; re-ran failed jobs of run {run_id} once, waiting")
-        return True
+            return ""
+        return "before this invocation" if done < self.t_start else "before main tip"
+
+    def rerun_stale(self, n, head, stale, unknown_runs):
+        """Rerun the failed jobs of each run holding stale failures, once per run per invocation, after the poll found no fresh failure; -> names that must now fail.
+        Like a lost runner, the run must have finished (`--failed` is refused on an active run) and share no unclassified failure."""
+        bad = []
+        for run_id, items in stale.items():
+            if run_id in unknown_runs:
+                continue
+            status, _ = self.run_attempt(n, head, items[0][0], run_id)
+            if status != "completed":
+                continue
+            for name, completed, _why in items:
+                self.stale_reruns[name] = completed
+            if run_id in self.poll_rerun_tried:
+                continue  # a lost-runner rerun of this run already restarts its failed jobs
+            self.poll_rerun_tried.add(run_id)
+            names = ", ".join(x[0] for x in items)
+            r = self.gh("run", "rerun", run_id, "--failed", check=False)
+            if r.returncode != 0:
+                say(f"{names}: stale failure ({items[0][2]}); gh run rerun {run_id} failed: {(r.stderr or r.stdout).strip()[:120]}")
+                bad.extend(x[0] for x in items)
+                continue
+            say(f"{names}: stale failure from {items[0][1]}, {items[0][2]}; re-ran failed jobs of run {run_id} once, waiting")
+        return bad
 
     def runner_lost_state(self, head, name):
         rl = self.cp.get("runner_lost") or {}
@@ -1239,7 +1257,7 @@ class Land:
                     if str(c.get("conclusion") or "").upper() == "CANCELLED" or self.job_cancelled:
                         cancelled.add(name)
             self.poll_views, self.poll_rerun_tried = {}, set()
-            pending, failed, lost, unknown_runs = [], [], [], set()
+            pending, failed, lost, unknown_runs, stale = [], [], [], set(), {}
             for name in sorted(set(seen) | required):
                 if name in optional and name not in required:
                     continue
@@ -1256,14 +1274,20 @@ class Land:
                     elif st == "unknown":
                         unknown_runs.add(run_id)
                         st = "pending"
-                    elif st == "fail" and self.stale_failure_rerun(n, name, run_id, completed_of.get(name, "")):
-                        st = "pending"
+                    elif st == "fail":
+                        why = self.stale_failure(name, run_id, completed_of.get(name, ""))
+                        if why:
+                            if why != "spent":
+                                stale.setdefault(run_id, []).append((name, completed_of[name], why))
+                            st = "pending"
                 (failed if st == "fail" else pending if st == "pending" else []).append(name)
             if lost and not failed:  # `gh run rerun --failed` retries every failed job of the run: rerun only when each one is confirmed infrastructure
                 for name in lost:
                     if seen[name][1] in unknown_runs:
                         continue  # an unclassified failure shares this run; wait for its lookup to resolve or time out into an ordinary failure
                     self.handle_lost_check(repo, n, head, name, seen[name][1], job_of.get(name))
+            if stale and not failed:  # only when no check is freshly red: a rerun must not start a run we are about to stop on
+                failed = self.rerun_stale(n, head, stale, unknown_runs)
             if failed:
                 self.save(ci_failures=self.cp.get("ci_failures", 0) + 1)
                 detail = "failed: " + ", ".join(failed)
