@@ -2,8 +2,10 @@
 """Static guard: harness-sdk-release.yml jobs that read secrets or mint OIDC tokens must run in the `release` environment.
 
 This checks the workflow binding only. It does not check the GitHub Environment settings (reviewers, deployment
-branch/tag policies); see the evidence doc for the recorded probe of those. Without `environment: release` a same-repo
-PR could edit the workflow and read NPM_TOKEN or mint an id-token.
+branch/tag policies); see the evidence doc for the recorded probe of those. The binding prevents minting an OIDC token
+scoped to the `release` environment and reading `release` environment secrets without passing the environment gates.
+It does not stop a same-repo PR from editing this workflow to drop the binding, so the downstream trust (PyPI Trusted
+Publisher pinned to environment `release`) must be configured to reject tokens without that environment claim.
 """
 from __future__ import annotations
 
@@ -46,6 +48,22 @@ def _has_token(text: str, start: int, end: int) -> bool:
     return False
 
 
+def _expr_end(text: str, start: int) -> int:
+    """Index of the `}}` closing an expression that begins at `start`, ignoring `}}` inside single-quoted literals
+    (`''` is an escaped quote, which the in/out toggle handles). -1 if unterminated."""
+    quoted = False
+    i = start
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c == "'":
+            quoted = not quoted
+        elif not quoted and c == "}" and text.startswith("}}", i):
+            return i
+        i += 1
+    return -1
+
+
 def _reads_secrets(obj: object) -> bool:
     """True if any `${{ ... }}` expression names the `secrets` context (any case, dot/bracket/whole-context form),
     or any mapping has a `secrets` key (`secrets:` / `secrets: inherit`)."""
@@ -57,7 +75,7 @@ def _reads_secrets(obj: object) -> bool:
         return False
     pos = obj.find("${{")
     while pos != -1:
-        end = obj.find("}}", pos + 3)
+        end = _expr_end(obj, pos + 3)
         stop = len(obj) if end == -1 else end
         if _has_token(obj, pos + 3, stop):
             return True
@@ -134,6 +152,9 @@ def _self_check() -> list[str]:
         '${{ secrets["NPM_TOKEN"] }}',
         "${{ toJSON(secrets) }}",
         "${{ format('{0}', secrets) }}",
+        "${{ '}}' && secrets.NPM_TOKEN }}",
+        "${{ format('}}{0}', secrets.NPM_TOKEN) }}",
+        "${{ 'it''s }}' && secrets.NPM_TOKEN }}",
     ):
         expect(f"bypass form {form}", lambda d, f=form: d["jobs"]["validate"].update({"env": {"T": f}}),
                "job validate needs environment")

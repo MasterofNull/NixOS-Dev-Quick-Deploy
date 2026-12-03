@@ -4,8 +4,9 @@
 
 Bind the secret-reading and OIDC-minting publish jobs in `.github/workflows/harness-sdk-release.yml` to the GitHub
 Environment `release` (settings probed 2026-12-02, see "GitHub Environment probe" below), so that a
-same-repo PR cannot read `NPM_TOKEN` or mint an id-token from its own workflow edit. Add a static test that keeps the
-binding enforced.
+same-repo PR cannot mint a `release`-environment-scoped OIDC token or read `release` environment secrets without passing
+the environment's reviewer and branch/tag gates. Add a static test that keeps the binding in the workflow. The binding
+does not stop a same-repo PR from editing the workflow to drop it (see Residual Risk).
 
 ## Workflow/Session IDs
 
@@ -72,6 +73,29 @@ gh api repos/MasterofNull/NixOS-Dev-Quick-Deploy/environments/release/deployment
   -> branch main; tag harness-sdk-v*
 ```
 
+Secret-listing probes (names only), run read-only on 2026-12-02 (round r3):
+
+```
+$ GH_PAGER=cat gh api repos/MasterofNull/NixOS-Dev-Quick-Deploy/actions/secrets --jq '.secrets[].name'
+(no output; exit=0; .total_count = 0)
+$ GH_PAGER=cat gh api repos/MasterofNull/NixOS-Dev-Quick-Deploy/environments/release/secrets --jq '.secrets[].name'
+(no output; exit=0; .total_count = 0)
+```
+
+Static-test scanner regression (r3): `_reads_secrets` previously ended an expression at the first `}}` even inside a
+single-quoted literal, so `${{ '}}' && secrets.NPM_TOKEN }}` and `${{ format('}}{0}', secrets.NPM_TOKEN) }}` evaluated
+as non-secret. It now scans for `}}` outside `'...'` literals (`''` escape handled). Those forms plus
+`${{ 'it''s }}' && secrets.NPM_TOKEN }}` are in `_self_check()`.
+
+```
+$ python3 scripts/testing/test-release-workflow-environment.py
+test-release-workflow-environment: PASS            (exit=0)
+$ <same test with the old first-"}}" scan restored>
+test-release-workflow-environment: SELF-CHECK FAIL: bypass form ${{ '}}' && secrets.NPM_TOKEN }}: ... got []
+test-release-workflow-environment: SELF-CHECK FAIL: bypass form ${{ format('}}{0}', secrets.NPM_TOKEN) }}: ... got []
+test-release-workflow-environment: SELF-CHECK FAIL: bypass form ${{ 'it''s }}' && secrets.NPM_TOKEN }}: ... got []
+```
+
 ## Rollback Plan
 
 Revert the commit: removes the two `environment: release` lines, the test, its `config/ci-checks.json` entry and its
@@ -80,11 +104,17 @@ the `if:` conditions alone, which is the state the secrets audit flagged.
 
 ## Residual Risk
 
-- NPM_TOKEN does not exist anywhere yet (not in repo secrets, not in the `release` environment). The npm job skips
+- NPM_TOKEN does not exist anywhere yet: the secret-listing probes above returned zero secrets for both the
+  repository and the `release` environment. The npm job skips
   publishing when it is empty. If a token is ever added, it must be created as an environment secret on `release`,
   not a repository secret, so the binding actually protects it.
 - The `release` environment's settings are verified only by the dated probe above, not by the static test; the test
   proves only that the workflow requests the environment. Settings drift after 2026-12-02 would not be caught.
+- The binding is not a hard boundary against a same-repo PR: a PR branch can edit the workflow to remove
+  `environment: release` and mint an OIDC token without the `release` environment claim. The binding only prevents
+  minting a `release`-scoped token. PyPI Trusted Publisher must therefore pin environment `release` (not probed here;
+  PyPI-side setting) so tokens lacking that claim are rejected. Until verified, treat PyPI publishing as unprotected
+  against workflow edits.
 - Tier0 gates are static. No live release run was performed.
 
 ## Hint Feedback
