@@ -8,7 +8,7 @@ Base: origin/main 3a0f6d245. Dates are the `lastModified` of each locked rev.
 | Input | Old rev (date) | New rev (date) | Commits |
 |---|---|---|---|
 | nixpkgs (nixos-26.05) | f68407657ad2 (2026-11-16) | 02c2b5b48355 (2026-12-02) | 947 |
-| nixpkgs-unstable | 04906337b6d5 (2026-11-17) | c555305170f8 (2026-12-01) | not read (fast-lane only) |
+| nixpkgs-unstable | 04906337b6d5 (2026-11-17) | c555305170f8 (2026-12-01) | 10982 (only fast-lane packages reviewed, see below) |
 | home-manager (release-26.05) | 5643e73425b8 (2026-11-17) | 8427ce843886 (2026-11-30) | 3 |
 | disko | 1dd30c29c88d (2026-11-10) | b4b178f363e2 (2026-11-30) | 6 |
 | disko/nixpkgs | 8c3cede7ddc2 (2026-06-08) | d9479961b0aa (2026-11-29) | n/a |
@@ -52,11 +52,33 @@ Running kernel on the host today: 7.3.6 (`uname -r`). Switching activates 7.3.7 
   https://github.com/NixOS/nixos-hardware/compare/33475966110d...274a52685923
 - nixified-ai: automated comfyui npins updates only. https://github.com/nixified-ai/flake/compare/d65d4b026b18...0f8828c13521
 
+## Fast-lane packages (nix/overlays/fast-lane-manifest.nix: active + leaf) under old vs new nixpkgs-unstable
+
+`NIXPKGS_ALLOW_UNFREE=1 nix eval --offline --impure --json --expr 'let p = (builtins.getFlake "github:NixOS/nixpkgs/<rev>").legacyPackages.x86_64-linux; in { grafana = p.grafana.version; ... antigravity-ide = p.antigravity-ide.version; }'`
+for rev 04906337b6d5 (old) and c555305170f8 (new):
+
+| Package (list) | Old | New |
+|---|---|---|
+| grafana (active) | 13.3.1 | 13.3.1 |
+| nmap (active) | 7.991 | 7.991 |
+| xdg-desktop-portal (active) | 1.22.1 | 1.22.1 |
+| antigravity -> antigravity-ide (active, renamed) | 2.6.0 | 2.9.0 (MOVED) |
+| ffmpeg (leaf) | 9.0.2 | 9.0.2 |
+| perl (leaf) | 5.42.3 | 5.42.3 |
+| pipewire (leaf) | 1.6.11 | 1.6.11 |
+
+Only antigravity-ide moved. nixpkgs delta for it: `pkgs/by-name/an/antigravity-ide/information.json` only (versions, URLs, hashes; package.nix identical at both revs;
+commits 2.6.0->2.7.0 1cc870adb, 2.7.0->2.9.0 a59561d9b). Upstream changelog (https://antigravity.google/docs/changelog?tab=ide) read for 2.7.0, 2.8.0, 2.9.0: UI/shortcut/sign-in/proxy
+features and fixes (keybinding scheme selector, voice dictation, background update checks, startup timeout 30s->60s, Explorer attach action). No removed/renamed
+flags, settings, CLI binary or data migrations. The binary rename (antigravity -> antigravity-ide) predates both revs and is already handled by fast-lane.nix. No config change needed.
+
 ## Adaptation (flake.nix)
 
-Regression found by the CI per-output eval: `checks.x86_64-linux.aqos-install-vm-disko-luks` (and plain, same code path) failed with
+Regression found by the CI per-output eval: `checks.x86_64-linux.aqos-install-vm-disko-luks` failed with
 `error: infinite recursion encountered` (while evaluating `testScriptString`, `makeTest parameters`) after the refresh; it evaluated
-fine with the old lock (drv `fvx036...`). Root cause: `inputs.disko.lib.testLib` is built from disko's own nixpkgs pin, whose NixOS test
+fine with the old lock (drv `fvx036...`). Only LUKS failed; `aqos-install-vm-disko-plain` evaluated OK before the fix (Validation run 1).
+Reproduce (CI form, test.yml:229): `NIXPKGS_ALLOW_UNFREE=1 nix eval --offline --raw '.#checks.x86_64-linux."aqos-install-vm-disko-luks".drvPath'`
+on the refreshed lock without the flake.nix change -> `error: infinite recursion encountered`. Root cause: `inputs.disko.lib.testLib` is built from disko's own nixpkgs pin, whose NixOS test
 driver (`nixos/lib/testing/driver.nix`, newer pin) was mixed with our nixos-26.05 `pkgs`. Fix at the producer: build disko's lib on OUR
 nixpkgs (`import (inputs.disko + "/lib") { lib, makeTest, eval-config, qemu-common }` from `nixpkgs`), mirroring disko's own flake.nix:25-30.
 After the fix the drv evaluates (`xkm60530...-vm-test-run-disko-aqos-install-vm-luks.drv`).
@@ -71,9 +93,17 @@ Per-output eval, one nix process per output, `NIXPKGS_ALLOW_UNFREE=1`, `max-jobs
 2. Baseline: same eval against the old lock: `/nix/store/fvx036li2gvv9r6x03jk9qa0zq7vs0nc-vm-test-run-disko-aqos-install-vm-luks.drv`.
 3. Run 2 (after the adaptation, all of checks, packages, devShells for x86_64-linux): final line `EVAL2-OK`.
    Run 1 covered nixosConfigurations and homeConfigurations on the same lock; flake.nix change only touches `checks`.
-4. `nixos-rebuild dry-build --flake .#hyperd-ai-dev` exit 0: `these 145 derivations will be built`, `these 195 paths will be fetched
-   (347.8 MiB download, 842.5 MiB unpacked)`; includes `linux-7.3.7-modules`, `initrd-linux-7.3.7`,
-   `nixos-system-hyperd-26.05.20261202.02c2b5b`. Only the profile-eval warning `services.crowdsec.localConfig.acquisitions` (pre-existing).
+4. `nixos-rebuild dry-build --flake .#hyperd-ai-dev` exit 0 (git flake ref; this ref EXCLUDES the gitignored `nix/hosts/hyperd/deploy-options.local.nix`
+   that flake.nix:274 imports, so it is NOT evidence for the live configuration): `these 145 derivations will be built`, `these 195 paths will be fetched
+   (347.8 MiB download, 842.5 MiB unpacked)`; includes `linux-7.3.7-modules`, `initrd-linux-7.3.7`, `nixos-system-hyperd-26.05.20261202.02c2b5b`.
+   Only the profile-eval warning `services.crowdsec.localConfig.acquisitions` (pre-existing).
+4b. Live-overrides build (`path:` ref, as nixos-quick-deploy.sh:60 `FLAKE_REF="path:${REPO_ROOT}"` does): attempted
+   `nix build --dry-run --no-link --offline --no-write-lock-file --reference-lock-file <worktree>/flake.lock "path:<primary checkout>#nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel"`
+   (nixos-rebuild has no --reference-lock-file). It FAILED before evaluation, at input fetch:
+   `error: file '<primary checkout>/.agents/tmp/aqc-test-0re3k991/tmpkin9x206/deep/er/agent.sock' has an unsupported type`
+   (a leftover unix socket from an aqc test in the untracked, non-gitignored-for-path: tree). NOT yet validated with live overrides; owner/orchestrator must
+   remove or archive that socket (or build from a clean copy) and rerun the command above. Note `scripts/maintenance/aq-deploy-current` itself builds from
+   `git+file://<repo>?rev=<HEAD>` (line ~89), which also excludes ignored files; only nrs / nixos-quick-deploy use `path:`.
 5. `nix eval ...hyperd-ai-dev.config.boot.kernelPackages.kernel.version` -> `7.3.7`; `services.postgresql.package.version` -> `17.12`.
 
 Not run: CI's `nix flake check --all-systems --no-build` (nix-build.yml) and the full system build; the per-output evals above are the
@@ -93,4 +123,4 @@ documented lighter-weight equivalent in test.yml and the dry-build passed.
   serving the agents, so it is not swapped mid-session), maigret 0.6.6 -> 0.6.7 (patch), herdr ef4c23f -> e8d7d97, models-dev d893237 -> 5482a2a,
   mosaic (unpinned branch), pi-coding-agent 0.55.3 -> 1.8.0 (major). `aq-pin-watch apply` has no deterministic path for these (applied 0).
 - Intake candidates: github-mcp-readonly 0.20.2 -> 2.3.0 (major), osv-scanner 2.2.4 -> 2.7.1, trivy 0.66.0 -> 0.77.0 (minor, need sign-off).
-- Not run: the nixpkgs-unstable commit range was not read; it only feeds the fast-lane overlay (stable-vs-unstable eval above resolves).
+- Not run: a full read of the nixpkgs-unstable commit range (10982 commits); reviewed per fast-lane package instead (next section).
