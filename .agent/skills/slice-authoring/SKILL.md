@@ -45,6 +45,8 @@ reference_skills:
   - coordinator-api    # if touching coordinator routes
 
 resume_checkpoint: .agent/collaboration/RESUME.json
+ledger_path: .agents/delegation/ledger/<dispatch-id>.jsonl
+findings_path: .agents/delegation/findings/<dispatch-id>.jsonl
 ```
 
 ---
@@ -209,3 +211,20 @@ The flat fields `check_command`, `token_budget`, `turn_cap` (section 2) remain a
 Enforcement schedule: a missing `checks.command` is a WARN until the 2026-12-02 checkpoint and a FAIL from that date (`AQ_BRIEF_CHECKS_FAIL_FROM=YYYY-MM-DD|never` overrides it). A bad tier or non-positive cap is always a FAIL. Parser and validator: `scripts/ai/lib/brief_caps.py` (`validate FILE`), tests `scripts/testing/test-brief-caps.py`.
 
 What is enforced vs measured: `delegate-to-local --prompt-file BRIEF` passes `caps.output_tokens` as `--max-tokens` when `--max-tokens` is not given (enforced). Input tokens, turns and the other lanes (codex, gemini, claude) are measured only: actuals go to `<delegation-dir>/brief-caps.jsonl` and `aq-scoreboard` prints over-cap and unknown counts. The savings claim from the source (lanes) is unvalidated until that log has data.
+
+---
+
+## 10. Durable Findings Checkpoints (S2, facts-only)
+
+Every dispatched worker appends verified facts as it works to `findings_path` via `scripts/ai/aq-ledger finding` (the delegation wrappers wire `ledger_path` and `findings_path` automatically):
+
+```bash
+scripts/ai/aq-ledger finding --id <dispatch-id> --kind <root_cause|fix|test|fact> \
+  --fact "<verified fact>" [--evidence-ref <path:line>] [--command "<cmd>"] \
+  [--outcome <pass|fail>] [--commit-sha <sha>]
+```
+
+- **Append as you go**: record each finding immediately after verification — do not wait until task end.
+- **Facts-only, verbatim forwarding**: record only verified facts (root cause found, fix made with commit SHA, tests run with exact pass/fail line, or verified file/behavior facts). Do not write speculative commentary, plans, or unverified claims.
+- **Never mutate the ledger**: subagents append only to `findings_path`; the delegation wrapper owns `ledger_path`.
+- **On crash or re-dispatch**: `aq-ledger resume-brief <dispatch-id>` renders every recorded finding verbatim and instructs the resuming worker to verify those facts instead of re-deriving them from scratch.

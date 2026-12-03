@@ -253,6 +253,17 @@
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },
     {
+      "id": "flake-validation-bounds-test",
+      "cmd": "scripts/testing/test-flake-validation-bounds.py",
+      "paths": [
+        ".github/workflows/test.yml"
+      ],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#syntax"
+    },
+    {
       "id": "validate-echo-colors",
       "cmd": "scripts/testing/validate-echo-colors.sh",
       "paths": [
@@ -814,6 +825,7 @@
       "id": "tests-aq",
       "cmd": "scripts/testing/run-test-group.py tests-aq",
       "paths": [
+        "scripts/maintenance/aq-main-sync",
         "scripts/testing/test-no-tmpfs-guard.py",
         "scripts/testing/run-test-group.py",
         "scripts/ai/lib/delegation-dir.sh",
@@ -829,8 +841,11 @@
         "scripts/ai/aq-gap-import",
         "scripts/ai/aq-knowledge-import.sh",
         "scripts/ai/aq-ledger",
+        "scripts/ai/aq-resume",
         "scripts/ai/lib/work_ledger.py",
+        "scripts/governance/tier0.d/check-work-ledger.sh",
         "scripts/testing/test-work-ledger.py",
+        "scripts/testing/test-s4-reboot-ready.py",
         "scripts/testing/test-aq-a2a-audit.py",
         "scripts/testing/test-aq-context-packet.py",
         "scripts/testing/test-aq-agent-launcher.py",
@@ -872,6 +887,7 @@
         "scripts/testing/test-aq-land-pre-review-gate.py",
         "scripts/testing/test-aq-local-dogfood-run-guard.py",
         "scripts/testing/test-aq-local-review.py",
+        "scripts/testing/test-aq-main-sync.py",
         "scripts/testing/test-aq-mcp-conformance.py",
         "scripts/testing/test-aq-model-switch-nixos.py",
         "scripts/testing/test-aq-oncalld.py",
@@ -920,7 +936,11 @@
         "scripts/testing/test-aq-approve-headless.py",
         "scripts/testing/test-aq-greenlight.py",
         "scripts/ai/aq-greenlight",
-        "scripts/ai/lib/greenlight.py"
+        "scripts/ai/lib/greenlight.py",
+        "scripts/ai/aq-archive",
+        "scripts/governance/tier0.d/check-archive-size.sh",
+        "scripts/testing/test-aq-archive.py",
+        "scripts/testing/test-s2-findings.py"
       ],
       "needs": [
         "python3",
@@ -975,6 +995,7 @@
         "scripts/testing/test-aq-land-pre-review-gate.py",
         "scripts/testing/test-aq-local-dogfood-run-guard.py",
         "scripts/testing/test-aq-local-review.py",
+        "scripts/testing/test-aq-main-sync.py",
         "scripts/testing/test-aq-mcp-conformance.py",
         "scripts/testing/test-aq-model-switch-nixos.py",
         "scripts/testing/test-aq-oncalld.py",
@@ -1018,7 +1039,10 @@
         "scripts/testing/test-aq-worktree-reap.py",
         "scripts/testing/test-rsi-convene-rounds.py",
         "scripts/testing/test-work-ledger.py",
-        "scripts/testing/test-aq-greenlight.py"
+        "scripts/testing/test-s4-reboot-ready.py",
+        "scripts/testing/test-aq-greenlight.py",
+        "scripts/testing/test-aq-archive.py",
+        "scripts/testing/test-s2-findings.py"
       ]
     },
     {
@@ -1613,6 +1637,7 @@
         "scripts/testing/test-frontier-scan-due.py",
         "scripts/testing/test-frontier-scan-topic.py",
         "scripts/testing/test-frontier-sources.py",
+        "scripts/testing/test-fs-integrity-monitor-bounded.py",
         "scripts/testing/test-gate-checkout.py",
         "scripts/testing/test-gepa-prompt-compile.py",
         "scripts/testing/test-gitleaks-ci-parity.py",
@@ -1706,6 +1731,7 @@
         "scripts/testing/test-frontier-scan-due.py",
         "scripts/testing/test-frontier-scan-topic.py",
         "scripts/testing/test-frontier-sources.py",
+        "scripts/testing/test-fs-integrity-monitor-bounded.py",
         "scripts/testing/test-gate-checkout.py",
         "scripts/testing/test-gepa-prompt-compile.py",
         "scripts/testing/test-gitleaks-ci-parity.py",
@@ -2131,6 +2157,7 @@
         "scripts/testing/test-security-audit-ladder.py",
         "scripts/testing/test-security-center-phase0.py",
         "scripts/testing/test-security-center-ui.py",
+        "scripts/testing/test-security-nix-closure-scan.py",
         "scripts/testing/test-security-settings-publisher.py",
         "scripts/testing/test-security-settings-route.py",
         "scripts/testing/test-semantic-compression.py",
@@ -2144,6 +2171,7 @@
         "scripts/testing/test-spec-variant-packs.py",
         "scripts/testing/test-state-authorities.py",
         "scripts/testing/test-stateful-downgrade-policy.py",
+        "scripts/testing/test-steering-honest-delivery.py",
         "scripts/testing/test-suggested-ai-repo-candidates.py",
         "scripts/testing/test-suspend-resume-contract.py",
         "scripts/testing/test-sweep-tests.py",
@@ -2242,6 +2270,7 @@
         "scripts/testing/test-security-audit-ladder.py",
         "scripts/testing/test-security-center-phase0.py",
         "scripts/testing/test-security-center-ui.py",
+        "scripts/testing/test-security-nix-closure-scan.py",
         "scripts/testing/test-security-settings-publisher.py",
         "scripts/testing/test-security-settings-route.py",
         "scripts/testing/test-security-workflow-integration.py",
@@ -2256,6 +2285,7 @@
         "scripts/testing/test-spec-variant-packs.py",
         "scripts/testing/test-state-authorities.py",
         "scripts/testing/test-stateful-downgrade-policy.py",
+        "scripts/testing/test-steering-honest-delivery.py",
         "scripts/testing/test-suggested-ai-repo-candidates.py",
         "scripts/testing/test-suspend-resume-contract.py",
         "scripts/testing/test-sweep-gates.py",
@@ -2510,6 +2540,25 @@
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     },
     {
+      "id": "registry-model-id-tests",
+      "cmd": "scripts/testing/test-registry-model-id.py",
+      "paths": [],
+      "needs": [
+        "python3",
+        "bash"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "l2b-write-golden-tests",
+      "cmd": "scripts/testing/test-l2b-write-golden.py",
+      "paths": [],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
       "id": "gemini-quota-fallback-tests",
       "cmd": "scripts/testing/test-gemini-quota-fallback.py",
       "paths": [],
@@ -2593,6 +2642,19 @@
       ],
       "needs": [
         "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "health-monitor-stale-checkout",
+      "cmd": "scripts/testing/test-health-monitor-stale-checkout.py",
+      "paths": [
+        "scripts/health/ai-stack-health-monitor.py",
+        "scripts/testing/test-health-monitor-stale-checkout.py"
+      ],
+      "needs": [
+        "python3",
+        "git"
       ],
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     }
@@ -3174,11 +3236,6 @@
     },
     {
       "script": "scripts/testing/test-security-cve-rsi-gate.py",
-      "class": "known-failing",
-      "reason": "fails on main (rc=1): FAILED (failures=1), tracked in backlog"
-    },
-    {
-      "script": "scripts/testing/test-security-nix-closure-scan.py",
       "class": "known-failing",
       "reason": "fails on main (rc=1): FAILED (failures=1), tracked in backlog"
     },
