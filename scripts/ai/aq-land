@@ -35,6 +35,7 @@ except Exception:
     pass
 
 import argparse
+import datetime
 import fcntl
 import fnmatch
 import hashlib
@@ -314,6 +315,8 @@ class Land:
             if getattr(a, attr):
                 setattr(a, attr, str(Path(getattr(a, attr)).resolve()))
         os.chdir(self.W)
+        self.t_start = time.time()  # wall clock, comparable with GitHub's completedAt
+        self.stale_reruns = {}  # check name -> completedAt of the stale failure already rerun this invocation
         self.gh_bin = os.environ.get("AQ_LAND_GH", "gh")
         self.delegates = Path(os.environ.get("AQ_LAND_DELEGATE_DIR", HERE))
         self.receipt_tool = os.environ.get("AQ_LAND_RECEIPT_TOOL", str(HERE / "aq-review-receipt"))
@@ -1043,6 +1046,30 @@ class Land:
             return None
         return any(RUNNER_LOST.search(str(x.get("message") or "")) for x in notes if isinstance(x, dict))
 
+    def stale_failure_rerun(self, n, name, run_id, completed):
+        """True when a failed check's conclusion predates this invocation or main's tip: rerun its failed jobs once (per check, per invocation) and treat the check as pending.
+        Pull-request CI runs on the merge ref, so a red from a flake or an older main says nothing about current main. Anything else (fresh, undated, rerun already spent) stays a failure."""
+        if name in self.stale_reruns:
+            return self.stale_reruns[name] == completed  # rollup not yet refreshed by our rerun; a new conclusion is judged as fresh
+        if not run_id or not completed:
+            return False
+        try:
+            done = datetime.datetime.fromisoformat(completed.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return False
+        tip = self.git("log", "-1", "--format=%ct", "refs/remotes/origin/main", check=False)
+        tip_t = float(tip) if tip.isdigit() else 0.0
+        if done >= max(self.t_start, tip_t):
+            return False
+        why = "before this invocation" if done < self.t_start else "before main tip"
+        self.stale_reruns[name] = completed
+        r = self.gh("run", "rerun", run_id, "--failed", check=False)
+        if r.returncode != 0:
+            say(f"{name}: stale failure from {completed}, {why}; gh run rerun {run_id} failed: {(r.stderr or r.stdout).strip()[:120]}")
+            return False
+        say(f"{name}: stale failure from {completed}, {why}; re-ran failed jobs of run {run_id} once, waiting")
+        return True
+
     def runner_lost_state(self, head, name):
         rl = self.cp.get("runner_lost") or {}
         return rl, rl.get("checks", {}).get(f"{head}:{name}", {"jobs": [], "rerun": False, "tries": 0})
@@ -1199,13 +1226,14 @@ class Land:
                 raise Stop("checks", f"PR #{n} is {v['state']}", kind="checks_pr_not_open")
             if v["headRefOid"] != head:
                 raise Stop("checks", f"PR head is {v['headRefOid'][:12]}, not {head[:12]}; refusing to reuse checks for another head", kind="checks_head_changed")
-            seen, job_of, cancelled = {}, {}, set()
+            seen, job_of, cancelled, completed_of = {}, {}, set(), {}
             for c in v.get("statusCheckRollup") or []:
                 self.job_cancelled = False
                 name, st, run_id = self.classify(c, repo)
                 prev = seen.get(name)
                 if prev is None or rank[st] >= rank[prev[0]]:
                     seen[name] = (st, run_id)
+                    completed_of[name] = c.get("completedAt") or ""
                     job_of[name] = (re.search(r"/job/(\d+)", c.get("detailsUrl") or "") or [None, ""])[1]
                     cancelled.discard(name)
                     if str(c.get("conclusion") or "").upper() == "CANCELLED" or self.job_cancelled:
@@ -1227,6 +1255,8 @@ class Land:
                         st = "pending"
                     elif st == "unknown":
                         unknown_runs.add(run_id)
+                        st = "pending"
+                    elif st == "fail" and self.stale_failure_rerun(n, name, run_id, completed_of.get(name, "")):
                         st = "pending"
                 (failed if st == "fail" else pending if st == "pending" else []).append(name)
             if lost and not failed:  # `gh run rerun --failed` retries every failed job of the run: rerun only when each one is confirmed infrastructure

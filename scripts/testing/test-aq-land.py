@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests for scripts/ai/aq-land with a local bare origin and stubbed gh, delegates, receipt tool and tier0 (no network)."""
+import datetime
 import fcntl
 import json
 import os
@@ -1822,6 +1823,30 @@ class SelfHealing(Base):
 
     def test_failure_conclusion_without_annotation_is_still_ordinary(self):
         self.land_checks([[self.bad(3)]], annotations={"3": []}, expect=1)
+
+    def red_at(self, offset_s, job=3):
+        t = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=offset_s)
+        return {**self.bad(job), "completedAt": t.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+    def test_stale_red_with_unchanged_head_is_rerun_once_then_lands_on_green(self):
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        stale = self.red_at(-86400)
+        r = self.land_checks([[stale], [stale], [{"name": "test", "status": "IN_PROGRESS", "detailsUrl": "https://x/nojob"}], [ok]], annotations={"3": []}, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["rerun_args"], st["merges"]), (["12"], [["--failed"]], 1))
+        self.assertEqual(r.stdout.count("stale failure from"), 1)
+        self.assertIn("before this invocation", r.stdout)
+
+    def test_stale_red_that_is_red_again_after_the_rerun_stops(self):
+        r = self.land_checks([[self.red_at(-86400)], [self.red_at(3600, 4)]], annotations={"3": [], "4": []}, expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertEqual(self.ghs()["reruns"], ["12"])
+        self.assertNotIn("merges", self.ghs())
+
+    def test_fresh_red_completed_after_the_invocation_started_stops_without_a_rerun(self):
+        r = self.land_checks([[self.red_at(3600)]], annotations={"3": []}, expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertNotIn("reruns", self.ghs())
         self.assertNotIn("reruns", self.ghs())
         self.assertEqual(self.kinds(), ["ci_checks_failed"])
 
