@@ -301,5 +301,18 @@ class RepairHandoff(ClaimBase):
         self.assertFalse((self.S / "state/land-queue").exists())
 
 
+class ReleaseFailClosed(unittest.TestCase):
+    def test_release_with_unwritable_claims_dir_emits_json_not_a_traceback(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            blocker = pathlib.Path(d) / "not-a-dir"
+            blocker.write_text("x")  # a file where the claims dir must be: the lock dir cannot be created
+            env = {**os.environ, "AQ_SLICE_CLAIMS_DIR": str(blocker / "claims")}
+            p = subprocess.run([sys.executable, str(HERE.parent / "ai" / "aq-slice-claim"), "release", "k", "--owner", "o", "--json"],
+                               env=env, text=True, capture_output=True)
+            self.assertNotIn("Traceback", p.stderr)
+            self.assertEqual(json.loads(p.stdout)["reason"], "cas-error")
+
+
 if __name__ == "__main__":
     unittest.main()

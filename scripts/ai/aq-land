@@ -1192,7 +1192,7 @@ class Land:
         deadline = now() + env_int("AQ_LAND_CHECKS_TIMEOUT_S", 14400)
         self.guard_tree("merge")
         self.guard_pr_head(n, "merge", deadline)
-        self.acquire_claim(ttl=env_int("AQ_LAND_CHECKS_TIMEOUT_S", 14400) + CLAIM_MARGIN_S, refresh=True)  # heartbeat: a live land never expires under itself
+        self.acquire_claim(ttl=env_int("AQ_LAND_CLAIM_TTL_S", 0) or env_int("AQ_LAND_CHECKS_TIMEOUT_S", 14400) + CLAIM_MARGIN_S, refresh=True)  # heartbeat: a live land never expires under itself
         repo = self.ghjson_poll(deadline, "repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
         self.strict = None
         required = (self.required_checks(repo, deadline) or set()) | {REVIEW_CHECK}

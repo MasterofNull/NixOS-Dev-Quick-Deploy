@@ -168,12 +168,9 @@ def _locked_claim(path: Path):
     Advisory `flock` is sufficient here (not `fcntl.lockf`/POSIX record
     locks) because every mutator in this file — the only writers of claim
     paths — goes through this same helper; nothing outside this process
-    family touches `.agent/collaboration/slice-claims/`. `cmd_release`'s
-    unlink is intentionally NOT lock-gated: it races safely against a
-    concurrent reclaim's rename because unlink() and rename() are each
-    individually atomic on the same directory entry — whichever runs first
-    wins cleanly and the other gets FileNotFoundError, with no torn state
-    possible either way.
+    family touches `.agent/collaboration/slice-claims/`. `cmd_release`
+    also holds this lock across its holder check and unlink, so a release
+    cannot interleave with a concurrent reclaim.
     """
     lock_path = _slice_lock_path(path)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -413,6 +410,14 @@ def cmd_acquire(args: argparse.Namespace) -> int:
 
 
 def cmd_release(args: argparse.Namespace) -> int:
+    try:
+        return _cmd_release(args)
+    except OSError as exc:
+        # Fail-closed with structured JSON like cmd_acquire (unwritable claim/lock dir).
+        return _emit({"ok": False, "reason": "cas-error", "error": str(exc), "slice_id": args.slice_id}, args.json)
+
+
+def _cmd_release(args: argparse.Namespace) -> int:
     slice_id = args.slice_id
     owner = args.owner
     try:
