@@ -939,7 +939,8 @@
         "scripts/ai/lib/greenlight.py",
         "scripts/ai/aq-archive",
         "scripts/governance/tier0.d/check-archive-size.sh",
-        "scripts/testing/test-aq-archive.py"
+        "scripts/testing/test-aq-archive.py",
+        "scripts/testing/test-s2-findings.py"
       ],
       "needs": [
         "python3",
@@ -1040,7 +1041,8 @@
         "scripts/testing/test-work-ledger.py",
         "scripts/testing/test-s4-reboot-ready.py",
         "scripts/testing/test-aq-greenlight.py",
-        "scripts/testing/test-aq-archive.py"
+        "scripts/testing/test-aq-archive.py",
+        "scripts/testing/test-s2-findings.py"
       ]
     },
     {
