@@ -1,4 +1,4 @@
-# Architecture summary for external reviewers (rev 5.1)
+# Architecture summary for external reviewers (rev 5.2)
 
 Status of this page: the contract guard is shipped by slice S1 (the Rust checker, the tier0 check and the two CI workflows); everything else below is a PLAN. "Enforced" means a gate fails on it today; "planned" means designed in `DESIGN.md` and not yet enforced; "today" means observed in the repository. Each section says which applies.
 ## The problem in plain words
@@ -19,7 +19,7 @@ No new service is added. Contexts talk through versioned contracts under `contra
 
 ## How it is enforced (shipped in slice S1; the required-check setting in GitHub is an owner act)
 
-A Rust checker (`crates/contract-validator`, binary `harness-contracts`) reads that registry and fails a change that adds an uncontracted import, subprocess call, HTTP call, event or dynamic call across a boundary. Enforced today: the pre-commit gate (`tier0.d/check-contracts.sh`, always on, fails closed) and the CI workflow `contracts-boundaries`, which runs the checker built from the trusted base branch over the pull request as data, so a pull request cannot weaken its own checker. A second, unprivileged workflow runs the candidate's own checker on a known-bad corpus read from the base branch. Making `contracts-boundaries` and `contracts-candidate` required status checks is a repository setting the owner applies. Existing violations are recorded as dated exceptions; any new one fails from day one. Not enforced yet: the single-owner writer rules (the existing Python checker covers them only in part) and every slice after S1.
+A Rust checker (`crates/contract-validator`, binary `harness-contracts`) reads that registry and fails a change that adds an uncontracted import, subprocess call, HTTP call, event or dynamic call across a boundary. Enforced today: the pre-commit gate (`tier0.d/check-contracts.sh`, always on, fails closed) and the CI workflow `contracts-boundaries`, an unprivileged `pull_request` job (`contents: read`, no secrets, no write token). It builds the checker from the exact base commit and reads the pull request head as data, never building or running candidate code, so a pull request cannot weaken its own checker. A second unprivileged workflow, `contracts-candidate`, builds the candidate's own checker in one job and runs it on a known-bad corpus read from the base commit in another. Residual: in a same-repo or approved-fork `pull_request`, the PR's own copy of the workflow file runs, so a PR could edit `contracts-boundaries.yml` to skip the checker and still report success; until slice S1e closes this, any diff under `.github/workflows` needs a human reviewer. Making `contracts-boundaries` and `contracts-candidate` required status checks is a repository setting the owner applies. Existing violations are recorded as dated exceptions; any new one fails from day one. Not enforced yet: the single-owner writer rules (the existing Python checker covers them only in part) and every slice after S1.
 
 ## Hard constraints and where each stands today
 
@@ -41,7 +41,7 @@ A 28-row decision table seeds the count. Two separate numbers are reported, beca
 
 ## Order of work
 
-S0 freeze, S1 contract guard, S2 authenticated review and owner waiver, S1b single landing queue, S4 per-model availability, S4a recovery owners, S3 routing owner, S1c upstream register, S1d Node-free closure and pin and licence checks, S13 `lite` profile (plus a lease-enforcement probe, with a contingent S13b), S12 exit audit (journeys J1-J8, including three that run fully offline). Deploy, health, branch-lock, memory, loops and learning follow.
+S0 freeze, S1 contract guard, S2 authenticated review and owner waiver, S1b single landing queue, S4 per-model availability, S4a recovery owners, S3 routing owner, S1c upstream register, S1d Node-free closure and pin and licence checks, S1e fixed hash-pinned privileged contracts workflow (due 2026-12-16; prerequisite of S12), S13 `lite` profile (plus a lease-enforcement probe, with a contingent S13b), S12 exit audit (journeys J1-J8, including three that run fully offline). Deploy, health, branch-lock, memory, loops and learning follow.
 
 ## What reviewers should challenge
 

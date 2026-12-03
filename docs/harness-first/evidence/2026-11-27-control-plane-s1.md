@@ -9,7 +9,7 @@ Not done here: GitHub branch protection must list `contracts-boundaries` and `co
 ## Workflow/Session IDs
 
 - Plan: `.agents/plans/control-plane-consolidation-20261122/` (DESIGN.md rev 5.2, REVIEW-R5.md "Amendment rev5.1" and "Amendment rev5.2").
-- Worktree: `.claude/worktrees/agent-a427f5668420a28de`, branch `worktree-agent-a427f5668420a28de`, PR #898; original base `1e0f03a59`; review round 2 fixes staged on top of head `569ad3870` (see "Review round 2" below).
+- Worktree: `.claude/worktrees/agent-a427f5668420a28de`, branch `worktree-agent-a427f5668420a28de`, PR #898; original base `1e0f03a59`; rev 5.2 and round 4 fixes staged on top of head `5e97b25c5` (see "Rev 5.2 validation and review round 4" below).
 - Author: Simurg@claude/sonnet#s1-part-b (headless implementer, explicit `sonnet` override).
 - Reviewer: to be chosen from the lane-eligibility registry at review time (see Delegation Decision).
 
@@ -62,7 +62,7 @@ Latency (2026-11-27, release build, whole repo): `contracts --base-ref` 33 ms, w
 
 Matrix counts (`harness-contracts decisions --count`): 28 rows; overlapping rows 7 verified, 4 carried, 5 unverified; excess-writer total unknown (17 rows lack a verified writer list), no upper bound; 6 verified orphans, 1 new, 5 single-owner.
 
-tier0 (`scripts/governance/tier0-validation-gate.sh --pre-commit`, full run in the worktree): first run failed 3 gates caused by this slice or S1A and fixed here (basedpyright on `test-contracts-ci-trust.py`; `check-contracts.sh` had no gate-mutation case and `check-config-contracts.sh`'s mutation sandbox lacked the registry YAML, both fixed in `test-tier0d-gate-mutation.py`, now 40/40; `test-plans-index.py` needed `.plan-classification.json`; `check-ci-test-coverage` needed `--only` entries in `test.yml`). Final run: Passed 76, Failed 0, exit 0. Non-blocking WARNs seen: lane-hook parity (2 gaps) and review-receipt audit items on PRs 868-877, none from this change.
+tier0 (`scripts/governance/tier0-validation-gate.sh --pre-commit`, full run in the worktree): first run failed 3 gates caused by this slice or S1A and fixed here (basedpyright on `test-contracts-ci-trust.py`; `check-contracts.sh` had no gate-mutation case and `check-config-contracts.sh`'s mutation sandbox lacked the registry YAML, both fixed in `test-tier0d-gate-mutation.py`, now 40/40; `test-plans-index.py` needed `.plan-classification.json`; `check-ci-test-coverage` needed `--only` entries in `test.yml`). Final run at the round 2 head: Passed 76, Failed 0, exit 0 (superseded by the round 4 run below: Passed 78, Failed 0). Non-blocking WARNs seen: lane-hook parity (2 gaps) and review-receipt audit items on PRs 868-877, none from this change.
 
 ## Review round 2 (Gemini REQUEST_CHANGES on head 569ad3870)
 
@@ -119,6 +119,21 @@ Nothing is committed. Before commit, `git restore --staged` and revert of the wo
 - The writer total stays unknown until each row has a verified writer list; no zero claim is made.
 - Rev 5.1 changes bound files (DESIGN.md, tracker.json) and needs re-review; F2 (S12 acceptance wording) is deferred to the S12 slice as listed.
 - Dynamic calls: an annotated site is not proven safe (scanner limit declared in DESIGN.md).
+
+## Rev 5.2 validation and review round 4 (Gemini findings on head 5e97b25c5)
+
+Fixes staged on top of `5e97b25c5`. Current validation:
+
+- `cargo test --workspace`: 38 passed, 0 failed (was 37 plus the new `event_ownership_is_ratcheted_and_unique`).
+- Fail-before for the event-ownership fix: the same test appended to the head-`5e97b25c5` `contracts.rs` in a scratch copy panics (no `is claimed by both`, `context changed`, `gained event claim` or `already owned by` failure). The two new corpus cases against that unfixed binary: `contracts-corpus: FAIL n10-decision-context-moved ... got rc=0` and `FAIL n11-event-claim-gained ... got rc=0`; against the fixed binary `contracts-corpus: PASS (8 cases)`.
+- Event ownership: `contracts::check` now fails duplicate event names across decisions; the base ratchet fails a changed `context`, a gained or dropped `events[]` claim on an existing row, and a new row claiming an event the base already assigns to another row.
+- Rev 5.2 workflow shape. Pre-fix workflows (`git show 7bd145ebd:.github/workflows/contracts-boundaries.yml` and `contracts-candidate.yml`, three `pull_request_target` occurrences) run through `workflow_shapes()`: `AssertionError: .github/workflows/contracts-boundaries.yml: no privileged trigger in S1`. Current workflows: `workflow_shapes PASS`.
+- `${{`-in-`run` check is now structural (`yaml.safe_load`, then a linear `in` scan of every step's `run`). Mutation: inserting `echo ${{ github.event.pull_request.head.sha }}` as the first line of the `run: |` block of `contracts-boundaries.yml` fails with `job contracts-boundaries interpolates an expression in run: 'echo ${{ github.event.pull_request.head.sha }}\n...'` (the earlier line-prefix check could not see inside a block scalar); the workflow was restored afterwards.
+- Toolchain pin: both workflows use `dtolnay/rust-toolchain@` before any `cargo` (asserted by `workflow_shapes()`), and `tier0.d/check-rust-toolchain-pin.sh` passes inside tier0.
+- `test-contracts-ci-trust.py`, `test-contracts-guard-cli.py`, `test-config-schema-derived.py`, `test-ci-checks-manifest.py`, `tier0.d/check-ci-test-coverage.sh` (PASS, 835 tests: 748 declared, 87 exempt): all exit 0. `config/ci-checks.json` now maps the three S1 tests to `test.yml#manifest-tests` (where they run), not `#syntax`.
+- Whole-tree drift again (main moved: `#931` added `scripts/ai/aq-archive`): `check-contracts.sh --ci` failed on an unannotated `spec_from_file_location` and the `work_ledger` import (UNASSIGNED to K1). Fixed at the producer with `# contract: D20` on both lines; now `PASS: boundaries (1420 files scanned, 716 calls within the dated baseline, 0 new violations)`.
+- `check-plan-paths.py`: PASS. Full `scripts/governance/tier0-validation-gate.sh --pre-commit`: Passed 78, Failed 0, `OK: All Tier 0 gates passed`.
+- `docs/architecture/ARCHITECTURE-SUMMARY.md` now describes the unprivileged `pull_request` posture, the same-repo or approved-fork workflow-edit residual, and S1e (due 2026-12-16, prerequisite of S12).
 
 ## Hint Feedback
 

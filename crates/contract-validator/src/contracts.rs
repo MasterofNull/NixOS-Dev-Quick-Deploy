@@ -204,6 +204,20 @@ pub fn check(inp: &Inputs<'_>) -> Outcome {
         }
     }
 
+    let mut event_owner: BTreeMap<&str, &str> = BTreeMap::new();
+    for d in &reg.decisions {
+        for ev in &d.events {
+            if let Some(prev) = event_owner.insert(ev.as_str(), d.id.as_str()) {
+                if prev != d.id {
+                    fail(
+                        &mut out,
+                        format!("event '{ev}' is claimed by both {prev} and {}", d.id),
+                    );
+                }
+            }
+        }
+    }
+
     let mut endpoint_ids = BTreeSet::new();
     for e in &reg.endpoints {
         if !endpoint_ids.insert(e.id.clone()) || e.id.is_empty() {
@@ -483,6 +497,18 @@ fn check_base(inp: &Inputs<'_>, base: &Base<'_>, out: &mut Outcome) {
         match reg.decisions.iter().find(|d| d.id == bd.id) {
             None => fail(format!("decision row {} was deleted", bd.id)),
             Some(d) => {
+                if d.context != bd.context {
+                    fail(format!(
+                        "{} context changed from {} to {}: decision ownership is frozen against the base",
+                        bd.id, bd.context, d.context
+                    ));
+                }
+                for ev in d.events.iter().filter(|e| !bd.events.contains(e)) {
+                    fail(format!("{} gained event claim {ev}: event ownership is frozen against the base", bd.id));
+                }
+                for ev in bd.events.iter().filter(|e| !d.events.contains(e)) {
+                    fail(format!("{} dropped event claim {ev}: event ownership is frozen against the base", bd.id));
+                }
                 if has_contract(&bd.contract) && !has_contract(&d.contract) {
                     fail(format!(
                         "{} lost its contract reference {}",
@@ -504,6 +530,17 @@ fn check_base(inp: &Inputs<'_>, base: &Base<'_>, out: &mut Outcome) {
                         ));
                     }
                 }
+            }
+        }
+    }
+    for d in reg
+        .decisions
+        .iter()
+        .filter(|d| !b.decisions.iter().any(|bd| bd.id == d.id))
+    {
+        for ev in &d.events {
+            if let Some(owner) = b.decisions.iter().find(|bd| bd.events.contains(ev)) {
+                fail(format!("new decision row {} claims event {ev} already owned by {}", d.id, owner.id));
             }
         }
     }
@@ -1005,5 +1042,21 @@ mod tests {
             &run(BASE_YAML, None, None, not_json),
             "is not valid JSON"
         ));
+    }
+
+    #[test]
+    fn event_ownership_is_ratcheted_and_unique() {
+        let base = "contexts:\n  - id: K1\n  - id: K2\ndecisions:\n  - {id: D01, decision: a, context: K1, owner: c, tag: OV, events: [ev.one]}\n  - {id: D02, decision: b, context: K2, owner: c, tag: OV}\n";
+        assert!(run(base, Some(base), None, SCHEMA).failures.is_empty());
+        let dup = base.replace("tag: OV}\n", "tag: OV, events: [ev.one]}\n");
+        let dup = dup.replacen("tag: OV, events: [ev.one], events: [ev.one]", "tag: OV, events: [ev.one]", 1);
+        assert!(has(&run(&dup, None, None, SCHEMA), "is claimed by both"), "dup");
+        let moved = base.replace("context: K1, owner: c, tag: OV, events: [ev.one]", "context: K2, owner: c, tag: OV, events: [ev.one]");
+        assert!(has(&run(&moved, Some(base), None, SCHEMA), "context changed"));
+        let gained = base.replace("{id: D02, decision: b, context: K2, owner: c, tag: OV}", "{id: D02, decision: b, context: K2, owner: c, tag: OV, events: [ev.two]}");
+        assert!(has(&run(&gained, Some(base), None, SCHEMA), "gained event claim"));
+        let newrow = format!("{base}  - {{id: D03, decision: x, context: K2, owner: c, tag: OV, events: [ev.one]}}\n");
+        let out = run(&newrow, Some(base), None, SCHEMA);
+        assert!(has(&out, "already owned by D01"), "{:?}", out.failures);
     }
 }

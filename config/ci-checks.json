@@ -2664,7 +2664,7 @@
         "cargo",
         "git"
       ],
-      "ci_workflow": ".github/workflows/test.yml#syntax"
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     },
     {
       "id": "config-schema-derived-test",
@@ -2673,7 +2673,7 @@
       "needs": [
         "python3"
       ],
-      "ci_workflow": ".github/workflows/test.yml#syntax"
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     },
     {
       "id": "contracts-guard-cli-test",
@@ -2684,7 +2684,7 @@
         "cargo",
         "git"
       ],
-      "ci_workflow": ".github/workflows/test.yml#syntax"
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     }
   ],
   "ci_exempt": [

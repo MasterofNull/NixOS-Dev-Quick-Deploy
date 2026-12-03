@@ -8,7 +8,6 @@ with the pull_request_target job (owner decision B, 2026-12-02); it returns with
 """
 from __future__ import annotations
 
-import importlib.util
 import os
 import shutil
 import subprocess
@@ -16,15 +15,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
-
-
-def load(name: str, rel: str):
-    spec = importlib.util.spec_from_file_location(name, ROOT / rel)
-    assert spec is not None and spec.loader is not None, rel
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 RUNNER = ROOT / "scripts/governance/contracts-corpus.sh"
@@ -47,6 +40,15 @@ def strip_comments(text: str) -> str:
     return "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#")) + "\n"
 
 
+def no_expressions_in_run(text: str, rel: str) -> None:
+    """Parse structurally so block scalars (`run: |`) are covered; scan each run value with a linear find."""
+    doc = yaml.safe_load(text)
+    for job_name, job in doc["jobs"].items():
+        for step in job.get("steps", []):
+            run = step.get("run")
+            assert run is None or "${{" not in run, f"{rel}: job {job_name} interpolates an expression in run: {run!r}"
+
+
 def workflow_shapes() -> None:
     """Both contracts workflows are unprivileged `pull_request` jobs; the base builds, the head is data."""
     for rel in (".github/workflows/contracts-boundaries.yml", ".github/workflows/contracts-candidate.yml"):
@@ -66,9 +68,9 @@ def workflow_shapes() -> None:
     assert "HEAD_SHA: ${{ github.event.pull_request.head.sha }}" in wf, "head pinned to the event sha"
     assert 'worktree add --detach "$RUNNER_TEMP/candidate" "$HEAD_SHA"' in wf and "core.hooksPath=/dev/null" in wf and "filter.lfs.smudge=" in wf
     assert 'BIN="$PWD/base/target/release/harness-contracts"' in wf and '--root "$RUNNER_TEMP/candidate" contracts' in wf and "boundaries" in wf
-    run_lines = [ln for ln in wf.splitlines() if "${{" in ln and ln.strip().startswith(("run:", "- run:"))]
-    assert not run_lines, f"no expression interpolation in run: {run_lines}"
+    no_expressions_in_run(wf, ".github/workflows/contracts-boundaries.yml")
     cand = strip_comments((ROOT / ".github/workflows/contracts-candidate.yml").read_text())
+    no_expressions_in_run(cand, ".github/workflows/contracts-candidate.yml")
     candidate_workflow_isolation(cand)
 
 
