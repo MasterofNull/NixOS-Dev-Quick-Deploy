@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Phase 0 must return a partial per-check result under a deadline, never an all-or-nothing timeout."""
 import importlib.util
+import json
 import os
 import subprocess as sp
 import sys
@@ -128,7 +129,11 @@ def main() -> int:
 
         def _slow_gemini(*args, **kwargs):
             if str(probe_path) in args[0]:
-                return orig_run(*args, **kwargs)
+                # Deterministic in-process stand-in for the probe child: a cold Python start
+                # would otherwise race the 0.15 s per-check budget under load.
+                return sp.CompletedProcess(args[0], 1, stdout=json.dumps({"results": [{
+                    "provider_id": "codex", "result": "fail", "failure_class": "nonzero_exit",
+                    "exit_code": 3, "stderr_summary": "boom"}]}), stderr="")
             release_gemini.wait(timeout=5.0)
             raise sp.TimeoutExpired(cmd=args[0], timeout=kwargs.get("timeout", 20))
 

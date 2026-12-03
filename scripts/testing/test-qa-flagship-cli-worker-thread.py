@@ -29,6 +29,7 @@ class FlagshipCliWorkerThreadTests(unittest.TestCase):
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / rel, dest)
         (self.root / ".agent/qa").mkdir(parents=True)
+        (self.root / ".agent/qa").chmod(0o700)
         self.bin = self.root / "bin"
         self.bin.mkdir()
         for name in ("codex", "qwen", "claude", "pi"):
@@ -56,14 +57,44 @@ class FlagshipCliWorkerThreadTests(unittest.TestCase):
         return box["r"]
 
     def test_passes_from_worker_thread(self) -> None:
-        results = self._run_in_worker(self._ctx(str(uuid.uuid4())))
+        invocation_id = str(uuid.uuid4())
+        results = self._run_in_worker(self._ctx(invocation_id))
         self.assertEqual(len(results), 1)
-        self.assertEqual(results[0].status.name.upper(), "PASS", results[0].description)
+        self.assertEqual(results[0].status.name.upper(), "PASS", results[0].reason)
         self.assertEqual([d["provider_id"] for d in results[0].details], ["codex", "qwen", "claude", "pi"])
+        self.assertEqual({d.get("invocation_id") for d in results[0].details}, {invocation_id})
+        artifact = self.root / ".agent/qa/provider-probe-active.json"
+        if artifact.is_file():
+            self.assertIn(invocation_id, artifact.read_text(encoding="utf-8"))
 
     def test_missing_invocation_id_fails_closed(self) -> None:
         results = self._run_in_worker(self._ctx(None))
         self.assertEqual(results[0].status.name.upper(), "FAIL")
+
+    def _stub_probe(self, body):
+        (self.root / "scripts/testing/qa-provider-probe.py").write_text(body, encoding="utf-8")
+        return self._run_in_worker(self._ctx(str(uuid.uuid4())))[0]
+
+    def test_crash_before_json_reports_rc_and_stderr(self) -> None:
+        r = self._stub_probe("import sys\nsys.stderr.write('unsafe aggregate directory')\nsys.exit(7)\n")
+        self.assertEqual(r.status.name.upper(), "FAIL")
+        self.assertIn("rc=7", r.reason)
+        self.assertIn("unsafe aggregate directory", r.reason)
+
+    def test_non_dict_json_fails(self) -> None:
+        r = self._stub_probe("print('[1, 2]')\n")
+        self.assertEqual(r.status.name.upper(), "FAIL")
+        self.assertIn("list 'results'", r.reason)
+
+    def test_non_list_results_fails(self) -> None:
+        r = self._stub_probe("import json\nprint(json.dumps({'results': {'a': 1}}))\n")
+        self.assertEqual(r.status.name.upper(), "FAIL")
+        self.assertIn("list 'results'", r.reason)
+
+    def test_empty_results_with_nonzero_rc_fails(self) -> None:
+        r = self._stub_probe("import json,sys\nprint(json.dumps({'results': []}))\nsys.exit(2)\n")
+        self.assertEqual(r.status.name.upper(), "FAIL")
+        self.assertIn("rc=2", r.reason)
 
 
 if __name__ == "__main__":
