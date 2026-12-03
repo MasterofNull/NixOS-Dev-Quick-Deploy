@@ -584,8 +584,21 @@ def _check_flagship_cli(ctx: RunContext) -> list[CheckResult]:
         primary_home=ctx.primary_home,
         canonical=True,
     )
-    factory = passed if all(item["result"] == "pass" for item in aggregate) else failed
-    result = factory(7, "0.6.1", "flagship agent CLI help smokes")
+    bad = [item for item in aggregate if item.get("result") != "pass"]
+    if bad:
+        heads = [
+            f"{item.get('provider_id')}={item.get('failure_class')}(exit {item.get('exit_code')})"
+            for item in bad
+        ]
+        # Heads are reserved first; stderr only shares what is left of the 240-char alert.
+        room = max(0, (240 - len("; ".join(heads))) // len(bad) - len(": "))
+        tails = [str(item.get("stderr_summary") or "")[:min(room, 80)] for item in bad]
+        detail = "; ".join(
+            f"{head}: {tail}" if tail else head for head, tail in zip(heads, tails, strict=True)
+        )[:240]
+        result = failed(7, "0.6.1", "flagship agent CLI help smokes", detail)
+    else:
+        result = passed(7, "0.6.1", "flagship agent CLI help smokes")
     result.details = aggregate
     results.append(result)
     return results
@@ -1734,6 +1747,32 @@ def _check_durable_triage_engine(ctx: RunContext) -> list[CheckResult]:
     return [passed(5, "0.10.70", desc)]
 
 
+def _check_baseline_snapshot(ctx: RunContext) -> list[CheckResult]:
+    """0.10.71: a taken aq-baseline snapshot verifies from retained inputs and is at most 35 days old; none yet = skipped, not failed (experience-capture S-M1)."""
+    desc = "aq-baseline snapshot: exists, verify passes, age <= 35d"
+    lib = ctx.repo_root / "scripts" / "ai" / "lib" / "aq_baseline.py"
+    if not lib.is_file():
+        return [failed(5, "0.10.71", desc, "scripts/ai/lib/aq_baseline.py missing")]
+    try:
+        spec = importlib.util.spec_from_file_location("aq_baseline_qa", lib)
+        if spec is None or spec.loader is None:
+            return [failed(5, "0.10.71", desc, "aq_baseline.py not loadable")]
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault("aq_baseline_qa", mod)
+        spec.loader.exec_module(mod)
+        st = mod.snapshot_status()
+    except Exception as exc:  # a broken indicator must read FAIL, never silently pass
+        return [failed(5, "0.10.71", desc, f"{type(exc).__name__}: {exc}"[:240])]
+    if not st.get("available"):
+        return [skipped(5, "0.10.71", desc, "not yet baselined: run aq-baseline snapshot (non-failing until a first snapshot exists)")]
+    detail = f"{desc} [age {st['age_days']}d, verify {st['verify']}, snapshot {st['snapshot_id'][:12]}]"
+    if st["verify"] != "pass":
+        return [failed(5, "0.10.71", detail, str(st.get("detail"))[:200])]
+    if st["stale"]:
+        return [failed(5, "0.10.71", detail, f"stale: older than {mod.STALE_DAYS}d")]
+    return [passed(5, "0.10.71", detail)]
+
+
 def _check_pi_agent_streaming_canvas(ctx: RunContext) -> list[CheckResult]:
     """0.10.67: Pi-Style Multi-Agent Streaming Canvas & Interactive Guidance (DP-4)."""
     desc = "Pi-style multi-agent streaming canvas: agent-tree hierarchy, SSE execution streaming, operator steering"
@@ -1800,7 +1839,8 @@ def _check_autonomous_oncall_daemon(ctx: RunContext) -> list[CheckResult]:
     try:
         proc = subprocess.run([sys.executable, str(test)], cwd=str(ctx.repo_root), capture_output=True, text=True,
                               timeout=120, check=False)
-        if proc.returncode != 0 or "ALL 17 FIXTURES PASS" not in proc.stdout:
+        match = re.search(r"\bALL (\d+) FIXTURES PASS\b", proc.stdout)
+        if proc.returncode != 0 or not match or int(match.group(1)) < 26:
             return [failed(5, "0.10.69", desc, (proc.stderr or proc.stdout or "fixture failed")[-240:])]
         if "_oncall_daemon_health_summary" not in route.read_text(encoding="utf-8") or "· autonomous on-call daemon" not in js.read_text(encoding="utf-8"):
             return [failed(5, "0.10.69", desc, "dashboard on-call daemon visibility contract missing")]
@@ -2644,6 +2684,7 @@ def _plan(ctx: RunContext) -> list:
     plan.append(_check_aq_confine_behavioral)
     plan.append(_check_frontier_fe2b_prompt_compile)
     plan.append(_check_durable_triage_engine)
+    plan.append(_check_baseline_snapshot)
     plan.append(_check_pi_agent_streaming_canvas)
     plan.append(_check_durable_runtime_engine)
     plan.append(_check_autonomous_oncall_daemon)
@@ -3324,7 +3365,8 @@ def _check_factory_readiness_preflight(ctx: RunContext) -> list[CheckResult]:
             capture_output=True, text=True, timeout=300,
         )
         if probe.returncode:
-            return [failed(5, "0.10.50", description, f"fixture exit {probe.returncode}")]
+            tail = (probe.stderr or probe.stdout or "").strip()[-200:]
+            return [failed(5, "0.10.50", description, f"fixture exit {probe.returncode}: {tail}")]
         prefix = "AQ_QA_FACTORY_READINESS_FIXTURE="
         markers = [line[len(prefix):] for line in probe.stdout.splitlines() if line.startswith(prefix)]
         if len(markers) != 1:
