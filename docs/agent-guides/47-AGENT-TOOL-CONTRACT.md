@@ -67,7 +67,7 @@ This table documents what tool names each agent lane actually exposes. Calling a
 
 ### Gemini-specific rules
 
-- `delegate-to-gemini` defaults to `plan` (read-only). `yolo` is selected only by an explicit `--role implement|implementer` (or `--mode yolo`); a `reviewer`/`review` role combined with `yolo` is refused. Implementation prompts that need shell validation must pass `--role implement`.
+- `delegate-to-gemini` defaults to `plan` (read-only). `yolo` is selected only by an explicit `--role implement|implementer` (or `--mode yolo`); a `reviewer`/`review` role combined with any mode other than `plan` (`yolo`, `auto_edit`) is refused. Implementation prompts that need shell validation must pass `--role implement`.
 - `run_shell_command` **does not exist** in Gemini CLI `auto_edit` mode. It returns "Tool not found". Use `auto_edit` only for pure read/edit tasks that require no shell validation.
 - Ripgrep is not available as a binary in the Gemini environment. Use `grep_search` (the tool) instead of trying to call `rg` via shell.
 - File scope is the repo root only. Paths under `/var/lib/`, `/run/`, or system paths will fail with "outside workspace".

@@ -139,6 +139,18 @@ class GeminiSafeModeDefaults(Base):
                 self.assertIn("Refusing --mode yolo", r.stderr)
                 self.assertFalse(self.calls.exists(), "CLI must not run for a refused reviewer+yolo dispatch")
 
+    def test_reviewer_with_any_non_plan_mode_is_refused(self):
+        for role in ("reviewer", "review"):
+            for mode in ("auto_edit", "yolo"):
+                with self.subTest(role=role, mode=mode):
+                    r = self.run_wrapper("--role", role, "--mode", mode, "--prompt", "check this diff")
+                    self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertIn(f"Refusing --mode {mode}", r.stderr)
+                    self.assertFalse(self.calls.exists(), "CLI must not run for a refused reviewer dispatch")
+        self.calls.unlink(missing_ok=True)
+        self.run_wrapper("--role", "reviewer", "--mode", "plan", "--prompt", "check this diff")
+        self.assertEqual(self.cli_mode(), "plan")
+
     def test_explicit_implement_role_selects_yolo(self):
         r = self.run_wrapper("--role", "implement", "--prompt", "add the flag to foo.py")
         self.assertIn("defaulted to 'yolo'", r.stdout + r.stderr)
@@ -357,6 +369,99 @@ trap - EXIT
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertLess(int(r.stdout.strip().splitlines()[-1]), 1000,
                         "nested pgroup_kill must not run its own grace loop on top of the outer one")
+
+
+class CancellationRacesAndFinalization(Base):
+    """Round-4 review findings: cancel before the leader publishes its pid; tee held open by a helper;
+    cancelled background codex task skipped finalization."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.pids = self.dir / "pids"
+
+    def pid_list(self) -> list[int]:
+        return [int(x) for x in self.pids.read_text().split()] if self.pids.exists() else []
+
+    def wait_for(self, predicate, seconds: float = 30.0) -> bool:
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.05)
+        return predicate()
+
+    def cancel_before_pid(self, argv: list[str]):
+        marker = self.dir / "provider-started"
+        hold = self.dir / "hold"
+        proc = subprocess.Popen(argv, env=dict(self.env, AQ_PGROUP_TEST_HOLD=str(hold)), cwd=self.dir,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+        try:
+            self.assertTrue(self.wait_for(lambda: Path(f"{hold}.reached").exists()), "group leader never started")
+            proc.send_signal(signal.SIGTERM)  # the leader exists but has not published its pid yet
+            proc.wait(timeout=30)
+            hold.write_text("go")  # release the leader only after the wrapper is gone
+            self.wait_for(marker.exists, 2.0)
+            self.leaked.extend(self.pid_list())
+            self.assertFalse(marker.exists(), "provider started after the wrapper had been cancelled")
+        finally:
+            hold.write_text("go")
+            if proc.poll() is None:
+                proc.kill()
+
+    def provider_stub(self) -> Path:
+        return executable(self.dir / "cli", f"#!/usr/bin/env bash\n: > {self.dir / 'provider-started'}\necho $$ >> {self.pids}\nsleep 300\n")
+
+    def test_term_before_the_leader_publishes_its_pid_never_starts_the_provider(self):
+        self.cancel_before_pid(["bash", str(FALLBACK), str(self.provider_stub()), "-p", "hi"])
+
+    def test_term_before_the_leader_publishes_its_pid_background_worker(self):
+        reg = self.dir / "registry.jsonl"
+        reg.write_text("")
+        self.cancel_before_pid(["bash", str(GEMINI_WORKER), str(self.dir / "out.log"), "/bin/true", "http://127.0.0.1:1",
+                                str(reg), "gemini-x", "reviewer", "hi", "500", str(self.dir / "model.json"), "--",
+                                str(self.provider_stub())])
+
+    def test_codex_wait_mode_returns_when_the_provider_exits_even_if_a_helper_holds_the_pipe(self):
+        stub = executable(self.dir / "codex", f"#!/usr/bin/env bash\nsleep 300 &\necho $! >> {self.pids}\necho done\nexit 0\n")
+        proc = subprocess.Popen(["bash", str(CODEX), "--shared", "--wait", "--role", "review", "--prompt", "hi"],
+                                env=dict(self.env, CODEX_BIN=str(stub)), cwd=self.dir, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            out, _ = proc.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            self.leaked.extend(self.pid_list())
+            self.fail("wrapper never returned: tee was held open by the provider's helper")
+        self.leaked.extend(self.pid_list())
+        self.assertEqual(proc.returncode, 0, out.decode())
+        self.assertTrue(self.wait_for(lambda: not any(alive(p) for p in self.pid_list()), 10), "helper survived")
+
+    def test_cancelled_background_codex_task_is_finalized_with_status_143(self):
+        import json
+        reg = self.dir / "registry.jsonl"
+        reg.write_text(json.dumps({"id": "codex-x", "status": "running", "agent": "codex"}) + "\n")
+        calls = self.dir / "script-calls.log"
+        script = executable(self.dir / "delegate-stub", f"#!/usr/bin/env bash\necho \"$@\" >> {calls}\n")
+        provider = executable(self.dir / "cli", f"#!/usr/bin/env bash\necho $$ >> {self.pids}\nsleep 300\n")
+        proc = subprocess.Popen(["bash", str(CODEX_WORKER), str(self.dir / "out.log"), "/bin/true", "http://127.0.0.1:1",
+                                 str(reg), "codex-x", "safe", "hi", str(script), "/nonexistent-wt", "delegate/codex-x",
+                                 str(self.dir), "--", str(provider)],
+                                env=self.env, cwd=self.dir, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            self.assertTrue(self.wait_for(lambda: bool(self.pid_list())), "provider never started")
+            self.leaked.extend(self.pid_list())
+            proc.send_signal(signal.SIGTERM)
+            rc = proc.wait(timeout=60)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        log = calls.read_text() if calls.exists() else ""
+        self.assertIn("--internal-worktree-handback codex-x", log, "cancelled task skipped the worktree handback")
+        self.assertEqual(json.loads(reg.read_text().splitlines()[0])["status"], "failed")
+        self.assertEqual(rc, 143)
 
 
 if __name__ == "__main__":

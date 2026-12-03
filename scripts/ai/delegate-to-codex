@@ -682,9 +682,11 @@ cmd_delegate() {
         local _cd_wait="${wt_path:-${AQ_DELEGATE_CWD:-$REPO_ROOT}}"
         pgroup_init
         pgroup_launch bash -c 'cd "$1" && shift && "$@" < /dev/null' _ "$_cd_wait" "${cmd[@]}" 2>&1 | tee "$output_file" &
-        wait $! || true
+        local _tee_pid=$!
+        pgroup_wait_provider   # the provider, not tee: a helper holding the pipe must not stall the release below
         local exit_code; exit_code="$(pgroup_rc)"
         pgroup_release
+        wait "$_tee_pid" || true
         quota_capture_from_output "$output_file" || true
         python3 "$SCRIPT_DIR/lib/registry-update.py" model-codex "$REGISTRY" "$id" "$output_file" "$model_flag" || true
         # CS-1: hand back the isolated worktree's changes (patch + commit on

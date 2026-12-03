@@ -19,7 +19,7 @@
 #
 #   DEFAULT is plan (safe). yolo is chosen automatically ONLY when --role implement|implementer is
 #   given explicitly (and the prompt is not a review); pass --mode yolo to force it for any other
-#   non-reviewer role. --role reviewer|review combined with --mode yolo is refused: a review
+#   non-reviewer role. --role reviewer|review combined with any --mode other than plan (yolo, auto_edit) is refused: a review
 #   dispatch must never hold write approval (a bare dispatch used to default to yolo + implement).
 #
 # Options:
@@ -469,9 +469,11 @@ ${prompt}"
         set +e
         pgroup_init
         pgroup_launch "${cmd[@]}" 2>&1 | tee "$output_file" &
-        wait $!
+        local _tee_pid=$!
+        pgroup_wait_provider   # the provider, not tee: a helper holding the pipe must not stall the release below
         local exit_code; exit_code="$(pgroup_rc)"
         pgroup_release
+        wait "$_tee_pid" || true
         set -e
         python3 "$SCRIPT_DIR/lib/registry-update.py" model-report "$REGISTRY" "$id" "$model_report" || true
         local meaningful_bytes; meaningful_bytes="$(_gemini_meaningful_bytes "$output_file")"
@@ -541,7 +543,7 @@ ${prompt}"
 PROMPT=""
 PROMPT_FILE=""
 # Default: plan (read-only). yolo (Gemini CLI --mode auto: run_shell_command + full tool surface) is the
-# default only for an explicit --role implement|implementer; a reviewer role refuses yolo. auto_edit
+# default only for an explicit --role implement|implementer; a reviewer role refuses every mode but plan. auto_edit
 # (--mode accept-edits) restricts to read_file/grep_search/replace only (no run_shell_command).
 MODE="plan"; MODE_EXPLICIT=false   # safe default; resolved after parsing (see the "" case below)
 MODEL=""
@@ -595,8 +597,8 @@ case "${SUBCMD:-}" in
         fi
         [[ -n "$PROMPT" ]] || die "Provide --prompt TEXT or --prompt-file FILE (or --help)"
         case "$ROLE" in reviewer|review) _role_is_review=true ;; *) _role_is_review=false ;; esac
-        if [[ "$_role_is_review" == "true" && "$MODE" == "yolo" ]]; then
-            die "Refusing --mode yolo with --role $ROLE: a reviewer must not hold write/shell approval. Use --mode plan (read-only)."
+        if [[ "$_role_is_review" == "true" && "$MODE" != "plan" ]]; then
+            die "Refusing --mode $MODE with --role $ROLE: a reviewer must not hold write, edit or shell approval. Use --mode plan (read-only)."
         fi
         if [[ "$MODE_EXPLICIT" != "true" ]]; then
             # Safe default is plan (read-only). Write approval (yolo) needs --role implement|implementer
