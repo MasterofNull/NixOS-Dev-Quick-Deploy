@@ -1,0 +1,102 @@
+COLLABORATIVE ROUND 'experience-capture-prd-r1'.
+=== REVIEW ARTIFACT (/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ad0cd5dfb45b8c758/.agents/plans/experience-capture-20261119/DESIGN.md) — INLINED; do NOT read the file ===
+# Experience capture: per model/agent/role/version prompt, payload and outcome tracking (PRD draft)
+
+Status: DRAFT for orchestrator review (architect lane, 2026-11-19). Owner directive 2026-11-19. Not frozen. No code in this slice.
+Ground truth: `.agents/delegation/outputs/llama-bisect/capture-inventory-20261119.md` (orchestrator-accepted). File:line claims below were re-verified on origin/main at drafting time; row counts are the inventory's and drift.
+
+## Problem
+
+The owner wants every agent to see up-to-date experience: what prompts and payloads were sent to which model, under which variables, and what happened, so agents can do efficiency checks, gut checks, testing, divergence detection and routing (Rule 17 cheapest correct lane, Rule 18 per-model availability). Records must be keyed by MODEL, AGENT (Simurg instance), ROLE and VERSION (model id+version, prompt/template version, harness/tool version). Recent experience and recent model versions weigh more; a new version starts from a discounted, sourced, informed prior (release notes + carried-over experience, re-tested, not assumed) and earns full weight from its own outcomes; old evidence decays and is never deleted; a bounded exploration budget keeps testing better variants.
+
+Today's stores each hold a slice of this and none joins to another. The nine gaps (inventory numbering):
+
+1. No canonical prompt/payload record: no prompt hash, template version or payload manifest hash. The only production `prompt_hash` is query_traces (coordinator requests only). Registry rows keep a truncated description; full prompts sit in `outputs/*.log`/`prompts/`.
+2. No join key across registry, review receipts, outcome receipts and run events. A landed PR cannot be traced to the prompt that produced it. (`aq-review-receipt` carries `run_id` at ~:133; `outcome_receipt.record_landing` at :98 takes lanes, not the author run_id.)
+3. Model id/version is unknown in 466 of 495 newer registry rows; sampling params are not captured.
+4. No per-model quota/session-window/limit record (Gemini fallback is log lines only).
+5. Outcomes are thin and unlinked: no redo/rework or revert link, no post-merge CI. Registry outcome is unknown in 474 of 485 newer rows.
+6. Cost is partial: author-side tokens (723 rows) and wall time missing; run-event `cost` is null in practice.
+7. Evals are local-only and keyword-scored (degraded, 0 scored cases); no cross-model replay or divergence detection.
+8. No readers: no per-model/role/version comparison, and no recency- or version-weighted score consumed by routing or hints.
+9. Storage is split (repo `.agents/` vs `/var/lib/ai-stack/hybrid/telemetry`), with no rollup or retention; the event log is 162 MB / 132k rows and growing.
+
+## Binding constraint (learning-attribution PRD, frozen 2026-11-11)
+
+`.agent/PROJECT-LEARNING-ATTRIBUTION-PRD.md` and `.agents/plans/learning-attribution/tracker.json`: non-agent and unknown outcomes (`infrastructure_error`, `infeasible`, `cancelled`, `unknown`, and missing failure attribution) remain raw observations and must never feed scoring, context, patterns, procedural memory or training. This PRD inherits that gate: the experience score reads only records with `learning_eligible == true` as defined there (explicit `agent_error` for negatives; missing-attribution success/partial for positives). Everything else is stored and displayed as raw, excluded from the weighted score. An unattributed failure never lowers a model's score. Lane downtime/quota is availability data (routing), not performance data (score).
+
+## Goals
+
+- G1. One join key from dispatch to landing: `dispatch_id` (registry) == `run_id` (run events, review receipt) carried through outcome receipt and, where present, redo/revert links.
+- G2. Every dispatch records a prompt/payload fingerprint (hashes + template version + manifest hash), model identity+params, tokens, wall time, in the existing run-event envelope.
+- G3. A deterministic, explicit weighting formula (below) producing per (model x role x version) cards with sample count and confidence.
+- G4. Consumers: routing hints (advisory first), aq-report/dashboard cards, divergence alerts, cross-model eval replay.
+- G5. Retention/rollup so the log stops growing unboundedly without deleting evidence.
+- G6. Informed priors, not cold starts (owner refinement 2026-11-19): on any model/version change, check the vendor release notes and prompting guidance and record a dated, sourced prior; carry past experience and trends to the new version as a discounted prior that is re-tested, never assumed ("this is how we always did it" is not evidence).
+- G7. Deliberate, bounded experimentation: a small exploration budget on low-risk reversible tasks tries prompt/payload/model/parameter/tactic variants; never on gates. Every experiment has hypothesis, metric, minimum sample and stop/rollback rule; the baseline design stays default until evidence beats it.
+- G8. Two-directional change detection: record and respond to both degradation and improvement per model x agent x role x version x variant; setting changes are versioned, logged and reversible.
+
+## Non-goals
+
+- No new database or service. No Postgres dependency in the MVP (token_usage/model_calls were unverified in the inventory; not a source).
+- No automatic routing enforcement in the MVP; routing use starts advisory (owner decision 3).
+- No change to learning-attribution eligibility rules; no training/fine-tuning feed from this data.
+- No backfill guessing of model ids: legacy "unknown" stays unknown and sits in an unknown cohort, never a guessed model.
+- No provider-side telemetry scraping beyond what the delegate wrappers already see.
+
+## Design (MVP)
+
+### D1. Backbone: agent-run-events envelope (extend, no new store)
+
+`scripts/ai/lib/agent_run_events.py` already defines the envelope (`make_event`, :96) with run_id, trace_id, parent_event_id, agent_id, lane_id, model, role, tokens, cost, duration_ms, experiment_id, task_id, slice_id, spec, artifact, producer_evidence and payload redaction (`redact_payload` :66, `stable_digest` :61). Event types already include `prompt_load`, `system_prompt`, `model_call`, `token_usage`, `review`, `final_outcome`. The experience record is a set of these events sharing one `run_id` (= `dispatch_id`), plus a few new `payload` fields and one new event type, `quota_window` (added to `EVENT_TYPES`). Schema stays `maeah.agent-run-event.v1` with additive optional fields (readers ignore unknown keys).
+
+Why not a new store: the envelope already has the keys; the gap is producers (Claude/Codex/Gemini wrappers do not emit) and joins, not shape. A new store would repeat gap 9.
+
+### D2. Single join key
+
+- `dispatch_id` is minted by `delegate-to-*` (already on the newer 485 registry rows) and used verbatim as event `run_id`. Wrappers pass it to the review-receipt writer (`aq-review-receipt` already records `run_id`) and aq-land passes the author `run_id` to `outcome_receipt.record_landing` (new optional `author_run_id`, `review_run_ids[]`).
+- Registry rows stay the dispatch ledger; they gain only a reference to the prompt_load event id, so the registry is not duplicated.
+- Redo/revert: outcome receipt gains optional `supersedes_run_id` / `reverts_pr` / `redo_of_dispatch_id`, set by aq-land from `Redo-Of:` / `Reverts:` commit or PR trailers, else absent (never inferred). A later redo or revert of a landed PR emits a `final_outcome` event on the original run_id with `no_data_reason=superseded`; attribution is `agent_error` only if a reviewer/orchestrator says so explicitly, otherwise `unknown` (so it stays raw per the binding constraint).
+
+### D3. Prompt/payload record
+
+Emitted as a `prompt_load` event at dispatch time, payload fields:
+
+- `prompt_sha256` (full SHA-256 of the exact bytes sent; the existing 16-char `stable_digest` is kept as `prompt_digest16` for display),
+- `template_id` + `template_version` (from `ai-stack/prompts/registry.yaml` where the prompt originates there, else `adhoc`),
+- `payload_manifest_sha256`: SHA-256 over a sorted JSON manifest of attached inputs (path + content sha256, role block id, skill ids, tool allowlist, injected memory/hint ids),
+- `harness_version`: repo commit short sha + registry `policy_version`,
+- `prompt_chars`, `payload_files_n`.
+
+Full prompt text: a 0600 sidecar `.agents/delegation/prompts/<dispatch_id>.txt.zst`, redacted through the path `outcome_receipt` uses (`_redact` :49 via `telemetry_privacy.redact_secrets`, then fail-closed `scan` :35; a finding quarantines the sidecar, keeps only hashes, and sets `redaction.payload_redacted=true`). Sidecars are gitignored (public repo) and subject to retention (D8). Hashes are computed on the unredacted bytes so identical prompts compare equal; only redacted text is stored.
+
+### D4. Model identity, params, quota windows
+
+`model_call` event payload: `model_id` (provider id as reported by CLI/response, e.g. `claude-sonnet-5-5`), `model_version` (build/snapshot string if exposed, else null with `model_version_source=unreported`), `family` (normalized, e.g. `claude-sonnet`), `effort`, `temperature`/`top_p`/`max_tokens` where the wrapper sets them; local runs add `llama_cpp_build` and quant. Top-level `model` = `model_id` (fixes gap 3; registry `model_requested/effective` copy from the same source). If the effective model cannot be learned, record `requested` and `effective=unknown`; unknown cohorts are shown, never scored as a named model.
+
+`quota_window` event (new type): `lane_id`, `model_id`, `state` (`ok|limited|exhausted|reset`), `reason`, `window_start`, `resets_at` (when stated), `source`. Emitted by the Gemini quota fallback and the Codex local-cap/cooldown paths. It feeds routing availability (Rule 18) and is excluded from the performance score.
+
+### D5. Outcome linkage and cost
+
+- Review: `aq-review-receipt` emits a `review` event (verdict, reviewed_head_sha, reviewer instance, `output_sha256`, reviewed run_id). Schema-2 receipts remain the authoritative record; the event is a join row.
+- Landing: `record_landing` (called from aq-land ~:761-773) emits `final_outcome` for the author run_id with `status`, `attribution` (learning-attribution enum, default `unknown` unless explicit), `ci`, `tier0`, `rc_rounds`, and D2 links. Post-merge CI: one later `validation` event on the same run_id when main-branch CI for the merge commit completes (single record, no polling loop).
+- Cost: `tokens` (existing normalization) and `duration_ms` per run from wrapper-measured wall time and provider-reported tokens; `cost.usd` only when a price table entry exists, else null with `no_data_reason` (owner decision 4).
+
+### D6. Weighting formula (explicit; constants in config)
+
+Outcome score s in [0,1] for an eligible outcome: 1.0 accepted with no rework round (merged, reviewer pass, no revert/redo); 0.5 accepted after >=1 rework round; 0.0 explicit `agent_error` rejection/revert. Only `learning_eligible` outcomes participate. Cost efficiency is a separate card column (tokens and wall time per accepted outcome), not mixed into s.
+
+For cell c = (model_id, model_version, role) and eligible outcome i with age a_i days:
+
+- Time decay: `t_i = 0.5 ^ (a_i / H)`, H = 30 days. Evidence older than ~5 half-lives contributes < 3% but is retained.
+- Version-recency multiplier: within a model family, rank r_v = 0 for the newest version seen in the last 90 days, 1 for the next, etc.; `m_v = 0.6 ^ r_v`.
+- Effective weight `W_c = sum_i t_i`; raw eligible count `n_c`.
+- Prior for a cell: for a new version, `p_c = 0.5 * S_family_old + 0.5 * mu_role` (S_family_old = score of older versions of the same family and role; mu_role = cross-model mean for the role); with no family history `p_c = mu_role`. No other novelty penalty.
+- Shrunk score: `S_c = (sum_i t_i * s_i + K * p_c) / (W_c + K)`, K = 8 pseudo-observations. A new version sits near its prior and moves only as its own decayed outcomes accumulate; its own evidence outweighs the prior once `W_c > K`.
+- Confidence
+=== END ARTIFACT ===
+
+TASK:
+Independent expert review of the experience-capture PRD (branch feat/experience-capture-prd, head e3df9f64a). Review for: architecture fit (extends agent-run-events/registry/receipts, single join key), failure modes, privacy/secret redaction, learning-attribution boundary, weighting/exploration math (half-life 30d, version 0.6^rank, K=8 shrinkage, epsilon 5% never on gates), Goodhart risks, activation/dormancy, slice sizing and lane assignment (Rule 17 most cost-effective correct). End with Disposition: PLAN_READY | PLAN_READY_WITH_FOLLOWUPS | REVISE and numbered findings (P0-P3) with file/section refs.
+
+Write your contribution to YOUR OWN file ONLY: .agents/plans/experience-capture-prd-r1/<AGENT>.md (<AGENT> = codex | local | gemini). Do NOT edit any shared file. Do NOT read the artifact file (it is inlined above). Be decisive and concise.

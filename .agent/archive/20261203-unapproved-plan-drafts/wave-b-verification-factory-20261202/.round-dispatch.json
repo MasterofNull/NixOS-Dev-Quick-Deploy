@@ -1,0 +1,8 @@
+{
+  "opened": "2026-12-02T20:43:07Z",
+  "dispatch": {
+    "codex": "error:rc=3:[delegate-to-codex] local headless cap reached (self-imposed, not provider quota; codex itself may still work): 1043269/1000000 tokens in the last 24h; reserving quota for interactive sessions. Headroom frees at 2026-12-03 01:16:09 PST. Route to another lane or set --force-budget.",
+    "local": "error:rc=5:power-gate: DEFER (on battery below 50% (battery=48)) [ac=False battery=48% load5=7.94/16cpu cpu_temp=68.25C] - nothing launched; retry later or override with --ignore-power-gate / AQ_LOCAL_POWER_GATE=0",
+    "gemini": "gemini-20261202-124306-7m1s39"
+  }
+}

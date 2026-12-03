@@ -1,0 +1,73 @@
+{
+  "schema_version": "1.0",
+  "round_id": "experience-capture-prd-r1",
+  "state": "COLLECTED",
+  "task": {
+    "prompt": "Independent expert review of the experience-capture PRD (branch feat/experience-capture-prd, head e3df9f64a). Review for: architecture fit (extends agent-run-events/registry/receipts, single join key), failure modes, privacy/secret redaction, learning-attribution boundary, weighting/exploration math (half-life 30d, version 0.6^rank, K=8 shrinkage, epsilon 5% never on gates), Goodhart risks, activation/dormancy, slice sizing and lane assignment (Rule 17 most cost-effective correct). End with Disposition: PLAN_READY | PLAN_READY_WITH_FOLLOWUPS | REVISE and numbered findings (P0-P3) with file/section refs.",
+    "target": "/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ad0cd5dfb45b8c758/.agents/plans/experience-capture-20261119/DESIGN.md",
+    "scope_files": []
+  },
+  "opened_at": "2026-11-20T04:16:36Z",
+  "quorum_policy": {
+    "min_lanes": 2,
+    "required_agents": [],
+    "late_local_admissible": true,
+    "timeout_seconds": null,
+    "deadline": null,
+    "timeout_action": "lock_with_present"
+  },
+  "lanes": [
+    {
+      "agent": "claude",
+      "dispatch_id": null,
+      "idempotency_hash": "431b5d2319cd22e636fb186464d5f2da5e0e57da3006c1368db0108ff21c0cae",
+      "status": "submitted",
+      "landed_at": null
+    },
+    {
+      "agent": "codex",
+      "dispatch_id": null,
+      "idempotency_hash": "1a117bc3a5b09e0296b905211b17f74c8ffb633dd614e83b87e78aa82d4c38bc",
+      "status": "pending",
+      "landed_at": null
+    },
+    {
+      "agent": "local",
+      "dispatch_id": null,
+      "idempotency_hash": "163c406bc344d64306b66378c23ec36b36fba68597b5beae8a416a78f8f8d645",
+      "status": "submitted",
+      "landed_at": null
+    },
+    {
+      "agent": "gemini",
+      "dispatch_id": null,
+      "idempotency_hash": "3bccea4d1d6bd0772113d2bd35e405884c31149079d703b5b9c7e3e86a334756",
+      "status": "submitted",
+      "landed_at": null
+    }
+  ],
+  "contributions": {},
+  "conflicts": [],
+  "consensus_hash": null,
+  "aggregate_path": null,
+  "aggregate_hash": null,
+  "locked_at": null,
+  "history": [
+    {
+      "transition": "CREATED->DISPATCHED",
+      "timestamp": "2026-11-20T04:16:36Z",
+      "actor": "aq-collab-round"
+    },
+    {
+      "transition": "DISPATCHED->CONTRIBUTING",
+      "timestamp": "2026-11-23T05:59:56Z",
+      "actor": "aq-collab-round"
+    },
+    {
+      "transition": "CONTRIBUTING->COLLECTED",
+      "timestamp": "2026-11-23T05:59:56Z",
+      "actor": "aq-collab-round"
+    }
+  ],
+  "predecessor_round_id": null
+}

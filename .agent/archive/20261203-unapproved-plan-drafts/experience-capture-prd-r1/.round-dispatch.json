@@ -1,0 +1,8 @@
+{
+  "opened": "2026-11-20T04:16:36Z",
+  "dispatch": {
+    "codex": "error:rc=3:[delegate-to-codex] local headless cap reached (self-imposed, not provider quota; codex itself may still work): 2215237/1000000 tokens in the last 24h; reserving quota for interactive sessions. Headroom frees at 2026-11-19 22:35:13 PST. Route to another lane or set --force-budget.",
+    "local": "local-20261119-201629-qg8kya",
+    "gemini": "gemini-20261119-201635-379hmz"
+  }
+}

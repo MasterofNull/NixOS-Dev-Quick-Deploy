@@ -1,0 +1,73 @@
+{
+  "schema_version": "1.0",
+  "round_id": "control-plane-consolidation-r1",
+  "state": "COLLECTED",
+  "task": {
+    "prompt": "Independent S0 review of the control-plane consolidation PRD (branch feat/control-plane-consolidation-prd, head 1d259d809; author: Claude Sonnet architect). Inputs it synthesizes: .agents/delegation/outputs/external-review-20261122/{INPUT.md,CENSUS-summary.md,codex-critique.md,gemini-synthesis.md} and .agents/delegation/outputs/adopt-vs-build-20261122-gemini.md. Review for: correctness of the 5-context map and aggregate mapping, contract and single-owner registry design (config/decision-ownership.json, regression-only tier0 checks DO-1..DO-7), slice order and MVP freeze (S0-S4 + S1b), lane assignments (Rule 17 most cost-effective correct), claim-verification table (mark any claim you can verify or refute with a source), adopt-vs-build verdicts and the replace-never-run-both rule, activation/dormancy risk (Rule 15/23), and whether it adds any new service. End with Disposition: PLAN_READY | PLAN_READY_WITH_FOLLOWUPS | REVISE and numbered findings (P0-P3).",
+    "target": "/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab5b97e0a0cbd2ec8/.agents/plans/control-plane-consolidation-20261122/DESIGN.md",
+    "scope_files": []
+  },
+  "opened_at": "2026-11-23T06:18:34Z",
+  "quorum_policy": {
+    "min_lanes": 2,
+    "required_agents": [],
+    "late_local_admissible": true,
+    "timeout_seconds": null,
+    "deadline": null,
+    "timeout_action": "lock_with_present"
+  },
+  "lanes": [
+    {
+      "agent": "claude",
+      "dispatch_id": null,
+      "idempotency_hash": "1380df0221d9640a33a2749fbce6dae8f9e65a75fcf5f0d1d1b0c67e86b83c5e",
+      "status": "pending",
+      "landed_at": null
+    },
+    {
+      "agent": "codex",
+      "dispatch_id": null,
+      "idempotency_hash": "9e45b49ca64268dbec9b5ab9b735a4580d972c4153d36d70eaf9e0ea99d167fd",
+      "status": "submitted",
+      "landed_at": null
+    },
+    {
+      "agent": "local",
+      "dispatch_id": null,
+      "idempotency_hash": "0c21f806ef9e8098f3691f86e0e93873fe7115b2d43429bfb11232b30c516264",
+      "status": "pending",
+      "landed_at": null
+    },
+    {
+      "agent": "gemini",
+      "dispatch_id": null,
+      "idempotency_hash": "13f28951404baecdbba2ac0bcdd42506580729eb9f178255a19ad59016b8579c",
+      "status": "submitted",
+      "landed_at": null
+    }
+  ],
+  "contributions": {},
+  "conflicts": [],
+  "consensus_hash": null,
+  "aggregate_path": null,
+  "aggregate_hash": null,
+  "locked_at": null,
+  "history": [
+    {
+      "transition": "CREATED->DISPATCHED",
+      "timestamp": "2026-11-23T06:18:34Z",
+      "actor": "aq-collab-round"
+    },
+    {
+      "transition": "DISPATCHED->CONTRIBUTING",
+      "timestamp": "2026-11-23T17:09:06Z",
+      "actor": "aq-collab-round"
+    },
+    {
+      "transition": "CONTRIBUTING->COLLECTED",
+      "timestamp": "2026-11-23T17:09:06Z",
+      "actor": "aq-collab-round"
+    }
+  ],
+  "predecessor_round_id": null
+}

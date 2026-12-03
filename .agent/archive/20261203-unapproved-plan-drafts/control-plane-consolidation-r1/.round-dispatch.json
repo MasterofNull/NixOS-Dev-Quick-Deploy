@@ -1,0 +1,8 @@
+{
+  "opened": "2026-11-23T06:18:34Z",
+  "dispatch": {
+    "codex": "codex-20261122-221827-vxn7za",
+    "local": "error:rc=5:power-gate: DEFER (load5 16.11 busy (ncpu=16, enter>=11.20, leave<=8.80)) [ac=True battery=24% load5=16.11/16cpu cpu_temp=67.25C] - nothing launched; retry later or override with --ignore-power-gate / AQ_LOCAL_POWER_GATE=0",
+    "gemini": "gemini-20261122-221831-wz4lcb"
+  }
+}

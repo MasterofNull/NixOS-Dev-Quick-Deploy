@@ -1,0 +1,56 @@
+COLLABORATIVE ROUND 'wave-b-verification-factory-20261202' — LOCAL lane (on-host APU, small context).
+=== REVIEW SLICE (.agents/plans/verification-factory-20261202/DESIGN.md) — INLINED (may be truncated to fit your context budget); judge ONLY what is shown ===
+# PRD: Verification Factory, Positive-Reward Learning Loops & First Rust Port (Wave B)
+
+Status: **DRAFT — PENDING MULTI-AGENT BUY-IN** (`aq-collab-round` across Claude + Codex + Gemini before freezing `PLAN_READY`).
+Author: `Simurg@gemini/antigravity#8def0e59` · Date: `2026-12-02`
+Inputs:
+- 5 frontier sources synthesized in `.agent/research/2026-12-01-frontier-ingestion-synthesis.md` (Boris Cherny, Cole Medin 3-Loop Factory, IndyDevDan 2027 Plan, Anthropic Rust API Migration, `arXiv:2611.32606v1` RCI).
+- Owner directives (2026-12-02): bleeding-edge prototype velocity (bulk MVP first, refine in-situ), **no punishment for mistakes** (readily expose/fix/learn), **positive reward for shipping clean code in fewest review-and-fix cycles**, **track open-source upstream contributions**, and **avoid bespoke tools** (adopt/extend nearest well-supported upstream parity first; build thin glue only where needed).
+
+## 1. Core Principles (MVP-First, Zero Bespoke Bloat)
+1. **Nearest-Upstream-Parity First:** Before writing any custom scanner, AST tool, or daemon, evaluate well-supported upstream tools (`ruff`, `basedpyright`, `semgrep`, `cargo`, `zstd`, `gh`) and extend/configure them rather than building bespoke replacements. Contribute fixes upstream when gaps exist (tracked via `.agents/plans/upstream-contributions-20261201/DESIGN.md`).
+2. **Non-Punitive, Positive-Reward Learning Loop:**
+   - Agents are **never penalized** for surfacing, logging, or reporting an error or limitation — transparency is rewarded.
+   - Positive reward weights incentivize **clean first-pass delivery** (fewer review-and-fix cycles to `PASS`), **verified CI/gate catches**, and **accepted upstream open-source contributions** (non-gamified ground truth, Rule 23).
+3. **Ship Bulk MVPs, Then Harden In-Situ:** Prioritize high-ROI CI/CD gates, fast Rust hot paths, and agent payload/prompt quality over enterprise ceremony.
+
+## 2. Proposed MVP Slices (Frozen Only After Multi-Agent Buy-In)
+
+### `F1-ASSERTION-WEAKENING-GUARD` (Anthropic Rust Migration Lesson)
+- **Trigger:** Anthropic's Rust API migration audit uncovered >100 silently weakened assertions inside a 98%-passing test suite when production code and tests were co-edited.
+- **Minimal Design:** One lightweight Python AST-diff check (`scripts/governance/tier0.d/check-assertion-weakening.py`) using stdlib `ast` (no bespoke parser, zero new deps). Flags staged commits that reduce assertion count, weaken `assertEqual`/`assertRaises`, or add `@unittest.skip` in `scripts/testing/test-*.py` while modifying production code in the same commit — unless accompanied by an explicit `# assertion-change: <reason>` comment.
+- **Acceptance:** Unit tests proving (a) silent assertion deletion fails closed, (b) `# assertion-change:` justification passes, (c) test-only refactors without production edits warn/pass cleanly.
+
+### `F2-EQUAL-BUDGET-AND-CYCLE-REWARDS` (`arXiv:2611.32606v1` + Owner Reward Directive)
+- **Minimal Design:** Extend existing `scripts/ai/lib/eval_integrity.py` (no new service) with:
+  1. **Equal-budget Level 1/2/3 grading** (`n_B`, `Vote@n_B`, `Pass@n_B`, cost-vs-accuracy separation) and never-reuse confirmation-slice enforcement.
+  2. **Positive cycle-efficiency & transparency rewards:** Score landed PRs from `aq-land` checkpoints (`rc_rounds == 0` → `+1.0` first-pass clean bonus; `rc_rounds == 1` → `+0.5`; surfacing & logging a genuine pre-existing bug → `+0.3` transparency bonus; zero punishment for honest error reporting) plus upstream OSS outcome ingestion (`merged: +2.0`, `cherry_picked: +1.0`, `maintainer_validated: +0.5`).
+- **Acceptance:** Unit tests proving deterministic scoring from real `aq-land` checkpoint JSON + never-reuse slice enforcement.
+
+### `F3-RUST-INTEGRITY-SCAN-AND-SHADOW-PARITY` (First High-ROI Rust Port + Anthropic Shadow Parity)
+- **Trigger (measured 2026-12-02):** Python `scripts/ai/aq-integrity-scan` repeatedly hit wall-clock timeouts (`logical_scan_timeout_reached`) under host CPU load, blocking commits and `tier0`.
+- **Minimal Design:**
+  1. Add `crates/integrity-scan` to the existing Cargo workspace (`Cargo.toml`, alongside `crates/contract-validator`) using well-supported upstream crates (`ignore`/`walkdir`, `serde`, `serde_json`, `rayon`) — no bespoke walkers or parsers.
+  2. Wire a **privacy-preserving shadow parity harness** (`{step, piece, first_diff_byte, old_len, new_len}`, Anthropic Rust migration pattern) comparing the Rust binary against Python `aq-integrity-scan --json` on the real repo until 100% parity is verified, then cut over the packaged binary per `Language-by-Role`.
+- **Acceptance:** `cargo test` passes, shadow parity reports 0 diffs vs. Python baseline on `origin/main`, and runtime drops from >10s (timeout-prone) to <1s.
+
+### `F4-REVIEW-COMMENT-MINER` (Anthropic 3-Loop Memory Loop)
+- **Minimal Design:** Add `mine-reviews` subcommand to existing `scripts/ai/aq-rsi` (no new daemon) that scans recent `aq-land` review logs (`.agents/delegation/outputs/aq-land/*/review-*.out`), clusters recurring defect patterns (e.g., missing `CI=true`, missing `maintenance.auto=false`, unisolated `PULSE.log`), and emits candidate `canon/` / `slice-authoring` prompt-checklist updates + MemoryBroker facts so agents avoid repeating the same review round twice.
+- **Acceptance:** Deterministic test on synthetic review logs proving recurring findings surface as structured improvement candidates with exact file/rule pointers.
+
+## 3. Non-Goals & Rollback
+- **Non-goals:** Rewriting Python ML/RAG services (`hybrid-coordinator`, `aidb`) in Rust; punitive agent scoring; bespoke tools duplicating `ruff`/`basedpyright`/`semgrep`/`cargo`.
+- **Rollback:** Each slice is additive and gated behind its own `tier0.d` script, Cargo workspace member, or subcommand; reverting/archiving any single slice leaves the harness intact.
+
+=== END SLICE ===
+
+TASK:
+Independent multi-perspective design review (architecture, security, minimal-code/no-bespoke-tools, MVP scope, rollback) of Wave B Verification Factory + First Rust Port PRD (.agents/plans/verification-factory-20261202/DESIGN.md) and companion Upstream Contributions & External Reward Loops PRD (.agents/plans/upstream-contributions-20261201/DESIGN.md). Reply with a 1-line verdict (APPROVED, CONCERNS, or REJECTED) plus <=200 words covering: (1) any scope/security/parity defects, (2) any bespoke code that should use an existing upstream tool instead, and (3) whether F1-F4 + U1-U3 are ready to freeze as PLAN_READY.
+
+LEAF-NODE RULES (hard — you are the final responder on this lane):
+- Do NOT read additional files. Your context is small; reading evicts prior content and you lose your work. Judge ONLY the material inlined above.
+- Do NOT delegate, hand off, or emit another agent's name/tag. There is no agent after you on this lane; produce YOUR OWN verdict.
+- Never reply that content is 'compacted' or ask to re-read — work with what is inlined. If a full verdict needs more than is shown, give a decisive verdict on the specific aspect(s) you CAN assess from the inlined slice, and name the one thing you could not see. A scoped, real insight beats an abstention.
+
+Write your contribution to YOUR OWN file ONLY: .agents/plans/wave-b-verification-factory-20261202/local.md. Be decisive and concise (a few short paragraphs).

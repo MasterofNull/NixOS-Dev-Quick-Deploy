@@ -1,0 +1,73 @@
+{
+  "schema_version": "1.0",
+  "round_id": "wave-b-verification-factory-20261202",
+  "state": "COLLECTED",
+  "task": {
+    "prompt": "Independent multi-perspective design review (architecture, security, minimal-code/no-bespoke-tools, MVP scope, rollback) of Wave B Verification Factory + First Rust Port PRD (.agents/plans/verification-factory-20261202/DESIGN.md) and companion Upstream Contributions & External Reward Loops PRD (.agents/plans/upstream-contributions-20261201/DESIGN.md). Reply with a 1-line verdict (APPROVED, CONCERNS, or REJECTED) plus <=200 words covering: (1) any scope/security/parity defects, (2) any bespoke code that should use an existing upstream tool instead, and (3) whether F1-F4 + U1-U3 are ready to freeze as PLAN_READY.",
+    "target": ".agents/plans/verification-factory-20261202/DESIGN.md",
+    "scope_files": []
+  },
+  "opened_at": "2026-12-02T20:43:07Z",
+  "quorum_policy": {
+    "min_lanes": 2,
+    "required_agents": [],
+    "late_local_admissible": true,
+    "timeout_seconds": null,
+    "deadline": null,
+    "timeout_action": "lock_with_present"
+  },
+  "lanes": [
+    {
+      "agent": "claude",
+      "dispatch_id": null,
+      "idempotency_hash": "74e493fd97091da40c28a85d2f36fa6f416a3b429eec8e8a0a84de8d6e15d4e3",
+      "status": "submitted",
+      "landed_at": null
+    },
+    {
+      "agent": "codex",
+      "dispatch_id": null,
+      "idempotency_hash": "43f8714b5359bc74cea29a5d30b173e9f287b2e982bac2da5eddc03a548d1314",
+      "status": "pending",
+      "landed_at": null
+    },
+    {
+      "agent": "local",
+      "dispatch_id": null,
+      "idempotency_hash": "15a175455c31c9142c9190103cee9a1bf34e4b61291f52b8c7b77c5585e261f8",
+      "status": "pending",
+      "landed_at": null
+    },
+    {
+      "agent": "gemini",
+      "dispatch_id": null,
+      "idempotency_hash": "27f57c53a16764eb5e5fb2b260d94373980f564b6edde3153c3b53cf36d8b235",
+      "status": "submitted",
+      "landed_at": null
+    }
+  ],
+  "contributions": {},
+  "conflicts": [],
+  "consensus_hash": null,
+  "aggregate_path": null,
+  "aggregate_hash": null,
+  "locked_at": null,
+  "history": [
+    {
+      "transition": "CREATED->DISPATCHED",
+      "timestamp": "2026-12-02T20:43:07Z",
+      "actor": "aq-collab-round"
+    },
+    {
+      "transition": "DISPATCHED->CONTRIBUTING",
+      "timestamp": "2026-12-02T20:44:08Z",
+      "actor": "aq-collab-round"
+    },
+    {
+      "transition": "CONTRIBUTING->COLLECTED",
+      "timestamp": "2026-12-02T20:44:08Z",
+      "actor": "aq-collab-round"
+    }
+  ],
+  "predecessor_round_id": null
+}

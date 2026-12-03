@@ -1,0 +1,8 @@
+{
+  "agent": "gemini",
+  "dispatch_id": "gemini-20261122-221831-wz4lcb",
+  "imported_at": "2026-11-23T17:09:05Z",
+  "schema_version": "1.0",
+  "sha256": "1ef7e2542e35eedbf71e2c01245b56caaa494d19514f4a80d2a94e621989179d",
+  "source_kind": "headless-dispatch-log"
+}

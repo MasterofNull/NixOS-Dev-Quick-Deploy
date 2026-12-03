@@ -1,0 +1,9 @@
+{
+  "agent": "codex",
+  "dispatch_id": "codex-20261122-221827-vxn7za",
+  "imported_at": "2026-11-23T17:09:05Z",
+  "patch_sha256": "8f5a4cfce704f368d9af88a353eda703f8a3bac6334dbe31de487ca056fd1191",
+  "schema_version": "1.0",
+  "sha256": "4f598d510468396bf2932bdc9331ef7e2f46c1c9d465c4226c3c711c553ff8be",
+  "source_kind": "isolated-worktree-owned-file"
+}

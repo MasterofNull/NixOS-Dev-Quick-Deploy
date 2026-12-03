@@ -1,0 +1,68 @@
+COLLABORATIVE ROUND 'experience-capture-prd-r1' — LOCAL lane (on-host APU, small context).
+=== REVIEW SLICE (/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ad0cd5dfb45b8c758/.agents/plans/experience-capture-20261119/DESIGN.md) — INLINED (may be truncated to fit your context budget); judge ONLY what is shown ===
+# Experience capture: per model/agent/role/version prompt, payload and outcome tracking (PRD draft)
+
+Status: DRAFT for orchestrator review (architect lane, 2026-11-19). Owner directive 2026-11-19. Not frozen. No code in this slice.
+Ground truth: `.agents/delegation/outputs/llama-bisect/capture-inventory-20261119.md` (orchestrator-accepted). File:line claims below were re-verified on origin/main at drafting time; row counts are the inventory's and drift.
+
+## Problem
+
+The owner wants every agent to see up-to-date experience: what prompts and payloads were sent to which model, under which variables, and what happened, so agents can do efficiency checks, gut checks, testing, divergence detection and routing (Rule 17 cheapest correct lane, Rule 18 per-model availability). Records must be keyed by MODEL, AGENT (Simurg instance), ROLE and VERSION (model id+version, prompt/template version, harness/tool version). Recent experience and recent model versions weigh more; a new version starts from a discounted, sourced, informed prior (release notes + carried-over experience, re-tested, not assumed) and earns full weight from its own outcomes; old evidence decays and is never deleted; a bounded exploration budget keeps testing better variants.
+
+Today's stores each hold a slice of this and none joins to another. The nine gaps (inventory numbering):
+
+1. No canonical prompt/payload record: no prompt hash, template version or payload manifest hash. The only production `prompt_hash` is query_traces (coordinator requests only). Registry rows keep a truncated description; full prompts sit in `outputs/*.log`/`prompts/`.
+2. No join key across registry, review receipts, outcome receipts and run events. A landed PR cannot be traced to the prompt that produced it. (`aq-review-receipt` carries `run_id` at ~:133; `outcome_receipt.record_landing` at :98 takes lanes, not the author run_id.)
+3. Model id/version is unknown in 466 of 495 newer registry rows; sampling params are not captured.
+4. No per-model quota/session-window/limit record (Gemini fallback is log lines only).
+5. Outcomes are thin and unlinked: no redo/rework or revert link, no post-merge CI. Registry outcome is unknown in 474 of 485 newer rows.
+6. Cost is partial: author-side tokens (723 rows) and wall time missing; run-event `cost` is null in practice.
+7. Evals are local-only and keyword-scored (degraded, 0 scored cases); no cross-model replay or divergence detection.
+8. No readers: no per-model/role/version comparison, and no recency- or version-weighted score consumed by routing or hints.
+9. Storage is split (repo `.agents/` vs `/var/lib/ai-stack/hybrid/telemetry`), with no rollup or retention; the event log is 162 MB / 132k rows and growing.
+
+## Binding constraint (learning-attribution PRD, frozen 2026-11-11)
+
+`.agent/PROJECT-LEARNING-ATTRIBUTION-PRD.md` and `.agents/plans/learning-attribution/tracker.json`: non-agent and unknown outcomes (`infrastructure_error`, `infeasible`, `cancelled`, `unknown`, and missing failure attribution) remain raw observations and must never feed scoring, context, patterns, procedural memory or training. This PRD inherits that gate: the experience score reads only records with `learning_eligible == true` as defined there (explicit `agent_error` for negatives; missing-attribution success/partial for positives). Everything else is stored and displayed as raw, excluded from the weighted score. An unattributed failure never lowers a model's score. Lane downtime/quota is availability data (routing), not performance data (score).
+
+## Goals
+
+- G1. One join key from dispatch to landing: `dispatch_id` (registry) == `run_id` (run events, review receipt) carried through outcome receipt and, where present, redo/revert links.
+- G2. Every dispatch records a prompt/payload fingerprint (hashes + template version + manifest hash), model identity+params, tokens, wall time, in the existing run-event envelope.
+- G3. A deterministic, explicit weighting formula (below) producing per (model x role x version) cards with sample count and confidence.
+- G4. Consumers: routing hints (advisory first), aq-report/dashboard cards, divergence alerts, cross-model eval replay.
+- G5. Retention/rollup so the log stops growing unboundedly without deleting evidence.
+- G6. Informed priors, not cold starts (owner refinement 2026-11-19): on any model/version change, check the vendor release notes and prompting guidance and record a dated, sourced prior; carry past experience and trends to the new version as a discounted prior that is re-tested, never assumed ("this is how we always did it" is not evidence).
+- G7. Deliberate, bounded experimentation: a small exploration budget on low-risk reversible tasks tries prompt/payload/model/parameter/tactic variants; never on gates. Every experiment has hypothesis, metric, minimum sample and stop/rollback rule; the baseline design stays default until evidence beats it.
+- G8. Two-directional change detection: record and respond to both degradation and improvement per model x agent x role x version x variant; setting changes are versioned, logged and reversible.
+
+## Non-goals
+
+- No new database or service. No Postgres dependency in the MVP (token_usage/model_calls were unverified in the inventory; not a source).
+- No automatic routing enforcement in the MVP; routing use starts advisory (owner decision 3).
+- No change to learning-attribution eligibility rules; no training/fine-tuning feed from this data.
+- No backfill guessing of model ids: legacy "unknown" stays unknown and sits in an unknown cohort, never a guessed model.
+- No provider-side telemetry scraping beyond what the delegate wrappers already see.
+
+## Design (MVP)
+
+### D1. Backbone: agent-run-events envelope (extend, no new store)
+
+`scripts/ai/lib/agent_run_events.py` already defines the envelope (`make_event`, :96) with run_id, trace_id, parent_event_id, agent_id, lane_id, model, role, tokens, cost, duration_ms, experiment_id, task_id, slice_id, spec, artifact, producer_evidence and payload redaction (`redact_payload` :66, `stable_digest` :61). Event types already include `prompt_load`, `system_prompt`, `model_call`, `token_usage`, `review`, `final_outcome`. The experience record is a set of these events sharing one `run_id` (= `dispatch_id`), plus a few new `payload` fields and one new event type, `quota_window` (added to `EVENT_TYPES`). Schema stays `maeah.agent-run-event.v1` with additive optional fields (readers ignore unknown keys).
+
+Why not a new store: the envelope already has the keys; the gap is producers (Claude/Codex/Gemini wrappers do not emit) and joins, not shape. A new store would repeat gap 9.
+
+### D2. Single join key
+
+- `dispatch_id` is minted by `delegate-to-*` (already on the newer 485 registry rows) and used verbatim as event `run_id`. Wrappers pass it to the review-receipt writer (`aq-review-receipt` already records `run_id`) and aq-land passes the author `run_id` to `outcome_receipt.record_landing` (new optional `autho
+=== END SLICE ===
+
+TASK:
+Independent expert review of the experience-capture PRD (branch feat/experience-capture-prd, head e3df9f64a). Review for: architecture fit (extends agent-run-events/registry/receipts, single join key), failure modes, privacy/secret redaction, learning-attribution boundary, weighting/exploration math (half-life 30d, version 0.6^rank, K=8 shrinkage, epsilon 5% never on gates), Goodhart risks, activation/dormancy, slice sizing and lane assignment (Rule 17 most cost-effective correct). End with Disposition: PLAN_READY | PLAN_READY_WITH_FOLLOWUPS | REVISE and numbered findings (P0-P3) with file/section refs.
+
+LEAF-NODE RULES (hard — you are the final responder on this lane):
+- Do NOT read additional files. Your context is small; reading evicts prior content and you lose your work. Judge ONLY the material inlined above.
+- Do NOT delegate, hand off, or emit another agent's name/tag. There is no agent after you on this lane; produce YOUR OWN verdict.
+- Never reply that content is 'compacted' or ask to re-read — work with what is inlined. If a full verdict needs more than is shown, give a decisive verdict on the specific aspect(s) you CAN assess from the inlined slice, and name the one thing you could not see. A scoped, real insight beats an abstention.
+
+Write your contribution to YOUR OWN file ONLY: .agents/plans/experience-capture-prd-r1/local.md. Be decisive and concise (a few short paragraphs).

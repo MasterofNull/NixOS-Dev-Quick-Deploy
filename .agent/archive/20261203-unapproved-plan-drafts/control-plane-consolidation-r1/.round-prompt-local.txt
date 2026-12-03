@@ -1,0 +1,63 @@
+COLLABORATIVE ROUND 'control-plane-consolidation-r1' — LOCAL lane (on-host APU, small context).
+=== REVIEW SLICE (/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab5b97e0a0cbd2ec8/.agents/plans/control-plane-consolidation-20261122/DESIGN.md) — INLINED (may be truncated to fit your context budget); judge ONLY what is shown ===
+# PRD: Control-plane consolidation (bounded contexts, contracts, single-owner registry, adopt-vs-build)
+
+Status: DRAFT for multi-lane review (architect lane, 2026-11-22). Not frozen. No code in this slice.
+Tracker: `tracker.json` in this directory.
+Origin: owner-trusted external review of 2026-11-22 (`.agents/delegation/outputs/external-review-20261122/INPUT.md`) plus the owner ask "how do we best incorporate this feedback into our designs, implementation, past and future work". Inputs: `CENSUS-summary.md` (Sonnet, read-only), `adopt-vs-build-20261122-gemini.md` (web research, CVE/OAuth claims pending Codex verification), `COORDINATION.md` (two orchestrators; W7 is this PRD).
+Umbrella over (no duplicate plans): single-owner-guards-20261119, aq-update-unified-20261119, experience-capture-20261119. They become slices under their contexts (section "Fold-ins"). Those PRDs live only in a worktree / an origin branch and are not on main; this PRD carries their scope forward by reference, and the first code slice lands them together with this plan (docs ship with code).
+
+## Problem
+
+The reviewer said the number of control planes is high and that overlapping responsibilities make it hard to say which component owns a decision. The census confirms it on our own code: about 30 components decide things, and nine decisions have more than one owner.
+
+| # | Decision | Owners today (evidence) | Cost observed 2026-11-19..22 |
+|---|---|---|---|
+| 1 | Model routing | `config/model-coordinator.json` is read by the coordinator, `aq-role-route`, `delegate-to-claude`, `lib/model_tiering.py` (also referenced by `aq-model-eval`, `lib/gemini-model-guard.sh`, `lib/brief_caps.py`, `governance/sweep-lanes.py`); the switchboard keeps its own profile catalog (`switchboard.py:461`); route aliases are a third source | Four readers can disagree about one model; a config edit has no single consumer to test |
+| 2 | Lane availability and eligibility | wrapper cooldown files, `lane-eligibility-registry.json`, `aq-role-route`, `aq-land` reviewer choice each decide separately | Backlog LANE-AVAILABILITY-NOT-PER-MODEL: a cooldown on one model marked the whole lane down, so a healthy model was skipped |
+| 3 | PR branch mutation | `aq-land`, two ad-hoc land runners, Dependabot, Gemini all write PR branches | Five mutators. LAND-RUNNER-NOT-DURABLE (an ad-hoc runner died with its session); DEPENDABOT-REBASE-NOOP-AFTER-FOREIGN-PUSH (Dependabot refuses a rebase once anyone else pushed, so the PR silently stalls) |
+| 4 | Review independence | `scripts/ai/aq-land:396` compares the declared `Author-lane` string, not the commit authors | Backlog AUTHOR-LANE-TAG-NOT-COMMIT-AUTHOR: the tag can say "gemini" while Claude wrote the latest commits, so independence is a claim, not derived. Related to the fabricated-review-claims audit (about 85 PRs, 48 self-acceptances) |
+| 5 | Health, QA and remediation | health-spider, health-monitor, `aq-qa`, coordinator `qa_check`, oncalld, `aq-alerts`, dashboard; four of them also remediate: auto-remediate, gap-auto-remediate, the health-spider fix pipeline, oncalld | Backlog EMBEDDER-STICKY-DEVICE-LOST: two remediators can act on one failure and neither owns the verdict |
+| 6 | Loops | `aq-loop`, ralph-wiggum, `aq-agent-loop`, autonomous-improvement, PRSI, `aq-collab-round`: each has its own queue and retry policy | Rule 6 retry budget is enforced six different ways |
+| 7 | Deploy | `aq-update`, `aq-deploy-current`, `nrs`/`nrb`/`nrd` aliases (no guards), `system-update-full.sh`, `aq-update-tiers` | Nine entry points; a rebuild nearly ran on a 6-day-stale lock (aq-update-unified PRD) |
+| 8 | Memory | coordinator store/recall, `aq-memory`, AIDB, Qdrant, agent memory files | Writers without one API; `agent-memory-surface-registry.json` exists but is descriptive |
+| 9 | Learning | `continuous_learning_daemon`, meta-optimization, `aq-local-training-loop`, federated learning, lesson tools | No single lesson/proposal schema; experience-capture found nine join gaps |
+
+Root cause (Rule 19): ownership is documented in prose and in per-PRD "Existing owners" lists, but nothing machine-readable says "decision D belongs to component C", and no gate fails when another component mutates D. Duplicates therefore appear faster than reviews catch them. The reviewer's remedy (bounded contexts plus contracts) is right; the enforcement half (a registry plus tier0) is what we add.
+
+Verified on origin/main at drafting time: `scripts/ai/aq-land:396` uses `author_lane`; the model-coordinator readers above exist; `config/schemas/agent-dispatch-envelope.schema.json`, `config/qa-provider-probe-contract.schema.json`, `config/agent-memory-surface-registry.json`, `config/system-state-authorities.yaml` and `scripts/governance/check-state-authorities.py` exist. NOT found on main: a `model-coordinator` schema (the contract for A1 must be written, see S3), and the four backlog ids (they live in the owner checkout's memory, not in the tree; S1 verifies them against the live backlog per the finding-freshness skill).
+
+## Goals
+
+1. Five bounded contexts (K1-K5) over eight aggregates (A1-A8), each aggregate with one owner component, owned decisions, a published contract, named consumers and an enforcement check.
+2. A machine-readable registry `config/decision-ownership.json` plus a tier0 check that fails when code outside the owner mutates an owned decision. Highest-value checks first.
+3. An adopt-vs-build decision per context with explicit criteria and the rule "replace, never run both".
+4. Existing and in-flight plans fold in as slices; no second plan for the same concern.
+5. Future work cannot skip this: the PRD template requires Bounded context / Contract / Owner / Adopt-vs-build justification.
+
+## Non-goals
+
+- A big-bang re-architecture or rewrite of working components. Each context converges by slices behind its contract; today's tree must pass every new check on day one (regression-only enforcement, exact-identity bypass lists with deadlines).
+- Adopting any external framework now. Research leans are recorded as pending verification.
+- New instruction lines in canon beyond what single-owner-guards R4 already budgets (zero net lines).
+- UI/UX styling (Rule 23 exemption).
+
+## Design
+
+### Principle
+Domain-Driven Design as used here: a context is a boundary of decision ownership, not a service. It may be one script and one JSON file. Contract-based design: every cross-context interaction goes through a published schema, existing ones first; a consumer never reads another context's private state (files, cooldown dirs, queues). Complexity lives in the aggregate; each context stays as simple as it can be (KISS, Rule 20b).
+
+### The one map: five bounded contexts (K1-K5), eight aggregates (A1-A8) inside them
+
+Reconciliation of the census (8-9 contexts) with the Codex/Gemini proposal (5 contexts). Decision: the target map is the FIVE contexts. Why: (1) the census mirrored today's tool boundaries (a context per toolchain); Codex's
+=== END SLICE ===
+
+TASK:
+Independent S0 review of the control-plane consolidation PRD (branch feat/control-plane-consolidation-prd, head 1d259d809; author: Claude Sonnet architect). Inputs it synthesizes: .agents/delegation/outputs/external-review-20261122/{INPUT.md,CENSUS-summary.md,codex-critique.md,gemini-synthesis.md} and .agents/delegation/outputs/adopt-vs-build-20261122-gemini.md. Review for: correctness of the 5-context map and aggregate mapping, contract and single-owner registry design (config/decision-ownership.json, regression-only tier0 checks DO-1..DO-7), slice order and MVP freeze (S0-S4 + S1b), lane assignments (Rule 17 most cost-effective correct), claim-verification table (mark any claim you can verify or refute with a source), adopt-vs-build verdicts and the replace-never-run-both rule, activation/dormancy risk (Rule 15/23), and whether it adds any new service. End with Disposition: PLAN_READY | PLAN_READY_WITH_FOLLOWUPS | REVISE and numbered findings (P0-P3).
+
+LEAF-NODE RULES (hard — you are the final responder on this lane):
+- Do NOT read additional files. Your context is small; reading evicts prior content and you lose your work. Judge ONLY the material inlined above.
+- Do NOT delegate, hand off, or emit another agent's name/tag. There is no agent after you on this lane; produce YOUR OWN verdict.
+- Never reply that content is 'compacted' or ask to re-read — work with what is inlined. If a full verdict needs more than is shown, give a decisive verdict on the specific aspect(s) you CAN assess from the inlined slice, and name the one thing you could not see. A scoped, real insight beats an abstention.
+
+Write your contribution to YOUR OWN file ONLY: .agents/plans/control-plane-consolidation-r1/local.md. Be decisive and concise (a few short paragraphs).
