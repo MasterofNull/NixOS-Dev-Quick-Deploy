@@ -881,7 +881,15 @@ def verify_snapshot(root: Path, snapshot_id: str) -> tuple[bool, str]:
     recomputed = compute_rows(raw, (parse_ts(win["start"]), parse_ts(win["end"])), first["cohort"])
     header_keys = ("snapshot_id", "captured_at", "input_window", "inputs", "repo_head", "subject", "cohort",
                    "definition_version", "horizon_days", "min_effect")
-    expect = sorted(({**{k: first[k] for k in header_keys}, **r} for r in recomputed), key=lambda r: r["metric_id"])
+    # Verify only the rows this snapshot recorded: row definitions added after capture are informational,
+    # a recorded row that can no longer be recomputed is a failure (the stored set is immutable).
+    stored_ids = {str(r["metric_id"]) for r in stored}
+    by_id = {r["metric_id"]: r for r in recomputed}
+    gone = sorted(stored_ids - by_id.keys())
+    if gone:
+        return False, f"stored rows can no longer be recomputed: {','.join(gone)}"
+    later = sorted(by_id.keys() - stored_ids)
+    expect = sorted(({**{k: first[k] for k in header_keys}, **by_id[m]} for m in stored_ids), key=lambda r: r["metric_id"])
     got = sorted(stored, key=lambda r: r["metric_id"])
     if _canonical(expect) != _canonical(got):
         diff = [e["metric_id"] for e, g in zip(expect, got, strict=False) if _canonical(e) != _canonical(g)]
@@ -893,7 +901,8 @@ def verify_snapshot(root: Path, snapshot_id: str) -> tuple[bool, str]:
                               metric_ids=[r["metric_id"] for r in stored])
     if sid != snapshot_id:
         return False, "snapshot_id does not match its contents"
-    return True, f"{len(stored)} rows recomputed from {len(raw)} retained inputs"
+    note = f"; {len(later)} rows not in snapshot (defined after capture): {','.join(later)}" if later else ""
+    return True, f"{len(stored)} rows recomputed from {len(raw)} retained inputs{note}"
 
 
 # --------------------------------------------------------------------------- compare
