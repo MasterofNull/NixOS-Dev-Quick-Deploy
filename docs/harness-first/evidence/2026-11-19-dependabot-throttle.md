@@ -12,3 +12,35 @@ Security updates: Dependabot security updates ignore `schedule` and have their o
 Validation: YAML parses, 9 entries, each limit 1 / monthly / `patterns: ["*"]`.
 Max steady-state open Dependabot version-update PRs: 9 (was 27).
 Follow-up: close the already-open #802 PRs (owner/orchestrator action).
+
+## Objective
+
+Throttle Dependabot to one grouped PR per entry per month so it stops flooding the shared CI budget.
+
+## Workflow/Session IDs
+
+Worktree `dependabot-throttle`, 2026-12-03. No harness run-start workflow ID was recorded for this slice.
+
+## Delegation Decision
+
+Bounded slice delegated by the orchestrator; independent review and landing go through `aq-land`.
+
+## Commands Executed
+
+A YAML parse of `.github/dependabot.yml` checking 9 entries, each limit 1, monthly, one group with `patterns: ["*"]`.
+
+## Validation Evidence
+
+'Validation' line above: YAML parses and the 9 entries match the target settings.
+
+## Rollback Plan
+
+Revert the commit to restore the #802 configuration.
+
+## Residual Risk
+
+The already-open #802 PRs still need closing by the owner or orchestrator. Security updates are unaffected by this config.
+
+## Hint Feedback
+
+None.
