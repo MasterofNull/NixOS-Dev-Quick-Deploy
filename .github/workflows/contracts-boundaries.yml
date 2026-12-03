@@ -32,6 +32,11 @@ jobs:
           path: base
           fetch-depth: 0
           persist-credentials: false
+      # Keep in step with rust-toolchain.toml and the flake's rustc
+      # (tier0.d/check-rust-toolchain-pin.sh); bump all together.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc  # master; the toolchain input is honored only on master
+        with:
+          toolchain: 1.95.0
       - name: Build the checker from the base sha (the candidate is not on disk yet)
         run: cargo build --release --locked --manifest-path base/Cargo.toml -p harness-contracts
       - name: Fetch the candidate head sha as data (hooks and filters disabled)

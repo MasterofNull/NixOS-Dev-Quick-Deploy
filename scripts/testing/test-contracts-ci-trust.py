@@ -57,6 +57,7 @@ def workflow_shapes() -> None:
         assert "paths:" not in code, f"{rel}: a required check must not be path-filtered"
         assert "persist-credentials: false" in code, f"{rel}: credentials not persisted"
         assert "on:\n  pull_request:" in code, f"{rel}: pull_request trigger"
+        assert "uses: dtolnay/rust-toolchain@" in code and code.index("dtolnay/rust-toolchain@") < code.index("cargo "), f"{rel}: pinned toolchain precedes cargo"
     wf = strip_comments((ROOT / ".github/workflows/contracts-boundaries.yml").read_text())
     assert "\n    name: contracts-boundaries\n" in wf, "the required check name is unchanged"
     assert "ref: ${{ github.event.pull_request.base.sha }}" in wf and "path: base" in wf, "base sha checked out to its own directory"
