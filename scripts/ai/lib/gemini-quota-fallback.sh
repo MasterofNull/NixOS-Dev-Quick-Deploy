@@ -28,9 +28,9 @@ report() {
         "$1" "$2" "$3" > "$AQ_MODEL_REPORT" 2>/dev/null || true
 }
 
-tmp="$(mktemp)"
+tmp="$(mktemp)"; tmp1=""
 pgroup_init
-_fallback_cleanup() { rm -f "$tmp"; }
+_fallback_cleanup() { rm -f "$tmp" "$tmp1"; }
 pgroup_on_exit _fallback_cleanup  # composes with pgroup's own EXIT handler
 
 # Each attempt runs in its own process group so a TERM to this script also reaps the CLI's helpers.
@@ -52,6 +52,9 @@ case "${model,,}" in
 esac
 grep -qE 'Individual quota reached|RESOURCE_EXHAUSTED' "$tmp" || { report "" unknown "$model"; cat "$tmp"; exit "$rc"; }
 
+# A nested sweep cannot reach reparented attempt-1 helpers (the outer leader's pgroup_release does);
+# a fresh output file keeps any stray attempt-1 writer off attempt 2's buffer.
+tmp1="$tmp"; tmp="$(mktemp)"
 echo "[gemini-fallback] quota exhausted on ${model:-default (Argon)}; retrying once with ${fallback}" >&2
 retry=()
 skip=0

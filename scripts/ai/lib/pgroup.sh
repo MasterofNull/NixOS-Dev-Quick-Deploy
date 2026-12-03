@@ -41,6 +41,7 @@ _pgroup_on_exit() {
 
 pgroup_launch() {
     pgroup_kill
+    _PGROUP_PID=""  # a signal during the relaunch must not hit the swept (reaped) pid
     _PGROUP_RC=""; _PGROUP_REAPED=""
     if [[ -n "$_PGROUP_NESTED" ]]; then
         "$@" &
@@ -64,16 +65,18 @@ pgroup_kill() {
         return 0
     fi
     # Before the child's setsid() has run its group does not exist yet: signal the process itself
-    # (only while it is unreaped, so a recycled pid is never hit).
+    # (only while it is unreaped, so a recycled pid is never hit), then still wait and escalate.
+    local solo=""
     if ! kill -TERM -- "-$pid" 2>/dev/null; then
-        [[ -n "$_PGROUP_REAPED" ]] || kill -TERM "$pid" 2>/dev/null || true
-        return 0
+        [[ -z "$_PGROUP_REAPED" ]] && kill -TERM "$pid" 2>/dev/null || return 0
+        solo=1
     fi
     for i in 1 2 3 4 5 6 7 8 9 10; do
-        kill -0 -- "-$pid" 2>/dev/null || return 0
+        kill -0 -- "-$pid" 2>/dev/null || { [[ -n "$solo" ]] && kill -0 "$pid" 2>/dev/null; } || return 0
         sleep 0.2
     done
     kill -KILL -- "-$pid" 2>/dev/null || true
+    [[ -z "$solo" ]] || kill -KILL "$pid" 2>/dev/null || true
 }
 
 pgroup_wait_provider() {

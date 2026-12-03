@@ -427,6 +427,46 @@ while :; do sleep 1; done
             "bash", str(GEMINI_WORKER), str(self.dir / "out.log"), "/bin/true", "http://127.0.0.1:1", str(reg),
             "gemini-x", "reviewer", "hi", "500", str(self.dir / "model.json"), "--", str(self.provider_stub())])
 
+    def test_cancel_at_any_moment_leaves_no_provider_behind_codex_worker(self):
+        reg = self.dir / "registry.jsonl"
+        reg.write_text("")
+        self.assert_cancel_leaves_nothing(lambda: [
+            "bash", str(CODEX_WORKER), str(self.dir / "c.log"), "/bin/true", "http://127.0.0.1:1", str(reg),
+            "codex-x", "safe", "hi", str(CODEX), "", "", str(self.dir), "--", str(self.provider_stub())])
+
+    def test_pgroup_launch_clears_pid_and_kill_escalates_when_only_the_leader_is_signalable(self):
+        lib = AI / "lib/pgroup.sh"
+        script = f"""source {lib}
+_PGROUP_PID=99999999; _PGROUP_REAPED=1
+pgroup_launch true
+[[ "$_PGROUP_PID" != 99999999 && -z "$_PGROUP_REAPED" ]] || {{ echo STALE; exit 1; }}
+wait "$_PGROUP_PID"
+# no group exists for this child (no setsid): only the solo TERM/KILL path can stop a TERM-ignoring one
+bash -c 'trap "" TERM; echo $$ > {self.dir}/solo.pid; while :; do sleep 1; done' &
+_PGROUP_PID=$!; _PGROUP_REAPED=""; target=$_PGROUP_PID
+sleep 0.5; (sleep 8; touch {self.dir}/guard.fired; kill -KILL $target 2>/dev/null) & guard=$!
+pgroup_kill
+wait $target; echo DEAD rc=$?; kill $guard 2>/dev/null
+"""
+        with open(self.dir / "unit.out", "w") as out:
+            subprocess.run(["bash", "-c", script], stdout=out, stderr=subprocess.STDOUT, timeout=30, env=self.env)
+        r = subprocess.CompletedProcess([], 0, stdout=(self.dir / "unit.out").read_text(), stderr="")
+        self.assertNotIn("STALE", r.stdout + r.stderr)
+        self.leaked.extend(int(f.read_text()) for f in self.dir.glob("solo*.pid") if f.read_text().strip())
+        self.assertIn("DEAD rc=137", r.stdout, r.stdout + r.stderr)
+        self.assertFalse((self.dir / "guard.fired").exists(), "pgroup_kill left the TERM-ignoring leader alive")
+
+    def test_nested_fallback_retry_uses_a_fresh_output_file(self):
+        stub = executable(self.dir / "nested", f"""#!/usr/bin/env bash
+n=$(( $(cat {self.dir}/cnt 2>/dev/null || echo 0) + 1 )); echo $n > {self.dir}/cnt
+if [ "$n" = 1 ]; then ls -l /proc/$$/fd/1 | sed 's/.*-> //' > {self.dir}/fd1; echo "RESOURCE_EXHAUSTED"; exit 1; fi
+ls -l /proc/$$/fd/1 | sed 's/.*-> //' > {self.dir}/fd2; echo ok
+""")
+        r = subprocess.run(["bash", str(FALLBACK), str(stub), "-p", "hi"], capture_output=True, text=True,
+                           timeout=60, env=dict(self.env, AQ_PGROUP_LEADER="1"), cwd=self.dir)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotEqual((self.dir / "fd1").read_text(), (self.dir / "fd2").read_text())
+
     def test_fallback_retry_sweeps_attempt_one_and_cancel_kills_attempt_two(self):
         count = self.dir / "count"
         stub = executable(self.dir / "twice", f"""#!/usr/bin/env bash

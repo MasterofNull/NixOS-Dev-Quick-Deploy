@@ -23,8 +23,16 @@ pgroup_init
 # leave an isolated task "running" with its partial edits stranded in the worktree.
 cancelled=0
 trap 'cancelled=1; pgroup_kill' TERM INT HUP
-pgroup_launch bash -c 'cd "$1" && shift && "$@"' _ "$cd_dir" "$@" >> "$output_file" 2>&1
-pgroup_wait_provider
+# A signal before launch finds no pid to kill; check `cancelled` around the launch so it is never dropped.
+if [[ "$cancelled" -eq 0 ]]; then
+    pgroup_launch bash -c 'cd "$1" && shift && "$@"' _ "$cd_dir" "$@" >> "$output_file" 2>&1
+fi
+if [[ "$cancelled" -eq 0 ]]; then
+    pgroup_wait_provider
+else
+    pgroup_kill
+    pgroup_wait_provider 2>/dev/null || true
+fi
 exit_code="$(pgroup_rc)"
 [[ "$cancelled" -eq 0 ]] || exit_code=143
 pgroup_release
