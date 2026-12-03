@@ -6,15 +6,22 @@ info() {
   printf '[fs-integrity-check] %s\n' "$*"
 }
 
-pattern='Failed to start File System Check on|Dependency failed for /sysroot|You are in emergency mode|systemd-fsck.*failed|status=1/FAILURE|status=4|has unrepaired errors, please fix them manually|mounting fs with errors, running e2fsck is recommended|error count since last fsck'
+# status= codes are only meaningful on fsck-unit lines: a bare status=4 matched
+# the "401" in unrelated HTTP log lines and status=1/FAILURE matched any unit.
+pattern='Failed to start File System Check on|Dependency failed for /sysroot|You are in emergency mode|systemd-fsck.*failed|(systemd-fsck|fsck@|fsck-root|File System Check).*status=(1/FAILURE|4([^0-9]|$))|EXT4-fs error|has unrepaired errors, please fix them manually|mounting fs with errors, running e2fsck is recommended|error count since last fsck'
 pattern="${FS_INTEGRITY_PATTERN:-$pattern}"
 
 # Stream every log source through grep; never hold journal text in a shell
 # variable. Four whole-boot journals expanded into one bash string made bash
 # SEGV (remove_quoted_nulls) at ~6 GB RSS on a ~2 GB journal.
-# grep -c (not -q) drains its input so journalctl never gets SIGPIPE under pipefail.
+# awk drains all input (so journalctl never gets SIGPIPE under pipefail), prints
+# the match count and keeps the first 5 matching lines (truncated) for the report.
+match_file="$(mktemp)"
+trap 'rm -f "$match_file"' EXIT
 count_matches() {
-  grep -Eic -- "$pattern" || true
+  { grep -Ei -- "$pattern" || true; } | awk -v out="$match_file" '
+    NR <= 5 { print substr($0, 1, 200) >> out }
+    END { print NR + 0 }'
 }
 
 matches=0
@@ -45,6 +52,9 @@ if ((matches > 0)); then
   fi
 
   info "CRITICAL: filesystem integrity signatures detected."
+  while IFS= read -r line; do
+    info "matched: $line"
+  done <"$match_file"
   if [[ -n "$root_uuid" ]]; then
     info "Recommended offline repair: e2fsck -f /dev/disk/by-uuid/$root_uuid"
   else
