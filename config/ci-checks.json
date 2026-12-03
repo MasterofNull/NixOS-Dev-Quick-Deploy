@@ -1,6 +1,12 @@
 {
   "version": 1,
   "description": "SSOT for CI-hard checks that run in seconds without network/services. CI workflows call scripts/governance/run-ci-checks.sh --all --only <id>; .githooks/pre-push runs --changed. Edit here, never inline the command in a workflow. Slow checks carry paths so --changed skips them; --all (CI) always runs them.",
+  "test_timeouts": {
+    "scripts/testing/test-aq-land.py": {
+      "timeout_s": 225,
+      "reason": "161 subprocess-heavy landing tests took 112.17 s on this branch. Allow twice the measured wall time."
+    }
+  },
   "checks": [
     {
       "id": "python-type-gate",
