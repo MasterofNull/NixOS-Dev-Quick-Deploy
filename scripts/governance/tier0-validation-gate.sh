@@ -222,6 +222,20 @@ PY
   fi
 }
 
+# Failing check ids (comma list) from aq-qa table/plain output, so the FAIL line itself names them:
+# CI log viewers collapse the multi-line "QA failed rows" block above it.
+qa_failed_ids() {
+  # Only the check-id column counts: the first id token of a table row (after the ✗ row's leading cells) or the
+  # token after "FAIL " in machine mode; dotted numbers in descriptions (1.25, IPs, versions) are not ids.
+  # Non-live-service failures first, same as log_failed_qa_rows, so the 30 cap cannot drop a real regression.
+  local live_re='(^|[^0-9.])0\.(1\.[123]|2\.[1-5]|3\.[123]|4\.[123]|6\.[12]|7\.4|8\.1|10\.22)([^0-9]|$)'
+  local ids
+  ids=$(printf '%s\n' "$1" | sed 's/\x1b\[[0-9;]*m//g' | grep -E '✗|^FAIL ' \
+    | awk 'match($0, /[0-9]+(\.[0-9]+)+(:[A-Za-z0-9._-]+)?/) { id = substr($0, RSTART, RLENGTH); if (!seen[id]++) print id }' || true)
+  { printf '%s\n' "${ids}" | grep -vE "${live_re}" || true; printf '%s\n' "${ids}" | grep -E "${live_re}" || true; } \
+    | grep -v '^$' | head -n 30 | paste -sd, - || true
+}
+
 skip() {
   ((tap_index++)) || true
   printf '[tier0] SKIP: %s\n' "$*"
@@ -1002,7 +1016,7 @@ gate_qa_phase0() {
   qa_admission_release
   if [[ "${status}" -eq 124 ]]; then
     log_failed_qa_rows "$output" 30
-    fail "QA phase 0 timed out after ${qa_timeout}s (continue-local=${continue_local_timeout}s, flagship-help=${flagship_help_timeout}s)"
+    fail "QA phase 0 timed out [$(qa_failed_ids "$output")] after ${qa_timeout}s (continue-local=${continue_local_timeout}s, flagship-help=${flagship_help_timeout}s)"
     return 1
   fi
   passes=$(echo "$output" | grep -oE '[0-9]+ passed' | head -1 | awk '{print $1}')
@@ -1113,7 +1127,7 @@ gate_qa_phase0() {
   fi
 
   log_failed_qa_rows "$output" 30
-  fail "QA phase 0 failed"
+  fail "QA phase 0 failed: $(qa_failed_ids "$output")"
   return 1
 }
 
