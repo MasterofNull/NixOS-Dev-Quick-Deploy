@@ -834,6 +834,56 @@ def test_guard_deny_rate_is_deny_share_with_unknown_reported() -> None:
         assert "upper bound" in m["eligibility_filter"]
 
 
+def _snap_with_rows_dropped(fx: Fixture, drop: set[str], now: str) -> str:
+    """Take a snapshot as an older code revision would have: without the row ids in `drop`."""
+    real = ab.compute_rows
+    ab.compute_rows = lambda *a, **k: [r for r in real(*a, **k) if r["metric_id"] not in drop]
+    try:
+        return snap(fx, now)
+    finally:
+        ab.compute_rows = real
+
+
+def test_verify_ignores_rows_defined_after_snapshot_but_not_tamper_or_lost_rows() -> None:
+    with tempfile.TemporaryDirectory() as t:
+        fx = Fixture(Path(t))
+        drop = {"aq_land_reruns", "guard_deny_rate"}
+        sid = _snap_with_rows_dropped(fx, drop, PRE_NOW)
+        assert not drop & set(rows_of(fx, sid))
+        with env(fx.env(PRE_NOW)):
+            ok, detail = ab.verify_snapshot(fx.root, sid)  # current code defines the dropped rows again
+        assert ok, detail
+        assert "2 rows not in snapshot" in detail and "aq_land_reruns" in detail, detail
+        # a stored row that can no longer be recomputed still fails
+        real = ab.compute_rows
+        ab.compute_rows = lambda *a, **k: [r for r in real(*a, **k) if r["metric_id"] != "rsi_incident_count"]
+        try:
+            with env(fx.env(PRE_NOW)):
+                ok, detail = ab.verify_snapshot(fx.root, sid)
+        finally:
+            ab.compute_rows = real
+        assert not ok and "can no longer be recomputed" in detail, detail
+        # tampering with a stored row still fails
+        path = ab.telemetry_dir(fx.root) / ab.SNAPSHOT_FILE
+        path.write_text(path.read_text().replace('"concentration_threshold":0.3', '"concentration_threshold":0.9', 1))
+        with env(fx.env(PRE_NOW)):
+            assert not ab.verify_snapshot(fx.root, sid)[0]
+
+
+def test_verify_fails_when_a_stored_row_is_deleted() -> None:
+    with tempfile.TemporaryDirectory() as t:
+        fx = Fixture(Path(t))
+        sid = snap(fx, PRE_NOW)
+        path = ab.telemetry_dir(fx.root) / ab.SNAPSHOT_FILE
+        lines = path.read_text().splitlines(keepends=True)
+        kept = [ln for ln in lines if json.loads(ln)["metric_id"] != "rsi_incident_count"]
+        assert len(kept) == len(lines) - 1
+        path.write_text("".join(kept))
+        with env(fx.env(PRE_NOW)):
+            ok, detail = ab.verify_snapshot(fx.root, sid)
+        assert not ok and "snapshot_id does not match its contents" in detail, detail
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in tests:
