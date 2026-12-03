@@ -323,6 +323,11 @@ fn check_versions(inp: &Inputs<'_>, out: &mut Outcome) {
             }
         }
     }
+    for e in &reg.endpoints {
+        if let Some((stem, n)) = version_of(&e.contract) {
+            families.entry(stem).or_default().insert(n);
+        }
+    }
     for (stem, versions) in &families {
         if versions.len() > 1 && !dual.contains(stem) {
             out.failures.push(format!(
@@ -479,6 +484,21 @@ fn exception_key(e: &Exception) -> (String, String) {
     (e.path.clone(), e.kind.clone())
 }
 
+fn ratchet_contract(id: &str, base: &str, cand: &str, fail: &mut impl FnMut(String)) {
+    if has_contract(base) && !has_contract(cand) {
+        fail(format!("{id} lost its contract reference {base}"));
+    }
+    if has_contract(base) && has_contract(cand) && base != cand {
+        let bumped = match (version_of(base), version_of(cand)) {
+            (Some((s1, n1)), Some((s2, n2))) => s1 == s2 && n2 > n1,
+            _ => false,
+        };
+        if !bumped {
+            fail(format!("{id} contract changed from {base} to {cand} without a version bump"));
+        }
+    }
+}
+
 fn check_base(inp: &Inputs<'_>, base: &Base<'_>, out: &mut Outcome) {
     let reg = inp.registry;
     let b = base.registry;
@@ -509,27 +529,7 @@ fn check_base(inp: &Inputs<'_>, base: &Base<'_>, out: &mut Outcome) {
                 for ev in bd.events.iter().filter(|e| !d.events.contains(e)) {
                     fail(format!("{} dropped event claim {ev}: event ownership is frozen against the base", bd.id));
                 }
-                if has_contract(&bd.contract) && !has_contract(&d.contract) {
-                    fail(format!(
-                        "{} lost its contract reference {}",
-                        bd.id, bd.contract
-                    ));
-                }
-                if has_contract(&bd.contract)
-                    && has_contract(&d.contract)
-                    && bd.contract != d.contract
-                {
-                    let bumped = match (version_of(&bd.contract), version_of(&d.contract)) {
-                        (Some((s1, n1)), Some((s2, n2))) => s1 == s2 && n2 > n1,
-                        _ => false,
-                    };
-                    if !bumped {
-                        fail(format!(
-                            "{} contract changed from {} to {} without a version bump",
-                            bd.id, bd.contract, d.contract
-                        ));
-                    }
-                }
+                ratchet_contract(&bd.id, &bd.contract, &d.contract, &mut fail);
             }
         }
     }
@@ -623,6 +623,7 @@ fn check_base(inp: &Inputs<'_>, base: &Base<'_>, out: &mut Outcome) {
                         be.id, be.owner, e.owner
                     ));
                 }
+                ratchet_contract(&be.id, &be.contract, &e.contract, &mut fail);
                 for c in e.callers.iter().filter(|c| !be.callers.contains(c)) {
                     fail(format!(
                         "endpoint {} gained caller {c} (permissions only narrow in a candidate)",
@@ -979,6 +980,23 @@ mod tests {
             "{:?}",
             out.failures
         );
+    }
+
+    #[test]
+    fn endpoint_contract_is_ratcheted_against_the_base() {
+        let base = "contexts:\n  - {id: K1, paths: [scripts/a/], modules: [m1], allowed_imports: [event_log]}\ndecisions:\n  - {id: D01, decision: route, context: K1, owner: c, tag: OK}\nendpoints:\n  - {id: e1, owner: K1, contract: contracts/k1/route/v1.schema.json, env_vars: [U], literals: [], callers: []}\nscan_scope:\n  include: [scripts/]\n  exclude: []\n";
+        let dropped = base.replace(" contract: contracts/k1/route/v1.schema.json,", "");
+        assert!(has(&run(&dropped, Some(base), None, SCHEMA), "e1 lost its contract reference"));
+        let swapped = base.replace("contracts/k1/route/v1.schema.json", "contracts/k1/other/v1.schema.json");
+        assert!(has(&run(&swapped, Some(base), None, SCHEMA), "e1 contract changed"));
+        let bumped = base.replace("route/v1.schema.json", "route/v2.schema.json");
+        assert!(!has(&run(&bumped, Some(base), None, SCHEMA), "e1 contract changed"));
+    }
+
+    #[test]
+    fn endpoint_versions_join_the_family_check() {
+        let yaml = "contexts:\n  - {id: K1, paths: [scripts/a/]}\ndecisions:\n  - {id: D01, decision: route, context: K1, owner: c, contract: contracts/k1/route/v1.schema.json, tag: OK}\nendpoints:\n  - {id: e1, owner: K1, contract: contracts/k1/route/v2.schema.json, env_vars: [U], literals: [], callers: []}\nscan_scope:\n  include: [scripts/]\n  exclude: []\n";
+        assert!(has(&run(yaml, None, None, SCHEMA), "incompatible versions of contracts/k1/route"));
     }
 
     #[test]

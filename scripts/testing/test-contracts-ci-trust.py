@@ -49,6 +49,19 @@ def no_expressions_in_run(text: str, rel: str) -> None:
             assert run is None or "${{" not in run, f"{rel}: job {job_name} interpolates an expression in run: {run!r}"
 
 
+def expression_scan_self_check() -> None:
+    """The scan must see an expression hidden in a shell comment line of a block-scalar run."""
+    bad = "jobs:\n  j:\n    steps:\n      - run: |\n          echo ok\n          # ${{ github.event.pull_request.title }}\n"
+    try:
+        no_expressions_in_run(bad, "synthetic")
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("scan missed an expression inside a # line of a run block")
+    no_expressions_in_run(strip_comments(bad), "synthetic")  # the stripped text hides it: why raw text is scanned
+    no_expressions_in_run("jobs:\n  j:\n    steps:\n      - run: echo ok\n", "synthetic-clean")
+
+
 def workflow_shapes() -> None:
     """Both contracts workflows are unprivileged `pull_request` jobs; the base builds, the head is data."""
     for rel in (".github/workflows/contracts-boundaries.yml", ".github/workflows/contracts-candidate.yml"):
@@ -68,9 +81,10 @@ def workflow_shapes() -> None:
     assert "HEAD_SHA: ${{ github.event.pull_request.head.sha }}" in wf, "head pinned to the event sha"
     assert 'worktree add --detach "$RUNNER_TEMP/candidate" "$HEAD_SHA"' in wf and "core.hooksPath=/dev/null" in wf and "filter.lfs.smudge=" in wf
     assert 'BIN="$PWD/base/target/release/harness-contracts"' in wf and '--root "$RUNNER_TEMP/candidate" contracts' in wf and "boundaries" in wf
-    no_expressions_in_run(wf, ".github/workflows/contracts-boundaries.yml")
+    # Raw text: GitHub evaluates `${{ }}` even inside a `#` line of a `run: |` script, so comments must not be stripped here.
+    no_expressions_in_run((ROOT / ".github/workflows/contracts-boundaries.yml").read_text(), ".github/workflows/contracts-boundaries.yml")
+    no_expressions_in_run((ROOT / ".github/workflows/contracts-candidate.yml").read_text(), ".github/workflows/contracts-candidate.yml")
     cand = strip_comments((ROOT / ".github/workflows/contracts-candidate.yml").read_text())
-    no_expressions_in_run(cand, ".github/workflows/contracts-candidate.yml")
     candidate_workflow_isolation(cand)
 
 
@@ -144,6 +158,7 @@ def readonly_trusted() -> None:
 
 
 def main() -> int:
+    expression_scan_self_check()
     workflow_shapes()
     n2_n4()
     readonly_trusted()

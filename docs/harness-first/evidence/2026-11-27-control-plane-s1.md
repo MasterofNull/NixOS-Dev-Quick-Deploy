@@ -135,6 +135,13 @@ Fixes staged on top of `5e97b25c5`. Current validation:
 - `check-plan-paths.py`: PASS. Full `scripts/governance/tier0-validation-gate.sh --pre-commit`: Passed 78, Failed 0, `OK: All Tier 0 gates passed`.
 - `docs/architecture/ARCHITECTURE-SUMMARY.md` now describes the unprivileged `pull_request` posture, the same-repo or approved-fork workflow-edit residual, and S1e (due 2026-12-16, prerequisite of S12).
 
+### Round r10 (review `3bb9d42e0`)
+
+- HIGH (merge brought `import work_ledger` into `scripts/ai/aq-resume:42`, UNASSIGNED -> K1): annotated `# contract: D20  noqa: E402` at the producer (same form as `aq-archive`). Fail-before: with the annotation removed `target/release/harness-contracts --root . boundaries` prints `FAIL: boundaries: scripts/ai/aq-resume:42: import: import 'work_ledger' crosses UNASSIGNED -> K1`; with it, `PASS: boundaries (1420 files scanned, 716 calls within the dated baseline, 0 new violations)` on the merged head.
+- MEDIUM (`#` lines inside `run: |` hidden by `strip_comments`): `workflow_shapes()` now passes the raw workflow text to `no_expressions_in_run()` (structural `yaml.safe_load`, linear `in` scan). New `expression_scan_self_check()` feeds a synthetic workflow whose `run: |` block has `# ${{ github.event.pull_request.title }}`: the raw scan fails it, the stripped text would pass it, and a clean run passes.
+- LOW (endpoints lacked the decision ratchet and version-family check): fixed in `crates/contract-validator/src/contracts.rs`. The decision contract ratchet is now `ratchet_contract()`, shared with endpoints in `check_base`; `check_versions` includes endpoint contract versions in the family check. Tests `endpoint_contract_is_ratcheted_against_the_base` and `endpoint_versions_join_the_family_check`.
+- Commands: `cd crates/contract-validator && cargo test` -> `test result: ok. 40 passed; 0 failed`; `python3 scripts/testing/test-contracts-ci-trust.py` -> `test-contracts-ci-trust: PASS (N2, N4, workflow shapes, read-only trusted)`.
+
 ## Hint Feedback
 
 Hints were not queried for this slice (headless sub-agent, slim payload, no aq-session-start). The plan files, REVIEW-R5.md followups and the S1A tool were the grounding. Friction found: `check-plan-paths.py` strips only a single `:line` suffix (not `:a,b` lists or ranges) and ignores paths that start with `.`; an `aq-hints` entry for plan authors would save the rewrite. No hint outcome to record.
