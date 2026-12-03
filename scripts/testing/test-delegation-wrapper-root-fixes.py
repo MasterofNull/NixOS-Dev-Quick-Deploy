@@ -159,6 +159,13 @@ class GeminiSafeModeDefaults(Base):
         r = self.run_wrapper("--role", "implement", "--prompt", "Review the diff in PR 12 for bugs")
         self.assertIn("defaulted to 'plan'", r.stdout + r.stderr)
 
+    def test_review_intent_after_a_long_preamble_still_defaults_to_plan(self):
+        prompt = ("Context line about the repository layout. " * 20) + "Now please review this PR for bugs."
+        self.assertGreater(prompt.index("please review"), 300)
+        r = self.run_wrapper("--role", "implement", "--prompt", prompt)
+        self.assertIn("defaulted to 'plan'", r.stdout + r.stderr)
+        self.assertEqual(self.cli_mode(), "plan")
+
     def test_documented_default_is_plan(self):
         r = subprocess.run(["bash", str(GEMINI), "--help"], capture_output=True, text=True, timeout=30)
         self.assertIn("[default: plan", r.stdout)
@@ -455,6 +462,61 @@ wait $target; echo DEAD rc=$?; kill $guard 2>/dev/null
         self.leaked.extend(int(f.read_text()) for f in self.dir.glob("solo*.pid") if f.read_text().strip())
         self.assertIn("DEAD rc=137", r.stdout, r.stdout + r.stderr)
         self.assertFalse((self.dir / "guard.fired").exists(), "pgroup_kill left the TERM-ignoring leader alive")
+
+    def test_term_during_pgroup_launch_leaves_no_survivor(self):
+        # TERM at millisecond-staggered moments around pgroup_launch, including between the spawn and
+        # the `$!` capture: the deferred-signal replay must reap the provider in every interleaving.
+        prov = executable(self.dir / "prov", f"#!/usr/bin/env bash\necho $$ >> {self.pids}\nsleep 300\n")
+        driver = executable(self.dir / "drv", f"""#!/usr/bin/env bash
+source {AI / "lib/pgroup.sh"}
+pgroup_init
+pgroup_launch {prov} >/dev/null 2>&1
+pgroup_wait_provider
+""")
+        for nested in ("", "1"):
+            env = dict(self.env)
+            env.pop("AQ_PGROUP_LEADER", None)
+            if nested:
+                env["AQ_PGROUP_LEADER"] = "1"
+            for i in range(25):
+                self.pids.unlink(missing_ok=True)
+                proc = subprocess.Popen(["bash", str(driver)], env=env, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                time.sleep(0.004 * i)
+                proc.send_signal(signal.SIGTERM)
+                proc.wait(timeout=30)
+                time.sleep(0.4)
+                pids = self.pid_list()
+                self.leaked.extend(pids)
+                self.assertEqual([p for p in pids if alive(p)], [],
+                                 f"provider survived TERM at +{0.004 * i:.3f}s (nested={nested!r})")
+
+    def test_nested_release_reaps_a_reparented_helper_and_never_hangs_on_the_sink(self):
+        helper_pid = self.dir / "helper.pid"
+        prov = executable(self.dir / "prov", f"""#!/usr/bin/env bash
+# helper inherits stdout, is reparented when the provider exits
+( setsid bash -c 'echo $$ > {helper_pid}; exec sleep 300' ) &
+sleep 0.5
+""")
+        driver = executable(self.dir / "drv", f"""#!/usr/bin/env bash
+source {AI / "lib/pgroup.sh"}
+pgroup_init
+exec {{fd}}> >(cat > {self.dir}/sink.out)
+sink=$!
+pgroup_launch {prov} >&"$fd" 2>&1 {{fd}}>&-
+exec {{fd}}>&-
+pgroup_wait_provider
+pgroup_release
+pgroup_wait_sink "$sink"
+echo DONE
+""")
+        r = subprocess.run(["bash", str(driver)], env=dict(self.env, AQ_PGROUP_LEADER="1"),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        if helper_pid.exists():
+            self.leaked.append(int(helper_pid.read_text()))
+        self.assertIn("DONE", r.stdout, r.stdout + r.stderr)
+        time.sleep(0.5)
+        self.assertFalse(alive(int(helper_pid.read_text())), "reparented helper survived nested release")
 
     def test_nested_fallback_retry_uses_a_fresh_output_file(self):
         stub = executable(self.dir / "nested", f"""#!/usr/bin/env bash

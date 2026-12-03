@@ -488,7 +488,7 @@ ${findings_block}${prompt}"
         pgroup_wait_provider   # the provider, not tee: a helper holding the pipe must not stall the release below
         local exit_code; exit_code="$(pgroup_rc)"
         pgroup_release
-        wait "$_tee_pid" || true
+        pgroup_wait_sink "$_tee_pid"
         set -e
         python3 "$SCRIPT_DIR/lib/registry-update.py" model-report "$REGISTRY" "$id" "$model_report" || true
         local meaningful_bytes; meaningful_bytes="$(_gemini_meaningful_bytes "$output_file")"
@@ -619,8 +619,10 @@ case "${SUBCMD:-}" in
             # Safe default is plan (read-only). Write approval (yolo) needs --role implement|implementer
             # stated explicitly, and never for a review prompt.
             MODE="plan"
+            # The whole prompt is scanned (not a prefix): a review phrased after a long preamble must
+            # still fail closed to read-only. Review roles never reach yolo (refused/defaulted above).
             if [[ "$ROLE_EXPLICIT" == "true" && "$ROLE" =~ ^(implement|implementer)$ ]] \
-               && ! grep -qiE '(^|[[:space:]])(\[?review\]?|please review|code review|review (the|this|pr|pull))\b' <<<"${PROMPT:0:300}"; then
+               && ! grep -qiE '(^|[[:space:]])(\[?review\]?|please review|code review|review (the|this|pr|pull))\b' <<<"$PROMPT"; then
                 MODE="yolo"
             fi
             info "Approval mode defaulted to '$MODE' (role=$ROLE, explicit role: $ROLE_EXPLICIT)"

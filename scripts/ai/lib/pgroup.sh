@@ -8,6 +8,7 @@
 #   pgroup_wait_provider   wait for CMD itself (not for an output pipe a helper may hold open)
 #   pgroup_rc              CMD's exit status (143 if it was never waited for)
 #   pgroup_release         kill any strays, clear the traps
+#   pgroup_wait_sink PID   bounded wait for the tee/sink after the provider is gone
 #   pgroup_on_exit FUNC    also call FUNC from the EXIT trap (composes; never overwrite the trap)
 #
 # The pid is taken from `$!` at the instant of launch: setsid execs without forking when its parent
@@ -23,14 +24,18 @@ _PGROUP_PID=""
 _PGROUP_RC=""
 _PGROUP_REAPED=""
 _PGROUP_NESTED=""
+_PGROUP_PENDING=""
+_PGROUP_TAG=""
 _PGROUP_EXIT_HOOK=""
 
 pgroup_init() {
     _PGROUP_NESTED=""
     [[ -z "${AQ_PGROUP_LEADER:-}" ]] || _PGROUP_NESTED=1
-    trap 'pgroup_kill; exit 143' TERM INT HUP
+    trap '_pgroup_term' TERM INT HUP
     trap '_pgroup_on_exit' EXIT
 }
+
+_pgroup_term() { pgroup_kill; exit 143; }
 
 pgroup_on_exit() { _PGROUP_EXIT_HOOK="$1"; }
 
@@ -43,12 +48,45 @@ pgroup_launch() {
     pgroup_kill
     _PGROUP_PID=""  # a signal during the relaunch must not hit the swept (reaped) pid
     _PGROUP_RC=""; _PGROUP_REAPED=""
+    # A signal between the spawn and the `$!` assignment would see an empty pid and leave the provider
+    # running: defer it with a flag for exactly that window, then replay it once the pid is recorded.
+    # The caller's own TERM/INT/HUP handlers (pgroup_init's, or a worker's custom one) are restored
+    # afterwards, and the pending signal re-raised so they run with the pid known.
+    local _saved_traps; _saved_traps="$(trap -p TERM INT HUP)"
+    _PGROUP_PENDING=""
+    trap '_PGROUP_PENDING=${_PGROUP_PENDING:-TERM}' TERM
+    trap '_PGROUP_PENDING=INT' INT
+    trap '_PGROUP_PENDING=HUP' HUP
     if [[ -n "$_PGROUP_NESTED" ]]; then
-        "$@" &
+        _PGROUP_TAG="$$.${RANDOM}${RANDOM}.${SECONDS}"
+        AQ_PGROUP_TAG="$_PGROUP_TAG" "$@" &
     else
         AQ_PGROUP_LEADER=1 setsid "$@" &
     fi
     _PGROUP_PID=$!
+    eval "$_saved_traps"
+    [[ -z "$_PGROUP_PENDING" ]] || kill -s "$_PGROUP_PENDING" "$$"
+}
+
+# Nested kill: a reparented helper is no longer in the provider's process tree, but it still carries
+# the launch tag in its environment (processes of this user only; a helper that scrubs its env is out
+# of reach and is bounded by the caller's pgroup_wait_sink instead).
+_pgroup_tagged() {
+    local f p
+    [[ -n "$_PGROUP_TAG" ]] || return 0
+    for f in $(grep -laP "(?<![^\\x00])AQ_PGROUP_TAG=${_PGROUP_TAG//./\\.}(?![^\\x00])" /proc/[0-9]*/environ 2>/dev/null); do
+        p="${f#/proc/}"; p="${p%/environ}"
+        [[ "$p" != "$$" && "$p" != "$BASHPID" ]] && printf '%s\n' "$p"
+    done
+}
+
+# Bounded wait for the output sink (tee) after the provider is gone: a helper that kept the pipe open
+# must not stall the caller forever.
+pgroup_wait_sink() {
+    local pid="$1" i
+    for i in $(seq 1 25); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+    kill -TERM "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
 }
 
 _pgroup_tree() {
@@ -61,7 +99,7 @@ pgroup_kill() {
     local pid="$_PGROUP_PID" i p
     [[ -n "$pid" ]] || return 0
     if [[ -n "$_PGROUP_NESTED" ]]; then
-        for p in $(_pgroup_tree "$pid"); do kill -TERM "$p" 2>/dev/null || true; done
+        for p in $(_pgroup_tree "$pid") $(_pgroup_tagged); do kill -TERM "$p" 2>/dev/null || true; done
         return 0
     fi
     # Before the child's setsid() has run its group does not exist yet: signal the process itself
