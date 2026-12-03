@@ -253,6 +253,18 @@
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },
     {
+      "id": "release-workflow-environment-test",
+      "cmd": "scripts/testing/test-release-workflow-environment.py",
+      "paths": [
+        ".github/workflows/harness-sdk-release.yml",
+        "scripts/testing/test-release-workflow-environment.py"
+      ],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#syntax"
+    },
+    {
       "id": "validate-echo-colors",
       "cmd": "scripts/testing/validate-echo-colors.sh",
       "paths": [

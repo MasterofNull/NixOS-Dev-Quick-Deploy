@@ -625,6 +625,7 @@ jobs:
             --only pm-tracker-owner-acceptance \
             --only health-monitor-stale-checkout \
             --only check-workflow-masks-test \
+            --only release-workflow-environment-test \
             --only tier0-gate-placement-tests \
             --only gate-lane-findings-tests \
             --only registry-model-id-tests \
