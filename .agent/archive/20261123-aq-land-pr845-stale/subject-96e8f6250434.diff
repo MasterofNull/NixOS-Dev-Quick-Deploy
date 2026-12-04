@@ -1,0 +1,355 @@
+diff --git a/config/review-criteria/dependency-bump.md b/config/review-criteria/dependency-bump.md
+new file mode 100644
+index 000000000..2a03d32df
+--- /dev/null
++++ b/config/review-criteria/dependency-bump.md
+@@ -0,0 +1,11 @@
++# Dependency-bump review criteria
++
++This PR only changes dependency manifests. Review the upstream change, not just the diff. Web access is expected.
++
++1. Name each package and its old -> new version range.
++2. Read the upstream release notes / changelog / breaking-change list for the WHOLE range, not only the last release.
++3. List removed or renamed APIs, flags and options, changed defaults, runtime/Python/platform requirement changes, and data or config migrations.
++4. Grep the worktree for our usage of the affected package APIs and say whether any usage is affected.
++5. Say whether the new floor is installable for our runtime (for example Python version constraints, platform wheels).
++6. Return PASS only when nothing relevant breaks. Otherwise return REQUEST_CHANGES and name the adaptation needed.
++7. End with an "Upstream changes reviewed" list: package, range, relevant changes or "none relevant".
+diff --git a/docs/harness-first/evidence/2026-11-19-aq-land-dependabot-fast-lane.md b/docs/harness-first/evidence/2026-11-19-aq-land-dependabot-fast-lane.md
+new file mode 100644
+index 000000000..256bb58ed
+--- /dev/null
++++ b/docs/harness-first/evidence/2026-11-19-aq-land-dependabot-fast-lane.md
+@@ -0,0 +1,30 @@
++# aq-land dependency-bump fast review lane (2026-11-19)
++
++## Objective
++Give Dependabot manifest-only PRs a purpose-built review path in `scripts/ai/aq-land`: review criteria that require reading upstream release notes for the whole version range, and a default lane order of gemini,codex (local cannot read release notes). Receipt, review record, CI wait, merge and freshness are unchanged; review-disposition still requires a real independent review.
++
++## Workflow/Session IDs
++Slice branch `feat/aq-land-dep-fast-lane`, built on PR #838 head b67362577. Owner-approved frozen design; no workflow run id (bounded implementer slice).
++
++## Delegation Decision
++Bounded single-file change plus criteria file and tests, implemented by a Sonnet implementer sub-agent (Rule 17). Independent review is required at landing; the author does not review itself.
++
++## Commands Executed
++- `python3 scripts/testing/test-aq-land.py`
++- `python3 scripts/testing/test-aq-land-outcome.py`
++- `python3 scripts/testing/test-aq-land-pre-review-gate.py`
++- `scripts/governance/tier0-validation-gate.sh --pre-commit`
++- `GITHUB_EVENT_NAME=pull_request GITHUB_BASE_REF=main ./scripts/governance/ci-clean-env.sh --all --only harness-first-static-gates`
++
++## Validation Evidence
++Eligibility is decided in review() from the same pinned origin/main...head range as the reviewer diff, on every round (checkpoint `fast_lane` reflects the reviewed head); a malformed policy (non-list or empty globs, bare `*`/`**`) logs `fast-lane: policy invalid, normal review path`. Trigger: `--author-lane dependabot` (case-insensitive) and every file in the net diff vs origin/main matches `dependabot_manifest_exemption.manifest_globs` (same fnmatchcase semantics as the evidence gate). New tests in `DepFastLane`: applies (criteria used, gemini first, local unused, log line, checkpoint `fast_lane`); not with a non-manifest file; not for a non-dependabot author; explicit `--lanes` and `--criteria-file` win. Full command output is in the slice report.
++- `codex-20261119-214339-vtqpsv` review fixes: `detect_fast_lane` excludes `.github/workflows/` and `TRUST_CRITICAL` paths, `review()` pins one `origin/main` `base` SHA across `diff` and `detect_fast_lane`, `lane_plan()` skips `local` without `--criteria-file` during `dependency-bump`, and `python3 -m unittest scripts/testing/test-aq-land.py` passes (`91/91`).
++
++## Rollback Plan
++Revert this commit. The fast lane is inert unless `--author-lane dependabot` is passed, so non-Dependabot landings are unaffected in the meantime.
++
++## Residual Risk
++Review quality depends on the reviewer lane having web access to release notes; the criteria require an "Upstream changes reviewed" list but aq-land does not machine-verify it. If the policy file cannot be read the fast lane does not apply (normal path) and aq-land logs `fast-lane: policy unreadable, normal review path`.
++
++## Hint Feedback
++No aq-hints were consulted for this slice; nothing to report.
+diff --git a/scripts/ai/aq-land b/scripts/ai/aq-land
+index 354497afc..01c4ad8f2 100755
+--- a/scripts/ai/aq-land
++++ b/scripts/ai/aq-land
+@@ -11,6 +11,12 @@ Replaces .agents/delegation/outputs/landing/land.sh (design: delivery-loop-simpl
+   aq-land --title T --body-file F [--commit-msg-file M] [--criteria-file C] [--author-lane claude]
+           [--allow-docs-only] [--lanes gemini,codex,local] [--optional-check NAME]... [--owned PATHFILE]
+
++Dependency-bump fast lane: with --author-lane dependabot and a net diff (vs origin/main) made only of files matching
++dependabot_manifest_exemption.manifest_globs in config/harness-first-policy.json, aq-land reviews with
++config/review-criteria/dependency-bump.md (unless --criteria-file is given) and defaults the lanes to
++gemini,codex (env AQ_LAND_DEP_LANES; local cannot read release notes). An explicit --lanes or AQ_LAND_LANES always wins.
++Any non-manifest file in the diff means the normal path. Receipt, review record, CI wait and merge are unchanged.
++
+ --owned PATHFILE (default: .agents/delegation/owned/<branch-slug>.txt in the worktree) lists the globs
+ the slice owns, one per line ('#' comments; a trailing '/' means a whole directory; '*' also crosses '/').
+ A changed file outside them stops the landing in preflight, before any review, and is logged to
+@@ -392,17 +398,54 @@ class Land:
+         ok, _ = self.crd.merge_only_update(rec["head"], head, self.git("rev-parse", "refs/remotes/origin/main"))
+         return ok
+
++    def detect_fast_lane(self, head, base="refs/remotes/origin/main"):
++        """Dependabot + manifest-only net diff of base...head -> 'dependency-bump'.
++
++        Called from review() with the same pinned range the reviewer's diff is built from, on every round.
++        Glob semantics match the harness-first evidence gate.
++        """
++        self.fast_lane = ""
++        if (self.a.author_lane or "").strip().lower() != "dependabot":
++            self.save(fast_lane="")
++            return
++        try:
++            ex = json.loads(Path(os.environ.get("AQ_LAND_POLICY_FILE") or ROOT / "config/harness-first-policy.json").read_text())["dependabot_manifest_exemption"]
++            globs = ex["manifest_globs"]
++        except (OSError, ValueError, KeyError, TypeError):
++            say("fast-lane: policy unreadable, normal review path")
++            self.save(fast_lane="")
++            return
++        if (not isinstance(ex.get("author"), str) or not isinstance(globs, list) or not globs
++                or not all(isinstance(g, str) and g.strip() not in ("", "*", "**") for g in globs)):
++            say("fast-lane: policy invalid, normal review path")
++            self.save(fast_lane="")
++            return
++        names = [n for n in self.nul_names(f"{base}...{head}") if n]
++
++        def is_manifest(n):
++            if n.startswith(".github/workflows/") or any(n == tc or (tc.endswith("/") and n.startswith(tc)) for tc in TRUST_CRITICAL):
++                return False
++            return any(fnmatch.fnmatchcase(n if "/" in g else n.rsplit("/", 1)[-1], g) for g in globs)
++
++        if names and all(is_manifest(n) for n in names):
++            self.fast_lane = "dependency-bump"
++            say(f"fast-lane: dependency-bump ({len(names)} manifest files)")
++        self.save(fast_lane=self.fast_lane)
++
+     def lane_plan(self, diff_bytes):
+         author = (self.a.author_lane or "").strip().lower()
+         author = "local" if author.startswith("local") else author
+         order, skipped = [], []
+-        for lane in [x for x in self.a.lanes.split(",") if x]:
++        lanes = self.a.lanes or (os.environ.get("AQ_LAND_DEP_LANES", "gemini,codex") if getattr(self, "fast_lane", "") else "gemini,codex,local")
++        for lane in [x for x in lanes.split(",") if x]:
+             if lane not in LANES:
+                 raise Stop("review", f"unknown lane {lane!r}")
+             if lane == author:
+                 skipped.append(f"{lane}: author's lane")
+             elif lane == "local" and self.trust_critical:
+                 skipped.append("local: change touches gates/trunk/review authority; needs codex or gemini")
++            elif lane == "local" and getattr(self, "fast_lane", "") and not self.a.criteria_file:
++                skipped.append("local: dependency-bump fast lane requires release-note lookup; use gemini or codex")
+             elif lane == "local" and diff_bytes > env_int("AQ_LAND_LOCAL_MAX_DIFF", 30000):
+                 skipped.append(f"local: diff {diff_bytes} bytes over the small-diff limit")
+             else:
+@@ -410,7 +453,8 @@ class Land:
+         return order, skipped
+
+     def prompt(self, lane, head, diff_file, diff_text):
+-        crit = Path(self.a.criteria_file).read_text() if self.a.criteria_file else "Check correctness, tests, and security of the change."
++        crit_file = self.a.criteria_file or (str(ROOT / "config/review-criteria/dependency-bump.md") if getattr(self, "fast_lane", "") else "")
++        crit = Path(crit_file).read_text() if crit_file else "Check correctness, tests, and security of the change."
+         p = [f"Independent review (you are not the author). Subject: branch {self.branch}, head {head}, base origin/main."]
+         if lane == "local":
+             p += ["Answer from the diff below alone.", "", crit, "", "```diff", diff_text, "```"]
+@@ -511,10 +555,11 @@ class Land:
+         return ("ok" if verdicts[-1].startswith("PASS") else "negative"), verdicts[-1], rid.group(1), text
+
+     def review(self, head):
+-        base = "refs/remotes/origin/main"
++        base = self.git("rev-parse", "refs/remotes/origin/main")
+         diff = self.git("diff", f"{base}...{head}")
+         diff_file = self.dir / f"subject-{head[:12]}.diff"
+         diff_file.write_text(diff + "\n")
++        self.detect_fast_lane(head, base)
+         order, notes = self.lane_plan(len(diff.encode()))
+         if not order:
+             raise Stop("review", "no eligible independent lane: " + "; ".join(notes))
+@@ -910,7 +955,8 @@ def main():
+     ap.add_argument("--commit-msg-file", default="")
+     ap.add_argument("--criteria-file", default="")
+     ap.add_argument("--author-lane", default="claude")
+-    ap.add_argument("--lanes", default=os.environ.get("AQ_LAND_LANES", "gemini,codex,local"))
++    ap.add_argument("--lanes", default=os.environ.get("AQ_LAND_LANES", ""),
++                    help="review lanes in order (default gemini,codex,local; gemini,codex on the dependency-bump fast lane)")
+     ap.add_argument("--allow-docs-only", action="store_true")
+     ap.add_argument("--max-updates", type=int, default=env_int("AQ_LAND_MAX_UPDATES", 3),
+                     help="max gh pr update-branch rounds when main moves past the PR before merge (env AQ_LAND_MAX_UPDATES)")
+diff --git a/scripts/testing/test-aq-land.py b/scripts/testing/test-aq-land.py
+index bc315a20a..1ba6c39aa 100644
+--- a/scripts/testing/test-aq-land.py
++++ b/scripts/testing/test-aq-land.py
+@@ -1,6 +1,9 @@
+ #!/usr/bin/env python3
+ """Tests for scripts/ai/aq-land with a local bare origin and stubbed gh, delegates, receipt tool and tier0 (no network)."""
++import argparse
+ import fcntl
++import importlib.machinery
++import importlib.util
+ import json
+ import os
+ import pathlib
+@@ -8,6 +11,7 @@ import subprocess
+ import sys
+ import tempfile
+ import unittest
++import unittest.mock
+
+ ROOT = pathlib.Path(__file__).resolve().parents[2]
+ TOOL = ROOT / "scripts/ai/aq-land"
+@@ -683,6 +687,173 @@ class Lanes(Base):
+         self.assertEqual(self.calls("local"), [])
+
+
++class DepFastLane(Base):
++    def dep_branch(self, path="requirements.txt"):
++        self.g("reset", "-q", "--hard", "origin/main")
++        self.change(path, "pkg==2.0\n")
++
++    def cp(self):
++        return json.loads(next((self.S / "state").glob("*/checkpoint.json")).read_text())
++
++    def test_dependabot_manifest_only_uses_fast_lane(self):
++        self.dep_branch()
++        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
++        r = self.land("--author-lane", "Dependabot", expect=0)
++        self.assertIn("fast-lane: dependency-bump (1 manifest files)", r.stdout)
++        self.assertEqual(self.cp()["fast_lane"], "dependency-bump")
++        self.assertEqual(len(self.calls("gemini")), 1)
++        self.assertEqual(self.calls("local"), [])
++        self.assertIn("Upstream changes reviewed", (self.S / "prompt-gemini.txt").read_text())
++
++    def test_non_manifest_file_means_normal_path(self):
++        self.dep_branch()
++        self.change("scripts/foo2.py", "print(2)\n")
++        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
++        r = self.land("--author-lane", "dependabot", expect=0)
++        self.assertNotIn("fast-lane", r.stdout)
++        self.assertEqual(self.cp().get("fast_lane", ""), "")
++        self.assertNotIn("Upstream changes reviewed", (self.S / "prompt-gemini.txt").read_text())
++
++    def test_non_dependabot_author_is_not_fast_laned(self):
++        self.dep_branch()
++        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
++        r = self.land("--author-lane", "claude", expect=0)
++        self.assertNotIn("fast-lane", r.stdout)
++        self.assertEqual(self.cp().get("fast_lane", ""), "")
++
++    def test_explicit_lanes_win_and_criteria_file_wins(self):
++        self.dep_branch()
++        crit = self.S / "crit.md"
++        crit.write_text("MY CRITERIA\n")
++        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}, "local": {"mode": "ok"}})
++        r = self.land("--author-lane", "dependabot", "--lanes", "local", "--criteria-file", str(crit), expect=0)
++        self.assertIn("fast-lane: dependency-bump", r.stdout)
++        self.assertEqual(self.calls("gemini"), [])
++        self.assertEqual(len(self.calls("local")), 1)
++        text = (self.S / "prompt-local.txt").read_text()
++        self.assertIn("MY CRITERIA", text)
++        self.assertNotIn("Upstream changes reviewed", text)
++
++    def test_staged_non_manifest_change_committed_before_review_means_normal_path(self):
++        self.dep_branch()
++        self.change("scripts/foo3.py", "print(3)\n", commit=False)
++        msg = self.S / "msg.txt"
++        msg.write_text("feat: x\n")
++        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
++        r = self.land("--author-lane", "dependabot", "--commit-msg-file", str(msg), expect=0)
++        self.assertNotIn("fast-lane: dependency-bump", r.stdout)
++        self.assertEqual(self.cp()["fast_lane"], "")
++        self.assertNotIn("Upstream changes reviewed", (self.S / "prompt-gemini.txt").read_text())
++
++    def test_malformed_policy_globs_use_the_normal_path(self):
++        for bad in (None, "*", ["*"], [""]):
++            with self.subTest(globs=bad):
++                self.tearDown_state(); self.gh_state({})
++                pol = self.S / "policy.json"
++                pol.write_text(json.dumps({"dependabot_manifest_exemption": {"author": "dependabot[bot]", "manifest_globs": bad}}))
++                self.env["AQ_LAND_POLICY_FILE"] = str(pol)
++                self.dep_branch()
++                self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
++                r = self.land("--author-lane", "dependabot", expect=0)
++                self.assertIn("fast-lane: policy invalid, normal review path", r.stdout)
++                self.assertEqual(self.cp()["fast_lane"], "")
++
++    def test_workflow_and_trust_critical_paths_excluded_from_fast_lane(self):
++        pol = self.S / "policy.json"
++        pol.write_text(json.dumps({"dependabot_manifest_exemption": {
++            "author": "dependabot[bot]",
++            "manifest_globs": ["requirements.txt", ".github/workflows/*.yml", "scripts/governance/*.sh"],
++        }}))
++        self.env["AQ_LAND_POLICY_FILE"] = str(pol)
++        for path in (".github/workflows/ci.yml", "scripts/governance/check.sh"):
++            with self.subTest(path=path):
++                self.tearDown_state(); self.gh_state({})
++                self.dep_branch(path)
++                self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
++                r = self.land("--author-lane", "dependabot", expect=0)
++                self.assertNotIn("fast-lane: dependency-bump", r.stdout)
++                self.assertEqual(self.cp()["fast_lane"], "")
++                self.assertNotIn("Upstream changes reviewed", (self.S / "prompt-gemini.txt").read_text())
++
++    def test_local_lane_rejected_in_fast_lane_without_criteria_file(self):
++        self.dep_branch()
++        self.cfg({"local": {"mode": "ok"}})
++        r = self.land("--author-lane", "dependabot", "--lanes", "local", expect=1)
++        self.assertIn("dependency-bump fast lane requires release-note lookup", self.stop_line(r))
++        self.assertEqual(self.calls("local"), [])
++
++        self.tearDown_state(); self.gh_state({})
++        self.env["AQ_LAND_LANES"] = "local"
++        r = self.land("--author-lane", "dependabot", expect=1)
++        self.assertIn("dependency-bump fast lane requires release-note lookup", self.stop_line(r))
++        self.assertEqual(self.calls("local"), [])
++
++        self.tearDown_state(); self.gh_state({})
++        crit = self.S / "crit2.md"
++        crit.write_text("CUSTOM\n")
++        r = self.land("--author-lane", "dependabot", "--criteria-file", str(crit), expect=0)
++        self.assertEqual(len(self.calls("local")), 1)
++
++    def test_review_pins_origin_main_sha_for_diff_and_detect_fast_lane(self):
++        loader = importlib.machinery.SourceFileLoader("aq_land_mod", str(TOOL))
++        spec = importlib.util.spec_from_loader("aq_land_mod", loader)
++        self.assertIsNotNone(spec)
++        assert spec is not None
++        mod = importlib.util.module_from_spec(spec)
++        loader.exec_module(mod)
++
++        old_cwd = os.getcwd()
++        self.addCleanup(os.chdir, old_cwd)
++
++        self.g("reset", "-q", "--hard", "origin/main")
++        base_sha = self.g("rev-parse", "refs/remotes/origin/main")
++        self.change("scripts/nonmanifest.py", "print(1)\n")
++        mid_sha = self.g("rev-parse", "HEAD")
++        self.change("requirements.txt", "pkg==2.0\n")
++        head = self.g("rev-parse", "HEAD")
++
++        args = argparse.Namespace(
++            worktree=str(self.wd),
++            title="t",
++            body_file=str(self.S / "body.md"),
++            commit_msg_file="",
++            criteria_file="",
++            author_lane="dependabot",
++            lanes="",
++            allow_docs_only=False,
++            max_updates=3,
++            optional_check=[],
++            owned="",
++        )
++        with unittest.mock.patch.dict(os.environ, self.env, clear=False):
++            land = vars(mod)["Land"](args)
++            land.trust_critical = False
++            seen_diff_args = []
++            seen_nul_args = []
++            orig_git = land.git
++            orig_nul = land.nul_names
++
++            def wrapped_git(*a, **kw):
++                res = orig_git(*a, **kw)
++                if a and a[0] == "diff":
++                    seen_diff_args.append(a)
++                    self.g("update-ref", "refs/remotes/origin/main", mid_sha)
++                return res
++
++            def wrapped_nul(*rev):
++                seen_nul_args.append(rev)
++                return orig_nul(*rev)
++
++            land.git = wrapped_git
++            land.nul_names = wrapped_nul
++            land.run_lane = lambda lane, h, pf, notes=None: ("ok", "PASS", "gemini-20261106-120001-abc1", "ok")
++            land.review(head)
++
++        self.assertEqual(seen_diff_args, [("diff", f"{base_sha}...{head}")])
++        self.assertEqual(seen_nul_args, [(f"{base_sha}...{head}",)])
++        self.assertEqual(land.fast_lane, "")
++
++
+ class Preflight(Base):
+     def test_docs_only_change_is_refused_unless_allowed(self):
+         self.g("reset", "-q", "--hard", "origin/main")

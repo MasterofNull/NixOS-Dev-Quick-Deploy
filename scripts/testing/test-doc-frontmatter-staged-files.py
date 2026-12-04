@@ -190,8 +190,24 @@ def test_runner_pass_staged_files_flag_supported() -> None:
         )
 
 
+def test_check_script_skips_non_markdown() -> None:
+    with tempfile.NamedTemporaryFile(suffix=".bundle", delete=False, dir=str(ROOT)) as fh:
+        fh.write(b"\x9d\x99\xff binary")
+        tmp_path = fh.name
+    try:
+        result = subprocess.run(
+            [sys.executable, str(CHECK_SCRIPT), tmp_path],
+            capture_output=True, text=True, cwd=str(ROOT),
+        )
+        assert_true(result.returncode == 0, f"non-markdown file must be skipped; out: {result.stdout} {result.stderr}")
+        assert_true("Error reading" not in result.stdout, f"unexpected read error: {result.stdout}")
+    finally:
+        os.unlink(tmp_path)
+
+
 if __name__ == "__main__":
     tests = [
+        ("non-markdown files skipped", test_check_script_skips_non_markdown),
         ("registry has pass_staged_files", test_registry_has_pass_staged_files),
         ("valid frontmatter passes", test_check_script_valid_frontmatter),
         ("invalid doc_type fails with file path", test_check_script_invalid_doc_type_fails),
