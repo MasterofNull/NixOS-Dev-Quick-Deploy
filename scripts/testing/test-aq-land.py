@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests for scripts/ai/aq-land with a local bare origin and stubbed gh, delegates, receipt tool and tier0 (no network)."""
+import datetime
 import fcntl
 import json
 import os
@@ -224,7 +225,7 @@ elif cmd == "run view":
 elif cmd == "run rerun":
     st.setdefault("rerun_calls", []).append(a[2])
     save()
-    if st.get("rerun_fail"):
+    if st.get("rerun_fail") or (st.get("rerun_needs_idle") and st.get("run_status", ["completed"])[0] != "completed"):
         sys.stderr.write("HTTP 403: cannot rerun\n")
         sys.exit(1)
     st.setdefault("reruns", []).append(a[2])
@@ -1834,6 +1835,73 @@ class SelfHealing(Base):
     def test_failure_conclusion_without_annotation_is_still_ordinary(self):
         self.land_checks([[self.bad(3)]], annotations={"3": []}, expect=1)
         self.assertNotIn("reruns", self.ghs())
+        self.assertEqual(self.kinds(), ["ci_checks_failed"])
+
+    OK = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+
+    def red_at(self, offset_s, job=3, name="test", run=12):
+        t = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=offset_s)
+        return {**self.bad(job), "name": name, "detailsUrl": f"https://x/actions/runs/{run}/job/{job}", "completedAt": t.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+    def test_stale_red_with_unchanged_head_is_rerun_once_then_lands_on_green(self):
+        stale = self.red_at(-86400)
+        r = self.land_checks([[stale], [stale], [{"name": "test", "status": "IN_PROGRESS", "detailsUrl": "https://x/nojob"}], [self.OK]], annotations={"3": []}, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["rerun_args"], st["merges"]), (["12"], [["--failed"]], 1))
+        self.assertEqual(r.stdout.count("stale failure from"), 1)
+        self.assertIn("before this invocation", r.stdout)
+
+    def test_stale_red_that_is_red_again_after_the_rerun_stops(self):
+        r = self.land_checks([[self.red_at(-86400)], [self.red_at(3600, 4)]], annotations={"3": [], "4": []}, expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertEqual(self.ghs()["reruns"], ["12"])
+        self.assertNotIn("merges", self.ghs())
+
+    def test_fresh_red_completed_after_the_invocation_started_stops_without_a_rerun(self):
+        r = self.land_checks([[self.red_at(3600)]], annotations={"3": []}, expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertNotIn("reruns", self.ghs())
+        self.assertEqual(self.kinds(), ["ci_checks_failed"])
+
+    def test_red_completed_after_start_but_before_the_main_tip_is_rerun(self):
+        sh(self.S, "git", "clone", "-q", str(self.origin), str(self.S / "c3"))
+        future = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "newer main"], cwd=self.S / "c3", check=True,
+                       env={**os.environ, "GIT_COMMITTER_DATE": future, "GIT_AUTHOR_DATE": future})
+        sh(self.S / "c3", "git", "push", "-q", "origin", "HEAD:main")
+        r = self.land_checks([[self.red_at(60)], [self.red_at(60)], [self.OK]], annotations={"3": []}, expect=0)
+        self.assertEqual(self.ghs()["reruns"], ["12"])
+        self.assertIn("before main tip", r.stdout)
+
+    def test_two_stale_checks_of_one_run_make_one_rerun(self):
+        a, b = self.red_at(-86400, 3, "lint"), self.red_at(-86400, 5, "test")
+        ok = [{**self.OK, "name": "lint"}, self.OK]
+        self.gh_state({"rollups": [[a, b, RD_OK], [a, b, RD_OK], ok + [RD_OK]], "required": ["test", "lint"], "jobs": {}, "annotations": {"3": [], "5": []}})
+        r = self.land("--lanes", "gemini", expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["rerun_calls"], st["merges"]), (["12"], ["12"], 1))
+        self.assertEqual(r.stdout.count("stale failure from"), 1)
+
+    def test_a_fresh_red_beside_a_stale_one_stops_without_any_rerun(self):
+        stale, fresh = self.red_at(-86400, 3, "lint"), self.red_at(3600, 5, "test", run=13)
+        self.gh_state({"rollups": [[stale, fresh, RD_OK]], "required": ["test", "lint"], "jobs": {}, "annotations": {"3": [], "5": []}})
+        r = self.land("--lanes", "gemini", expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertNotIn("lint", self.stop_line(r))
+        self.assertNotIn("rerun_calls", self.ghs())
+
+    def test_stale_rerun_waits_for_an_active_run_to_finish(self):
+        stale = self.red_at(-86400)
+        self.land_checks([[stale]] * 3 + [[self.OK]], annotations={"3": []}, run_status=["in_progress", "in_progress", "completed"], rerun_needs_idle=True, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["rerun_calls"], st["merges"]), (["12"], ["12"], 1))
+
+    def test_failing_stale_rerun_call_stops_as_an_ordinary_failure(self):
+        r = self.land_checks([[self.red_at(-86400)]], annotations={"3": []}, rerun_fail=True, expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertEqual(self.ghs()["rerun_calls"], ["12"])
+        self.assertNotIn("reruns", self.ghs())
+        self.assertIn("gh run rerun 12 failed", r.stdout)
         self.assertEqual(self.kinds(), ["ci_checks_failed"])
 
     def land_checks(self, rollups, expect, **extra):
