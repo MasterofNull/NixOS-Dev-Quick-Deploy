@@ -56,11 +56,20 @@ Pre-fix boundaries (exit non-zero) once the files are scanned:
 [tier0.d/check-contracts] FAIL: boundaries: scripts/ai/lib/pgroup.sh:67: dynamic: dynamic construct eval; owner: UNASSIGNED (must name: annotate with `# contract: <id>` naming the enforcing contract)
 ```
 
-Post-fix (both the plain and `--pre-commit` runs print the same):
+Post-fix, at reviewed head 12c3b7e1b, staged mode (`--pre-commit`, scans only the staged files):
 
 ```text
+$ CONTRACTS_BASE_REF=origin/main bash scripts/governance/tier0.d/check-contracts.sh --pre-commit
 [tier0.d/check-contracts] PASS: contracts (29 decisions, 2 endpoints, 9 tools, 351 exceptions; base ratchet applied)
 [tier0.d/check-contracts] PASS: boundaries (2 files scanned, 1 calls within the dated baseline, 0 new violations)
+```
+
+Post-fix whole-tree mode (`--maintenance`, scans every tracked file in scope, as CI does):
+
+```text
+$ CONTRACTS_BASE_REF=origin/main bash scripts/governance/tier0.d/check-contracts.sh --maintenance
+[tier0.d/check-contracts] PASS: contracts (29 decisions, 2 endpoints, 9 tools, 351 exceptions; base ratchet applied)
+[tier0.d/check-contracts] PASS: boundaries (1421 files scanned, 716 calls within the dated baseline, 0 new violations)
 ```
 
 Post-fix plans-index: `Ran 31 tests in 2.655s` / `OK`. `bash -n` on both files: exit 0.
@@ -85,7 +94,15 @@ No aq-hints query was used for this slice.
 
 ## ShellCheck follow-up (PR #956)
 
-CI ShellCheck linted the whole changed file and failed on pre-existing SC2034 warnings in `scripts/ai/lib/pgroup.sh`: unused loop variables at lines 87 and 112 and their `local` declarations at lines 86 and 99. They are renamed to `_` and dropped from `local`. No behavior change.
+CI ShellCheck lints whole changed files. On PR #956 it reported one pre-existing warning in `scripts/ai/lib/pgroup.sh`. Pre-fix, on origin/main's copy:
+
+```
+$ git show origin/main:scripts/ai/lib/pgroup.sh > pgroup-main.sh && shellcheck -S warning -x pgroup-main.sh
+In pgroup-main.sh line 112:
+    ^-^ SC2034 (warning): i appears unused. Verify use (or export if used externally).
+```
+
+Renaming that loop variable to `_` made ShellCheck report the same unused `i` at the next site (the `local` on line 99, then the loop on line 87 and its `local` on line 86); each was renamed to `_` or dropped from `local`. No behavior change. Post-fix:
 
 ```
 $ shellcheck -S warning -x scripts/ai/lib/pgroup.sh && echo "shellcheck: no warnings"
