@@ -412,3 +412,20 @@ config/frontier-radar-state.json
 # F3 S5 verified-trajectory collector output (raw, per-user, local); archive with mv, never rm
 .agents/delegation/trajectories.jsonl
 .agents/delegation/trajectories.quarantine.jsonl
+
+# Local-only artifacts (2026-12-03 state sync): binary archives, runtime delegation ledgers,
+# third-party research media, tool backups. Kept on disk, never in this public repo.
+.agent/archive/compressed/
+.agents/archive/compressed/
+.agents/archive/archive-index.jsonl
+.agents/archive/*-aq-update-sync/
+.agent/archive/*-main-checkout-sync/
+.agents/delegation/brief-caps.jsonl
+.agents/delegation/briefs/
+.agents/delegation/findings/
+.agents/delegation/review-receipts/
+.agents/delegation/review-revocations/
+.agent/research/videos/
+.agent/research/articles/
+.agent/skills/**/*.bak
+.agent/collaboration/**/*.bundle

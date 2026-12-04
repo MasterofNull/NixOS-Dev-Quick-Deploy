@@ -1,0 +1,15 @@
+{
+  "owned_paths": "undeclared",
+  "tier0": "pass",
+  "tier0_head": "2a50d41550958fa5160e6fb5916a08f440266a88",
+  "rc_rounds": 11,
+  "review": {
+    "head": "2a50d41550958fa5160e6fb5916a08f440266a88",
+    "run_id": "codex-20261123-202500-xsq8nf",
+    "lane": "codex",
+    "reviewer": "codex",
+    "disposition": "PASS_WITH_FOLLOWUPS",
+    "subject": "e5c5c95c55a3a334d50ddfe636a58b126904760ec3ffd64a8b45c70330f2c2ea",
+    "notes": []
+  }
+}

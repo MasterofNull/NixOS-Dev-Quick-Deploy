@@ -67,6 +67,10 @@ def validate_frontmatter(file_path: str, schema: Dict[str, Any], fix_missing: bo
     # Fact files have their own gate (tier0.d/check-fact-files.py) and no doc_type; never auto-fix them.
     if ".agent/memory/facts/" in file_path.replace(os.sep, "/"):
         return True
+    # The focused-ci registry passes every staged file under .agent/ and .agents/plans/ (json, bundles, archives);
+    # frontmatter exists only in markdown, and a binary file must not be reported as a validation failure.
+    if not file_path.endswith(".md"):
+        return True
     try:
         with open(file_path, 'r') as f:
             content = f.read()

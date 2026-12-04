@@ -1,0 +1,2643 @@
+[delegate-to-codex] Token budget: 1780649/1000000000 (24h rolling headless)
+[delegate-to-codex] Delegating task: codex-20261123-135431-ost8kz
+[delegate-to-codex] Mode:            safe
+[delegate-to-codex] Output file:     /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.agents/delegation/outputs/codex-20261123-135431-ost8kz.log
+[delegate-to-codex] Context profile: lean (wrapper-injected 5640 bytes, ~1410 tokens)
+[delegate-to-codex] Running in blocking mode...
+Reading additional input from stdin...
+OpenAI Codex v0.169.0
+--------
+workdir: /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+model: gpt-6.2-sol
+provider: openai
+approval: never
+sandbox: workspace-write [workdir, /tmp, $TMPDIR, /home/hyperd/Documents/NixOS-Dev-Quick-Deploy] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a20a67-5186-7ec0-85c1-7fbec73a517e
+--------
+user
+=== DELEGATE MODE (headless) ===
+Bounded headless slice. CRITICAL:
+- Do NOT run aq-resume/aq-session-start/tier0 (orchestrator gates once)
+- Do NOT read WORKFLOW-CANON/HANDOFF/skills unless task names them
+- Read ONLY files/line ranges the task specifies; use rg+sed, never whole files
+- Stop after stated output; if blocked, explain blocker in <=3 lines
+- Reach unlisted tools on-demand via: aq-tool <pkg> [args...] (pinned nixpkgs)
+=== END DELEGATE MODE ===
+
+=== HARNESS GROUNDING (canonical SSOT — applies to codex) ===
+## Scope & Stop Discipline (HARD — every delegated agent, every turn)
+
+You are executing ONE assigned slice, not steering the project. Before writing anything:
+
+1. **Edit only the surfaces the task names.** If the task lists permitted files, those are
+   the ONLY files you may modify. A file that seems related is still out of scope. Touching an
+   unlisted surface is a stop condition, not initiative.
+2. **Never implement a data/config change as a filesystem shortcut.** Do NOT create symlinks,
+   bind mounts, mounts, or `chmod`/`chown`/`rm` tracked paths to "unify", "point at", or
+   "redirect" state. "Single source of truth" means a resolver in code, never one directory
+   replacing another. Filesystem-topology edits to tracked/runtime paths are forbidden unless the
+   task names that exact path as a surface.
+3. **NO DELETE — archive.** Never `rm`/`rmdir`. Move to a timestamped archive path instead.
+4. **Check authorization state before AND after any pause.** If the task references an
+   authorization/round, confirm it still reads AUTHORIZED (not SUSPENDED/PREPARED_ONLY/CONSUMED)
+   and, where a package root is named, that `aq-package-freeze verify` exits 0 before you write.
+   If a slice was suspended, STOP — do not recreate, re-stage, or continue suspended files.
+5. **Undeclared dependency discovered → STOP and report.** Do not silently expand scope to
+   "make it work". The plan amends; you do not.
+6. **Budgets and acceptance criteria are hard facts, not negotiable by narrative.** If a measured
+   result violates a stated budget (latency, sample size, size cap), it FAILS. A summary sentence
+   asserting it is "acceptable" or "within tolerance" does not make it so — report the real number.
+7. **Stage, don't commit, unless the task explicitly says commit.** The orchestrator runs the
+   independent review and integration. Self-committing assigned slice work is out of role.
+8. **On-demand tool reachability**: Operate from lean baseline tools; if an unlisted package is required,
+   run live via `aq-tool <pkg> [args...]` (pinned nixpkgs) without restart or manifest barriers.
+
+Violating any of the above wastes an entire review round and can suspend your authorization.
+When unsure whether something is in scope: it is not — ask or report, do not act.
+
+## Commit Format (mandatory)
+
+Pattern: `type(scope): short description`
+Example: `fix(dispatch): set frequency_penalty=0.0 to prevent JSON truncation`
+Types: feat|fix|docs|refactor|chore|test|ci|perf|style
+Trailer: `Co-Authored-By: claude-sonnet-4-6 <noreply@anthropic.com>`
+CRITICAL: `(scope)` is NOT optional. `fix: description` is wrong. Always include it.
+
+## Ports and Service URLs
+
+ALL service ports come from `nix/modules/core/options.nix` — never hardcode.
+Current defaults: llama.cpp=8080, embed=8081, AIDB=8002, coordinator=8003,
+switchboard=8085, cli-bridge=8089, dashboard=8889.
+Python reads from env vars; shell scripts use `${PORT:-default}`.
+
+## NixOS Constraints
+
+- GPU layers ceiling: `--n-gpu-layers 12` (Renoir APU, 4 GB shared VRAM). Never suggest >12.
+- `enable_thinking` must be in `chat_template_kwargs`, NOT top-level — top-level is silently ignored.
+- `sops.secrets.*` entries MUST be immediately followed by `sops <file>` to add the matching key.
+  Mismatch = `setupSecrets failed (1)` at boot = `/run/secrets/` absent = full stack down.
+- Secrets/API keys NEVER go in tracked Nix files. Only `deploy-options.local.nix` is gitignored.
+
+
+Lean profile: full grounding (AppArmor, AIDB collections, async/monitor patterns) is in config/local-agent-grounding.md; read it only if the task touches those areas.
+
+=== END HARNESS GROUNDING ===
+
+=== HARNESS CONSTRAINTS (NON-NEGOTIABLE, lean profile; full policy: AGENTS.md, loaded by codex) ===
+1. SCOPE LOCK: only what the task asks; no refactors/cleanups/adjacent features; unsure -> STOP and report.
+2. PRD GATE: before editing, log a plan to .agent/collaboration/PULSE.log: [ISO-ts] [codex] [plan]: <scope> - <approach>
+3. PORTS: never hardcode ports/URLs (SSOT nix/modules/core/options.nix; Python env vars; shell ${PORT:-default}).
+   llama=8080 embed=8081 aidb=8002 coordinator=8003 switchboard=8085 dashboard=8889.
+4. HARDWARE: GPU layers <= 12 (Renoir APU); enable_thinking: false in all llama.cpp requests.
+5. LOGGING: switchboard.py uses print(..., file=sys.stderr); there is no logger object.
+6. COMMIT: do NOT commit; list modified files and validate (python3 -m py_compile <py>, bash -n <sh>).
+7. SECURITY: no hardcoded secrets/tokens/credentials; no injection patterns; py_compile every Python file touched.
+8. ATOMIC PULSE: after every file write append to PULSE.log: [ISO-ts] [codex] [write]: <file> - <change>
+9. ATOMIC RESUME: at phase start and completion update .agent/collaboration/RESUME.json
+   (current_objective, phase, todo_snapshot[], uncommitted_changes[], resume_hint).
+10. TOOLS: lean baseline; unlisted tools via aq-tool <pkg>; query AIDB error-solutions or aq-hints if ambiguous.
+11. DELIVERY: work only in your worktree/branch; commits only via tier0 --pre-commit && git commit; PR only, never push main.
+=== END CONSTRAINTS ===
+
+Independent review (you are not the author). Subject: branch feat/aq-land-dep-fast-lane, head ef9c22c71113e0581471f0f2aca664c2fd2898be, base origin/main.
+Full net diff vs main: /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.agents/delegation/outputs/aq-land/feat_aq-land-dep-fast-lane/subject-ef9c22c71113.diff
+Worktree: /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+
+Read every repository file under the worktree path /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08. The main checkout (any repository path outside .agents/delegation/worktrees) is out of date for this change: findings based on files read there are wrong. Do not run test suites; the author and CI run them.
+
+Check correctness, tests, and security of the change.
+
+End your answer with exactly these two lines:
+Reviewed-head-sha: ef9c22c71113e0581471f0f2aca664c2fd2898be
+Review-Disposition: <PASS|PASS_WITH_FOLLOWUPS|REQUEST_CHANGES>
+Use REQUEST_CHANGES only for a concrete defect you can name.
+hook: SessionStart
+hook: SessionStart
+hook: SessionStart Completed
+hook: SessionStart Completed
+codex
+I’ll verify the subject SHA, then review the supplied diff and the affected paths in the named worktree. I’ll inspect the tests without running them.
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/run/current-system/sw/bin/zsh -lc "/nix/store/h8vcimxg336f76b8wi1gbdk0sriiqbk9-lean-ctx-3.12.6/bin/lean-ctx -c 'wc -l '\\''/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.agents/delegation/outputs/aq-land/feat_aq-land-dep-fast-lane/subject-ef9c22c71113.diff'\\'' && rg -n '\\''"'^diff --git|''^@@'"'\\'' '\\''/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.agents/delegation/outputs/aq-land/feat_aq-land-dep-fast-lane/subject-ef9c22c71113.diff'\\'''" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+exec
+/run/current-system/sw/bin/zsh -lc 'git rev-parse HEAD origin/main && git status --short && git ls-files | wc -l' in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+ succeeded in 29ms:
+ef9c22c71113e0581471f0f2aca664c2fd2898be
+3dd3956e02fc016a43ce9ea8e85d8df179a1ee3c
+7910
+
+ succeeded in 556ms:
+908 /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.agents/delegation/outputs/aq-land/feat_aq-land-dep-fast-lane/subject-ef9c22c71113.diff
+1:diff --git a/config/review-criteria/dependency-bump.md b/config/review-criteria/dependency-bump.md
+6:@@ -0,0 +1,12 @@
+19:diff --git a/docs/harness-first/evidence/2026-11-19-aq-land-dependabot-fast-lane.md b/docs/harness-first/evidence/2026-11-19-aq-land-dependabot-fast-lane.md
+24:@@ -0,0 +1,32 @@
+57:diff --git a/scripts/ai/aq-land b/scripts/ai/aq-land
+61:@@ -11,6 +11,12 @@ Replaces .agents/delegation/outputs/landing/land.sh (design: delivery-loop-simpl
+74:@@ -93,7 +99,81 @@ def reviewer_could_not_run(text):
+157:@@ -383,34 +463,101 @@ class Land:
+267:@@ -511,17 +658,19 @@ class Land:
+289:@@ -540,8 +689,17 @@ class Land:
+308:@@ -574,14 +732,24 @@ class Land:
+338:@@ -610,9 +778,23 @@ class Land:
+363:@@ -625,7 +807,7 @@ class Land:
+372:@@ -798,7 +980,7 @@ class Land:
+381:@@ -812,6 +994,13 @@ class Land:
+395:@@ -910,7 +1099,8 @@ def main():
+405:diff --git a/scripts/testing/test-aq-land.py b/scripts/testing/test-aq-land.py
+409:@@ -1,6 +1,10 @@
+420:@@ -8,6 +12,7 @@ import subprocess
+428:@@ -47,6 +52,8 @@ if side == "local_commit":
+437:@@ -75,7 +82,14 @@ body = {"cantrun": "I am unable to proceed: every command timed out. Please chec
+453:@@ -188,17 +202,31 @@ open(f"{S}/receipt.log", "a").write(" ".join(a) + "\n")
+490:@@ -249,7 +277,7 @@ class Base(unittest.TestCase):
+499:@@ -683,6 +711,409 @@ class Lanes(Base):
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/run/current-system/sw/bin/zsh -lc "sed -n '405,635p' '/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.agents/delegation/outputs/aq-land/feat_aq-land-dep-fast-lane/subject-ef9c22c71113.diff'" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+exec
+/run/current-system/sw/bin/zsh -lc "sed -n '636,908p' '/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.agents/delegation/outputs/aq-land/feat_aq-land-dep-fast-lane/subject-ef9c22c71113.diff'" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+exec
+/run/current-system/sw/bin/zsh -lc "sed -n '157,404p' '/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.agents/delegation/outputs/aq-land/feat_aq-land-dep-fast-lane/subject-ef9c22c71113.diff'" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+exec
+/run/current-system/sw/bin/zsh -lc "cmp '/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.agents/delegation/outputs/aq-land/feat_aq-land-dep-fast-lane/subject-ef9c22c71113.diff' <(git diff origin/main...HEAD) && git status --porcelain=v1" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+exec
+/run/current-system/sw/bin/zsh -lc "sed -n '1,156p' '/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.agents/delegation/outputs/aq-land/feat_aq-land-dep-fast-lane/subject-ef9c22c71113.diff'" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+ succeeded in 10ms:
+diff --git a/scripts/testing/test-aq-land.py b/scripts/testing/test-aq-land.py
+index bc315a20a..e35fb3692 100644
+--- a/scripts/testing/test-aq-land.py
++++ b/scripts/testing/test-aq-land.py
+@@ -1,6 +1,10 @@
+ #!/usr/bin/env python3
+ """Tests for scripts/ai/aq-land with a local bare origin and stubbed gh, delegates, receipt tool and tier0 (no network)."""
++import argparse
+ import fcntl
++import hashlib
++import importlib.machinery
++import importlib.util
+ import json
+ import os
+ import pathlib
+@@ -8,6 +12,7 @@ import subprocess
+ import sys
+ import tempfile
+ import unittest
++import unittest.mock
+
+ ROOT = pathlib.Path(__file__).resolve().parents[2]
+ TOOL = ROOT / "scripts/ai/aq-land"
+@@ -47,6 +52,8 @@ if side == "local_commit":
+     open("extra.txt", "w").write("x\n")
+     subprocess.run(["git", "add", "extra.txt"], check=True)
+     subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "-m", "late edit"], check=True)
++if side == "edit_criteria":
++    open(c["criteria_path"], "w").write(c["criteria_new"])
+ mode = c["mode"]
+ model = args[args.index("--model") + 1] if "--model" in args else ""
+ if model and model in c.get("quota_models", []):
+@@ -75,7 +82,14 @@ body = {"cantrun": "I am unable to proceed: every command timed out. Please chec
+         "prose": "The lock is released twice, which corrupts state. I was also unable to access one file.\n",
+         "mixed": "The lock is released twice, which corrupts state. I am unable to proceed because subsequent commands timed out.\n",
+         "bullet": "- The retry loop never stops after the command timed out.\n"}.get(mode, "looks fine\n")
+-text = f"{body}Reviewed-head-sha: {shown}\nReview-Disposition: {verdict}\n"
++upstream = ""
++if "upstream" in c:
++    upstream = c["upstream"]
++    if upstream and not upstream.endswith("\n"):
++        upstream += "\n"
++elif mode == "ok" and "Upstream changes reviewed" in prompt:
++    upstream = "Upstream changes reviewed:\n- pkg 1.0 -> 2.0: none relevant\n"
++text = f"{body}{upstream}Reviewed-head-sha: {shown}\nReview-Disposition: {verdict}\n"
+ open(out, "w").write(text)
+ print(f"Output file: {out}")
+ print(text)
+@@ -188,17 +202,31 @@ open(f"{S}/receipt.log", "a").write(" ".join(a) + "\n")
+ if a[0] == "mint":
+     rid = a[a.index("--run-id") + 1]
+     lane = rid.split("-")[0]
+-    json.dump({"run_id": rid, "reviewer_lane": "local-direct" if lane == "local" else lane, "reviewed_head_sha": a[a.index("--head") + 1]},
+-              open(a[a.index("--out") + 1], "w"))
++    json.dump({
++        "pr": int(a[a.index("--pr") + 1]),
++        "reviewed_head_sha": a[a.index("--head") + 1],
++        "run_id": rid,
++        "author_lane": a[a.index("--author-lane") + 1],
++        "reviewer_lane": "local-direct" if lane == "local" else lane,
++        "verdict": "PASS",
++    }, open(a[a.index("--out") + 1], "w"))
+ else:
+     if a[0] == "publish":
+         g = json.load(open(f"{S}/gh.json")); g.setdefault("calls", []).append("RECEIPT publish"); json.dump(g, open(f"{S}/gh.json", "w"))
+     done = f"{S}/published"
++    rec_path = f"{S}/published_records.json"
+     key = os.path.basename(a[1])
+-    seen = open(done).read().split() if os.path.exists(done) else []
+-    if key in seen:
+-        print("already published")
++    payload = json.load(open(a[1]))
++    records = json.load(open(rec_path)) if os.path.exists(rec_path) else {}
++    if key in records:
++        if records[key] == payload:
++            print("already published")
++        else:
++            sys.stderr.write(f"publish FAILED: {key} already holds a different PASS receipt (append-only)\n")
++            sys.exit(1)
+     else:
++        records[key] = payload
++        json.dump(records, open(rec_path, "w"))
+         open(done, "a").write(key + "\n")
+         print("published")
+     if json.load(open(f"{S}/gh.json")).get("kill") == "after_publish":
+@@ -249,7 +277,7 @@ class Base(unittest.TestCase):
+                     "AQ_LAND_REVIEW_TIMEOUT_S": "4", "AQ_LAND_CHECKS_TIMEOUT_S": "5", "AQ_LAND_LOCK_WAIT_S": "1"}
+
+     def tearDown_state(self):
+-        for n in ("calls.log", "published", "receipt.log"):
++        for n in ("calls.log", "published", "published_records.json", "receipt.log"):
+             (self.S / n).unlink(missing_ok=True)
+         import shutil
+         shutil.rmtree(self.S / "state", ignore_errors=True)
+@@ -683,6 +711,409 @@ class Lanes(Base):
+         self.assertEqual(self.calls("local"), [])
+
+
++class DepFastLane(Base):
++    def dep_branch(self, path="requirements.txt"):
++        self.g("reset", "-q", "--hard", "origin/main")
++        self.change(path, "pkg==2.0\n")
++
++    def cp(self):
++        return json.loads(next((self.S / "state").glob("*/checkpoint.json")).read_text())
++
++    def test_dependabot_manifest_only_uses_fast_lane(self):
++        self.dep_branch()
++        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
++        r = self.land("--author-lane", "Dependabot", expect=0)
++        self.assertIn("fast-lane: dependency-bump (1 manifest files)", r.stdout)
++        self.assertEqual(self.cp()["fast_lane"], "dependency-bump")
++        self.assertEqual(len(self.calls("gemini")), 1)
++        self.assertEqual(self.calls("local"), [])
++        self.assertIn("Upstream changes reviewed", (self.S / "prompt-gemini.txt").read_text())
++
++    def test_non_manifest_file_means_normal_path(self):
++        self.dep_branch()
++        self.change("scripts/foo2.py", "print(2)\n")
++        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
++        r = self.land("--author-lane", "dependabot", expect=0)
++        self.assertNotIn("fast-lane", r.stdout)
++        self.assertEqual(self.cp().get("fast_lane", ""), "")
++        self.assertNotIn("Upstream changes reviewed", (self.S / "prompt-gemini.txt").read_text())
++
++    def test_non_dependabot_author_is_not_fast_laned(self):
++        self.dep_branch()
++        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
++        r = self.land("--author-lane", "claude", expect=0)
++        self.assertNotIn("fast-lane", r.stdout)
++        self.assertEqual(self.cp().get("fast_lane", ""), "")
++
++    def test_explicit_lanes_win_and_criteria_file_wins(self):
++        self.dep_branch()
++        crit = self.S / "crit.md"
++        crit.write_text("MY CRITERIA\n")
++        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}, "local": {"mode": "ok"}})
++        r = self.land("--author-lane", "dependabot", "--lanes", "local", "--criteria-file", str(crit), expect=0)
++        self.assertIn("fast-lane: dependency-bump", r.stdout)
++        self.assertEqual(self.calls("gemini"), [])
++        self.assertEqual(len(self.calls("local")), 1)
++        text = (self.S / "prompt-local.txt").read_text()
++        self.assertIn("MY CRITERIA", text)
++        self.assertNotIn("Upstream changes reviewed", text)
++
++    def test_staged_non_manifest_change_committed_before_review_means_normal_path(self):
++        self.dep_branch()
++        self.change("scripts/foo3.py", "print(3)\n", commit=False)
++        msg = self.S / "msg.txt"
++        msg.write_text("feat: x\n")
++        self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
++        r = self.land("--author-lane", "dependabot", "--commit-msg-file", str(msg), expect=0)
++        self.assertNotIn("fast-lane: dependency-bump", r.stdout)
++        self.assertEqual(self.cp()["fast_lane"], "")
++        self.assertNotIn("Upstream changes reviewed", (self.S / "prompt-gemini.txt").read_text())
++
++    def test_malformed_policy_globs_use_the_normal_path(self):
++        for bad in (None, "*", ["*"], [""]):
++            with self.subTest(globs=bad):
++                self.tearDown_state(); self.gh_state({})
++                pol = self.S / "policy.json"
++                pol.write_text(json.dumps({"dependabot_manifest_exemption": {"author": "dependabot[bot]", "manifest_globs": bad}}))
++                self.env["AQ_LAND_POLICY_FILE"] = str(pol)
++                self.dep_branch()
++                self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
++                r = self.land("--author-lane", "dependabot", expect=0)
++                self.assertIn("fast-lane: policy invalid, normal review path", r.stdout)
++                self.assertEqual(self.cp()["fast_lane"], "")
++
++    def test_workflow_and_trust_critical_paths_excluded_from_fast_lane(self):
++        pol = self.S / "policy.json"
++        pol.write_text(json.dumps({"dependabot_manifest_exemption": {
++            "author": "dependabot[bot]",
++            "manifest_globs": ["requirements.txt", ".github/workflows/*.yml", "scripts/governance/*.sh"],
++        }}))
++        self.env["AQ_LAND_POLICY_FILE"] = str(pol)
++        for path in (".github/workflows/ci.yml", "scripts/governance/check.sh"):
++            with self.subTest(path=path):
++                self.tearDown_state(); self.gh_state({})
++                self.dep_branch(path)
++                self.cfg({"gemini": {"mode": "ok"}, "codex": {"mode": "ok"}})
++                r = self.land("--author-lane", "dependabot", expect=0)
++                self.assertNotIn("fast-lane: dependency-bump", r.stdout)
++                self.assertEqual(self.cp()["fast_lane"], "")
++                self.assertNotIn("Upstream changes reviewed", (self.S / "prompt-gemini.txt").read_text())
++
++    def test_local_lane_rejected_in_fast_lane_without_criteria_file(self):
++        self.dep_branch()
++        self.cfg({"local": {"mode": "ok"}})
++        r = self.land("--author-lane", "dependabot", "--lanes", "local", expect=1)
++        self.assertIn("dependency-bump fast lane requires release-note lookup", self.stop_line(r))
++        self.assertEqual(self.calls("local"), [])
++
++        self.tearDown_state(); self.gh_state({})
++        self.env["AQ_LAND_LANES"] = "local"
++        r = self.land("--author-lane", "dependabot", expect=1)
++        self.assertIn("dependency-bump fast lane requires release-note lookup", self.stop_line(r))
++        self.assertEqual(self.calls("local"), [])
++
++        self.tearDown_state(); self.gh_state({})
++        crit = self.S / "crit2.md"
++        crit.write_text("CUSTOM\n")
++        r = self.land("--author-lane", "dependabot", "--criteria-file", str(crit), expect=0)
++        self.assertEqual(len(self.calls("local")), 1)
++
++    def test_review_pins_origin_main_sha_for_diff_and_detect_fast_lane(self):
++        loader = importlib.machinery.SourceFileLoader("aq_land_mod", str(TOOL))
++        spec = importlib.util.spec_from_loader("aq_land_mod", loader)
++        self.assertIsNotNone(spec)
++        assert spec is not None
++        mod = importlib.util.module_from_spec(spec)
++        loader.exec_module(mod)
++
++        old_cwd = os.getcwd()
++        self.addCleanup(os.chdir, old_cwd)
++
++        self.g("reset", "-q", "--hard", "origin/main")
++        base_sha = self.g("rev-parse", "refs/remotes/origin/main")
++        self.change("scripts/nonmanifest.py", "print(1)\n")
++        mid_sha = self.g("rev-parse", "HEAD")
++        self.change("requirements.txt", "pkg==2.0\n")
++        head = self.g("rev-parse", "HEAD")
++
++        args = argparse.Namespace(
++            worktree=str(self.wd),
++            title="t",
++            body_file=str(self.S / "body.md"),
++            commit_msg_file="",
++            criteria_file="",
++            author_lane="dependabot",
++            lanes="",
+
+ succeeded in 16ms:
++            allow_docs_only=False,
++            max_updates=3,
++            optional_check=[],
++            owned="",
++        )
++        with unittest.mock.patch.dict(os.environ, self.env, clear=False):
++            land = vars(mod)["Land"](args)
++            land.trust_critical = False
++            seen_diff_args = []
++            seen_nul_args = []
++            orig_git = land.git
++            orig_nul = land.nul_names
++
++            def wrapped_git(*a, **kw):
++                res = orig_git(*a, **kw)
++                if a and a[0] == "diff":
++                    seen_diff_args.append(a)
++                    self.g("update-ref", "refs/remotes/origin/main", mid_sha)
++                return res
++
++            def wrapped_nul(*rev):
++                seen_nul_args.append(rev)
++                return orig_nul(*rev)
++
++            land.git = wrapped_git
++            land.nul_names = wrapped_nul
++            land.run_lane = lambda lane, h, pf, notes=None: ("ok", "PASS", "gemini-20261106-120001-abc1", "ok")
++            land.review(head)
++
++        self.assertEqual(seen_diff_args, [("diff", f"{base_sha}...{head}")])
++        self.assertEqual(seen_nul_args, [(f"{base_sha}...{head}",)])
++        self.assertEqual(land.fast_lane, "")
++
++    def test_fast_lane_prompt_keeps_general_correctness_tests_and_manifest_security(self):
++        self.dep_branch()
++        self.cfg({"gemini": {"mode": "ok"}})
++        self.land("--author-lane", "dependabot", expect=0)
++        text = (self.S / "prompt-gemini.txt").read_text()
++        self.assertIn("Check correctness, tests, and security", text)
++        self.assertIn("lifecycle", text.lower())
++        self.assertIn("Upstream changes reviewed", text)
++
++    def test_resume_invalidates_checkpoint_on_fast_lane_or_criteria_change(self):
++        self.dep_branch()
++        self.cfg({"gemini": {"mode": "ok"}})
++        self.gh_state({"kill": "after_create"})
++        first = self.land("--author-lane", "claude")
++        self.assertEqual(first.returncode, -9, first.stderr)
++        self.assertEqual(self.published(), [])
++        self.land("--author-lane", "dependabot", expect=0)
++        self.assertEqual(len(self.calls("gemini")), 2)
++        cp = self.cp()
++        self.assertEqual(cp["fast_lane"], "dependency-bump")
++        self.assertEqual(cp["review"]["criteria_mode"], "dependency-bump")
++        self.assertEqual(cp["review"]["author_lane"], "dependabot")
++        self.assertEqual(cp["review"]["upstream_changes"], ["pkg 1.0 -> 2.0: none relevant"])
++        self.assertEqual(len(self.published()), 1)
++        self.assertEqual(self.ghs()["prs"][0]["state"], "MERGED")
++        body = self.pr_body()
++        self.assertIn("Upstream changes reviewed:", body)
++        self.assertIn("- pkg 1.0 -> 2.0: none relevant", body)
++
++        self.tearDown_state()
++        self.gh_state({"kill": "after_push"})
++        crit = self.S / "crit_v1.md"
++        crit.write_text("CRITERIA V1\n")
++        first2 = self.land("--author-lane", "claude", "--criteria-file", str(crit))
++        self.assertEqual(first2.returncode, -9, first2.stderr)
++        self.assertEqual(self.published(), [])
++        crit.write_text("CRITERIA V2\n")
++        self.land("--author-lane", "claude", "--criteria-file", str(crit), expect=0)
++        self.assertEqual(len(self.calls("gemini")), 2)
++        self.assertIn("CRITERIA V2", (self.S / "prompt-gemini.txt").read_text())
++        self.assertEqual(len(self.published()), 1)
++        self.assertEqual(self.ghs()["prs"][0]["state"], "MERGED")
++
++    def test_resume_after_published_receipt_conflict_fails_closed_and_recovers_on_new_commit(self):
++        self.dep_branch()
++        self.cfg({"gemini": {"mode": "ok"}})
++        self.gh_state({"required": ["never-reported"]})
++        self.land("--author-lane", "claude", expect=1)
++        initial_pr_body = self.pr_body()
++        self.assertEqual(len(self.calls("gemini")), 1)
++        self.assertEqual(len(self.published()), 1)
++
++        r = self.land("--author-lane", "dependabot", expect=1)
++        self.assertIn("append-only", self.stop_line(r))
++        self.assertEqual(len(self.calls("gemini")), 1)
++        self.assertEqual(self.pr_body(), initial_pr_body)
++
++        next((self.S / "state").glob("*/checkpoint.json")).unlink()
++        r2 = self.land("--author-lane", "dependabot", expect=1)
++        self.assertIn("append-only", self.stop_line(r2))
++        self.assertEqual(self.pr_body(), initial_pr_body)
++        self.assertEqual(len(self.published()), 1)
++
++        self.tearDown_state()
++        self.gh_state({"required": ["never-reported"]})
++        crit = self.S / "crit_pub.md"
++        crit.write_text("CRITERIA V1\n")
++        self.land("--author-lane", "claude", "--criteria-file", str(crit), expect=1)
++        body_v1 = self.pr_body()
++        crit.write_text("CRITERIA V2\n")
++        r3 = self.land("--author-lane", "claude", "--criteria-file", str(crit), expect=1)
++        self.assertIn("append-only", self.stop_line(r3))
++        self.assertEqual(len(self.calls("gemini")), 1)
++        self.assertEqual(self.pr_body(), body_v1)
++
++        self.change("requirements.txt", "pkg==2.1\n")
++        new_head = self.g("rev-parse", "HEAD")
++        g = self.ghs()
++        g["required"] = ["test"]
++        (self.S / "gh.json").write_text(json.dumps(g))
++        self.land("--author-lane", "dependabot", expect=0)
++        self.assertEqual(len(self.calls("gemini")), 2)
++        self.assertEqual(len(self.published()), 2)
++        body_final = self.pr_body()
++        self.assertIn("Upstream changes reviewed:", body_final)
++        self.assertIn("- pkg 1.0 -> 2.0: none relevant", body_final)
++        self.assertIn(f"Reviewed-head-sha: {new_head}", body_final)
++        self.assertEqual(self.ghs()["prs"][0]["state"], "MERGED")
++
++    def test_upstream_evidence_rejects_unavailable_and_vague_statements(self):
++        loader = importlib.machinery.SourceFileLoader("aq_land_mod_up", str(TOOL))
++        spec = importlib.util.spec_from_loader("aq_land_mod_up", loader)
++        assert spec is not None
++        mod = importlib.util.module_from_spec(spec)
++        loader.exec_module(mod)
++        extract = vars(mod)["extract_upstream_changes"]
++
++        bad_cases = [
++            "Upstream changes reviewed:\n- Could not access the upstream changelog\n",
++            "Upstream changes reviewed:\n- pkg 1.0 -> 2.0: could not access upstream changelog\n",
++            "Upstream changes reviewed:\n- looks fine\n",
++        ]
++        for bad in bad_cases:
++            with self.subTest(bad=bad):
++                self.assertEqual(extract(bad), [])
++                self.tearDown_state()
++                self.gh_state({})
++                self.dep_branch()
++                self.cfg({"gemini": {"mode": "ok", "upstream": bad}, "codex": {"mode": "ok"}})
++                self.land("--author-lane", "dependabot", expect=0)
++                self.assertEqual(self.cp()["review"]["lane"], "codex")
++                self.assertIn("- pkg 1.0 -> 2.0: none relevant", self.pr_body())
++
++                self.tearDown_state()
++                self.gh_state({})
++                self.cfg({"gemini": {"mode": "ok", "upstream": bad}, "codex": {"mode": "ok", "upstream": bad}})
++                r = self.land("--author-lane", "dependabot", expect=1)
++                self.assertIn("Upstream changes reviewed", self.stop_line(r))
++                self.assertEqual(self.ghs()["prs"], [])
++                self.assertEqual(self.published(), [])
++
++        good = "Upstream changes reviewed:\n- pkg 1.0 -> 2.0: none relevant\n"
++        self.assertEqual(extract(good), ["pkg 1.0 -> 2.0: none relevant"])
++        self.tearDown_state()
++        self.gh_state({})
++        self.dep_branch()
++        self.cfg({"gemini": {"mode": "ok", "upstream": good}, "codex": {"mode": "ok"}})
++        self.land("--author-lane", "dependabot", expect=0)
++        self.assertEqual(len(self.calls("gemini")), 1)
++        self.assertEqual(self.calls("codex"), [])
++
++    def test_criteria_edit_during_review_keeps_prompt_sha_and_invalidates_resume(self):
++        loader = importlib.machinery.SourceFileLoader("aq_land_mod_crit", str(TOOL))
++        spec = importlib.util.spec_from_loader("aq_land_mod_crit", loader)
++        assert spec is not None
++        mod = importlib.util.module_from_spec(spec)
++        loader.exec_module(mod)
++
++        old_cwd = os.getcwd()
++        self.addCleanup(os.chdir, old_cwd)
++
++        self.dep_branch()
++        head = self.g("rev-parse", "HEAD")
++        crit = self.S / "crit_live.md"
++        crit.write_text("CRITERIA V1\n")
++        v1_sha = hashlib.sha256(b"CRITERIA V1\n").hexdigest()
++        v2_sha = hashlib.sha256(b"CRITERIA V2\n").hexdigest()
++
++        args = argparse.Namespace(
++            worktree=str(self.wd),
++            title="t",
++            body_file=str(self.S / "body.md"),
++            commit_msg_file="",
++            criteria_file=str(crit),
++            author_lane="claude",
++            lanes="",
++            allow_docs_only=False,
++            max_updates=3,
++            optional_check=[],
++            owned="",
++        )
++        with unittest.mock.patch.dict(os.environ, self.env, clear=False):
++            land = vars(mod)["Land"](args)
++            land.trust_critical = False
++
++            def fake_run_lane(lane, h, pf, notes=None):
++                crit.write_text("CRITERIA V2\n")
++                return ("ok", "PASS", "gemini-20261106-120001-abc1", "ok")
++
++            land.run_lane = fake_run_lane
++            rec = land.review(head)
++            self.assertEqual(rec["criteria_sha256"], v1_sha)
++            self.assertEqual(self.cp()["review"]["criteria_sha256"], v1_sha)
++            self.assertFalse(land.review_valid(rec, head))
++
++        self.cfg({"gemini": {"mode": "ok"}})
++        self.land("--author-lane", "claude", "--criteria-file", str(crit), expect=0)
++        self.assertEqual(len(self.calls("gemini")), 1)
++        self.assertIn("CRITERIA V2", (self.S / "prompt-gemini.txt").read_text())
++        self.assertEqual(self.cp()["review"]["criteria_sha256"], v2_sha)
++        self.assertEqual(len(self.published()), 1)
++        self.assertEqual(self.ghs()["prs"][0]["state"], "MERGED")
++
++        self.tearDown_state()
++        self.gh_state({})
++        crit.write_text("CRITERIA V1\n")
++        self.cfg({"gemini": {"mode": "ok", "side": "edit_criteria", "criteria_path": str(crit), "criteria_new": "CRITERIA V2\n"}})
++        self.land("--author-lane", "claude", "--criteria-file", str(crit), expect=0)
++        self.assertEqual(len(self.calls("gemini")), 2)
++        self.assertIn("CRITERIA V2", (self.S / "prompt-gemini.txt").read_text())
++        self.assertEqual(self.cp()["review"]["criteria_sha256"], v2_sha)
++        self.assertEqual(len(self.published()), 1)
++        self.assertEqual(self.ghs()["prs"][0]["state"], "MERGED")
++
++    def test_fast_lane_verifies_and_publishes_upstream_changes_and_rejects_incomplete_pass(self):
++        spec = importlib.util.spec_from_file_location("cpbf", ROOT / "scripts/governance/check-pr-body-format.py")
++        assert spec is not None and spec.loader is not None
++        cpbf = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(cpbf)
++
++        self.dep_branch()
++        self.cfg({"gemini": {"mode": "ok", "upstream": ""}, "codex": {"mode": "ok"}})
++        self.gh_state({"required": ["never-reported"]})
++        self.land("--author-lane", "dependabot", expect=1)
++        self.assertEqual(len(self.calls("gemini")), 1)
++        self.assertEqual(len(self.calls("codex")), 1)
++        cp = self.cp()
++        self.assertEqual(cp["review"]["lane"], "codex")
++        self.assertEqual(cp["review"]["upstream_changes"], ["pkg 1.0 -> 2.0: none relevant"])
++        body = self.pr_body()
++        self.assertIn("Upstream changes reviewed:", body)
++        self.assertIn("- pkg 1.0 -> 2.0: none relevant", body)
++        self.assertIn("gemini: PASS omitted 'Upstream changes reviewed' list", body)
++        self.assertEqual(vars(cpbf)["problems"](body), [])
++
++        g = self.ghs()
++        g["required"] = ["test"]
++        (self.S / "gh.json").write_text(json.dumps(g))
++        r2 = subprocess.run(
++            [sys.executable, str(TOOL), "--worktree", str(self.wd), "--title", "t", "--author-lane", "dependabot"],
++            capture_output=True, text=True, env=self.env, timeout=120,
++        )
++        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
++        body2 = self.pr_body()
++        self.assertEqual(body2.count("Upstream changes reviewed:"), 1)
++        self.assertEqual(body2.count("- pkg 1.0 -> 2.0: none relevant"), 1)
++        self.assertEqual(vars(cpbf)["problems"](body2), [])
++
++        self.tearDown_state()
++        self.gh_state({})
++        self.cfg({"gemini": {"mode": "ok", "upstream": ""}, "codex": {"mode": "ok", "upstream": ""}})
++        r3 = self.land("--author-lane", "dependabot", expect=1)
++        self.assertIn("Upstream changes reviewed", self.stop_line(r3))
++        self.assertEqual(self.ghs()["prs"], [])
++        self.assertEqual(self.published(), [])
++
++
+ class Preflight(Base):
+     def test_docs_only_change_is_refused_unless_allowed(self):
+         self.g("reset", "-q", "--hard", "origin/main")
+
+ succeeded in 9ms:
+diff --git a/config/review-criteria/dependency-bump.md b/config/review-criteria/dependency-bump.md
+new file mode 100644
+index 000000000..6bf0abf06
+--- /dev/null
++++ b/config/review-criteria/dependency-bump.md
+@@ -0,0 +1,12 @@
++# Dependency-bump review criteria
++
++This PR only changes dependency manifests. Review both the manifest diff itself and the upstream changes across the full version range. Web access is expected.
++
++1. Inspect the manifest diff itself for correctness, tests, and security: verify that only expected dependency version/lock changes occurred, and explicitly flag any unexpected build, install, or lifecycle script edits (e.g., package.json scripts/postinstall/preinstall, pyproject.toml [build-system], Cargo.toml build/features, custom registry/index/git/tarball source URLs, relaxed hashes/pins, or non-dependency behavior changes).
++2. Name each package and its old -> new version range.
++3. Read the upstream release notes / changelog / breaking-change list for the WHOLE range, not only the last release.
++4. List removed or renamed APIs, flags and options, changed defaults, runtime/Python/platform requirement changes, and data or config migrations.
++5. Grep the worktree for our usage of the affected package APIs and say whether any usage is affected.
++6. Say whether the new floor is installable for our runtime (for example Python version constraints, platform wheels).
++7. Return PASS only when nothing relevant breaks. Otherwise return REQUEST_CHANGES and name the adaptation needed.
++8. End with an "Upstream changes reviewed" list: package, range, relevant changes or "none relevant".
+diff --git a/docs/harness-first/evidence/2026-11-19-aq-land-dependabot-fast-lane.md b/docs/harness-first/evidence/2026-11-19-aq-land-dependabot-fast-lane.md
+new file mode 100644
+index 000000000..bf118ba09
+--- /dev/null
++++ b/docs/harness-first/evidence/2026-11-19-aq-land-dependabot-fast-lane.md
+@@ -0,0 +1,32 @@
++# aq-land dependency-bump fast review lane (2026-11-19)
++
++## Objective
++Give Dependabot manifest-only PRs a purpose-built review path in `scripts/ai/aq-land`: review criteria that require reading upstream release notes for the whole version range, and a default lane order of gemini,codex (local cannot read release notes). Receipt, review record, CI wait, merge and freshness are unchanged; review-disposition still requires a real independent review.
++
++## Workflow/Session IDs
++Slice branch `feat/aq-land-dep-fast-lane`, built on PR #838 head b67362577. Owner-approved frozen design; no workflow run id (bounded implementer slice).
++
++## Delegation Decision
++Bounded single-file change plus criteria file and tests, implemented by a Sonnet implementer sub-agent (Rule 17). Independent review is required at landing; the author does not review itself.
++
++## Commands Executed
++- `python3 scripts/testing/test-aq-land.py`
++- `python3 scripts/testing/test-aq-land-outcome.py`
++- `python3 scripts/testing/test-aq-land-pre-review-gate.py`
++- `scripts/governance/tier0-validation-gate.sh --pre-commit`
++- `GITHUB_EVENT_NAME=pull_request GITHUB_BASE_REF=main ./scripts/governance/ci-clean-env.sh --all --only harness-first-static-gates`
++
++## Validation Evidence
++Eligibility is decided in review() from the same pinned origin/main...head range as the reviewer diff, on every round (checkpoint `fast_lane` reflects the reviewed head); a malformed policy (non-list or empty globs, bare `*`/`**`) logs `fast-lane: policy invalid, normal review path`. Trigger: `--author-lane dependabot` (case-insensitive) and every file in the net diff vs origin/main matches `dependabot_manifest_exemption.manifest_globs` (same fnmatchcase semantics as the evidence gate). New tests in `DepFastLane`: applies (criteria used, gemini first, local unused, log line, checkpoint `fast_lane`); not with a non-manifest file; not for a non-dependabot author; explicit `--lanes` and `--criteria-file` win. Full command output is in the slice report.
++- `codex-20261119-214339-vtqpsv` review fixes: `detect_fast_lane` excludes `.github/workflows/` and `TRUST_CRITICAL` paths, `review()` pins one `origin/main` `base` SHA across `diff` and `detect_fast_lane`, `lane_plan()` skips `local` without `--criteria-file` during `dependency-bump`, and `python3 -m unittest scripts/testing/test-aq-land.py` passes (`91/91`).
++- `codex-20261123-130550-yabfvp` review fixes: (1) `config/review-criteria/dependency-bump.md` and `Land.prompt` now keep general correctness, tests, and manifest security/lifecycle-script inspection on the fast lane; (2) `expected_fast_lane`, `effective_criteria`, and `review_valid` recompute expected fast-lane mode, criteria SHA-256, and `upstream_changes` on resume so checkpoint reuse cannot bypass fast-lane or changed-criteria review; (3) `extract_upstream_changes`, `Land.review`, and `Land.body` machine-verify the `"Upstream changes reviewed"` list (rejecting incomplete `PASS` outputs to try the next eligible lane) and publish it once under `### Review record`. Verified with `python3 -m py_compile scripts/ai/aq-land scripts/testing/test-aq-land.py`, `python3 -m unittest scripts/testing/test-aq-land.py` (`94/94`), `python3 scripts/testing/test-aq-land-outcome.py` (`4/4`), and `python3 scripts/testing/test-aq-land-pre-review-gate.py` (`4/4`).
++- `codex-20261123-133224-jk85qg` review fixes: (1) `Land.review`, `Land.review_valid`, `Land.stage_receipt`, `Land.settled`, and `Land.locked` now bind checkpoints and receipts to `author_lane`, `run_id`, `reviewer`, and `disposition` via `receipt_meta` and `receipt_matches`, short-circuiting `stage_receipt` only on full metadata match and failing closed before re-review or PR body mutation when a head already holds a published receipt on the append-only `review-receipts` branch; (2) `extract_upstream_changes` adds `UPSTREAM_UNAVAILABLE` and `UPSTREAM_ITEM` to reject unavailable/unverified statements across the entire section and require a package identifier with an explicit `old -> new` version/commit range; (3) `Land.load_criteria_snapshot` snapshots criteria bytes and SHA-256 once pre-dispatch in `Land.review` so mid-review criteria edits cannot taint the stored hash. Verified with `python3 -m py_compile scripts/ai/aq-land scripts/testing/test-aq-land.py`, `ruff check scripts/testing/test-aq-land.py` (`All checks passed!`), `ruff check scripts/ai/aq-land` (0 new findings in edited lines; 6 pre-existing `B904`), `python3 -m unittest scripts/testing/test-aq-land.py` (`97/97` in `286.104s`), `python3 scripts/testing/test-aq-land-outcome.py` (`4/4`), and `python3 scripts/testing/test-aq-land-pre-review-gate.py` (`4/4`).
++
++## Rollback Plan
++Revert this commit. The fast lane is inert unless `--author-lane dependabot` is passed, so non-Dependabot landings are unaffected in the meantime.
++
++## Residual Risk
++Review quality depends on the reviewer lane having web access to release notes; `aq-land` now rejects fast-lane `PASS` outputs missing `"Upstream changes reviewed"`, publishes the reviewed list into the PR `### Review record`, and validates fast-lane/criteria identity on checkpoint resume, though depth of upstream changelog analysis still relies on the reviewer lane. If the policy file cannot be read the fast lane does not apply (normal path) and aq-land logs `fast-lane: policy unreadable, normal review path`.
++
++## Hint Feedback
++No aq-hints were consulted for this slice; nothing to report.
+diff --git a/scripts/ai/aq-land b/scripts/ai/aq-land
+index 354497afc..68b9ec747 100755
+--- a/scripts/ai/aq-land
++++ b/scripts/ai/aq-land
+@@ -11,6 +11,12 @@ Replaces .agents/delegation/outputs/landing/land.sh (design: delivery-loop-simpl
+   aq-land --title T --body-file F [--commit-msg-file M] [--criteria-file C] [--author-lane claude]
+           [--allow-docs-only] [--lanes gemini,codex,local] [--optional-check NAME]... [--owned PATHFILE]
+
++Dependency-bump fast lane: with --author-lane dependabot and a net diff (vs origin/main) made only of files matching
++dependabot_manifest_exemption.manifest_globs in config/harness-first-policy.json, aq-land reviews with
++config/review-criteria/dependency-bump.md (unless --criteria-file is given) and defaults the lanes to
++gemini,codex (env AQ_LAND_DEP_LANES; local cannot read release notes). An explicit --lanes or AQ_LAND_LANES always wins.
++Any non-manifest file in the diff means the normal path. Receipt, review record, CI wait and merge are unchanged.
++
+ --owned PATHFILE (default: .agents/delegation/owned/<branch-slug>.txt in the worktree) lists the globs
+ the slice owns, one per line ('#' comments; a trailing '/' means a whole directory; '*' also crosses '/').
+ A changed file outside them stops the landing in preflight, before any review, and is logged to
+@@ -93,7 +99,81 @@ def reviewer_could_not_run(text):
+
+ FAILLINE = re.compile(r"FAIL|ERROR|error:|not ok|Traceback|\bfatal\b", re.I)
+ RECORD_KEYS = ("Author-lane", "Review-Disposition", "Reviewed-subject-sha256", "Reviewed-head-sha", "Reviewed-by",
+-               "Review-Receipt", "Review history")
++               "Review-Receipt", "Review history", "Upstream changes reviewed")
++UPSTREAM_HDR = re.compile(
++    r"^\s*(?:#{1,6}\s+)?(?:\*\*)?Upstream changes reviewed(?:\*\*)?\s*:?(?:\*\*)?(?:[ \t]+(.+?))?\s*$",
++    re.I | re.M,
++)
++UPSTREAM_STOP = re.compile(
++    r"^\s*(?:#{1,6}\s+|(?:Reviewed-head-sha|Review-Disposition|Review-Receipt|Reviewed-subject-sha256|Reviewed-by|Author-lane|Output file):|\[delegate-to-|tokens used\b)",
++    re.I,
++)
++UPSTREAM_BULLET = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+")
++UPSTREAM_PLACEHOLDERS = {"none", "n/a", "na", "tbd", "todo", "-", "*"}
++UPSTREAM_UNAVAILABLE = re.compile(
++    r"\b(?:could not|couldn't|cannot|can't|unable to|failed to|did not|didn't|not able to)\s+"
++    r"(?:access|fetch|read|retrieve|check|verify|review|find|load|inspect|open|look up)\b|"
++    r"\b(?:no (?:web|network|internet) access|(?:upstream )?(?:changelog|release notes?|changes) "
++    r"(?:unavailable|inaccessible|not found|not checked|not reviewed|unverified)|"
++    r"not reviewed|unverified|could not verify)\b",
++    re.I,
++)
++UPSTREAM_ITEM = re.compile(
++    r"^(?:\*\*)?[A-Za-z@][A-Za-z0-9@._/\-]*?(?:\*\*)?[\s:(]+.*?"
++    r"(?:v?\d+(?:\.\d+)*(?:[-+._][A-Za-z0-9.+-]+)?|\b[0-9a-f]{7,40}\b)"
++    r"\s*(?:->|→|=>|\.\.|\bto\b)\s*"
++    r"(?:v?\d+(?:\.\d+)*(?:[-+._][A-Za-z0-9.+-]+)?|\b[0-9a-f]{7,40}\b)",
++    re.I,
++)
++FAST_LANE_SECURITY_PREFIX = (
++    "Check correctness, tests, and security of the change (including manifest build, install, and "
++    "lifecycle scripts, source/index URLs, and non-dependency fields).\n\n"
++)
++
++
++def extract_upstream_changes(text: str) -> list[str]:
++    """Extract deduplicated 'Upstream changes reviewed' items from the final matching section."""
++    matches = list(UPSTREAM_HDR.finditer(text or ""))
++    if not matches:
++        return []
++    m = matches[-1]
++    raw: list[str] = []
++    inline = (m.group(1) or "").strip()
++    seen_nonempty = bool(inline)
++    if inline:
++        raw.append(inline)
++    tail = (text or "")[m.end():]
++    if tail.startswith("\r\n"):
++        tail = tail[2:]
++    elif tail.startswith("\n"):
++        tail = tail[1:]
++    for line in tail.splitlines():
++        if UPSTREAM_STOP.match(line):
++            break
++        s = line.strip()
++        if not s:
++            if seen_nonempty:
++                break
++            continue
++        seen_nonempty = True
++        raw.append(s)
++    out, seen = [], set()
++    for item in raw:
++        if UPSTREAM_UNAVAILABLE.search(item):
++            return []
++        cleaned = UPSTREAM_BULLET.sub("", item).strip()
++        if len(cleaned) >= 2 and cleaned.startswith("`") and cleaned.endswith("`"):
++            cleaned = cleaned[1:-1].strip()
++        if UPSTREAM_UNAVAILABLE.search(cleaned):
++            return []
++        if len(cleaned) < 5 or cleaned.lower() in UPSTREAM_PLACEHOLDERS:
++            continue
++        if not UPSTREAM_ITEM.match(cleaned):
++            continue
++        if cleaned not in seen:
++            seen.add(cleaned)
++            out.append(cleaned)
++    return out
+
+
+ class Stop(Exception):
+
+ succeeded in 23ms:
+@@ -383,34 +463,101 @@ class Land:
+         say(f"merged origin/main -> {self.head()[:9]}")
+         return True
+
++    def expected_fast_lane(self, head, base="refs/remotes/origin/main", log=False) -> str:
++        """Dependabot + manifest-only net diff of base...head -> 'dependency-bump'."""
++        if (self.a.author_lane or "").strip().lower() != "dependabot":
++            return ""
++        try:
++            ex = json.loads(Path(os.environ.get("AQ_LAND_POLICY_FILE") or ROOT / "config/harness-first-policy.json").read_text())["dependabot_manifest_exemption"]
++            globs = ex["manifest_globs"]
++        except (OSError, ValueError, KeyError, TypeError):
++            if log:
++                say("fast-lane: policy unreadable, normal review path")
++            return ""
++        if (not isinstance(ex.get("author"), str) or not isinstance(globs, list) or not globs
++                or not all(isinstance(g, str) and g.strip() not in ("", "*", "**") for g in globs)):
++            if log:
++                say("fast-lane: policy invalid, normal review path")
++            return ""
++        names = [n for n in self.nul_names(f"{base}...{head}") if n]
++
++        def is_manifest(n):
++            if n.startswith(".github/workflows/") or any(n == tc or (tc.endswith("/") and n.startswith(tc)) for tc in TRUST_CRITICAL):
++                return False
++            return any(fnmatch.fnmatchcase(n if "/" in g else n.rsplit("/", 1)[-1], g) for g in globs)
++
++        if names and all(is_manifest(n) for n in names):
++            if log:
++                say(f"fast-lane: dependency-bump ({len(names)} manifest files)")
++            return "dependency-bump"
++        return ""
++
++    def load_criteria_snapshot(self, fast_lane: str) -> tuple[str, str, str]:
++        if self.a.criteria_file:
++            raw = Path(self.a.criteria_file).read_bytes()
++            return ("custom", hashlib.sha256(raw).hexdigest(), raw.decode("utf-8"))
++        if fast_lane == "dependency-bump":
++            raw = (ROOT / "config/review-criteria/dependency-bump.md").read_bytes()
++            return ("dependency-bump", hashlib.sha256(raw).hexdigest(), FAST_LANE_SECURITY_PREFIX + raw.decode("utf-8"))
++        return ("default", "", "Check correctness, tests, and security of the change.")
++
++    def effective_criteria(self, fast_lane: str) -> tuple[str, str]:
++        return self.load_criteria_snapshot(fast_lane)[:2]
++
+     def review_valid(self, rec, head):
+-        """A review counts for head only if it is that head, or head is a clean automatic merge of main on it."""
++        """A review counts for head only if it is that head (or a clean automatic merge of main on it) and matches current fast-lane/criteria."""
+         if not rec or not rec.get("head"):
+             return False
+-        if rec["head"] == head:
+-            return True
+-        ok, _ = self.crd.merge_only_update(rec["head"], head, self.git("rev-parse", "refs/remotes/origin/main"))
+-        return ok
++        if rec.get("author_lane") not in (None, self.a.author_lane):
++            return False
++        base = self.git("rev-parse", "refs/remotes/origin/main")
++        if rec["head"] != head:
++            ok, _ = self.crd.merge_only_update(rec["head"], head, base)
++            if not ok:
++                return False
++        exp_fl = self.expected_fast_lane(head, base, log=False)
++        exp_mode, exp_sha = self.effective_criteria(exp_fl)
++        if exp_mode == "dependency-bump":
++            return (rec.get("fast_lane") == "dependency-bump"
++                    and rec.get("criteria_mode") == "dependency-bump"
++                    and rec.get("criteria_sha256") == exp_sha
++                    and bool(rec.get("upstream_changes")))
++        if exp_mode == "custom":
++            return rec.get("criteria_mode") == "custom" and rec.get("criteria_sha256") == exp_sha
++        return rec.get("criteria_mode") in (None, "", "default")
++
++    def detect_fast_lane(self, head, base="refs/remotes/origin/main"):
++        """Dependabot + manifest-only net diff of base...head -> 'dependency-bump'.
++
++        Called from review() with the same pinned range the reviewer's diff is built from, on every round.
++        Glob semantics match the harness-first evidence gate.
++        """
++        self.fast_lane = self.expected_fast_lane(head, base, log=True)
++        self.save(fast_lane=self.fast_lane)
+
+     def lane_plan(self, diff_bytes):
+         author = (self.a.author_lane or "").strip().lower()
+         author = "local" if author.startswith("local") else author
+         order, skipped = [], []
+-        for lane in [x for x in self.a.lanes.split(",") if x]:
++        lanes = self.a.lanes or (os.environ.get("AQ_LAND_DEP_LANES", "gemini,codex") if getattr(self, "fast_lane", "") else "gemini,codex,local")
++        for lane in [x for x in lanes.split(",") if x]:
+             if lane not in LANES:
+                 raise Stop("review", f"unknown lane {lane!r}")
+             if lane == author:
+                 skipped.append(f"{lane}: author's lane")
+             elif lane == "local" and self.trust_critical:
+                 skipped.append("local: change touches gates/trunk/review authority; needs codex or gemini")
++            elif lane == "local" and getattr(self, "fast_lane", "") and not self.a.criteria_file:
++                skipped.append("local: dependency-bump fast lane requires release-note lookup; use gemini or codex")
+             elif lane == "local" and diff_bytes > env_int("AQ_LAND_LOCAL_MAX_DIFF", 30000):
+                 skipped.append(f"local: diff {diff_bytes} bytes over the small-diff limit")
+             else:
+                 order.append(lane)
+         return order, skipped
+
+-    def prompt(self, lane, head, diff_file, diff_text):
+-        crit = Path(self.a.criteria_file).read_text() if self.a.criteria_file else "Check correctness, tests, and security of the change."
++    def prompt(self, lane, head, diff_file, diff_text, crit: str | None = None):
++        if crit is None:
++            crit = self.load_criteria_snapshot(getattr(self, "fast_lane", ""))[2]
+         p = [f"Independent review (you are not the author). Subject: branch {self.branch}, head {head}, base origin/main."]
+         if lane == "local":
+             p += ["Answer from the diff below alone.", "", crit, "", "```diff", diff_text, "```"]
+@@ -511,17 +658,19 @@ class Land:
+         return ("ok" if verdicts[-1].startswith("PASS") else "negative"), verdicts[-1], rid.group(1), text
+
+     def review(self, head):
+-        base = "refs/remotes/origin/main"
++        base = self.git("rev-parse", "refs/remotes/origin/main")
+         diff = self.git("diff", f"{base}...{head}")
+         diff_file = self.dir / f"subject-{head[:12]}.diff"
+         diff_file.write_text(diff + "\n")
++        self.detect_fast_lane(head, base)
++        mode, csha, crit_text = self.load_criteria_snapshot(self.fast_lane)
+         order, notes = self.lane_plan(len(diff.encode()))
+         if not order:
+             raise Stop("review", "no eligible independent lane: " + "; ".join(notes))
+         pfiles = {}
+         for lane in order:
+             pf = self.dir / f"prompt-{lane}-{head[:12]}.md"
+-            pf.write_text(self.prompt(lane, head, diff_file, diff))
++            pf.write_text(self.prompt(lane, head, diff_file, diff, crit=crit_text))
+             pfiles[lane] = pf
+         for lane in order:
+             say(f"review of {head[:9]} by {lane}")
+@@ -540,8 +689,17 @@ class Land:
+                     raise Stop("review", f"{lane} run {rid} returned {detail} but its reply says it could not run and names no finding; "
+                                          f"{hint} (see {self.dir})")
+                 raise Stop("review", f"{lane} run {rid} returned {detail}; fix the findings (see {self.dir})")
++            upstream: list[str] = []
++            if self.fast_lane == "dependency-bump" and not self.a.criteria_file:
++                upstream = extract_upstream_changes(rtext)
++                if not upstream:
++                    notes.append(f"{lane}: PASS omitted 'Upstream changes reviewed' list")
++                    say(f"lane {lane} PASS omitted 'Upstream changes reviewed' list; trying the next eligible lane")
++                    continue
+             rec = {"head": head, "run_id": rid, "lane": lane, "reviewer": LANES[lane][0], "disposition": detail,
+-                   "subject": hashlib.sha256((diff + "\n").encode()).hexdigest(), "notes": notes}
++                   "subject": hashlib.sha256((diff + "\n").encode()).hexdigest(), "notes": notes,
++                   "author_lane": self.a.author_lane, "fast_lane": self.fast_lane,
++                   "criteria_mode": mode, "criteria_sha256": csha, "upstream_changes": upstream}
+             self.save(review=rec)
+             say(f"review {rid}: {detail}")
+             return rec
+@@ -574,14 +732,24 @@ class Land:
+             raise Stop("pr", "no --body-file and no saved body at " + str(self.dir / "body.md"))
+         lines = src.read_text().splitlines()
+         keep, drop_heading = [], re.compile(r"^###\s+Review record\s*$")
+-        for l in lines:
+-            if drop_heading.match(l) or any(l.startswith(k + ":") for k in RECORD_KEYS):
++        skip_upstream = False
++        for line in lines:
++            if skip_upstream:
++                if re.match(r"^\s*[-*\u2022]\s+", line):
++                    continue
++                skip_upstream = False
++            if line.startswith("Upstream changes reviewed:"):
++                skip_upstream = True
++                continue
++            if drop_heading.match(line) or any(line.startswith(k + ":") for k in RECORD_KEYS):
+                 continue
+-            keep.append(l)
++            keep.append(line)
+         subs = "; ".join(rec["notes"]) or "none"
+         block = ["### Review record", f"Author-lane: {self.a.author_lane}", f"Review-Disposition: {rec['disposition']}",
+-                 f"Reviewed-subject-sha256: {rec['subject']}", f"Reviewed-head-sha: {rec['head']}", f"Reviewed-by: {rec['reviewer']}", "",
+-                 f"Review history: run {rec['run_id']} ({rec['lane']}) reviewed {rec['head'][:12]}. Lane substitutions: {subs}.", ""]
++                 f"Reviewed-subject-sha256: {rec['subject']}", f"Reviewed-head-sha: {rec['head']}", f"Reviewed-by: {rec['reviewer']}"]
++        if rec.get("upstream_changes"):
++            block += ["Upstream changes reviewed:", *[f"- {item}" for item in rec["upstream_changes"]]]
++        block += ["", f"Review history: run {rec['run_id']} ({rec['lane']}) reviewed {rec['head'][:12]}. Lane substitutions: {subs}.", ""]
+         i = next((n for n, l in enumerate(keep) if l.strip() == "## What"), None)
+         if i is None:
+             raise Stop("pr", "body file has no '## What' heading")
+@@ -610,9 +778,23 @@ class Land:
+         self.save(pr=n)
+         return n
+
++    def receipt_meta(self, rec) -> dict:
++        return {
++            "run_id": rec["run_id"],
++            "author_lane": self.a.author_lane,
++            "reviewer": rec["reviewer"],
++            "disposition": rec["disposition"],
++        }
++
++    def receipt_matches(self, n, rec) -> bool:
++        if not rec or self.cp.get("receipt") != f"{n}:{rec['head']}":
++            return False
++        saved = self.cp.get("receipt_meta")
++        return saved is None or saved == self.receipt_meta(rec)
++
+     def stage_receipt(self, n, rec):
+         key = f"{n}:{rec['head']}"
+-        if self.cp.get("receipt") == key:
++        if self.receipt_matches(n, rec):
+             return
+         f = self.dir / f"pr{n}-{rec['head'][:12]}.json"
+         r = run([self.receipt_tool, "mint", "--run-id", rec["run_id"], "--pr", str(n), "--head", rec["head"],
+@@ -625,7 +807,7 @@ class Land:
+         r = run([self.receipt_tool, "publish", str(f)], cwd=self.W, check=False, stage="receipt", timeout=1800)
+         if r.returncode != 0:
+             raise Stop("receipt", f"publish failed: {(r.stderr or r.stdout).strip()[:200]}")
+-        self.save(receipt=key)
++        self.save(receipt=key, receipt_meta=self.receipt_meta(rec))
+         say(f"receipt published for PR #{n}")
+
+     # ---- checks and merge
+@@ -798,7 +980,7 @@ class Land:
+         r = run(["git", "-C", self.W, "ls-remote", "origin", f"refs/heads/{self.branch}"], timeout=120, check=False).stdout.split()
+         rec = self.cp.get("review")
+         return bool(pr and pr["state"] == "OPEN" and r and r[0] == h and self.review_valid(rec, h)
+-                    and self.cp.get("receipt") == f"{pr['number']}:{rec['head']}" and not self.git("diff", "--cached", "--name-only"))
++                    and self.receipt_matches(pr["number"], rec) and not self.git("diff", "--cached", "--name-only"))
+
+     def main_advanced(self):
+         run(["git", "-C", self.W, "fetch", "-q", "origin"], timeout=180, stage="merge")
+@@ -812,6 +994,13 @@ class Land:
+             self.check_owned(self.changed_paths(), recheck=True)  # HEAD may have moved since preflight; before each review and the push
+             rec = self.cp.get("review")
+             if not self.review_valid(rec, head):
++                if str(self.cp.get("receipt") or "").endswith(f":{head}"):
++                    raise Stop(
++                        "receipt",
++                        f"head {head[:12]} already has a published receipt ({self.cp.get('receipt')}) on the append-only "
++                        "review-receipts branch under different review/criteria; create a new commit "
++                        "(e.g. git commit --allow-empty) to re-review and publish a new receipt",
++                    )
+                 if not gated:
+                     self.gate_committed()
+                     gated = True
+@@ -910,7 +1099,8 @@ def main():
+     ap.add_argument("--commit-msg-file", default="")
+     ap.add_argument("--criteria-file", default="")
+     ap.add_argument("--author-lane", default="claude")
+-    ap.add_argument("--lanes", default=os.environ.get("AQ_LAND_LANES", "gemini,codex,local"))
++    ap.add_argument("--lanes", default=os.environ.get("AQ_LAND_LANES", ""),
++                    help="review lanes in order (default gemini,codex,local; gemini,codex on the dependency-bump fast lane)")
+     ap.add_argument("--allow-docs-only", action="store_true")
+     ap.add_argument("--max-updates", type=int, default=env_int("AQ_LAND_MAX_UPDATES", 3),
+                     help="max gh pr update-branch rounds when main moves past the PR before merge (env AQ_LAND_MAX_UPDATES)")
+
+ succeeded in 65ms:
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/run/current-system/sw/bin/zsh -lc "nl -ba scripts/ai/aq-land | sed -n '210,350p'" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+exec
+/run/current-system/sw/bin/zsh -lc "nl -ba scripts/ai/aq-land | sed -n '700,845p'" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+exec
+/run/current-system/sw/bin/zsh -lc "nl -ba scripts/ai/aq-land | sed -n '960,1090p'" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+exec
+/run/current-system/sw/bin/zsh -lc "nl -ba scripts/ai/aq-land | sed -n '565,657p'" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+ succeeded in 5ms:
+   700	                   "subject": hashlib.sha256((diff + "\n").encode()).hexdigest(), "notes": notes,
+   701	                   "author_lane": self.a.author_lane, "fast_lane": self.fast_lane,
+   702	                   "criteria_mode": mode, "criteria_sha256": csha, "upstream_changes": upstream}
+   703	            self.save(review=rec)
+   704	            say(f"review {rid}: {detail}")
+   705	            return rec
+   706	        raise Stop("review", "no eligible independent lane left: " + "; ".join(notes))
+   707
+   708	    def stage_push(self, head, rec):
+   709	        if not self.review_valid(rec, head):
+   710	            raise Stop("push", f"reviewed head {(rec or {}).get('head', 'none')[:12]} differs from head {head[:12]} and is not a clean merge of main")
+   711	        r = run(["git", "-C", self.W, "ls-remote", "origin", f"refs/heads/{self.branch}"], timeout=120, stage="push").stdout.split()
+   712	        remote = r[0] if r else ""
+   713	        if remote == head:
+   714	            return
+   715	        if remote and self.gitrc("merge-base", "--is-ancestor", remote, head) != 0:
+   716	            raise Stop("push", f"origin/{self.branch} has commits not in the local head; not forcing")
+   717	        # A worktree made with `worktree add -b x refs/remotes/origin/main` tracks origin/main; pre-push then treats main
+   718	        # as this branch's upstream and rejects the push when main moved during the review. -u below re-points it.
+   719	        up = self.git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}", check=False)
+   720	        if up and up != f"origin/{self.branch}":
+   721	            self.gitrc("branch", "--unset-upstream")
+   722	            say(f"cleared upstream {up} (not this branch's own remote branch)")
+   723	        run(["git", "-C", self.W, "push", "-q", "-u", "origin", self.branch], timeout=3600, stage="push")
+   724	        r = run(["git", "-C", self.W, "ls-remote", "origin", f"refs/heads/{self.branch}"], timeout=120, stage="push").stdout.split()
+   725	        if not r or r[0] != head:
+   726	            raise Stop("push", "push did not land the head on origin")
+   727	        say(f"pushed {head[:9]}")
+   728
+   729	    def body(self, rec):
+   730	        src = Path(self.a.body_file) if self.a.body_file else self.dir / "body.md"
+   731	        if not src.is_file():
+   732	            raise Stop("pr", "no --body-file and no saved body at " + str(self.dir / "body.md"))
+   733	        lines = src.read_text().splitlines()
+   734	        keep, drop_heading = [], re.compile(r"^###\s+Review record\s*$")
+   735	        skip_upstream = False
+   736	        for line in lines:
+   737	            if skip_upstream:
+   738	                if re.match(r"^\s*[-*\u2022]\s+", line):
+   739	                    continue
+   740	                skip_upstream = False
+   741	            if line.startswith("Upstream changes reviewed:"):
+   742	                skip_upstream = True
+   743	                continue
+   744	            if drop_heading.match(line) or any(line.startswith(k + ":") for k in RECORD_KEYS):
+   745	                continue
+   746	            keep.append(line)
+   747	        subs = "; ".join(rec["notes"]) or "none"
+   748	        block = ["### Review record", f"Author-lane: {self.a.author_lane}", f"Review-Disposition: {rec['disposition']}",
+   749	                 f"Reviewed-subject-sha256: {rec['subject']}", f"Reviewed-head-sha: {rec['head']}", f"Reviewed-by: {rec['reviewer']}"]
+   750	        if rec.get("upstream_changes"):
+   751	            block += ["Upstream changes reviewed:", *[f"- {item}" for item in rec["upstream_changes"]]]
+   752	        block += ["", f"Review history: run {rec['run_id']} ({rec['lane']}) reviewed {rec['head'][:12]}. Lane substitutions: {subs}.", ""]
+   753	        i = next((n for n, l in enumerate(keep) if l.strip() == "## What"), None)
+   754	        if i is None:
+   755	            raise Stop("pr", "body file has no '## What' heading")
+   756	        return "\n".join(keep[:i] + block + keep[i:]) + "\n"
+   757
+   758	    def stage_pr(self, rec, edit=True):
+   759	        pr = self.find_pr()
+   760	        bf = self.dir / "body.md"
+   761	        bf.write_text(self.body(rec))
+   762	        self.pr_created = pr is None
+   763	        if pr is None:
+   764	            if not self.a.title or not self.a.body_file:
+   765	                raise Stop("pr", "no open PR: --title and --body-file are required to create one")
+   766	            out = self.gh("pr", "create", "--base", "main", "--head", self.branch, "--title", self.a.title, "--body-file", str(bf)).stdout
+   767	            m = re.search(r"/pull/(\d+)", out) or re.search(r"(\d+)\s*$", out.strip())
+   768	            if not m:
+   769	                raise Stop("pr", "could not read the PR number from gh pr create")
+   770	            n = int(m.group(1))
+   771	            say(f"PR #{n} created")
+   772	        else:
+   773	            n = pr["number"]
+   774	            live = self.ghjson("pr", "view", str(n), "--json", "body").get("body") or ""
+   775	            if edit and live.strip() != bf.read_text().strip():
+   776	                self.gh("pr", "edit", str(n), "--body-file", str(bf))
+   777	                say(f"PR #{n} body updated for reviewed head {rec['head'][:9]}")
+   778	        self.save(pr=n)
+   779	        return n
+   780
+   781	    def receipt_meta(self, rec) -> dict:
+   782	        return {
+   783	            "run_id": rec["run_id"],
+   784	            "author_lane": self.a.author_lane,
+   785	            "reviewer": rec["reviewer"],
+   786	            "disposition": rec["disposition"],
+   787	        }
+   788
+   789	    def receipt_matches(self, n, rec) -> bool:
+   790	        if not rec or self.cp.get("receipt") != f"{n}:{rec['head']}":
+   791	            return False
+   792	        saved = self.cp.get("receipt_meta")
+   793	        return saved is None or saved == self.receipt_meta(rec)
+   794
+   795	    def stage_receipt(self, n, rec):
+   796	        key = f"{n}:{rec['head']}"
+   797	        if self.receipt_matches(n, rec):
+   798	            return
+   799	        f = self.dir / f"pr{n}-{rec['head'][:12]}.json"
+   800	        r = run([self.receipt_tool, "mint", "--run-id", rec["run_id"], "--pr", str(n), "--head", rec["head"],
+   801	                 "--author-lane", self.a.author_lane, "--out", str(f)], cwd=self.W, check=False, stage="receipt", timeout=300)
+   802	        if r.returncode != 0 or not f.is_file():
+   803	            raise Stop("receipt", f"mint failed: {(r.stderr or r.stdout).strip()[:200]}")
+   804	        lane = json.loads(f.read_text()).get("reviewer_lane", "")
+   805	        if lane.strip().lower() != rec["reviewer"]:
+   806	            raise Stop("receipt", f"receipt reviewer_lane {lane!r} != Reviewed-by {rec['reviewer']!r} in the PR body")
+   807	        r = run([self.receipt_tool, "publish", str(f)], cwd=self.W, check=False, stage="receipt", timeout=1800)
+   808	        if r.returncode != 0:
+   809	            raise Stop("receipt", f"publish failed: {(r.stderr or r.stdout).strip()[:200]}")
+   810	        self.save(receipt=key, receipt_meta=self.receipt_meta(rec))
+   811	        say(f"receipt published for PR #{n}")
+   812
+   813	    # ---- checks and merge
+   814	    def required_checks(self, repo, deadline):
+   815	        out = self.gh_poll(deadline, "api", f"repos/{repo}/branches/main/protection/required_status_checks", soft=True)
+   816	        if out is None:
+   817	            return None
+   818	        try:
+   819	            d = json.loads(out)
+   820	        except ValueError:
+   821	            return None
+   822	        self.strict = bool(d.get("strict"))
+   823	        return set(d.get("contexts") or []) | {c.get("context") for c in d.get("checks") or [] if c.get("context")}
+   824
+   825	    def classify(self, c, repo):
+   826	        """-> (name, 'pass'|'pending'|'fail', run_id). A check stuck in progress is judged by its job's conclusion."""
+   827	        name = c.get("name") or c.get("context") or "?"
+   828	        if "state" in c and "status" not in c:
+   829	            return name, {"SUCCESS": "pass", "PENDING": "pending", "EXPECTED": "pending"}.get(c["state"], "fail"), None
+   830	        url = c.get("detailsUrl") or ""
+   831	        run_id = (re.search(r"/actions/runs/(\d+)", url) or [None, None])[1]
+   832	        if c.get("status") == "COMPLETED":
+   833	            return name, "pass" if c.get("conclusion") in ("SUCCESS", "NEUTRAL", "SKIPPED") else "fail", run_id
+   834	        if c.get("status") == "IN_PROGRESS":
+   835	            m = re.search(r"/job/(\d+)", url)
+   836	            if m:
+   837	                r = self.gh("api", f"repos/{repo}/actions/jobs/{m.group(1)}", check=False)
+   838	                try:
+   839	                    job = json.loads(r.stdout) if r.returncode == 0 else {}
+   840	                except ValueError:
+   841	                    job = {}
+   842	                if job.get("status") == "completed":
+   843	                    return name, "pass" if job.get("conclusion") in ("success", "neutral", "skipped") else "fail", run_id
+   844	        return name, "pending", run_id
+   845
+
+ succeeded in 6ms:
+   960	        poll = float(os.environ.get("AQ_LAND_POLL_S", "30"))
+   961	        while True:
+   962	            new = self.ghjson_poll(deadline, "pr", "view", str(n), "--json", "headRefOid")["headRefOid"]
+   963	            if new != head:
+   964	                break
+   965	            if time.time() > deadline:
+   966	                raise Stop("merge", f"PR #{n} head did not change after update-branch; re-run aq-land to resume")
+   967	            time.sleep(poll)
+   968	        run(["git", "-C", self.W, "fetch", "-q", "origin", branch], timeout=180, stage="merge")
+   969	        if self.git("rev-parse", f"refs/remotes/origin/{branch}") != new:
+   970	            raise Stop("merge", f"origin/{branch} is not the PR head {new[:12]} after update-branch")
+   971	        if not self.review_valid(self.cp.get("review"), new):
+   972	            raise Stop("merge", f"updated head {new[:12]} is not a clean merge of main onto the reviewed head; it needs a fresh review (re-run aq-land)")
+   973	        if self.gitrc("merge", "--ff-only", f"refs/remotes/origin/{branch}") != 0:
+   974	            raise Stop("merge", f"local branch cannot fast-forward to the updated PR head {new[:12]}")
+   975	        return new
+   976
+   977	    # ---- orchestration
+   978	    def settled(self, pr):
+   979	        h = self.head()
+   980	        r = run(["git", "-C", self.W, "ls-remote", "origin", f"refs/heads/{self.branch}"], timeout=120, check=False).stdout.split()
+   981	        rec = self.cp.get("review")
+   982	        return bool(pr and pr["state"] == "OPEN" and r and r[0] == h and self.review_valid(rec, h)
+   983	                    and self.receipt_matches(pr["number"], rec) and not self.git("diff", "--cached", "--name-only"))
+   984
+   985	    def main_advanced(self):
+   986	        run(["git", "-C", self.W, "fetch", "-q", "origin"], timeout=180, stage="merge")
+   987	        return self.gitrc("merge-base", "--is-ancestor", "refs/remotes/origin/main", "HEAD") != 0
+   988
+   989	    def locked(self):
+   990	        gated = self.stage_commit()
+   991	        for _ in range(4):  # main or the branch can move during a review; re-judge the evidence each round
+   992	            self.sync_main()
+   993	            head = self.head()
+   994	            self.check_owned(self.changed_paths(), recheck=True)  # HEAD may have moved since preflight; before each review and the push
+   995	            rec = self.cp.get("review")
+   996	            if not self.review_valid(rec, head):
+   997	                if str(self.cp.get("receipt") or "").endswith(f":{head}"):
+   998	                    raise Stop(
+   999	                        "receipt",
+  1000	                        f"head {head[:12]} already has a published receipt ({self.cp.get('receipt')}) on the append-only "
+  1001	                        "review-receipts branch under different review/criteria; create a new commit "
+  1002	                        "(e.g. git commit --allow-empty) to re-review and publish a new receipt",
+  1003	                    )
+  1004	                if not gated:
+  1005	                    self.gate_committed()
+  1006	                    gated = True
+  1007	                self.review(head)
+  1008	                continue
+  1009	            if self.main_advanced():
+  1010	                say("origin/main moved during review; re-syncing")
+  1011	                continue
+  1012	            break
+  1013	        else:
+  1014	            raise Stop("merge", "origin/main or the branch kept moving; re-run aq-land")
+  1015	        self.check_owned(self.changed_paths(), recheck=True)
+  1016	        self.stage_push(head, rec)
+  1017	        n = self.stage_pr(rec, edit=False)
+  1018	        self.stage_receipt(n, rec)  # a body edit triggers review-disposition, which needs the receipt already published
+  1019	        return n if self.pr_created else self.stage_pr(rec)
+  1020
+  1021	    def go(self):
+  1022	        self.preflight()
+  1023	        pr = self.find_pr()
+  1024	        if pr and pr["state"] == "MERGED":
+  1025	            say(f"PR #{pr['number']} already merged")
+  1026	            return 0
+  1027	        if pr and pr["state"] == "OPEN":
+  1028	            self.adopt_remote_update()
+  1029	        if self.settled(pr):
+  1030	            say(f"resuming PR #{pr['number']}: pushed, reviewed and receipted")
+  1031	            n = self.stage_pr(self.cp["review"])
+  1032	        else:
+  1033	            with Lock(self.state_root / "lock", env_int("AQ_LAND_LOCK_WAIT_S", 7200), self.branch):
+  1034	                n = self.locked()
+  1035	        self.wait_and_merge(n, self.head())
+  1036	        self.record_outcome(n)
+  1037	        self.collect_trajectory(n)
+  1038	        return 0
+  1039
+  1040	    def collect_trajectory(self, n):
+  1041	        """F3 S5: derive the verified-trajectory row for this landing; warns, never fails the landing.
+  1042
+  1043	        Kill switch AQ_TRAJECTORY_COLLECT=0 (honoured by the collector itself).
+  1044	        """
+  1045	        try:
+  1046	            r = subprocess.run([sys.executable, str(HERE.parent / "data" / "collect-verified-trajectories.py"), "--pr", str(n)],
+  1047	                               capture_output=True, text=True, timeout=120)
+  1048	            if r.returncode:
+  1049	                print(f"aq-land: WARN trajectory collector exit {r.returncode}: {r.stderr.strip()[:120]}", file=sys.stderr)
+  1050	        except Exception as e:  # noqa: BLE001
+  1051	            print(f"aq-land: WARN trajectory not collected: {e.__class__.__name__}: {str(e)[:120]}", file=sys.stderr)
+  1052
+  1053	    def record_outcome(self, n):
+  1054	        """Append the outcome receipt; a failure here warns and never fails the landing."""
+  1055	        try:
+  1056	            sys.path.insert(0, str(HERE / "lib"))
+  1057	            from delegation_dir import resolve_delegation_dir
+  1058	            from outcome_receipt import record_landing
+  1059	            rec = self.cp.get("review") or {}
+  1060	            record_landing(resolve_delegation_dir(HERE), pr=n, head=rec.get("head") or self.head(), author_lane=self.a.author_lane,
+  1061	                           reviews=[{"lane": rec["lane"], "run_id": rec["run_id"], "verdict": rec["disposition"]}] if rec else [],
+  1062	                           request_changes_rounds=self.cp.get("rc_rounds", 0), tier0=self.cp.get("tier0") if self.cp.get("tier0_head") == self.head() else None, ci="pass",
+  1063	                           tier0_failures=self.cp.get("tier0_failures", 0), ci_failures=self.cp.get("ci_failures", 0))
+  1064	        except Exception as e:  # noqa: BLE001
+  1065	            print(f"aq-land: WARN outcome receipt not written: {e.__class__.__name__}: {str(e)[:120]}", file=sys.stderr)
+  1066
+  1067
+  1068	class Lock:
+  1069	    def __init__(self, path, wait, who):
+  1070	        self.path, self.wait, self.who = path, wait, who
+  1071
+  1072	    def __enter__(self):
+  1073	        self.fh = open(self.path, "a+")
+  1074	        t0 = time.time()
+  1075	        while True:
+  1076	            try:
+  1077	                fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+  1078	                break
+  1079	            except OSError:
+  1080	                if time.time() - t0 >= self.wait:
+  1081	                    self.fh.seek(0)
+  1082	                    raise Stop("lock", f"another landing holds the lock ({self.fh.read().strip()[:80]}); waited {int(time.time() - t0)}s")
+  1083	                time.sleep(1)
+  1084	        self.fh.seek(0)
+  1085	        self.fh.truncate()
+  1086	        self.fh.write(f"pid {os.getpid()} branch {self.who}")
+  1087	        self.fh.flush()
+  1088	        return self
+  1089
+  1090	    def __exit__(self, *a):
+
+ succeeded in 15ms:
+   210	        self.a = a
+   211	        self.W = str(Path(a.worktree).resolve())
+   212	        for attr in ("body_file", "commit_msg_file", "criteria_file", "owned"):  # relative to the caller's cwd, not the worktree
+   213	            if getattr(a, attr):
+   214	                setattr(a, attr, str(Path(getattr(a, attr)).resolve()))
+   215	        os.chdir(self.W)
+   216	        self.gh_bin = os.environ.get("AQ_LAND_GH", "gh")
+   217	        self.delegates = Path(os.environ.get("AQ_LAND_DELEGATE_DIR", HERE))
+   218	        self.receipt_tool = os.environ.get("AQ_LAND_RECEIPT_TOOL", str(HERE / "aq-review-receipt"))
+   219	        self.tier0 = os.environ.get("AQ_LAND_TIER0", str(Path(self.W) / "scripts/governance/tier0-validation-gate.sh"))
+   220	        common = self.git("rev-parse", "--path-format=absolute", "--git-common-dir")
+   221	        if os.environ.get("AQ_LAND_STATE_DIR"):
+   222	            self.state_root = Path(os.environ["AQ_LAND_STATE_DIR"])
+   223	        elif os.environ.get("AQ_ALLOW_VOLATILE_DIR") != "1" and str(Path(common).parent).startswith(("/tmp/", "/var/tmp/", "/dev/shm/")):
+   224	            raise Stop("preflight", f"repo {Path(common).parent} is under a volatile path (wiped on reboot); move it or set AQ_LAND_STATE_DIR")
+   225	        else:
+   226	            self.state_root = Path(common).parent / ".agents/delegation/outputs/aq-land"
+   227	        self.branch = self.git("rev-parse", "--abbrev-ref", "HEAD")
+   228	        if self.branch in ("HEAD", "main"):
+   229	            raise Stop("preflight", f"cannot land from {self.branch!r}; check out the slice branch")
+   230	        self.slug = re.sub(r"[^\w.-]", "_", self.branch)
+   231	        self.dir = self.state_root / self.slug
+   232	        self.dir.mkdir(parents=True, exist_ok=True)
+   233	        self.cp_path = self.dir / "checkpoint.json"
+   234	        try:
+   235	            self.cp = json.loads(self.cp_path.read_text())
+   236	        except (OSError, ValueError):
+   237	            self.cp = {}
+   238	        mm = importlib.util.spec_from_file_location("merge_manifests", HERE / "lib/merge_manifests.py")
+   239	        self.mm = importlib.util.module_from_spec(mm)
+   240	        mm.loader.exec_module(self.mm)
+   241	        spec = importlib.util.spec_from_file_location("crd", ROOT / "scripts/governance/check-review-disposition.py")
+   242	        self.crd = importlib.util.module_from_spec(spec)
+   243	        spec.loader.exec_module(self.crd)
+   244	        fmt = importlib.util.spec_from_file_location("cpbf", ROOT / "scripts/governance/check-pr-body-format.py")
+   245	        self.body_format = importlib.util.module_from_spec(fmt)
+   246	        fmt.loader.exec_module(self.body_format)
+   247	        self.static_gates = os.environ.get("AQ_LAND_STATIC_GATES", str(Path(self.W) / "scripts/testing/check-harness-first-static-gates.sh"))
+   248
+   249	    # ---- helpers
+   250	    def git(self, *args, check=True, timeout=180):
+   251	        return run(["git", "-C", self.W, *args], timeout=timeout, check=check).stdout.strip()
+   252
+   253	    def gitrc(self, *args):
+   254	        return run(["git", "-C", self.W, *args], check=False).returncode
+   255
+   256	    def head(self):
+   257	        return self.git("rev-parse", "HEAD")
+   258
+   259	    def save(self, **kw):
+   260	        self.cp.update(kw)
+   261	        tmp = self.cp_path.with_suffix(".tmp")
+   262	        tmp.write_text(json.dumps(self.cp, indent=2))
+   263	        os.replace(tmp, self.cp_path)
+   264
+   265	    def gh(self, *args, check=True, timeout=120):
+   266	        return run([self.gh_bin, *args], timeout=timeout, check=check, stage="gh")
+   267
+   268	    def blocker(self, label, r):
+   269	        """One-line failure text with the failing lines and the path of the full output."""
+   270	        text = (r.stdout or "") + (r.stderr or "")
+   271	        log = self.dir / f"{label.replace(' ', '-')}-{int(time.time())}.log"
+   272	        log.write_text(text)
+   273	        lines = [l.strip() for l in text.splitlines() if l.strip()]
+   274	        hit = [l for l in lines if FAILLINE.search(l)][:5] or lines[-5:]
+   275	        return f"{label} failed (exit {r.returncode}): {' | '.join(hit)[:500] or 'no output'}; full output {log}"
+   276
+   277	    def gh_poll(self, deadline, *args, soft=False):
+   278	        """gh stdout, retrying transient network/server failures with backoff until the deadline (one line printed per outage).
+   279	        A non-transient failure stops at once, or returns None when soft."""
+   280	        delay, tries = float(os.environ.get("AQ_LAND_RETRY_S", "5")), 0
+   281	        while True:
+   282	            try:
+   283	                r = run([self.gh_bin, *args], timeout=120, check=False, stage="gh")
+   284	                err = None if r.returncode == 0 else (r.stderr or r.stdout).strip()
+   285	            except Stop as e:
+   286	                if "timed out" not in str(e):
+   287	                    raise
+   288	                err = str(e)
+   289	            if err is None:
+   290	                return r.stdout
+   291	            if not TRANSIENT.search(err):
+   292	                if soft:
+   293	                    return None
+   294	                raise Stop("gh", f"gh {' '.join(args[:2])} failed: {err[:200]}")
+   295	            tries += 1
+   296	            if time.time() + delay > deadline:
+   297	                raise Stop("checks", f"gh {' '.join(args[:2])} still failing after {tries} tries: {err[:150]}; re-run aq-land to resume")
+   298	            if tries == 1:
+   299	                say(f"transient gh error ({err[:100]}); retrying with backoff until the checks deadline")
+   300	            time.sleep(delay)
+   301	            delay = min(delay * 2, 60)
+   302
+   303	    def ghjson_poll(self, deadline, *args):
+   304	        try:
+   305	            return json.loads(self.gh_poll(deadline, *args) or "null")
+   306	        except ValueError:
+   307	            raise Stop("gh", f"gh {' '.join(args[:2])} returned non-JSON")
+   308
+   309	    def ghjson(self, *args):
+   310	        try:
+   311	            return json.loads(self.gh(*args).stdout or "null")
+   312	        except ValueError:
+   313	            raise Stop("gh", f"gh {' '.join(args[:2])} returned non-JSON")
+   314
+   315	    def find_pr(self):
+   316	        rows = self.ghjson("pr", "list", "--head", self.branch, "--state", "all", "--json", "number,state") or []
+   317	        open_ = [r for r in rows if r.get("state") == "OPEN"]
+   318	        merged = [r for r in rows if r.get("state") == "MERGED"]
+   319	        return (open_ or merged or [None])[0]
+   320
+   321	    # ---- preflight
+   322	    def nul_names(self, *rev):
+   323	        """NUL-delimited, so non-ASCII and tab/newline names arrive unquoted and unsplit."""
+   324	        out = run(["git", "-C", self.W, "diff", "--name-only", "-z", "--no-renames", *rev], timeout=180).stdout
+   325	        return out.split("\0")
+   326
+   327	    def changed_paths(self):
+   328	        names = self.nul_names("refs/remotes/origin/main...HEAD")
+   329	        names += self.nul_names("--cached")
+   330	        return sorted({n for n in names if n})
+   331
+   332	    def is_code(self, p):
+   333	        if p.endswith(CODE_SUFFIXES) or "/scripts/" in "/" + p:
+   334	            return True
+   335	        if p.startswith(DOC_PREFIXES) or p.endswith(".md"):
+   336	            ls = self.git("ls-files", "-s", "--", p)
+   337	            return ls.startswith("100755")
+   338	        return True
+   339
+   340	    def preflight(self):
+   341	        run(["git", "-C", self.W, "fetch", "-q", "origin"], timeout=180, stage="preflight")
+   342	        paths = self.changed_paths()
+   343	        if not paths:
+   344	            raise Stop("preflight", "nothing to land: no change against origin/main")
+   345	        if any(p.startswith(".agent/reviews/receipts/") for p in paths):
+   346	            raise Stop("preflight", "receipt files in the diff: receipts live on the review-receipts branch, not in the PR")
+   347	        if not self.a.allow_docs_only and not any(self.is_code(p) for p in paths):
+   348	            raise Stop("preflight", "documentation-only change refused: documentation ships inside the code PR it describes "
+   349	                                    "(owner 2026-11-06); pass --allow-docs-only to override")
+   350	        self.check_owned(paths)
+
+ succeeded in 15ms:
+   565	            p += [f"Full net diff vs main: {diff_file}", f"Worktree: {self.W}", "",
+   566	                  f"Read every repository file under the worktree path {self.W}. The main checkout (any repository path outside "
+   567	                  ".agents/delegation/worktrees) is out of date for this change: findings based on files read there are wrong. "
+   568	                  "Do not run test suites; the author and CI run them.", "", crit]
+   569	        p += ["", "End your answer with exactly these two lines:", f"Reviewed-head-sha: {head}",
+   570	              "Review-Disposition: <PASS|PASS_WITH_FOLLOWUPS|REQUEST_CHANGES>", "Use REQUEST_CHANGES only for a concrete defect you can name."]
+   571	        return "\n".join(p) + "\n"
+   572
+   573	    def run_lane(self, lane, head, pfile, notes=None):
+   574	        """Return (kind, detail, run_id, text). A transport failure (network blip, not a lane verdict) is retried once after a short wait."""
+   575	        res = self._run_lane(lane, head, pfile, notes)
+   576	        if res[:2] == ("unavailable", "transport error"):
+   577	            say(f"{lane} transport error; retrying once")
+   578	            time.sleep(env_int("AQ_LAND_TRANSPORT_WAIT_S", 20))
+   579	            res = self._run_lane(lane, head, pfile, notes)
+   580	        return res
+   581
+   582	    def _run_lane(self, lane, head, pfile, notes=None):
+   583	        """kind is ok|negative|unavailable. Gemini retries once on another model after a quota error."""
+   584	        if lane != "gemini":
+   585	            return self.run_once(lane, head, pfile)
+   586	        model = os.environ.get("AQ_LAND_GEMINI_MODEL") or GEMINI_MODEL
+   587	        res = self.run_once(lane, head, pfile, model)
+   588	        if res[0] == "unavailable" and res[1] == "quota error" and model != GEMINI_FALLBACK_MODEL:
+   589	            if notes is not None:
+   590	                notes.append(f"gemini: model {model} quota error; retried with {GEMINI_FALLBACK_MODEL}")
+   591	            say(f"gemini model {model} hit a quota error; retrying once with {GEMINI_FALLBACK_MODEL}")
+   592	            res = self.run_once(lane, head, pfile, GEMINI_FALLBACK_MODEL)
+   593	        return res
+   594
+   595	    def run_once(self, lane, head, pfile, model=""):
+   596	        agent, hard, stall = LANES[lane]
+   597	        hard = env_int("AQ_LAND_REVIEW_TIMEOUT_S", hard)
+   598	        stall = env_int("AQ_LAND_STALL_S", stall) if stall else 0  # the override tunes streaming lanes; it cannot re-enable it for the others
+   599	        tool = str(self.delegates / f"delegate-to-{lane}")
+   600	        if lane == "codex":
+   601	            b = run([tool, "--budget-check-only", "--role", "review"], cwd=self.W, check=False, stage="review", timeout=60)
+   602	            if b.returncode != 0:
+   603	                return "unavailable", f"budget refused (exit {b.returncode})", "", ""
+   604	        cmd = {"gemini": ["--role", "reviewer", "--mode", "plan", "--model", model, "--wait"],
+   605	               "codex": ["--role", "review", "--mode", "safe", "--shared", "--wait"],
+   606	               "local": ["--mode", "direct", "--role", "reviewer", "--wait", "--timeout", str(hard), "--max-tokens", "900"]}[lane]
+   607	        out = self.dir / f"review-{lane}-{head[:12]}{'-' + model if model else ''}.out"
+   608	        with open(out, "w") as fh:
+   609	            try:
+   610	                proc = subprocess.Popen([tool, *cmd, "--prompt-file", str(pfile)], cwd=self.W, stdout=fh, stderr=subprocess.STDOUT,
+   611	                                        start_new_session=True, env={**os.environ, "AQ_DELEGATE_CWD": str(self.W), "AQ_LOCAL_VERDICT_SCHEMA": "1"})
+   612	            except OSError as e:
+   613	                return "unavailable", f"cannot start {tool}: {e.strerror}", "", ""
+   614	            t0 = last = time.time()
+   615	            seen, why = -1, ""
+   616	            poll = float(os.environ.get("AQ_LAND_POLL_S", "1"))
+   617	            while proc.poll() is None:
+   618	                time.sleep(min(poll, 1))
+   619	                text = out.read_text(errors="replace")
+   620	                m = re.search(r"Output file:\s+(\S+)", text)
+   621	                size = len(text) + (Path(m.group(1)).stat().st_size if m and Path(m.group(1)).exists() else 0)
+   622	                if size != seen:
+   623	                    seen, last = size, time.time()
+   624	                if time.time() - t0 > hard:
+   625	                    why = f"timeout after {hard}s"
+   626	                elif stall and time.time() - last > stall:
+   627	                    why = f"stall: no output for {stall}s"
+   628	                if why:
+   629	                    try:
+   630	                        os.killpg(proc.pid, signal.SIGTERM)
+   631	                        proc.wait(5)
+   632	                    except (OSError, subprocess.TimeoutExpired):
+   633	                        os.killpg(proc.pid, signal.SIGKILL)
+   634	                    return "unavailable", why, "", ""
+   635	        text = out.read_text(errors="replace")
+   636	        m = re.search(r"Output file:\s+(\S+)", text)
+   637	        if m and Path(m.group(1)).is_file():
+   638	            text += "\n" + Path(m.group(1)).read_text(errors="replace")
+   639	        verdicts = re.findall(rf"^Review-Disposition:[ \t]*({'|'.join(VERDICTS)})[ \t]*$", text, re.M)
+   640	        heads = re.findall(r"^Reviewed-head-sha:[ \t]*([0-9a-f]{40})[ \t]*$", text, re.M)
+   641	        rid = re.search(rf"\b({lane}-\d{{8}}-\d{{6}}-[a-z0-9]+)", text)
+   642	        if not verdicts:
+   643	            if LOCAL_CAP.search(text):
+   644	                kind = "local cap"
+   645	            elif STRONG_QUOTA.search(text):
+   646	                kind = "quota error"
+   647	            elif TRANSPORT.search(text):
+   648	                kind = "transport error"
+   649	            elif QUOTA.search(text):
+   650	                kind = "quota error"
+   651	            else:
+   652	                kind = f"no verdict (exit {proc.returncode})"
+   653	            return "unavailable", kind, "", ""
+   654	        if not heads or heads[-1] != head:
+   655	            return "unavailable", f"review covers head {(heads or ['none'])[-1][:12]}, not {head[:12]}", "", ""
+   656	        if not rid:
+   657	            return "unavailable", "no run id in the delegate output", "", ""
+
+context compacted
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/run/current-system/sw/bin/zsh -lc "/nix/store/h8vcimxg336f76b8wi1gbdk0sriiqbk9-lean-ctx-3.12.6/bin/lean-ctx -c 'rg -n '\\''UPSTREAM_HDR|UPSTREAM_ITEM|def extract_upstream|def body|def review_valid|receipt_matches|existing_receipt|upstream_changes|def expected_fast'\\'' scripts/ai/aq-land config/review-criteria/dependency-bump.md scripts/testing/test-aq-land.py'" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+exec
+/run/current-system/sw/bin/zsh -lc "rg -n 'author_lane|append.only|def publish|receipt_meta' scripts/governance scripts/ai/aq-review-receipt -g '*receipt*' -g '*disposition*' ; rg -n 'web_search|web.search|google_search|approval_mode|sandbox_mode|tools.allowed|--search' scripts/ai/delegate-to-{gemini,codex}" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+exec
+/run/current-system/sw/bin/zsh -lc "nl -ba scripts/ai/aq-land | sed -n '658,758p;970,1048p'" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+ succeeded in 0ms:
+   658	        return ("ok" if verdicts[-1].startswith("PASS") else "negative"), verdicts[-1], rid.group(1), text
+   659
+   660	    def review(self, head):
+   661	        base = self.git("rev-parse", "refs/remotes/origin/main")
+   662	        diff = self.git("diff", f"{base}...{head}")
+   663	        diff_file = self.dir / f"subject-{head[:12]}.diff"
+   664	        diff_file.write_text(diff + "\n")
+   665	        self.detect_fast_lane(head, base)
+   666	        mode, csha, crit_text = self.load_criteria_snapshot(self.fast_lane)
+   667	        order, notes = self.lane_plan(len(diff.encode()))
+   668	        if not order:
+   669	            raise Stop("review", "no eligible independent lane: " + "; ".join(notes))
+   670	        pfiles = {}
+   671	        for lane in order:
+   672	            pf = self.dir / f"prompt-{lane}-{head[:12]}.md"
+   673	            pf.write_text(self.prompt(lane, head, diff_file, diff, crit=crit_text))
+   674	            pfiles[lane] = pf
+   675	        for lane in order:
+   676	            say(f"review of {head[:9]} by {lane}")
+   677	            kind, detail, rid, rtext = self.run_lane(lane, head, pfiles[lane], notes)
+   678	            if kind == "unavailable":
+   679	                notes.append(f"{lane}: {detail}")
+   680	                say(f"lane {lane} unavailable ({detail}); trying the next eligible lane")
+   681	                continue
+   682	            if kind == "negative":
+   683	                if detail.startswith("REQUEST_CHANGES"):
+   684	                    self.save(rc_rounds=self.cp.get("rc_rounds", 0) + 1)
+   685	                if reviewer_could_not_run(rtext):
+   686	                    rest = ",".join(order[order.index(lane) + 1:])
+   687	                    hint = (f"if that is right, re-run with --lanes {rest}" if rest else "no other eligible lane is left")
+   688	                    self.save(review_suspect=f"{lane} run {rid} returned {detail} but says it could not run and names no finding")
+   689	                    raise Stop("review", f"{lane} run {rid} returned {detail} but its reply says it could not run and names no finding; "
+   690	                                         f"{hint} (see {self.dir})")
+   691	                raise Stop("review", f"{lane} run {rid} returned {detail}; fix the findings (see {self.dir})")
+   692	            upstream: list[str] = []
+   693	            if self.fast_lane == "dependency-bump" and not self.a.criteria_file:
+   694	                upstream = extract_upstream_changes(rtext)
+   695	                if not upstream:
+   696	                    notes.append(f"{lane}: PASS omitted 'Upstream changes reviewed' list")
+   697	                    say(f"lane {lane} PASS omitted 'Upstream changes reviewed' list; trying the next eligible lane")
+   698	                    continue
+   699	            rec = {"head": head, "run_id": rid, "lane": lane, "reviewer": LANES[lane][0], "disposition": detail,
+   700	                   "subject": hashlib.sha256((diff + "\n").encode()).hexdigest(), "notes": notes,
+   701	                   "author_lane": self.a.author_lane, "fast_lane": self.fast_lane,
+   702	                   "criteria_mode": mode, "criteria_sha256": csha, "upstream_changes": upstream}
+   703	            self.save(review=rec)
+   704	            say(f"review {rid}: {detail}")
+   705	            return rec
+   706	        raise Stop("review", "no eligible independent lane left: " + "; ".join(notes))
+   707
+   708	    def stage_push(self, head, rec):
+   709	        if not self.review_valid(rec, head):
+   710	            raise Stop("push", f"reviewed head {(rec or {}).get('head', 'none')[:12]} differs from head {head[:12]} and is not a clean merge of main")
+   711	        r = run(["git", "-C", self.W, "ls-remote", "origin", f"refs/heads/{self.branch}"], timeout=120, stage="push").stdout.split()
+   712	        remote = r[0] if r else ""
+   713	        if remote == head:
+   714	            return
+   715	        if remote and self.gitrc("merge-base", "--is-ancestor", remote, head) != 0:
+   716	            raise Stop("push", f"origin/{self.branch} has commits not in the local head; not forcing")
+   717	        # A worktree made with `worktree add -b x refs/remotes/origin/main` tracks origin/main; pre-push then treats main
+   718	        # as this branch's upstream and rejects the push when main moved during the review. -u below re-points it.
+   719	        up = self.git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}", check=False)
+   720	        if up and up != f"origin/{self.branch}":
+   721	            self.gitrc("branch", "--unset-upstream")
+   722	            say(f"cleared upstream {up} (not this branch's own remote branch)")
+   723	        run(["git", "-C", self.W, "push", "-q", "-u", "origin", self.branch], timeout=3600, stage="push")
+   724	        r = run(["git", "-C", self.W, "ls-remote", "origin", f"refs/heads/{self.branch}"], timeout=120, stage="push").stdout.split()
+   725	        if not r or r[0] != head:
+   726	            raise Stop("push", "push did not land the head on origin")
+   727	        say(f"pushed {head[:9]}")
+   728
+   729	    def body(self, rec):
+   730	        src = Path(self.a.body_file) if self.a.body_file else self.dir / "body.md"
+   731	        if not src.is_file():
+   732	            raise Stop("pr", "no --body-file and no saved body at " + str(self.dir / "body.md"))
+   733	        lines = src.read_text().splitlines()
+   734	        keep, drop_heading = [], re.compile(r"^###\s+Review record\s*$")
+   735	        skip_upstream = False
+   736	        for line in lines:
+   737	            if skip_upstream:
+   738	                if re.match(r"^\s*[-*\u2022]\s+", line):
+   739	                    continue
+   740	                skip_upstream = False
+   741	            if line.startswith("Upstream changes reviewed:"):
+   742	                skip_upstream = True
+   743	                continue
+   744	            if drop_heading.match(line) or any(line.startswith(k + ":") for k in RECORD_KEYS):
+   745	                continue
+   746	            keep.append(line)
+   747	        subs = "; ".join(rec["notes"]) or "none"
+   748	        block = ["### Review record", f"Author-lane: {self.a.author_lane}", f"Review-Disposition: {rec['disposition']}",
+   749	                 f"Reviewed-subject-sha256: {rec['subject']}", f"Reviewed-head-sha: {rec['head']}", f"Reviewed-by: {rec['reviewer']}"]
+   750	        if rec.get("upstream_changes"):
+   751	            block += ["Upstream changes reviewed:", *[f"- {item}" for item in rec["upstream_changes"]]]
+   752	        block += ["", f"Review history: run {rec['run_id']} ({rec['lane']}) reviewed {rec['head'][:12]}. Lane substitutions: {subs}.", ""]
+   753	        i = next((n for n, l in enumerate(keep) if l.strip() == "## What"), None)
+   754	        if i is None:
+   755	            raise Stop("pr", "body file has no '## What' heading")
+   756	        return "\n".join(keep[:i] + block + keep[i:]) + "\n"
+   757
+   758	    def stage_pr(self, rec, edit=True):
+   970	            raise Stop("merge", f"origin/{branch} is not the PR head {new[:12]} after update-branch")
+   971	        if not self.review_valid(self.cp.get("review"), new):
+   972	            raise Stop("merge", f"updated head {new[:12]} is not a clean merge of main onto the reviewed head; it needs a fresh review (re-run aq-land)")
+   973	        if self.gitrc("merge", "--ff-only", f"refs/remotes/origin/{branch}") != 0:
+   974	            raise Stop("merge", f"local branch cannot fast-forward to the updated PR head {new[:12]}")
+   975	        return new
+   976
+   977	    # ---- orchestration
+   978	    def settled(self, pr):
+   979	        h = self.head()
+   980	        r = run(["git", "-C", self.W, "ls-remote", "origin", f"refs/heads/{self.branch}"], timeout=120, check=False).stdout.split()
+   981	        rec = self.cp.get("review")
+   982	        return bool(pr and pr["state"] == "OPEN" and r and r[0] == h and self.review_valid(rec, h)
+   983	                    and self.receipt_matches(pr["number"], rec) and not self.git("diff", "--cached", "--name-only"))
+   984
+   985	    def main_advanced(self):
+   986	        run(["git", "-C", self.W, "fetch", "-q", "origin"], timeout=180, stage="merge")
+   987	        return self.gitrc("merge-base", "--is-ancestor", "refs/remotes/origin/main", "HEAD") != 0
+   988
+   989	    def locked(self):
+   990	        gated = self.stage_commit()
+   991	        for _ in range(4):  # main or the branch can move during a review; re-judge the evidence each round
+   992	            self.sync_main()
+   993	            head = self.head()
+   994	            self.check_owned(self.changed_paths(), recheck=True)  # HEAD may have moved since preflight; before each review and the push
+   995	            rec = self.cp.get("review")
+   996	            if not self.review_valid(rec, head):
+   997	                if str(self.cp.get("receipt") or "").endswith(f":{head}"):
+   998	                    raise Stop(
+   999	                        "receipt",
+  1000	                        f"head {head[:12]} already has a published receipt ({self.cp.get('receipt')}) on the append-only "
+  1001	                        "review-receipts branch under different review/criteria; create a new commit "
+  1002	                        "(e.g. git commit --allow-empty) to re-review and publish a new receipt",
+  1003	                    )
+  1004	                if not gated:
+  1005	                    self.gate_committed()
+  1006	                    gated = True
+  1007	                self.review(head)
+  1008	                continue
+  1009	            if self.main_advanced():
+  1010	                say("origin/main moved during review; re-syncing")
+  1011	                continue
+  1012	            break
+  1013	        else:
+  1014	            raise Stop("merge", "origin/main or the branch kept moving; re-run aq-land")
+  1015	        self.check_owned(self.changed_paths(), recheck=True)
+  1016	        self.stage_push(head, rec)
+  1017	        n = self.stage_pr(rec, edit=False)
+  1018	        self.stage_receipt(n, rec)  # a body edit triggers review-disposition, which needs the receipt already published
+  1019	        return n if self.pr_created else self.stage_pr(rec)
+  1020
+  1021	    def go(self):
+  1022	        self.preflight()
+  1023	        pr = self.find_pr()
+  1024	        if pr and pr["state"] == "MERGED":
+  1025	            say(f"PR #{pr['number']} already merged")
+  1026	            return 0
+  1027	        if pr and pr["state"] == "OPEN":
+  1028	            self.adopt_remote_update()
+  1029	        if self.settled(pr):
+  1030	            say(f"resuming PR #{pr['number']}: pushed, reviewed and receipted")
+  1031	            n = self.stage_pr(self.cp["review"])
+  1032	        else:
+  1033	            with Lock(self.state_root / "lock", env_int("AQ_LAND_LOCK_WAIT_S", 7200), self.branch):
+  1034	                n = self.locked()
+  1035	        self.wait_and_merge(n, self.head())
+  1036	        self.record_outcome(n)
+  1037	        self.collect_trajectory(n)
+  1038	        return 0
+  1039
+  1040	    def collect_trajectory(self, n):
+  1041	        """F3 S5: derive the verified-trajectory row for this landing; warns, never fails the landing.
+  1042
+  1043	        Kill switch AQ_TRAJECTORY_COLLECT=0 (honoured by the collector itself).
+  1044	        """
+  1045	        try:
+  1046	            r = subprocess.run([sys.executable, str(HERE.parent / "data" / "collect-verified-trajectories.py"), "--pr", str(n)],
+  1047	                               capture_output=True, text=True, timeout=120)
+  1048	            if r.returncode:
+
+ exited 1 in 3ms:
+scripts/ai/aq-review-receipt:118:    if entry and norm(entry.get("agent")) == norm(a.author_lane):
+scripts/ai/aq-review-receipt:134:        "reviewer_lane": entry["agent"], "author_lane": a.author_lane, "verdict": verdict,
+scripts/ai/aq-review-receipt:136:        "author_instance": build_label(a.author_lane, a.author_model, a.author_session),
+scripts/ai/aq-review-receipt:181:    if norm(r.get("reviewer_lane")) == norm(r.get("author_lane")):
+scripts/ai/aq-review-receipt:182:        errs.append("reviewer_lane == author_lane")
+scripts/ai/aq-review-receipt:253:                            print(f"publish FAILED: {path} already holds a different {existing.get('verdict')} receipt (append-only)", file=sys.stderr)
+scripts/governance/check-review-disposition.py:17:Receipt: fetched at run time from the append-only `review-receipts` branch
+scripts/governance/check-review-disposition.py:154:    for k in ("repo", "run_id", "reviewer_lane", "author_lane", "verdict", "reviewed_head_sha",
+scripts/governance/check-review-disposition.py:184:    if norm(r["author_lane"]) != norm(author):
+scripts/governance/check-review-disposition.py:185:        errs.append("receipt author_lane != Author-lane")
+scripts/governance/check-review-disposition.py:186:    if norm(r["reviewer_lane"]) == norm(r["author_lane"]):
+scripts/governance/check-review-disposition.py:187:        errs.append("receipt reviewer_lane == author_lane (self-review)")
+
+ succeeded in 544ms:
+2026-11-23T21:55:43.157704Z  WARN lean_ctx::core::events: canonical legacy observation persistence failed: observation sqlite operation failed: attempt to write a readonly database
+20 matches in 2F:
+
+scripts/ai/aq-land (16):
+  103: UPSTREAM_HDR = re.compile(
+  121: UPSTREAM_ITEM = re.compile(
+  134: def extract_upstream_changes(text: str) -> list[str]:
+  136: matches = list(UPSTREAM_HDR.finditer(text or ""))
+  171: if not UPSTREAM_ITEM.match(cleaned):
+  466: def expected_fast_lane(self, head, base="refs/remotes/origin/main", log=False) -> str:
+  507: def review_valid(self, rec, head):
+  524: and bool(rec.get("upstream_changes")))
+  694: upstream = extract_upstream_changes(rtext)
+  702: "criteria_mode": mode, "criteria_sha256": csha, "upstream_changes": upstream}
+  ... +6 more
+scripts/testing/test-aq-land.py (4):
+  902: self.assertEqual(cp["review"]["upstream_changes"], ["pkg 1.0 -> 2.0: none relevant"])
+  975: extract = vars(mod)["extract_upstream_changes"]
+  1074: def test_fast_lane_verifies_and_publishes_upstream_changes_and_rejects_incomplete_pass(self):
+  1088: self.assertEqual(cp["review"]["upstream_changes"], ["pkg 1.0 -> 2.0: none relevant"])
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/run/current-system/sw/bin/zsh -lc "nl -ba scripts/ai/aq-land | sed -n '466,526p;789,825p'" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+ succeeded in 0ms:
+   466	    def expected_fast_lane(self, head, base="refs/remotes/origin/main", log=False) -> str:
+   467	        """Dependabot + manifest-only net diff of base...head -> 'dependency-bump'."""
+   468	        if (self.a.author_lane or "").strip().lower() != "dependabot":
+   469	            return ""
+   470	        try:
+   471	            ex = json.loads(Path(os.environ.get("AQ_LAND_POLICY_FILE") or ROOT / "config/harness-first-policy.json").read_text())["dependabot_manifest_exemption"]
+   472	            globs = ex["manifest_globs"]
+   473	        except (OSError, ValueError, KeyError, TypeError):
+   474	            if log:
+   475	                say("fast-lane: policy unreadable, normal review path")
+   476	            return ""
+   477	        if (not isinstance(ex.get("author"), str) or not isinstance(globs, list) or not globs
+   478	                or not all(isinstance(g, str) and g.strip() not in ("", "*", "**") for g in globs)):
+   479	            if log:
+   480	                say("fast-lane: policy invalid, normal review path")
+   481	            return ""
+   482	        names = [n for n in self.nul_names(f"{base}...{head}") if n]
+   483
+   484	        def is_manifest(n):
+   485	            if n.startswith(".github/workflows/") or any(n == tc or (tc.endswith("/") and n.startswith(tc)) for tc in TRUST_CRITICAL):
+   486	                return False
+   487	            return any(fnmatch.fnmatchcase(n if "/" in g else n.rsplit("/", 1)[-1], g) for g in globs)
+   488
+   489	        if names and all(is_manifest(n) for n in names):
+   490	            if log:
+   491	                say(f"fast-lane: dependency-bump ({len(names)} manifest files)")
+   492	            return "dependency-bump"
+   493	        return ""
+   494
+   495	    def load_criteria_snapshot(self, fast_lane: str) -> tuple[str, str, str]:
+   496	        if self.a.criteria_file:
+   497	            raw = Path(self.a.criteria_file).read_bytes()
+   498	            return ("custom", hashlib.sha256(raw).hexdigest(), raw.decode("utf-8"))
+   499	        if fast_lane == "dependency-bump":
+   500	            raw = (ROOT / "config/review-criteria/dependency-bump.md").read_bytes()
+   501	            return ("dependency-bump", hashlib.sha256(raw).hexdigest(), FAST_LANE_SECURITY_PREFIX + raw.decode("utf-8"))
+   502	        return ("default", "", "Check correctness, tests, and security of the change.")
+   503
+   504	    def effective_criteria(self, fast_lane: str) -> tuple[str, str]:
+   505	        return self.load_criteria_snapshot(fast_lane)[:2]
+   506
+   507	    def review_valid(self, rec, head):
+   508	        """A review counts for head only if it is that head (or a clean automatic merge of main on it) and matches current fast-lane/criteria."""
+   509	        if not rec or not rec.get("head"):
+   510	            return False
+   511	        if rec.get("author_lane") not in (None, self.a.author_lane):
+   512	            return False
+   513	        base = self.git("rev-parse", "refs/remotes/origin/main")
+   514	        if rec["head"] != head:
+   515	            ok, _ = self.crd.merge_only_update(rec["head"], head, base)
+   516	            if not ok:
+   517	                return False
+   518	        exp_fl = self.expected_fast_lane(head, base, log=False)
+   519	        exp_mode, exp_sha = self.effective_criteria(exp_fl)
+   520	        if exp_mode == "dependency-bump":
+   521	            return (rec.get("fast_lane") == "dependency-bump"
+   522	                    and rec.get("criteria_mode") == "dependency-bump"
+   523	                    and rec.get("criteria_sha256") == exp_sha
+   524	                    and bool(rec.get("upstream_changes")))
+   525	        if exp_mode == "custom":
+   526	            return rec.get("criteria_mode") == "custom" and rec.get("criteria_sha256") == exp_sha
+   789	    def receipt_matches(self, n, rec) -> bool:
+   790	        if not rec or self.cp.get("receipt") != f"{n}:{rec['head']}":
+   791	            return False
+   792	        saved = self.cp.get("receipt_meta")
+   793	        return saved is None or saved == self.receipt_meta(rec)
+   794
+   795	    def stage_receipt(self, n, rec):
+   796	        key = f"{n}:{rec['head']}"
+   797	        if self.receipt_matches(n, rec):
+   798	            return
+   799	        f = self.dir / f"pr{n}-{rec['head'][:12]}.json"
+   800	        r = run([self.receipt_tool, "mint", "--run-id", rec["run_id"], "--pr", str(n), "--head", rec["head"],
+   801	                 "--author-lane", self.a.author_lane, "--out", str(f)], cwd=self.W, check=False, stage="receipt", timeout=300)
+   802	        if r.returncode != 0 or not f.is_file():
+   803	            raise Stop("receipt", f"mint failed: {(r.stderr or r.stdout).strip()[:200]}")
+   804	        lane = json.loads(f.read_text()).get("reviewer_lane", "")
+   805	        if lane.strip().lower() != rec["reviewer"]:
+   806	            raise Stop("receipt", f"receipt reviewer_lane {lane!r} != Reviewed-by {rec['reviewer']!r} in the PR body")
+   807	        r = run([self.receipt_tool, "publish", str(f)], cwd=self.W, check=False, stage="receipt", timeout=1800)
+   808	        if r.returncode != 0:
+   809	            raise Stop("receipt", f"publish failed: {(r.stderr or r.stdout).strip()[:200]}")
+   810	        self.save(receipt=key, receipt_meta=self.receipt_meta(rec))
+   811	        say(f"receipt published for PR #{n}")
+   812
+   813	    # ---- checks and merge
+   814	    def required_checks(self, repo, deadline):
+   815	        out = self.gh_poll(deadline, "api", f"repos/{repo}/branches/main/protection/required_status_checks", soft=True)
+   816	        if out is None:
+   817	            return None
+   818	        try:
+   819	            d = json.loads(out)
+   820	        except ValueError:
+   821	            return None
+   822	        self.strict = bool(d.get("strict"))
+   823	        return set(d.get("contexts") or []) | {c.get("context") for c in d.get("checks") or [] if c.get("context")}
+   824
+   825	    def classify(self, c, repo):
+
+exec
+/run/current-system/sw/bin/zsh -lc "nl -ba config/review-criteria/dependency-bump.md | sed -n '12,70p'; nl -ba scripts/ai/aq-land | sed -n '120,178p'" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+ succeeded in 0ms:
+    12	8. End with an "Upstream changes reviewed" list: package, range, relevant changes or "none relevant".
+   120	)
+   121	UPSTREAM_ITEM = re.compile(
+   122	    r"^(?:\*\*)?[A-Za-z@][A-Za-z0-9@._/\-]*?(?:\*\*)?[\s:(]+.*?"
+   123	    r"(?:v?\d+(?:\.\d+)*(?:[-+._][A-Za-z0-9.+-]+)?|\b[0-9a-f]{7,40}\b)"
+   124	    r"\s*(?:->|→|=>|\.\.|\bto\b)\s*"
+   125	    r"(?:v?\d+(?:\.\d+)*(?:[-+._][A-Za-z0-9.+-]+)?|\b[0-9a-f]{7,40}\b)",
+   126	    re.I,
+   127	)
+   128	FAST_LANE_SECURITY_PREFIX = (
+   129	    "Check correctness, tests, and security of the change (including manifest build, install, and "
+   130	    "lifecycle scripts, source/index URLs, and non-dependency fields).\n\n"
+   131	)
+   132
+   133
+   134	def extract_upstream_changes(text: str) -> list[str]:
+   135	    """Extract deduplicated 'Upstream changes reviewed' items from the final matching section."""
+   136	    matches = list(UPSTREAM_HDR.finditer(text or ""))
+   137	    if not matches:
+   138	        return []
+   139	    m = matches[-1]
+   140	    raw: list[str] = []
+   141	    inline = (m.group(1) or "").strip()
+   142	    seen_nonempty = bool(inline)
+   143	    if inline:
+   144	        raw.append(inline)
+   145	    tail = (text or "")[m.end():]
+   146	    if tail.startswith("\r\n"):
+   147	        tail = tail[2:]
+   148	    elif tail.startswith("\n"):
+   149	        tail = tail[1:]
+   150	    for line in tail.splitlines():
+   151	        if UPSTREAM_STOP.match(line):
+   152	            break
+   153	        s = line.strip()
+   154	        if not s:
+   155	            if seen_nonempty:
+   156	                break
+   157	            continue
+   158	        seen_nonempty = True
+   159	        raw.append(s)
+   160	    out, seen = [], set()
+   161	    for item in raw:
+   162	        if UPSTREAM_UNAVAILABLE.search(item):
+   163	            return []
+   164	        cleaned = UPSTREAM_BULLET.sub("", item).strip()
+   165	        if len(cleaned) >= 2 and cleaned.startswith("`") and cleaned.endswith("`"):
+   166	            cleaned = cleaned[1:-1].strip()
+   167	        if UPSTREAM_UNAVAILABLE.search(cleaned):
+   168	            return []
+   169	        if len(cleaned) < 5 or cleaned.lower() in UPSTREAM_PLACEHOLDERS:
+   170	            continue
+   171	        if not UPSTREAM_ITEM.match(cleaned):
+   172	            continue
+   173	        if cleaned not in seen:
+   174	            seen.add(cleaned)
+   175	            out.append(cleaned)
+   176	    return out
+   177
+   178
+
+exec
+/run/current-system/sw/bin/zsh -lc "nl -ba scripts/ai/aq-review-receipt | sed -n '224,258p'; nl -ba scripts/governance/check-review-disposition.py | sed -n '181,188p'; rg -n 'def test_.*(custom|upstream|metadata|receipt|author_lane)' scripts/testing/test-aq-land.py" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+ succeeded in 0ms:
+   224	        for e in errs:
+   225	            print(f"publish FAILED: {e}", file=sys.stderr)
+   226	        return 1
+   227	    path = f"receipts/pr{r['pr']}-{r['reviewed_head_sha'][:12]}.json"
+   228	    blob_text = json.dumps(r, indent=2) + "\n"
+   229	    env_id = {"GIT_AUTHOR_NAME": "aq-review-receipt", "GIT_AUTHOR_EMAIL": RECEIPT_EMAIL,
+   230	              "GIT_COMMITTER_NAME": "aq-review-receipt", "GIT_COMMITTER_EMAIL": RECEIPT_EMAIL}
+   231	    ref = f"refs/heads/{RECEIPT_BRANCH}"
+   232	    last = ""
+   233	    for _ in range(PUBLISH_RETRIES):
+   234	        try:
+   235	            parent = ""
+   236	            if _git(root, "ls-remote", a.remote, ref):
+   237	                _git(root, "fetch", "--no-tags", "-q", a.remote, ref)
+   238	                parent = _git(root, "rev-parse", "FETCH_HEAD")
+   239	            with tempfile.TemporaryDirectory() as td:
+   240	                env = {**os.environ, **env_id, "GIT_INDEX_FILE": os.path.join(td, "index")}
+   241	                if parent:
+   242	                    _git(root, "read-tree", parent, env=env)
+   243	                    try:
+   244	                        existing = json.loads(_git(root, "show", f"{parent}:{path}"))
+   245	                    except subprocess.CalledProcessError:
+   246	                        existing = None
+   247	                    if existing is not None:
+   248	                        same = {k: v for k, v in existing.items() if k != "created_at"} == {k: v for k, v in r.items() if k != "created_at"}
+   249	                        if same:
+   250	                            print(f"already published: {RECEIPT_BRANCH}:{path}")
+   251	                            return 0
+   252	                        if existing.get("verdict") != "REQUEST_CHANGES":
+   253	                            print(f"publish FAILED: {path} already holds a different {existing.get('verdict')} receipt (append-only)", file=sys.stderr)
+   254	                            return 1
+   255	                blob = _git(root, "hash-object", "-w", "--stdin", input=blob_text)
+   256	                _git(root, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
+   257	                tree = _git(root, "write-tree", env=env)
+   258	                cmd = ["commit-tree", tree, "-m", f"receipt PR {r['pr']} {r['reviewed_head_sha'][:12]} {r['verdict']}"]
+   181	        errs.append("reviewed head tree unavailable")
+   182	    if norm(r["reviewer_lane"]) != norm(reviewer):
+   183	        errs.append("receipt reviewer_lane != Reviewed-by")
+   184	    if norm(r["author_lane"]) != norm(author):
+   185	        errs.append("receipt author_lane != Author-lane")
+   186	    if norm(r["reviewer_lane"]) == norm(r["author_lane"]):
+   187	        errs.append("receipt reviewer_lane == author_lane (self-review)")
+   188	    if r["verdict"] != disp or r["verdict"] == "REQUEST_CHANGES":
+923:    def test_resume_after_published_receipt_conflict_fails_closed_and_recovers_on_new_commit(self):
+969:    def test_upstream_evidence_rejects_unavailable_and_vague_statements(self):
+1074:    def test_fast_lane_verifies_and_publishes_upstream_changes_and_rejects_incomplete_pass(self):
+1143:    def test_receipt_files_in_the_pr_are_refused(self):
+1370:    def test_review_disposition_failure_is_rerun_after_the_receipt_exists(self):
+1526:    def test_receipt_is_published_before_the_pr_body_is_edited(self):
+
+codex
+I found two paths where release-note evidence can disappear. I’m checking how those paths interact with checkpoint reuse and the existing tests.
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/run/current-system/sw/bin/zsh -lc "nl -ba scripts/testing/test-aq-land.py | sed -n '969,1008p;1074,1128p'" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+ succeeded in 0ms:
+   969	    def test_upstream_evidence_rejects_unavailable_and_vague_statements(self):
+   970	        loader = importlib.machinery.SourceFileLoader("aq_land_mod_up", str(TOOL))
+   971	        spec = importlib.util.spec_from_loader("aq_land_mod_up", loader)
+   972	        assert spec is not None
+   973	        mod = importlib.util.module_from_spec(spec)
+   974	        loader.exec_module(mod)
+   975	        extract = vars(mod)["extract_upstream_changes"]
+   976
+   977	        bad_cases = [
+   978	            "Upstream changes reviewed:\n- Could not access the upstream changelog\n",
+   979	            "Upstream changes reviewed:\n- pkg 1.0 -> 2.0: could not access upstream changelog\n",
+   980	            "Upstream changes reviewed:\n- looks fine\n",
+   981	        ]
+   982	        for bad in bad_cases:
+   983	            with self.subTest(bad=bad):
+   984	                self.assertEqual(extract(bad), [])
+   985	                self.tearDown_state()
+   986	                self.gh_state({})
+   987	                self.dep_branch()
+   988	                self.cfg({"gemini": {"mode": "ok", "upstream": bad}, "codex": {"mode": "ok"}})
+   989	                self.land("--author-lane", "dependabot", expect=0)
+   990	                self.assertEqual(self.cp()["review"]["lane"], "codex")
+   991	                self.assertIn("- pkg 1.0 -> 2.0: none relevant", self.pr_body())
+   992
+   993	                self.tearDown_state()
+   994	                self.gh_state({})
+   995	                self.cfg({"gemini": {"mode": "ok", "upstream": bad}, "codex": {"mode": "ok", "upstream": bad}})
+   996	                r = self.land("--author-lane", "dependabot", expect=1)
+   997	                self.assertIn("Upstream changes reviewed", self.stop_line(r))
+   998	                self.assertEqual(self.ghs()["prs"], [])
+   999	                self.assertEqual(self.published(), [])
+  1000
+  1001	        good = "Upstream changes reviewed:\n- pkg 1.0 -> 2.0: none relevant\n"
+  1002	        self.assertEqual(extract(good), ["pkg 1.0 -> 2.0: none relevant"])
+  1003	        self.tearDown_state()
+  1004	        self.gh_state({})
+  1005	        self.dep_branch()
+  1006	        self.cfg({"gemini": {"mode": "ok", "upstream": good}, "codex": {"mode": "ok"}})
+  1007	        self.land("--author-lane", "dependabot", expect=0)
+  1008	        self.assertEqual(len(self.calls("gemini")), 1)
+  1074	    def test_fast_lane_verifies_and_publishes_upstream_changes_and_rejects_incomplete_pass(self):
+  1075	        spec = importlib.util.spec_from_file_location("cpbf", ROOT / "scripts/governance/check-pr-body-format.py")
+  1076	        assert spec is not None and spec.loader is not None
+  1077	        cpbf = importlib.util.module_from_spec(spec)
+  1078	        spec.loader.exec_module(cpbf)
+  1079
+  1080	        self.dep_branch()
+  1081	        self.cfg({"gemini": {"mode": "ok", "upstream": ""}, "codex": {"mode": "ok"}})
+  1082	        self.gh_state({"required": ["never-reported"]})
+  1083	        self.land("--author-lane", "dependabot", expect=1)
+  1084	        self.assertEqual(len(self.calls("gemini")), 1)
+  1085	        self.assertEqual(len(self.calls("codex")), 1)
+  1086	        cp = self.cp()
+  1087	        self.assertEqual(cp["review"]["lane"], "codex")
+  1088	        self.assertEqual(cp["review"]["upstream_changes"], ["pkg 1.0 -> 2.0: none relevant"])
+  1089	        body = self.pr_body()
+  1090	        self.assertIn("Upstream changes reviewed:", body)
+  1091	        self.assertIn("- pkg 1.0 -> 2.0: none relevant", body)
+  1092	        self.assertIn("gemini: PASS omitted 'Upstream changes reviewed' list", body)
+  1093	        self.assertEqual(vars(cpbf)["problems"](body), [])
+  1094
+  1095	        g = self.ghs()
+  1096	        g["required"] = ["test"]
+  1097	        (self.S / "gh.json").write_text(json.dumps(g))
+  1098	        r2 = subprocess.run(
+  1099	            [sys.executable, str(TOOL), "--worktree", str(self.wd), "--title", "t", "--author-lane", "dependabot"],
+  1100	            capture_output=True, text=True, env=self.env, timeout=120,
+  1101	        )
+  1102	        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+  1103	        body2 = self.pr_body()
+  1104	        self.assertEqual(body2.count("Upstream changes reviewed:"), 1)
+  1105	        self.assertEqual(body2.count("- pkg 1.0 -> 2.0: none relevant"), 1)
+  1106	        self.assertEqual(vars(cpbf)["problems"](body2), [])
+  1107
+  1108	        self.tearDown_state()
+  1109	        self.gh_state({})
+  1110	        self.cfg({"gemini": {"mode": "ok", "upstream": ""}, "codex": {"mode": "ok", "upstream": ""}})
+  1111	        r3 = self.land("--author-lane", "dependabot", expect=1)
+  1112	        self.assertIn("Upstream changes reviewed", self.stop_line(r3))
+  1113	        self.assertEqual(self.ghs()["prs"], [])
+  1114	        self.assertEqual(self.published(), [])
+  1115
+  1116
+  1117	class Preflight(Base):
+  1118	    def test_docs_only_change_is_refused_unless_allowed(self):
+  1119	        self.g("reset", "-q", "--hard", "origin/main")
+  1120	        self.change("docs/a.md", "x\n")
+  1121	        self.change(".agent/notes.txt", "x\n")
+  1122	        r = self.land(expect=1)
+  1123	        self.assertIn("documentation-only", self.stop_line(r))
+  1124	        self.assertEqual(self.calls("gemini"), [])
+  1125	        r = self.land("--allow-docs-only", expect=0)
+  1126
+  1127	    def test_code_under_doc_dirs_is_code_but_docs_alone_are_refused(self):
+  1128	        self.g("reset", "-q", "--hard", "origin/main")
+
+exec
+/run/current-system/sw/bin/zsh -lc "rg -n 'custom|incomplete|legacy|summary|preserv|receipt' docs/harness-first/evidence/*aq-land*fast*; git diff origin/main...HEAD -- scripts/ai/aq-land | sed -n '230,350p'" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+ succeeded in 0ms:
+22:- `codex-20261123-130550-yabfvp` review fixes: (1) `config/review-criteria/dependency-bump.md` and `Land.prompt` now keep general correctness, tests, and manifest security/lifecycle-script inspection on the fast lane; (2) `expected_fast_lane`, `effective_criteria`, and `review_valid` recompute expected fast-lane mode, criteria SHA-256, and `upstream_changes` on resume so checkpoint reuse cannot bypass fast-lane or changed-criteria review; (3) `extract_upstream_changes`, `Land.review`, and `Land.body` machine-verify the `"Upstream changes reviewed"` list (rejecting incomplete `PASS` outputs to try the next eligible lane) and publish it once under `### Review record`. Verified with `python3 -m py_compile scripts/ai/aq-land scripts/testing/test-aq-land.py`, `python3 -m unittest scripts/testing/test-aq-land.py` (`94/94`), `python3 scripts/testing/test-aq-land-outcome.py` (`4/4`), and `python3 scripts/testing/test-aq-land-pre-review-gate.py` (`4/4`).
+23:- `codex-20261123-133224-jk85qg` review fixes: (1) `Land.review`, `Land.review_valid`, `Land.stage_receipt`, `Land.settled`, and `Land.locked` now bind checkpoints and receipts to `author_lane`, `run_id`, `reviewer`, and `disposition` via `receipt_meta` and `receipt_matches`, short-circuiting `stage_receipt` only on full metadata match and failing closed before re-review or PR body mutation when a head already holds a published receipt on the append-only `review-receipts` branch; (2) `extract_upstream_changes` adds `UPSTREAM_UNAVAILABLE` and `UPSTREAM_ITEM` to reject unavailable/unverified statements across the entire section and require a package identifier with an explicit `old -> new` version/commit range; (3) `Land.load_criteria_snapshot` snapshots criteria bytes and SHA-256 once pre-dispatch in `Land.review` so mid-review criteria edits cannot taint the stored hash. Verified with `python3 -m py_compile scripts/ai/aq-land scripts/testing/test-aq-land.py`, `ruff check scripts/testing/test-aq-land.py` (`All checks passed!`), `ruff check scripts/ai/aq-land` (0 new findings in edited lines; 6 pre-existing `B904`), `python3 -m unittest scripts/testing/test-aq-land.py` (`97/97` in `286.104s`), `python3 scripts/testing/test-aq-land-outcome.py` (`4/4`), and `python3 scripts/testing/test-aq-land-pre-review-gate.py` (`4/4`).
+             pfiles[lane] = pf
+         for lane in order:
+             say(f"review of {head[:9]} by {lane}")
+@@ -540,8 +689,17 @@ class Land:
+                     raise Stop("review", f"{lane} run {rid} returned {detail} but its reply says it could not run and names no finding; "
+                                          f"{hint} (see {self.dir})")
+                 raise Stop("review", f"{lane} run {rid} returned {detail}; fix the findings (see {self.dir})")
++            upstream: list[str] = []
++            if self.fast_lane == "dependency-bump" and not self.a.criteria_file:
++                upstream = extract_upstream_changes(rtext)
++                if not upstream:
++                    notes.append(f"{lane}: PASS omitted 'Upstream changes reviewed' list")
++                    say(f"lane {lane} PASS omitted 'Upstream changes reviewed' list; trying the next eligible lane")
++                    continue
+             rec = {"head": head, "run_id": rid, "lane": lane, "reviewer": LANES[lane][0], "disposition": detail,
+-                   "subject": hashlib.sha256((diff + "\n").encode()).hexdigest(), "notes": notes}
++                   "subject": hashlib.sha256((diff + "\n").encode()).hexdigest(), "notes": notes,
++                   "author_lane": self.a.author_lane, "fast_lane": self.fast_lane,
++                   "criteria_mode": mode, "criteria_sha256": csha, "upstream_changes": upstream}
+             self.save(review=rec)
+             say(f"review {rid}: {detail}")
+             return rec
+@@ -574,14 +732,24 @@ class Land:
+             raise Stop("pr", "no --body-file and no saved body at " + str(self.dir / "body.md"))
+         lines = src.read_text().splitlines()
+         keep, drop_heading = [], re.compile(r"^###\s+Review record\s*$")
+-        for l in lines:
+-            if drop_heading.match(l) or any(l.startswith(k + ":") for k in RECORD_KEYS):
++        skip_upstream = False
++        for line in lines:
++            if skip_upstream:
++                if re.match(r"^\s*[-*\u2022]\s+", line):
++                    continue
++                skip_upstream = False
++            if line.startswith("Upstream changes reviewed:"):
++                skip_upstream = True
++                continue
++            if drop_heading.match(line) or any(line.startswith(k + ":") for k in RECORD_KEYS):
+                 continue
+-            keep.append(l)
++            keep.append(line)
+         subs = "; ".join(rec["notes"]) or "none"
+         block = ["### Review record", f"Author-lane: {self.a.author_lane}", f"Review-Disposition: {rec['disposition']}",
+-                 f"Reviewed-subject-sha256: {rec['subject']}", f"Reviewed-head-sha: {rec['head']}", f"Reviewed-by: {rec['reviewer']}", "",
+-                 f"Review history: run {rec['run_id']} ({rec['lane']}) reviewed {rec['head'][:12]}. Lane substitutions: {subs}.", ""]
++                 f"Reviewed-subject-sha256: {rec['subject']}", f"Reviewed-head-sha: {rec['head']}", f"Reviewed-by: {rec['reviewer']}"]
++        if rec.get("upstream_changes"):
++            block += ["Upstream changes reviewed:", *[f"- {item}" for item in rec["upstream_changes"]]]
++        block += ["", f"Review history: run {rec['run_id']} ({rec['lane']}) reviewed {rec['head'][:12]}. Lane substitutions: {subs}.", ""]
+         i = next((n for n, l in enumerate(keep) if l.strip() == "## What"), None)
+         if i is None:
+             raise Stop("pr", "body file has no '## What' heading")
+@@ -610,9 +778,23 @@ class Land:
+         self.save(pr=n)
+         return n
+
++    def receipt_meta(self, rec) -> dict:
++        return {
++            "run_id": rec["run_id"],
++            "author_lane": self.a.author_lane,
++            "reviewer": rec["reviewer"],
++            "disposition": rec["disposition"],
++        }
++
++    def receipt_matches(self, n, rec) -> bool:
++        if not rec or self.cp.get("receipt") != f"{n}:{rec['head']}":
++            return False
++        saved = self.cp.get("receipt_meta")
++        return saved is None or saved == self.receipt_meta(rec)
++
+     def stage_receipt(self, n, rec):
+         key = f"{n}:{rec['head']}"
+-        if self.cp.get("receipt") == key:
++        if self.receipt_matches(n, rec):
+             return
+         f = self.dir / f"pr{n}-{rec['head'][:12]}.json"
+         r = run([self.receipt_tool, "mint", "--run-id", rec["run_id"], "--pr", str(n), "--head", rec["head"],
+@@ -625,7 +807,7 @@ class Land:
+         r = run([self.receipt_tool, "publish", str(f)], cwd=self.W, check=False, stage="receipt", timeout=1800)
+         if r.returncode != 0:
+             raise Stop("receipt", f"publish failed: {(r.stderr or r.stdout).strip()[:200]}")
+-        self.save(receipt=key)
++        self.save(receipt=key, receipt_meta=self.receipt_meta(rec))
+         say(f"receipt published for PR #{n}")
+
+     # ---- checks and merge
+@@ -798,7 +980,7 @@ class Land:
+         r = run(["git", "-C", self.W, "ls-remote", "origin", f"refs/heads/{self.branch}"], timeout=120, check=False).stdout.split()
+         rec = self.cp.get("review")
+         return bool(pr and pr["state"] == "OPEN" and r and r[0] == h and self.review_valid(rec, h)
+-                    and self.cp.get("receipt") == f"{pr['number']}:{rec['head']}" and not self.git("diff", "--cached", "--name-only"))
++                    and self.receipt_matches(pr["number"], rec) and not self.git("diff", "--cached", "--name-only"))
+
+     def main_advanced(self):
+         run(["git", "-C", self.W, "fetch", "-q", "origin"], timeout=180, stage="merge")
+@@ -812,6 +994,13 @@ class Land:
+             self.check_owned(self.changed_paths(), recheck=True)  # HEAD may have moved since preflight; before each review and the push
+             rec = self.cp.get("review")
+             if not self.review_valid(rec, head):
++                if str(self.cp.get("receipt") or "").endswith(f":{head}"):
++                    raise Stop(
++                        "receipt",
++                        f"head {head[:12]} already has a published receipt ({self.cp.get('receipt')}) on the append-only "
++                        "review-receipts branch under different review/criteria; create a new commit "
++                        "(e.g. git commit --allow-empty) to re-review and publish a new receipt",
++                    )
+                 if not gated:
+                     self.gate_committed()
+                     gated = True
+@@ -910,7 +1099,8 @@ def main():
+     ap.add_argument("--commit-msg-file", default="")
+     ap.add_argument("--criteria-file", default="")
+     ap.add_argument("--author-lane", default="claude")
+-    ap.add_argument("--lanes", default=os.environ.get("AQ_LAND_LANES", "gemini,codex,local"))
++    ap.add_argument("--lanes", default=os.environ.get("AQ_LAND_LANES", ""),
++                    help="review lanes in order (default gemini,codex,local; gemini,codex on the dependency-bump fast lane)")
+     ap.add_argument("--allow-docs-only", action="store_true")
+     ap.add_argument("--max-updates", type=int, default=env_int("AQ_LAND_MAX_UPDATES", 3),
+                     help="max gh pr update-branch rounds when main moves past the PR before merge (env AQ_LAND_MAX_UPDATES)")
+
+exec
+/run/current-system/sw/bin/zsh -lc "git diff origin/main...HEAD --stat; git ls-files | wc -l; nl -ba config/review-criteria/dependency-bump.md | sed -n '1,13p'; nl -ba scripts/ai/aq-land | sed -n '525,533p;734,751p;777,793p'" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+ succeeded in 0ms:
+ config/review-criteria/dependency-bump.md          |  12 +
+ .../2026-11-19-aq-land-dependabot-fast-lane.md     |  32 ++
+ scripts/ai/aq-land                                 | 232 ++++++++++-
+ scripts/testing/test-aq-land.py                    | 445 ++++++++++++++++++++-
+ 4 files changed, 693 insertions(+), 28 deletions(-)
+7910
+     1	# Dependency-bump review criteria
+     2
+     3	This PR only changes dependency manifests. Review both the manifest diff itself and the upstream changes across the full version range. Web access is expected.
+     4
+     5	1. Inspect the manifest diff itself for correctness, tests, and security: verify that only expected dependency version/lock changes occurred, and explicitly flag any unexpected build, install, or lifecycle script edits (e.g., package.json scripts/postinstall/preinstall, pyproject.toml [build-system], Cargo.toml build/features, custom registry/index/git/tarball source URLs, relaxed hashes/pins, or non-dependency behavior changes).
+     6	2. Name each package and its old -> new version range.
+     7	3. Read the upstream release notes / changelog / breaking-change list for the WHOLE range, not only the last release.
+     8	4. List removed or renamed APIs, flags and options, changed defaults, runtime/Python/platform requirement changes, and data or config migrations.
+     9	5. Grep the worktree for our usage of the affected package APIs and say whether any usage is affected.
+    10	6. Say whether the new floor is installable for our runtime (for example Python version constraints, platform wheels).
+    11	7. Return PASS only when nothing relevant breaks. Otherwise return REQUEST_CHANGES and name the adaptation needed.
+    12	8. End with an "Upstream changes reviewed" list: package, range, relevant changes or "none relevant".
+   525	        if exp_mode == "custom":
+   526	            return rec.get("criteria_mode") == "custom" and rec.get("criteria_sha256") == exp_sha
+   527	        return rec.get("criteria_mode") in (None, "", "default")
+   528
+   529	    def detect_fast_lane(self, head, base="refs/remotes/origin/main"):
+   530	        """Dependabot + manifest-only net diff of base...head -> 'dependency-bump'.
+   531
+   532	        Called from review() with the same pinned range the reviewer's diff is built from, on every round.
+   533	        Glob semantics match the harness-first evidence gate.
+   734	        keep, drop_heading = [], re.compile(r"^###\s+Review record\s*$")
+   735	        skip_upstream = False
+   736	        for line in lines:
+   737	            if skip_upstream:
+   738	                if re.match(r"^\s*[-*\u2022]\s+", line):
+   739	                    continue
+   740	                skip_upstream = False
+   741	            if line.startswith("Upstream changes reviewed:"):
+   742	                skip_upstream = True
+   743	                continue
+   744	            if drop_heading.match(line) or any(line.startswith(k + ":") for k in RECORD_KEYS):
+   745	                continue
+   746	            keep.append(line)
+   747	        subs = "; ".join(rec["notes"]) or "none"
+   748	        block = ["### Review record", f"Author-lane: {self.a.author_lane}", f"Review-Disposition: {rec['disposition']}",
+   749	                 f"Reviewed-subject-sha256: {rec['subject']}", f"Reviewed-head-sha: {rec['head']}", f"Reviewed-by: {rec['reviewer']}"]
+   750	        if rec.get("upstream_changes"):
+   751	            block += ["Upstream changes reviewed:", *[f"- {item}" for item in rec["upstream_changes"]]]
+   777	                say(f"PR #{n} body updated for reviewed head {rec['head'][:9]}")
+   778	        self.save(pr=n)
+   779	        return n
+   780
+   781	    def receipt_meta(self, rec) -> dict:
+   782	        return {
+   783	            "run_id": rec["run_id"],
+   784	            "author_lane": self.a.author_lane,
+   785	            "reviewer": rec["reviewer"],
+   786	            "disposition": rec["disposition"],
+   787	        }
+   788
+   789	    def receipt_matches(self, n, rec) -> bool:
+   790	        if not rec or self.cp.get("receipt") != f"{n}:{rec['head']}":
+   791	            return False
+   792	        saved = self.cp.get("receipt_meta")
+   793	        return saved is None or saved == self.receipt_meta(rec)
+
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+hook: PreToolUse Completed
+exec
+/run/current-system/sw/bin/zsh -lc "nl -ba scripts/testing/test-aq-land.py | sed -n '895,968p'; git status --short" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+exec
+/run/current-system/sw/bin/zsh -lc "nl -ba scripts/ai/aq-land | sed -n '534,610p;758,778p'; rg -n 'dependabot_manifest_exemption|dependabot\\[bot\\]' config/harness-first-policy.json scripts/governance/check-harness-first-evidence.py" in /home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08
+ exited 2 in 0ms:
+   534	        """
+   535	        self.fast_lane = self.expected_fast_lane(head, base, log=True)
+   536	        self.save(fast_lane=self.fast_lane)
+   537
+   538	    def lane_plan(self, diff_bytes):
+   539	        author = (self.a.author_lane or "").strip().lower()
+   540	        author = "local" if author.startswith("local") else author
+   541	        order, skipped = [], []
+   542	        lanes = self.a.lanes or (os.environ.get("AQ_LAND_DEP_LANES", "gemini,codex") if getattr(self, "fast_lane", "") else "gemini,codex,local")
+   543	        for lane in [x for x in lanes.split(",") if x]:
+   544	            if lane not in LANES:
+   545	                raise Stop("review", f"unknown lane {lane!r}")
+   546	            if lane == author:
+   547	                skipped.append(f"{lane}: author's lane")
+   548	            elif lane == "local" and self.trust_critical:
+   549	                skipped.append("local: change touches gates/trunk/review authority; needs codex or gemini")
+   550	            elif lane == "local" and getattr(self, "fast_lane", "") and not self.a.criteria_file:
+   551	                skipped.append("local: dependency-bump fast lane requires release-note lookup; use gemini or codex")
+   552	            elif lane == "local" and diff_bytes > env_int("AQ_LAND_LOCAL_MAX_DIFF", 30000):
+   553	                skipped.append(f"local: diff {diff_bytes} bytes over the small-diff limit")
+   554	            else:
+   555	                order.append(lane)
+   556	        return order, skipped
+   557
+   558	    def prompt(self, lane, head, diff_file, diff_text, crit: str | None = None):
+   559	        if crit is None:
+   560	            crit = self.load_criteria_snapshot(getattr(self, "fast_lane", ""))[2]
+   561	        p = [f"Independent review (you are not the author). Subject: branch {self.branch}, head {head}, base origin/main."]
+   562	        if lane == "local":
+   563	            p += ["Answer from the diff below alone.", "", crit, "", "```diff", diff_text, "```"]
+   564	        else:
+   565	            p += [f"Full net diff vs main: {diff_file}", f"Worktree: {self.W}", "",
+   566	                  f"Read every repository file under the worktree path {self.W}. The main checkout (any repository path outside "
+   567	                  ".agents/delegation/worktrees) is out of date for this change: findings based on files read there are wrong. "
+   568	                  "Do not run test suites; the author and CI run them.", "", crit]
+   569	        p += ["", "End your answer with exactly these two lines:", f"Reviewed-head-sha: {head}",
+   570	              "Review-Disposition: <PASS|PASS_WITH_FOLLOWUPS|REQUEST_CHANGES>", "Use REQUEST_CHANGES only for a concrete defect you can name."]
+   571	        return "\n".join(p) + "\n"
+   572
+   573	    def run_lane(self, lane, head, pfile, notes=None):
+   574	        """Return (kind, detail, run_id, text). A transport failure (network blip, not a lane verdict) is retried once after a short wait."""
+   575	        res = self._run_lane(lane, head, pfile, notes)
+   576	        if res[:2] == ("unavailable", "transport error"):
+   577	            say(f"{lane} transport error; retrying once")
+   578	            time.sleep(env_int("AQ_LAND_TRANSPORT_WAIT_S", 20))
+   579	            res = self._run_lane(lane, head, pfile, notes)
+   580	        return res
+   581
+   582	    def _run_lane(self, lane, head, pfile, notes=None):
+   583	        """kind is ok|negative|unavailable. Gemini retries once on another model after a quota error."""
+   584	        if lane != "gemini":
+   585	            return self.run_once(lane, head, pfile)
+   586	        model = os.environ.get("AQ_LAND_GEMINI_MODEL") or GEMINI_MODEL
+   587	        res = self.run_once(lane, head, pfile, model)
+   588	        if res[0] == "unavailable" and res[1] == "quota error" and model != GEMINI_FALLBACK_MODEL:
+   589	            if notes is not None:
+   590	                notes.append(f"gemini: model {model} quota error; retried with {GEMINI_FALLBACK_MODEL}")
+   591	            say(f"gemini model {model} hit a quota error; retrying once with {GEMINI_FALLBACK_MODEL}")
+   592	            res = self.run_once(lane, head, pfile, GEMINI_FALLBACK_MODEL)
+   593	        return res
+   594
+   595	    def run_once(self, lane, head, pfile, model=""):
+   596	        agent, hard, stall = LANES[lane]
+   597	        hard = env_int("AQ_LAND_REVIEW_TIMEOUT_S", hard)
+   598	        stall = env_int("AQ_LAND_STALL_S", stall) if stall else 0  # the override tunes streaming lanes; it cannot re-enable it for the others
+   599	        tool = str(self.delegates / f"delegate-to-{lane}")
+   600	        if lane == "codex":
+   601	            b = run([tool, "--budget-check-only", "--role", "review"], cwd=self.W, check=False, stage="review", timeout=60)
+   602	            if b.returncode != 0:
+   603	                return "unavailable", f"budget refused (exit {b.returncode})", "", ""
+   604	        cmd = {"gemini": ["--role", "reviewer", "--mode", "plan", "--model", model, "--wait"],
+   605	               "codex": ["--role", "review", "--mode", "safe", "--shared", "--wait"],
+   606	               "local": ["--mode", "direct", "--role", "reviewer", "--wait", "--timeout", str(hard), "--max-tokens", "900"]}[lane]
+   607	        out = self.dir / f"review-{lane}-{head[:12]}{'-' + model if model else ''}.out"
+   608	        with open(out, "w") as fh:
+   609	            try:
+   610	                proc = subprocess.Popen([tool, *cmd, "--prompt-file", str(pfile)], cwd=self.W, stdout=fh, stderr=subprocess.STDOUT,
+   758	    def stage_pr(self, rec, edit=True):
+   759	        pr = self.find_pr()
+   760	        bf = self.dir / "body.md"
+   761	        bf.write_text(self.body(rec))
+   762	        self.pr_created = pr is None
+   763	        if pr is None:
+   764	            if not self.a.title or not self.a.body_file:
+   765	                raise Stop("pr", "no open PR: --title and --body-file are required to create one")
+   766	            out = self.gh("pr", "create", "--base", "main", "--head", self.branch, "--title", self.a.title, "--body-file", str(bf)).stdout
+   767	            m = re.search(r"/pull/(\d+)", out) or re.search(r"(\d+)\s*$", out.strip())
+   768	            if not m:
+   769	                raise Stop("pr", "could not read the PR number from gh pr create")
+   770	            n = int(m.group(1))
+   771	            say(f"PR #{n} created")
+   772	        else:
+   773	            n = pr["number"]
+   774	            live = self.ghjson("pr", "view", str(n), "--json", "body").get("body") or ""
+   775	            if edit and live.strip() != bf.read_text().strip():
+   776	                self.gh("pr", "edit", str(n), "--body-file", str(bf))
+   777	                say(f"PR #{n} body updated for reviewed head {rec['head'][:9]}")
+   778	        self.save(pr=n)
+rg: scripts/governance/check-harness-first-evidence.py: No such file or directory (os error 2)
+config/harness-first-policy.json:39:  "dependabot_manifest_exemption": {
+config/harness-first-policy.json:40:    "author": "dependabot[bot]",
+
+ succeeded in 16ms:
+   895	        self.assertEqual(self.published(), [])
+   896	        self.land("--author-lane", "dependabot", expect=0)
+   897	        self.assertEqual(len(self.calls("gemini")), 2)
+   898	        cp = self.cp()
+   899	        self.assertEqual(cp["fast_lane"], "dependency-bump")
+   900	        self.assertEqual(cp["review"]["criteria_mode"], "dependency-bump")
+   901	        self.assertEqual(cp["review"]["author_lane"], "dependabot")
+   902	        self.assertEqual(cp["review"]["upstream_changes"], ["pkg 1.0 -> 2.0: none relevant"])
+   903	        self.assertEqual(len(self.published()), 1)
+   904	        self.assertEqual(self.ghs()["prs"][0]["state"], "MERGED")
+   905	        body = self.pr_body()
+   906	        self.assertIn("Upstream changes reviewed:", body)
+   907	        self.assertIn("- pkg 1.0 -> 2.0: none relevant", body)
+   908
+   909	        self.tearDown_state()
+   910	        self.gh_state({"kill": "after_push"})
+   911	        crit = self.S / "crit_v1.md"
+   912	        crit.write_text("CRITERIA V1\n")
+   913	        first2 = self.land("--author-lane", "claude", "--criteria-file", str(crit))
+   914	        self.assertEqual(first2.returncode, -9, first2.stderr)
+   915	        self.assertEqual(self.published(), [])
+   916	        crit.write_text("CRITERIA V2\n")
+   917	        self.land("--author-lane", "claude", "--criteria-file", str(crit), expect=0)
+   918	        self.assertEqual(len(self.calls("gemini")), 2)
+   919	        self.assertIn("CRITERIA V2", (self.S / "prompt-gemini.txt").read_text())
+   920	        self.assertEqual(len(self.published()), 1)
+   921	        self.assertEqual(self.ghs()["prs"][0]["state"], "MERGED")
+   922
+   923	    def test_resume_after_published_receipt_conflict_fails_closed_and_recovers_on_new_commit(self):
+   924	        self.dep_branch()
+   925	        self.cfg({"gemini": {"mode": "ok"}})
+   926	        self.gh_state({"required": ["never-reported"]})
+   927	        self.land("--author-lane", "claude", expect=1)
+   928	        initial_pr_body = self.pr_body()
+   929	        self.assertEqual(len(self.calls("gemini")), 1)
+   930	        self.assertEqual(len(self.published()), 1)
+   931
+   932	        r = self.land("--author-lane", "dependabot", expect=1)
+   933	        self.assertIn("append-only", self.stop_line(r))
+   934	        self.assertEqual(len(self.calls("gemini")), 1)
+   935	        self.assertEqual(self.pr_body(), initial_pr_body)
+   936
+   937	        next((self.S / "state").glob("*/checkpoint.json")).unlink()
+   938	        r2 = self.land("--author-lane", "dependabot", expect=1)
+   939	        self.assertIn("append-only", self.stop_line(r2))
+   940	        self.assertEqual(self.pr_body(), initial_pr_body)
+   941	        self.assertEqual(len(self.published()), 1)
+   942
+   943	        self.tearDown_state()
+   944	        self.gh_state({"required": ["never-reported"]})
+   945	        crit = self.S / "crit_pub.md"
+   946	        crit.write_text("CRITERIA V1\n")
+   947	        self.land("--author-lane", "claude", "--criteria-file", str(crit), expect=1)
+   948	        body_v1 = self.pr_body()
+   949	        crit.write_text("CRITERIA V2\n")
+   950	        r3 = self.land("--author-lane", "claude", "--criteria-file", str(crit), expect=1)
+   951	        self.assertIn("append-only", self.stop_line(r3))
+   952	        self.assertEqual(len(self.calls("gemini")), 1)
+   953	        self.assertEqual(self.pr_body(), body_v1)
+   954
+   955	        self.change("requirements.txt", "pkg==2.1\n")
+   956	        new_head = self.g("rev-parse", "HEAD")
+   957	        g = self.ghs()
+   958	        g["required"] = ["test"]
+   959	        (self.S / "gh.json").write_text(json.dumps(g))
+   960	        self.land("--author-lane", "dependabot", expect=0)
+   961	        self.assertEqual(len(self.calls("gemini")), 2)
+   962	        self.assertEqual(len(self.published()), 2)
+   963	        body_final = self.pr_body()
+   964	        self.assertIn("Upstream changes reviewed:", body_final)
+   965	        self.assertIn("- pkg 1.0 -> 2.0: none relevant", body_final)
+   966	        self.assertIn(f"Reviewed-head-sha: {new_head}", body_final)
+   967	        self.assertEqual(self.ghs()["prs"][0]["state"], "MERGED")
+   968
+
+context compacted
+codex
+Request changes. The fast lane can accept incomplete release-note evidence, and PR body regeneration can erase release notes the author supplied.
+
+1. **Incomplete release-note evidence passes the gate.** A reviewer can return `PASS` with only `- pkg 1.0 -> 2.0`, even when the PR updates multiple packages. The parser accepts the version pair without a change summary, and the gate checks only that the extracted text is nonempty. Validate coverage against every bumped package and require a summary or an explicit statement that no upstream changes affect the integration. [Parser](/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08/scripts/ai/aq-land:150) · [Review gate](/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08/scripts/ai/aq-land:692)
+2. **PR body regeneration can delete author-supplied release notes.** `Land.body` removes every `Upstream changes reviewed:` block and its following bullets wherever they appear. Standard and custom-criteria reviews leave the generated replacement empty, so a dependency PR using `--body-file` silently loses that evidence. Limit replacement to the generated review block and add a preservation test. [PR body generation](/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08/scripts/ai/aq-land:735) · [Existing resume test](/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08/scripts/testing/test-aq-land.py:1095)
+3. **Legacy checkpoints can leave a PR body and its signed receipt bound to different author lanes.** A pre-upgrade checkpoint lacks `author_lane` and `receipt_meta`. Resuming the same head with a different standard author lane can reuse the receipt and rewrite the PR body under the new lane. The governance verifier then rejects the mismatch. Verify the signed binding before editing a PR resumed from a legacy checkpoint. [Checkpoint validation](/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08/scripts/ai/aq-land:507) · [Receipt matching](/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08/scripts/ai/aq-land:789) · [Governance verifier](/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08/scripts/governance/check-review-disposition.py:184)
+
+I verified the exact head and matched the supplied diff against `origin/main`. The review covered the diff and the affected code and test paths in the named worktree. I did not read the entire repository or run test suites.
+
+Reviewed-head-sha: ef9c22c71113e0581471f0f2aca664c2fd2898be
+Review-Disposition: REQUEST_CHANGES
+tokens used
+100,620
+Request changes. The fast lane can accept incomplete release-note evidence, and PR body regeneration can erase release notes the author supplied.
+
+1. **Incomplete release-note evidence passes the gate.** A reviewer can return `PASS` with only `- pkg 1.0 -> 2.0`, even when the PR updates multiple packages. The parser accepts the version pair without a change summary, and the gate checks only that the extracted text is nonempty. Validate coverage against every bumped package and require a summary or an explicit statement that no upstream changes affect the integration. [Parser](/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08/scripts/ai/aq-land:150) · [Review gate](/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08/scripts/ai/aq-land:692)
+2. **PR body regeneration can delete author-supplied release notes.** `Land.body` removes every `Upstream changes reviewed:` block and its following bullets wherever they appear. Standard and custom-criteria reviews leave the generated replacement empty, so a dependency PR using `--body-file` silently loses that evidence. Limit replacement to the generated review block and add a preservation test. [PR body generation](/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08/scripts/ai/aq-land:735) · [Existing resume test](/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08/scripts/testing/test-aq-land.py:1095)
+3. **Legacy checkpoints can leave a PR body and its signed receipt bound to different author lanes.** A pre-upgrade checkpoint lacks `author_lane` and `receipt_meta`. Resuming the same head with a different standard author lane can reuse the receipt and rewrite the PR body under the new lane. The governance verifier then rejects the mismatch. Verify the signed binding before editing a PR resumed from a legacy checkpoint. [Checkpoint validation](/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08/scripts/ai/aq-land:507) · [Receipt matching](/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08/scripts/ai/aq-land:789) · [Governance verifier](/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/.claude/worktrees/agent-ab3135bf2e1197f08/scripts/governance/check-review-disposition.py:184)
+
+I verified the exact head and matched the supplied diff against `origin/main`. The review covered the diff and the affected code and test paths in the named worktree. I did not read the entire repository or run test suites.
+
+Reviewed-head-sha: ef9c22c71113e0581471f0f2aca664c2fd2898be
+Review-Disposition: REQUEST_CHANGES
+[delegate-to-codex] Task codex-20261123-135431-ost8kz completed.

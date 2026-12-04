@@ -1,0 +1,139 @@
+diff --git a/config/ci-checks.json b/config/ci-checks.json
+index 3e507d80..707631b6 100644
+--- a/config/ci-checks.json
++++ b/config/ci-checks.json
+@@ -767,6 +767,7 @@
+       "cmd": "scripts/testing/run-test-group.py tests-aq",
+       "paths": [
+         "scripts/testing/run-test-group.py",
++        "scripts/ai/aq-resume",
+         "scripts/ai/aq-land",
+         "scripts/ai/lib/merge_manifests.py",
+         "scripts/ai/aq-context-packet",
+@@ -836,6 +837,7 @@
+         "scripts/testing/test-aq-report-route-telemetry.py",
+         "scripts/testing/test-aq-report-runtime-actions.py",
+         "scripts/testing/test-aq-review-receipt.py",
++        "scripts/testing/test-aq-resume.py",
+         "scripts/testing/test-aq-router.sh",
+         "scripts/testing/test-aq-rsi-pending.py",
+         "scripts/testing/test-aq-rsi.py",
+@@ -933,6 +935,7 @@
+         "scripts/testing/test-aq-report-route-telemetry.py",
+         "scripts/testing/test-aq-report-runtime-actions.py",
+         "scripts/testing/test-aq-review-receipt.py",
++        "scripts/testing/test-aq-resume.py",
+         "scripts/testing/test-aq-router.sh",
+         "scripts/testing/test-aq-rsi-pending.py",
+         "scripts/testing/test-aq-rsi.py",
+diff --git a/docs/harness-first/evidence/2026-11-25-resume-queue-discovery.md b/docs/harness-first/evidence/2026-11-25-resume-queue-discovery.md
+new file mode 100644
+index 00000000..079d9550
+--- /dev/null
++++ b/docs/harness-first/evidence/2026-11-25-resume-queue-discovery.md
+@@ -0,0 +1,7 @@
++# Returning-agent queue discovery
++
++The shared checkpoint had an outdated next action, and the resume CLI omitted the canonical catch-up queue. The host checkpoint now points to the pickup manifest. The CLI change makes the queue discoverable even when the handoff concerns another task.
++
++Run `python3 scripts/testing/test-aq-resume.py` to exercise the CLI from a different directory with the queue present and absent. The shared-host claim probe accepted the first owner, rejected a competing owner, and released the claim. Use the primary checkout for claims because claim state is checkout-local.
++
++Cross-provider cold-session pickup and independent review are deferred as of 2026-11-25 until another eligible provider session opens. The shared host carries the outstanding subjects and receipt instructions in .agent/collaboration/slice-hold-20261125/PICKUP.md.
+diff --git a/scripts/ai/aq-resume b/scripts/ai/aq-resume
+index 5e006fc1..453fe514 100755
+--- a/scripts/ai/aq-resume
++++ b/scripts/ai/aq-resume
+@@ -4,7 +4,8 @@ aq-resume — Session recovery and state reconstruction tool.
+
+ Reads .agent/collaboration/RESUME.json, .agent/collaboration/PULSE.log,
+ and .agent/collaboration/HANDOFF.md to provide a high-signal summary
+-for an agent resuming a session after context compaction or failure.
++for an agent resuming a session after context compaction or failure. Points
++to the canonical catch-up queue when it is present.
+ """
+ try:  # aq-usage-hook
+     import importlib.util as _aqu, os as _aqo
+@@ -25,6 +26,7 @@ COLLAB_DIR = REPO_ROOT / ".agent" / "collaboration"
+ RESUME_FILE = COLLAB_DIR / "RESUME.json"
+ PULSE_FILE = COLLAB_DIR / "PULSE.log"
+ HANDOFF_FILE = COLLAB_DIR / "HANDOFF.md"
++CATCHUP_QUEUE_FILE = COLLAB_DIR / "AGENT-CATCHUP-QUEUE.md"
+
+ def get_resume_state():
+     if not RESUME_FILE.exists():
+@@ -124,6 +126,10 @@ def main():
+     else:
+         print(f"  {handoff}")
+
++    if CATCHUP_QUEUE_FILE.is_file():
++        print(f"\nCatch-up Queue: {CATCHUP_QUEUE_FILE}")
++        print("  Read the canonical queue for missed-agent follow-up work.")
++
+     banner = get_inbox_banner()
+     if banner:
+         print()
+diff --git a/scripts/testing/test-aq-resume.py b/scripts/testing/test-aq-resume.py
+new file mode 100644
+index 00000000..d51f0207
+--- /dev/null
++++ b/scripts/testing/test-aq-resume.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++"""Regression checks for aq-resume catch-up queue discovery."""
++
++from __future__ import annotations
++
++import shutil
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++
++
++REPO_ROOT = Path(__file__).resolve().parents[2]
++ENTRYPOINT = REPO_ROOT / "scripts" / "ai" / "aq-resume"
++QUEUE_FILE = REPO_ROOT / ".agent" / "collaboration" / "AGENT-CATCHUP-QUEUE.md"
++
++
++def run_resume(entrypoint: Path, cwd: Path) -> subprocess.CompletedProcess[str]:
++    return subprocess.run(
++        [sys.executable, str(entrypoint)],
++        cwd=cwd,
++        check=False,
++        text=True,
++        capture_output=True,
++    )
++
++
++def test_present_queue_from_any_cwd() -> None:
++    assert QUEUE_FILE.is_file(), f"missing test fixture: {QUEUE_FILE}"
++    with tempfile.TemporaryDirectory() as temp_dir:
++        result = run_resume(ENTRYPOINT, Path(temp_dir))
++
++    assert result.returncode == 0, result.stderr
++    assert f"Catch-up Queue: {QUEUE_FILE}" in result.stdout
++
++
++def test_absent_queue_is_not_claimed() -> None:
++    with tempfile.TemporaryDirectory() as temp_dir:
++        fixture_root = Path(temp_dir) / "fixture"
++        fixture_entrypoint = fixture_root / "scripts" / "ai" / "aq-resume"
++        fixture_entrypoint.parent.mkdir(parents=True)
++        shutil.copy2(ENTRYPOINT, fixture_entrypoint)
++        other_cwd = Path(temp_dir) / "other-cwd"
++        other_cwd.mkdir()
++        result = run_resume(fixture_entrypoint, other_cwd)
++
++    assert result.returncode == 0, result.stderr
++    assert "Catch-up Queue:" not in result.stdout
++
++
++def main() -> int:
++    test_present_queue_from_any_cwd()
++    test_absent_queue_is_not_claimed()
++    print("PASS: aq-resume catch-up queue discovery")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

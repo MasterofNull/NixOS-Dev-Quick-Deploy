@@ -1,150 +1,83 @@
 ---
 name: lean-ctx
-description: Context Runtime for AI Agents — 46 MCP tools, 10 read modes, 90+ shell patterns, tree-sitter AST for 18 languages. Compresses LLM context by up to 99%. Use when reading files, running shell commands, searching code, or exploring directories. Auto-installs if not present.
+description: Use LeanCTX Context Gateway tools to select task-relevant code context, apply supported controls, reuse local knowledge and inspect recorded evidence. Use when lean-ctx MCP tools (ctx_*) are available or file, search or command output needs a focused view.
 ---
 
-# LeanCTX — Context Runtime for AI Agents
+# LeanCTX — Context Gateway for AI agents
 
-LeanCTX optimizes LLM context through 46 MCP tools, 90+ shell compression patterns, and tree-sitter AST parsing for 18 languages. It provides adaptive file reading, cross-session memory (CCP), task-conditioned relevance scoring, and a feedback loop for learning optimal compression.
+Control what your AI can see. LeanCTX provides local context selection,
+supported access and content controls, and evidence of observed context operations
+for existing agents: Select → Control → Learn → Prove. Learn means local task and
+knowledge continuity, not model training. Recovery depends on source or
+archive availability and access permissions. LeanCTX | SDK is the separate
+integration surface for applications.
 
-## Setup (run first)
+lean-ctx shapes context before it reaches you: cached reads, compressed shell
+output, focused search, recovery to exact source. Two rules beat every detail:
 
-Before using lean-ctx, verify it is installed:
+1. **Fewer round trips beat smaller outputs.** One call that answers the
+   question is cheaper than three small ones. Never add a call just to save a
+   few hundred tokens.
+2. **Never wait by polling.** Do not loop `sleep` + status checks (see below).
 
-```bash
-which lean-ctx || bash scripts/install.sh
-```
+## Intent → tool
 
-If the install script is not available locally, install manually:
+| You want to… | Call |
+|---|---|
+| Understand how something works (unknown location) | `ctx_compose(task)` — ranked files + source in one call; use it FIRST instead of search→read→read |
+| Find the exact definition of a symbol | `ctx_search(action="symbol", name=…)` |
+| Find code by meaning | `ctx_search(action="semantic", query=…)` |
+| Find a text/regex pattern | `ctx_search(pattern=…, path=…)` |
+| Who calls X / what calls X makes | `ctx_callgraph(action="callers"|"callees", symbol=…)` |
+| Read a file you will edit | `ctx_read(path, mode="anchored")` → edit with the host's native edit tool, or `ctx_call(name="ctx_patch", arguments={…})` |
+| Read a file only for context | `ctx_read(path, mode="signatures"|"map")`; a range: `mode="lines:N-M"` |
+| Re-check a file after editing | `ctx_read(path, mode="diff")` |
+| Run a command (build, test, git, …) | `ctx_shell(command)` — output is compressed |
+| List files / directory shape | `ctx_glob(pattern)` / `ctx_tree(path, depth)` |
+| Remember across sessions | `ctx_session(action="finding"|"decision"|"task", value=…)`; durable project facts: `ctx_call(name="ctx_knowledge", arguments={"action": "remember", …})` |
 
-```bash
-# Pinned to yvgude/lean-ctx@1ca1ffcc6fd911f7f3f2e10aae2ca0a7a7a27249 (2026-09-25) — do not float on main; re-pin deliberately when bumping.
-curl -fsSL https://raw.githubusercontent.com/yvgude/lean-ctx/1ca1ffcc6fd911f7f3f2e10aae2ca0a7a7a27249/skills/lean-ctx/scripts/install.sh | bash
-```
+Do not read or search through `ctx_shell` (`cat`, `sed -n`, `grep`, `rg`):
+that bypasses the read cache and symbol index. Use `ctx_read` / `ctx_search`.
 
-After installation, configure the MCP server:
+## Deferred tools (ToolSearch)
 
-```bash
-lean-ctx init --global
-lean-ctx doctor --fix
-```
+If the host lists lean-ctx tools by name only (Claude Code's ToolSearch), load
+what the task needs in **one** call, e.g.
+`select:mcp__lean-ctx__ctx_compose,mcp__lean-ctx__ctx_search,mcp__lean-ctx__ctx_read`.
+Do not fall back to `ctx_shell` for everything because it happens to be loaded.
+A tool named here that your tool list lacks (the default profile shows a
+small core) is still callable: `ctx_call(name="ctx_knowledge", arguments={…})`.
+`ctx_call(name="ctx_discover_tools", arguments={"query": "…"})` lists all of them.
 
-## When to use lean-ctx
+## Long-running commands
 
-Always prefer `lean-ctx -c <command>` over running commands directly when:
-- The command produces verbose output (build logs, git diffs, dependency trees, test results)
-- You are reading files and only need the structure or API surface
-- You want to check token savings for the current session
+- Prefer the host's own background execution that notifies on completion
+  (Claude Code: `Bash` with `run_in_background`, or `Monitor`). Start it, then
+  continue other work or end the turn — you will be told when it finishes.
+- `ctx_shell(run_in_background=true)` jobs do not notify by themselves. Check
+  a job at most once when you actually need its result; never `sleep` in a loop.
 
-## Shell commands (use instead of raw exec)
+## Truncated output
 
-```bash
-lean-ctx -c git status          # Compressed git output
-lean-ctx -c git diff            # Only meaningful diff lines
-lean-ctx -c git log --oneline -10
-lean-ctx -c npm install         # Strips progress bars, noise
-lean-ctx -c cargo build
-lean-ctx -c cargo test
-lean-ctx -c docker ps
-lean-ctx -c kubectl get pods
-lean-ctx -c aws ec2 describe-instances
-lean-ctx -c helm list
-lean-ctx -c prisma migrate dev
-lean-ctx -c curl -s <url>       # JSON schema extraction
-lean-ctx -c ls -la <dir>        # Grouped directory listing
-```
+Compressed or archived output ends with a recovery handle. Fetch only the
+slice you need: `ctx_expand(id, search=… | head=N | json_path=…)`, or
+`ctx_read(path, raw=true)` for exact bytes. Do not re-run the command.
 
-Supported: git, npm, pnpm, yarn, bun, deno, cargo, docker, kubectl, helm, gh, pip, ruff, go, eslint, prettier, tsc, aws, psql, mysql, prisma, swift, zig, cmake, ansible, composer, mix, bazel, systemd, terraform, make, maven, dotnet, flutter, poetry, rubocop, playwright, curl, wget, and more.
-
-## File reading (compressed modes)
-
-```bash
-lean-ctx read <file>                    # Full content with structured header
-lean-ctx read <file> -m map             # Dependency graph + exports + API (~5-15% tokens)
-lean-ctx read <file> -m signatures      # Function/class signatures only (~10-20% tokens)
-lean-ctx read <file> -m aggressive      # Syntax-stripped (~30-50% tokens)
-lean-ctx read <file> -m entropy         # Shannon entropy filtered (~20-40% tokens)
-lean-ctx read <file> -m diff            # Only changed lines since last read
-```
-
-Use `map` mode when you need to understand what a file does without reading every line.
-Use `signatures` mode when you need the API surface of a module (tree-sitter for 18 languages).
-Use `full` mode only when you will edit the file.
-
-## AI Tool Integration
+## Without MCP (CLI)
 
 ```bash
-lean-ctx init --global          # Install shell aliases
-lean-ctx init --agent claude    # Claude Code PreToolUse hook
-lean-ctx init --agent cursor    # Cursor hooks.json
-lean-ctx init --agent gemini    # Gemini CLI BeforeTool hook
-lean-ctx init --agent codex     # Codex AGENTS.md
-lean-ctx init --agent windsurf  # .windsurfrules
-lean-ctx init --agent cline     # .clinerules
-lean-ctx init --agent crush     # Crush MCP config
-lean-ctx init --agent copilot   # VS Code / Copilot .vscode/mcp.json
+lean-ctx read <file> -m signatures    # or map | diff | lines:N-M
+lean-ctx grep <pattern> [path]
+lean-ctx -c "<command>"               # only where the shell is not already wrapped
+lean-ctx raw "<command>"              # exact, uncompressed output
 ```
 
-## Multi-Agent & Knowledge (v2.7.0+)
-
-MCP tools:
-- `ctx_knowledge(action="remember", category, key, value)` — persistent cross-session project knowledge store
-- `ctx_knowledge(action="recall", query)` — search stored facts by text or category
-- `ctx_knowledge(action="consolidate")` — extract session findings into permanent knowledge
-- `ctx_agent(action="register", agent_type, role)` — multi-agent context sharing with scratchpad messaging
-- `ctx_agent(action="post", message, tags)` — share findings/warnings between concurrent agents
-- `ctx_agent(action="read")` — read messages from other agents
-- `ctx_agent(action="handoff", to_agent, message)` — transfer task to another agent
-- `ctx_agent(action="sync")` — multi-agent sync status (active agents, pending messages, shared contexts)
-- `ctx_share(action="push", paths, to_agent, message)` — push cached file contexts to another agent
-- `ctx_share(action="pull")` — pull shared contexts from other agents
-- `ctx_share(action="list")` — list all shared contexts
-- `ctx_share(action="clear")` — remove contexts shared by this agent
-
-## Additional Intelligence Tools (v2.19.0)
-
-- `ctx_edit(path, old_string, new_string)` — search-and-replace file editing without native Read/Edit
-- `ctx_overview(task)` — task-relevant project map at session start
-- `ctx_preload(task)` — proactive context loader, caches task-relevant files
-- `ctx_semantic_search(query)` — BM25 code search by meaning across the project
-- `ctx_intent` now supports multi-intent detection and complexity classification
-- Semantic cache: TF-IDF + cosine similarity for finding similar files across reads
-
-## Session Continuity (CCP)
+## Setup
 
 ```bash
-lean-ctx sessions list          # List all CCP sessions
-lean-ctx sessions show          # Show latest session state
-lean-ctx wrapped                # Weekly savings report card
-lean-ctx wrapped --month        # Monthly savings report card
-lean-ctx benchmark run          # Real project benchmark (terminal output)
-lean-ctx benchmark run --json   # Machine-readable JSON output
-lean-ctx benchmark report       # Shareable Markdown report
+which lean-ctx || curl -fsSL https://raw.githubusercontent.com/yvgude/lean-ctx/main/skills/lean-ctx/scripts/install.sh | bash
+lean-ctx setup        # editor wiring, hooks, rules, this skill
+lean-ctx doctor       # verify
 ```
 
-MCP tools for CCP:
-- `ctx_session status` — show current session state (~400 tokens)
-- `ctx_session load` — restore previous session (cross-chat memory)
-- `ctx_session task "description"` — set current task
-- `ctx_session finding "file:line — summary"` — record key finding
-- `ctx_session decision "summary"` — record architectural decision
-- `ctx_session save` — force persist session to disk
-- `ctx_wrapped` — generate savings report card in chat
-
-## Analytics
-
-```bash
-lean-ctx gain                   # Visual token savings dashboard
-lean-ctx dashboard              # Web dashboard at localhost:3333
-lean-ctx session                # Adoption statistics
-lean-ctx discover               # Find uncompressed commands in shell history
-```
-
-## Tips
-
-- The output suffix `[lean-ctx: 5029→197 tok, -96%]` shows original vs compressed token count
-- For large outputs, lean-ctx automatically truncates while preserving relevant context
-- JSON responses from curl/wget are reduced to schema outlines
-- Build errors are grouped by type with counts
-- Test results show only failures with summary counts
-- Cached re-reads cost only ~13 tokens
+Docs: https://leanctx.com/docs

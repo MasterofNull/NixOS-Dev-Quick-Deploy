@@ -1,0 +1,22 @@
+{
+  "owned_paths": "undeclared",
+  "tier0": "pass",
+  "tier0_head": "672651b999ad2661e79d10b53cf9cc86d668981c",
+  "fast_lane": "",
+  "rc_rounds": 1,
+  "review": {
+    "head": "672651b999ad2661e79d10b53cf9cc86d668981c",
+    "run_id": "gemini-20261202-202740-i0nneg",
+    "lane": "gemini",
+    "reviewer": "gemini",
+    "disposition": "PASS_WITH_FOLLOWUPS",
+    "subject": "8ace613f0673ca0f0329af75026176af62656b0231e9a9eeecebff0b0f6bbf73",
+    "notes": [
+      "local: change touches gates/trunk/review authority; needs codex or gemini"
+    ]
+  },
+  "pr": 930,
+  "receipt": "930:672651b999ad2661e79d10b53cf9cc86d668981c",
+  "ci_failures": 8,
+  "reruns": 3
+}
