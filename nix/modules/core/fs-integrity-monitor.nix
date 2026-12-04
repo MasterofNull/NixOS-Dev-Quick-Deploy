@@ -12,6 +12,7 @@
     runtimeInputs = with pkgs; [
       coreutils
       gnugrep
+      gawk
       util-linux
       systemd
     ];
