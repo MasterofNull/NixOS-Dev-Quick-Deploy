@@ -32,11 +32,11 @@ OUTPUT="$(
     "${BASH_BIN}" "${ROOT_DIR}/scripts/testing/check-mcp-health.sh" --optional
 )"
 
-printf "%s\n" "${OUTPUT}" | grep -q "ralph-wiggum"
-printf "%s\n" "${OUTPUT}" | grep -q "aider-wrapper"
-printf "%s\n" "${OUTPUT}" | grep -q "nixos-docs"
-printf "%s\n" "${OUTPUT}" | grep -q "open-webui"
-printf "%s\n" "${OUTPUT}" | grep -q "grafana"
-printf "%s\n" "${OUTPUT}" | grep -q "All required MCP services are healthy."
+grep -q "ralph-wiggum" <<<"${OUTPUT}"
+grep -q "aider-wrapper" <<<"${OUTPUT}"
+grep -q "nixos-docs" <<<"${OUTPUT}"
+grep -q "open-webui" <<<"${OUTPUT}"
+grep -q "grafana" <<<"${OUTPUT}"
+grep -q "All required MCP services are healthy." <<<"${OUTPUT}"
 
 echo "PASS: check-mcp-health uses safe URL defaults without unbound variables"
