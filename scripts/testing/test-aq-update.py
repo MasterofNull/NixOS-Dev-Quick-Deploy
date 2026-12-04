@@ -95,6 +95,9 @@ class Fake:  # the REAL argparse in mod.main() parses argv; Land (the network/re
         open(os.environ["STUB_DIR"] + "/land-args.json", "w").write(__import__("json").dumps(vars(a)))
         finish(a.worktree)
 
+    def release_claim(self):  # main() releases the PR claim in its finally; the stub holds none
+        pass
+
 
 REAL = mod.Land\nmod.Land = Fake
 sys.exit(mod.main())
