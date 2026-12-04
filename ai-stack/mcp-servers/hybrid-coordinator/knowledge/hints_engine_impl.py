@@ -639,7 +639,7 @@ class HintsEngine:
         # When enough non-overused candidates exist, keep dominant hints out
         # of the final set entirely for this ranking window.
         if len(available_non_overused) >= max_hints:
-            selected.sort(key=lambda h: h.score, reverse=True)
+            selected.sort(key=lambda h: (is_fallback(h), -h.score))
             return selected[:max_hints]
         for h in deferred_overused:
             if len(selected) >= max_hints:
@@ -652,7 +652,7 @@ class HintsEngine:
                 break
             take(h)
 
-        selected.sort(key=lambda h: h.score, reverse=True)
+        selected.sort(key=lambda h: (is_fallback(h), -h.score))
         return selected
 
     def _apply_efficiency_adjustment(self, hint: Hint) -> Hint:
@@ -2734,10 +2734,12 @@ class HintsEngine:
             relevant = tool.lower() in query_lower or any(tok in top_error.lower() for tok in query_tokens if len(tok) >= 4)
             if not relevant and count < 2:
                 continue
+            # Generic words ("status", "health") are deliberately not diagnostic triggers: they appear in
+            # ordinary domain queries and would promote any unrelated repeated tool error to a primary hint.
             diagnostic_query = (not query_tokens) or bool(
                 set(query_tokens) & {
                     "error", "errors", "fail", "failed", "failing", "failure",
-                    "debug", "tool", "tools", "audit", "health", "status", "telemetry",
+                    "debug", "tool", "tools", "audit", "telemetry",
                 }
             )
             if relevant or diagnostic_query:
