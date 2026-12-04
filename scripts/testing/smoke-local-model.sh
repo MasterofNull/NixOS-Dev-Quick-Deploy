@@ -143,7 +143,7 @@ print(u.get('completion_tokens',0))
   fi
 
   # Gate 2b: thinking-mode guard — content must NOT contain <think> tags
-  if echo "${content}" | grep -q "<think>"; then
+  if grep -q "<think>" <<<"${content}"; then
     _fail "2b.thinking_guard" "response contains <think> block — enable_thinking not disabled"
   else
     _pass "2b.thinking_guard" "no <think> block in content — thinking mode disabled"

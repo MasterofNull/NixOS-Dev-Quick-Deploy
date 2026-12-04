@@ -45,5 +45,26 @@ def test_maintenance_flag_missing_tool_surfaces_warn():
 
     print("PASS: test_maintenance_flag_missing_tool_surfaces_warn")
 
+def test_pass_keeps_per_file_timing_lines():
+    """A PASSing check must still surface run-test-group's per-file timeout/wall lines (they were swallowed with captured stdout)."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        script = os.path.join(tmpdir, "emit.sh")
+        with open(script, "w") as f:
+            f.write("echo 'scripts/testing/test-x.py timeout=225s wall=12.3s'\necho unrelated noise\n")
+        manifest_path = os.path.join(tmpdir, "ci-checks.json")
+        with open(manifest_path, "w") as f:
+            json.dump({"checks": [{"id": "timing-check", "paths": ["**/*"], "cmd": script}]}, f)
+        env = os.environ.copy()
+        env["CI_CHECKS_MANIFEST"] = manifest_path
+        runner = os.path.abspath("scripts/governance/run-ci-checks.sh")
+        p = subprocess.run([runner, "--all"], capture_output=True, text=True, env=env)
+        assert p.returncode == 0, p.stdout + p.stderr
+        assert "[PASS] timing-check:" in p.stdout, p.stdout
+        assert "scripts/testing/test-x.py timeout=225s wall=12.3s" in p.stdout, p.stdout
+        assert "unrelated noise" not in p.stdout, p.stdout
+    print("PASS: test_pass_keeps_per_file_timing_lines")
+
+
 if __name__ == "__main__":
     test_maintenance_flag_missing_tool_surfaces_warn()
+    test_pass_keeps_per_file_timing_lines()
