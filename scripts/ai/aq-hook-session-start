@@ -2,7 +2,14 @@
 """SessionStart hook for Claude Code / harness agents.
 
 Emits bounded resume summary from .agent/collaboration/RESUME.json.
-Latency budget: < 100 ms.
+Latency budget: < 100 ms. Also starts aq-session-start detached (it takes
+~14 s, so it is never run in the foreground); output goes to
+.agents/scratchpad/session-start-auto.log; the brief is cached atomically in
+.agents/scratchpad/session-start-brief.txt and printed (<=40 lines/3 KB, age-prefixed,
+skipped if >24 h old) at the next start. Skipped for delegates
+(AQ_DELEGATE_*) and with AQ_SESSION_START_AUTO=0. Never fails the session.
+Usage telemetry: aq-session-start's own aq-usage ledger line
+(command="session-start", agent, lane) is the adherence event.
 """
 try:  # aq-usage-hook
     import importlib.util as _aqu, os as _aqo
@@ -15,13 +22,82 @@ import os
 import sys
 from pathlib import Path
 
+BRIEF_MAX_LINES = 40
+BRIEF_MAX_BYTES = 3000
+BRIEF_MAX_AGE = 24 * 3600
+
+
+def print_cached_brief(repo_root):
+    """Print the last good session-start brief (bounded, age-prefixed)."""
+    if any(k.startswith("AQ_DELEGATE_") for k in os.environ):
+        return
+    try:
+        import time
+        brief = repo_root / ".agents" / "scratchpad" / "session-start-brief.txt"
+        age = time.time() - brief.stat().st_mtime
+        if age > BRIEF_MAX_AGE:
+            return
+        text = brief.read_text(encoding="utf-8", errors="replace")
+        text = "\n".join(text.splitlines()[:BRIEF_MAX_LINES])
+        text = text.encode("utf-8")[:BRIEF_MAX_BYTES].decode("utf-8", "ignore").strip()
+        if not text:
+            return
+        label = f"{int(age // 3600)}h" if age >= 3600 else f"{int(age // 60)}m"
+        print(f"[session-start brief, {label} old]\n{text}")
+    except Exception:
+        pass
+
+
+def spawn_session_start(repo_root, objective=""):
+    if os.environ.get("AQ_SESSION_START_AUTO", "1") == "0" or any(
+            k.startswith("AQ_DELEGATE_") for k in os.environ):
+        return False
+    try:
+        import subprocess
+        binary = os.environ.get("AQ_SESSION_START_BIN") or str(
+            Path(__file__).resolve().parent / "aq-session-start")
+        task = (objective or "").strip()[:200]
+        if not task or task == "—":
+            task = "interactive session start (auto)"
+        log_dir = repo_root / ".agents" / "scratchpad"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env.setdefault("AQ_AGENT_NAME", "claude" if os.environ.get("CLAUDECODE") else "interactive")
+        # Write the brief to a temp file and rename only on success, so a failed
+        # refresh never clobbers the last good brief.
+        wrapper = ('b="$1"; shift; t="$b.$$.tmp"; '
+                   'if "$@" > "$t"; then mv -f "$t" "$b"; else rm -f "$t"; exit 1; fi')
+        brief = str(log_dir / "session-start-brief.txt")
+        with open(log_dir / "session-start-auto.log", "ab") as log:
+            subprocess.Popen(["sh", "-c", wrapper, "sh", brief, binary, "--task", task, "--format", "brief"],
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                             start_new_session=True, env=env)
+        return True
+    except Exception:
+        return False
+
+
 def main():
     repo_root = Path(os.environ.get("CLAUDE_PROJECT_DIR", Path(__file__).resolve().parent.parent.parent))
+    if "--print-brief" in sys.argv:
+        print_cached_brief(repo_root)
+        return 0
+    if "--spawn-only" in sys.argv:
+        obj = ""
+        try:
+            obj = json.loads((repo_root / ".agent" / "collaboration" / "RESUME.json").read_text(encoding="utf-8")).get("current_objective", "")
+        except Exception:
+            pass
+        spawn_session_start(repo_root, obj)
+        return 0
     resume_file = repo_root / ".agent" / "collaboration" / "RESUME.json"
+    print_cached_brief(repo_root)
     if not resume_file.is_file():
+        spawn_session_start(repo_root)
         return 0
     try:
         data = json.loads(resume_file.read_text(encoding="utf-8"))
+        spawn_session_start(repo_root, data.get("current_objective", ""))
         obj = data.get("current_objective", "—")
         phase = data.get("phase", "—")
         hint = data.get("resume_hint", "—")

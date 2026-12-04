@@ -290,6 +290,11 @@ launch_agent() {
     "$SCRIPT_DIR/aq-resume" || true
     echo ""
   fi
+  # Interactive sessions only: aq-session-start takes ~14 s, so run it detached.
+  if [ -f "$SCRIPT_DIR/aq-hook-session-start" ]; then
+    python3 "$SCRIPT_DIR/aq-hook-session-start" --print-brief 2>/dev/null || true
+    AQ_AGENT_NAME="${AQ_AGENT_NAME:-$AGENT}" python3 "$SCRIPT_DIR/aq-hook-session-start" --spawn-only >/dev/null 2>&1 || true
+  fi
 
   if [ "$action" = "resume" ]; then
     if ! check_session_token_safety "$AGENT"; then
