@@ -127,7 +127,7 @@ get_auth_status() {
       if command -v claude >/dev/null 2>&1; then
         local st
         st="$(claude auth status 2>/dev/null || true)"
-        if echo "$st" | grep -Eq '"loggedIn":\s*true'; then
+        if grep -Eq '"loggedIn":\s*true' <<<"$st"; then
           local sub
           sub="$(echo "$st" | grep -o '"subscriptionType":\s*"[^"]*"' | cut -d'"' -f4 || echo "active")"
           echo -e "\033[1;32m✓ Logged in (${sub})\033[0m"
@@ -140,7 +140,7 @@ get_auth_status() {
       if command -v codex >/dev/null 2>&1; then
         local st
         st="$(codex login status 2>&1 || true)"
-        if echo "$st" | grep -qi "logged in"; then
+        if grep -qi "logged in" <<<"$st"; then
           echo -e "\033[1;32m✓ Logged in (ChatGPT)\033[0m"
           return
         fi

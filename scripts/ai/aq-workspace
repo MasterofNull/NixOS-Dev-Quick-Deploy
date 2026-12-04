@@ -233,7 +233,7 @@ if command -v zellij >/dev/null 2>&1; then
 fi
 
 if [[ -n "$EXISTING_STATUS" ]]; then
-  if [[ "${AQ_WORKSPACE_MODE:-}" == "new" ]] || echo "$EXISTING_STATUS" | grep -qi "EXITED"; then
+  if [[ "${AQ_WORKSPACE_MODE:-}" == "new" ]] || grep -qi "EXITED" <<<"$EXISTING_STATUS"; then
     echo "Previous session '$SESSION_NAME' exited or --new requested. Recreating with SOTA layout..."
     zellij delete-session -f "$SESSION_NAME" 2>/dev/null || true
     exec zellij -s "$SESSION_NAME" -n "$LAYOUT_FILE"

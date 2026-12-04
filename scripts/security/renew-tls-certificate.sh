@@ -38,7 +38,7 @@ show_status() {
   echo "TLS ingress status"
   echo "  dashboard: ${DASHBOARD_URL}"
   echo ""
-  if systemctl list-unit-files 'acme-*.service' --no-legend 2>/dev/null | grep -q '^acme-'; then
+  if grep -q '^acme-' < <(systemctl list-unit-files 'acme-*.service' --no-legend 2>/dev/null); then
     echo "ACME services:"
     systemctl list-units 'acme-*.service' 'acme-*.timer' --no-pager --no-legend 2>/dev/null || true
   else
