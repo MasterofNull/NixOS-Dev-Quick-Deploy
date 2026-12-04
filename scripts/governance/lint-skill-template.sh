@@ -38,11 +38,11 @@ check_frontmatter() {
     return
   fi
 
-  if ! printf '%s\n' "$fm" | grep -q '^name:'; then
+  if ! grep -q '^name:' <<<"$fm"; then
     echo "WARN: missing required frontmatter key 'name' in ${skill_file}" >&2
     ((warnings++)) || true
   fi
-  if ! printf '%s\n' "$fm" | grep -q '^description:'; then
+  if ! grep -q '^description:' <<<"$fm"; then
     echo "WARN: missing required frontmatter key 'description' in ${skill_file}" >&2
     ((warnings++)) || true
   fi
