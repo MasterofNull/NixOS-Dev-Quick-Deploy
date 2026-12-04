@@ -64,7 +64,7 @@ pgroup_launch() {
         AQ_PGROUP_LEADER=1 setsid "$@" &
     fi
     _PGROUP_PID=$!
-    eval "$_saved_traps"
+    eval "$_saved_traps"  # contract: D29
     [[ -z "$_PGROUP_PENDING" ]] || kill -s "$_PGROUP_PENDING" "$$"
 }
 
