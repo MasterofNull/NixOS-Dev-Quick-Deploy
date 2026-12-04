@@ -13,7 +13,7 @@ SRC = Path(__file__).resolve().parents[2]
 
 
 def run_group(tests: dict[str, str], env_extra: dict[str, str] | None = None, timeout: float | None = None,
-              shallow: bool = False, copy: tuple[str, ...] = ()):
+              shallow: bool = False, copy: tuple[str, ...] = (), test_timeouts: dict | None = None):
     with tempfile.TemporaryDirectory(prefix="aq-rtg-iso-") as d:
         full = Path(d) / "full"
         repo = Path(d) / "work" if shallow else Path(d)
@@ -30,7 +30,10 @@ def run_group(tests: dict[str, str], env_extra: dict[str, str] | None = None, ti
         for name, body in tests.items():
             if name not in copy:
                 (repo / name).write_text(body)
-        (repo / "config/ci-checks.json").write_text(json.dumps({"checks": [{"id": "g", "tests": list(tests)}]}))
+        manifest: dict[str, object] = {"checks": [{"id": "g", "tests": list(tests)}]}
+        if test_timeouts is not None:
+            manifest["test_timeouts"] = test_timeouts
+        (repo / "config/ci-checks.json").write_text(json.dumps(manifest))
         ident = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
         subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
         subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
@@ -41,13 +44,30 @@ def run_group(tests: dict[str, str], env_extra: dict[str, str] | None = None, ti
             subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{full / 'src'}", str(repo)], check=True)
             assert subprocess.run(["git", "rev-parse", "--is-shallow-repository"], cwd=repo, capture_output=True,
                                   text=True).stdout.strip() == "true"
+        env = dict(os.environ)
+        env.pop("AQ_TEST_GROUP_TIMEOUT", None)
+        env.update(env_extra or {})
         r = subprocess.run([sys.executable, str(repo / "scripts/testing/run-test-group.py"), "g"],
-                           cwd=repo, capture_output=True, text=True, env={**os.environ, **(env_extra or {})}, timeout=timeout)
+                           cwd=repo, capture_output=True, text=True, env=env, timeout=timeout)
         return r
 
 
 MUTATE = "open('.agent-state.txt', 'w').write('x')\n"
 CLEAN = "import os, pathlib\npathlib.Path(os.environ['RSI_RUNTIME_DIR']).mkdir(parents=True, exist_ok=True)\n"
+
+slow = "import time; time.sleep(2)"
+timed = run_group({"slow.py": slow, "limited.py": slow}, {"AQ_TEST_GROUP_TIMEOUT": "1"},
+                  test_timeouts={"slow.py": {"timeout_s": 10, "reason": "Exercises timeout selection"}})
+assert timed.returncode == 1 and "1/2 passed" in timed.stdout, (timed.stdout, timed.stderr)
+assert "FAIL limited.py rc=124" in timed.stderr and "timeout after 1s" in timed.stderr, timed.stderr
+assert "slow.py timeout=10s wall=" in timed.stdout, timed.stdout
+
+default = run_group({"clean.py": CLEAN})
+assert default.returncode == 0 and "clean.py timeout=120s wall=" in default.stdout, default.stdout
+
+for override, field in [({"timeout_s": 10}, "reason"), ({"timeout_s": 601, "reason": "too long"}, "600")]:
+    invalid = run_group({"clean.py": CLEAN}, test_timeouts={"clean.py": override})
+    assert invalid.returncode == 2 and field in invalid.stderr, (invalid.stdout, invalid.stderr)
 
 bad = run_group({"t_mutate.py": MUTATE})
 assert bad.returncode == 1, bad

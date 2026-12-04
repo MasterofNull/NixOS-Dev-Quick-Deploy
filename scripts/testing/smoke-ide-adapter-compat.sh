@@ -125,13 +125,13 @@ section "VS Code / VSCodium extension wiring"
 check_vscode_ext() {
     local label="$1" ext_id="$2"
     if command -v codium >/dev/null 2>&1; then
-        if codium --list-extensions 2>/dev/null | grep -qi "$(echo "$ext_id" | cut -d. -f2)"; then
+        if grep -qi "$(echo "$ext_id" | cut -d. -f2)" < <(codium --list-extensions 2>/dev/null); then
             pass "VSCodium extension installed: ${label} (${ext_id})"
         else
             warn "VSCodium extension not installed: ${label} (${ext_id})"
         fi
     elif command -v code >/dev/null 2>&1; then
-        if code --list-extensions 2>/dev/null | grep -qi "$(echo "$ext_id" | cut -d. -f2)"; then
+        if grep -qi "$(echo "$ext_id" | cut -d. -f2)" < <(code --list-extensions 2>/dev/null); then
             pass "VS Code extension installed: ${label} (${ext_id})"
         else
             warn "VS Code extension not installed: ${label} (${ext_id})"

@@ -180,12 +180,12 @@ run_all_benchmarks() {
     "cache": {
       "hit_rate": $cache_hit_rate,
       "target_rate": 0.60,
-      "status": "$(echo "$cache_hit_rate >= 0.60" | bc -l | grep -q 1 && echo "pass" || echo "fail")"
+      "status": "$(grep -q 1 < <(echo "$cache_hit_rate >= 0.60" | bc -l) && echo "pass" || echo "fail")"
     },
     "batching": {
       "efficiency": $batch_efficiency,
       "target_efficiency": 0.75,
-      "status": "$(echo "$batch_efficiency >= 0.75" | bc -l | grep -q 1 && echo "pass" || echo "fail")"
+      "status": "$(grep -q 1 < <(echo "$batch_efficiency >= 0.75" | bc -l) && echo "pass" || echo "fail")"
     },
     "embeddings": {
       "avg_latency_ms": $embedding_ms,
