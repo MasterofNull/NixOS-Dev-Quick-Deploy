@@ -45,3 +45,35 @@ FAIL: flake override not applied (got '')
 3 FAILED
 ```
 (the 4th/5th checks pass on main trivially because the probe cannot appear without the override.)
+
+## Objective
+
+Make `aq-deploy-current` and `nixos-quick-deploy.sh` build the same system by applying the gitignored `deploy-options.local.nix` on both paths.
+
+## Workflow/Session IDs
+
+Worktree `codex-20261203-110504-na9mgg`, 2026-12-03. No harness run-start workflow ID was recorded for this slice.
+
+## Delegation Decision
+
+Bounded slice delegated by the orchestrator; independent review and landing go through `aq-land`.
+
+## Commands Executed
+
+The command blocks under 'Tests' (`bash scripts/testing/test-host-local-overrides.sh`, `python3 scripts/testing/test-aq-deploy-current-rev.py`, `bash scripts/governance/tier0.d/check-ci-test-coverage.sh`) and the fail-before run against an archived origin/main.
+
+## Validation Evidence
+
+'Tests' (6 PASS, deploy-current-rev passes, CI test coverage PASS) and the fail-before output (3 FAILED on origin/main).
+
+## Rollback Plan
+
+Revert the commit (the `hostLocal` flake input, `nix/lib/host-local-modules.nix`, the `aq-deploy-current` override). A rebuild is needed after the revert to drop the lock node.
+
+## Residual Risk
+
+The dry-run `applied` path and closure diff were not exercised here because they need the real local file; only the code path was reviewed. Any mechanism that evaluates the file copies it into the store, as the earlier `path:` flow already did.
+
+## Hint Feedback
+
+None.
