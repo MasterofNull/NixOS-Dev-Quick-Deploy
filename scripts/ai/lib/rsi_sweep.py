@@ -604,7 +604,7 @@ def adapter_qa_phase0(progress=None, max_age_s=None, now=None, health_monitor_js
 
     # Both sources failed or unavailable
     if progress_failed:
-        return "unknown", [], f"aq-qa output unavailable"
+        return "unknown", [], "aq-qa output unavailable"
     if progress_age is not None and progress_age > max_age:
         return "unknown", [], f"aq-qa output stale ({int(progress_age)}s > {max_age}s)"
     return "unknown", [], "aq-qa output unavailable"

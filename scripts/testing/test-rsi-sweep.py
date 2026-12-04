@@ -536,7 +536,7 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(inc[self.ids["setuptools"]]["status"], "open")
         self.assertEqual(inc[self.ids["ghost"]]["status"], "open")
         text = rsi._BACKLOG.read_text()
-        self.assertIn(f"[DONE", text)
+        self.assertIn("[DONE", text)
         self.assertIn(f"[OPEN] rsi-{self.ids['wheel']} ", text)  # append-only: OPEN stays
         self.assertIn(f"[DONE] rsi-{self.ids['wheel']} ", text)
         self.assertNotIn(f"[DONE] rsi-{self.ids['ghost']} ", text)
