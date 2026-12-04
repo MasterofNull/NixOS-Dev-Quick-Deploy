@@ -82,3 +82,14 @@ The model-guard `source` remains a baseline exception (expiry 2027-03-31) until 
 ## Hint Feedback
 
 No aq-hints query was used for this slice.
+
+## ShellCheck follow-up (PR #956)
+
+CI ShellCheck linted the whole changed file and failed on pre-existing SC2034 warnings in `scripts/ai/lib/pgroup.sh`: unused loop variables at lines 87 and 112 and their `local` declarations at lines 86 and 99. They are renamed to `_` and dropped from `local`. No behavior change.
+
+```
+$ shellcheck -S warning -x scripts/ai/lib/pgroup.sh && echo "shellcheck: no warnings"
+shellcheck: no warnings
+$ python3 scripts/testing/test-delegation-wrapper-root-fixes.py
+OK
+```

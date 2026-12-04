@@ -83,8 +83,8 @@ _pgroup_tagged() {
 # Bounded wait for the output sink (tee) after the provider is gone: a helper that kept the pipe open
 # must not stall the caller forever.
 pgroup_wait_sink() {
-    local pid="$1" i
-    for i in $(seq 1 25); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+    local pid="$1"
+    for _ in $(seq 1 25); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
     kill -TERM "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
 }
@@ -96,7 +96,7 @@ _pgroup_tree() {
 }
 
 pgroup_kill() {
-    local pid="$_PGROUP_PID" i p
+    local pid="$_PGROUP_PID" p
     [[ -n "$pid" ]] || return 0
     if [[ -n "$_PGROUP_NESTED" ]]; then
         for p in $(_pgroup_tree "$pid") $(_pgroup_tagged); do kill -TERM "$p" 2>/dev/null || true; done
@@ -109,7 +109,7 @@ pgroup_kill() {
         [[ -z "$_PGROUP_REAPED" ]] && kill -TERM "$pid" 2>/dev/null || return 0
         solo=1
     fi
-    for i in 1 2 3 4 5 6 7 8 9 10; do
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
         kill -0 -- "-$pid" 2>/dev/null || { [[ -n "$solo" ]] && kill -0 "$pid" 2>/dev/null; } || return 0
         sleep 0.2
     done
