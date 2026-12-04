@@ -121,7 +121,7 @@ done
 if command -v flatpak >/dev/null 2>&1; then
   mapfile -t installed_flatpaks < <(flatpak list --app --columns=application 2>/dev/null || true)
   for app in "${browser_flatpaks[@]}"; do
-    if printf '%s\n' "${installed_flatpaks[@]}" | grep -Fxq "$app"; then
+    if grep -Fxq "$app" < <(printf '%s\n' "${installed_flatpaks[@]}"); then
       printf '  ✓ browser flatpak available: %s\n' "$app"
       browser_ok=true
     else

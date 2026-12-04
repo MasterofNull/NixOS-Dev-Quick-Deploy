@@ -161,7 +161,7 @@ fi
 
 linked_expected="unknown"
 if [[ -n "$EXPECTED_LIB" && -n "$binary_path" && -x "$binary_path" ]]; then
-  if ldd "$binary_path" 2>/dev/null | grep -q "$EXPECTED_LIB"; then
+  if grep -q "$EXPECTED_LIB" < <(ldd "$binary_path" 2>/dev/null); then
     linked_expected="yes"
   else
     linked_expected="no"

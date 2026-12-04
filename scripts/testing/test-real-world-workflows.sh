@@ -64,8 +64,8 @@ assert_output_contains() {
 
 unit_declared() {
     local unit="$1"
-    systemctl list-unit-files --type=service --type=target 2>/dev/null | awk '{print $1}' | grep -qx "$unit" \
-      || systemctl list-units --all --type=service --type=target 2>/dev/null | awk '{print $1}' | grep -qx "$unit"
+    grep -qx "$unit" < <(systemctl list-unit-files --type=service --type=target 2>/dev/null | awk '{print $1}') \
+      || grep -qx "$unit" < <(systemctl list-units --all --type=service --type=target 2>/dev/null | awk '{print $1}')
 }
 
 require_cmd curl
