@@ -672,6 +672,7 @@ jobs:
             --only pm-tracker-owner-acceptance \
             --only health-monitor-stale-checkout \
             --only check-workflow-masks-test \
+            --only release-workflow-environment-test \
             --only contracts-ci-trust-test \
             --only config-schema-derived-test \
             --only contracts-guard-cli-test \

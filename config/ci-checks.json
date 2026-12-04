@@ -2695,6 +2695,12 @@
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     },
     {
+      "id": "release-workflow-environment-test",
+      "cmd": "scripts/testing/test-release-workflow-environment.py",
+      "paths": [
+        ".github/workflows/harness-sdk-release.yml",
+        "scripts/testing/test-release-workflow-environment.py"
+      ],
       "id": "contracts-ci-trust-test",
       "cmd": "scripts/testing/test-contracts-ci-trust.py",
       "paths": [],
