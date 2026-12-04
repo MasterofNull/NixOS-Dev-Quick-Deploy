@@ -9,7 +9,9 @@ FS_INTEGRITY_SCRIPT overrides the script under test (to prove fail-before).
 """
 
 import os
+import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -62,6 +64,32 @@ class TestFsIntegrityFalsePositive(unittest.TestCase):
         lines = [l for l in r.stdout.splitlines() if "matched:" in l]
         self.assertEqual(len(lines), 5)
         self.assertTrue(all(len(l) < 260 for l in lines))
+
+    def test_global_cap_and_dedupe_across_journal_streams(self):
+        """Four journal queries: kernel lines appear in -b and -k -b; one global cap of 5."""
+        with tempfile.TemporaryDirectory() as tmp:
+            bindir = Path(tmp) / "bin"
+            bindir.mkdir()
+            # Only the tools the Nix wrapper declares (coreutils, gnugrep, gawk, util-linux, systemd).
+            for tool in ("bash", "grep", "awk", "mktemp", "rm", "head", "readlink", "findmnt", "blkid", "lsblk"):
+                real = shutil.which(tool)
+                assert real is not None, tool
+                (bindir / tool).symlink_to(real)
+            fake = bindir / "journalctl"
+            fake.write_text(
+                "#!%s\n"
+                'case "$*" in\n'
+                '  "-b --no-pager"|"-k -b --no-pager") for i in 1 2 3 4; do echo "kernel: EXT4-fs error shared $i"; done;;\n'
+                '  *) for i in 1 2 3 4 5 6; do echo "kernel: EXT4-fs error uniq $* $i"; done;;\n'
+                "esac\n" % shutil.which("bash")
+            )
+            fake.chmod(0o755)
+            env = {"PATH": str(bindir), "ROOT_UUID_OVERRIDE": "1111-2222", "ROOT_SOURCE_OVERRIDE": "/dev/null"}
+            r = subprocess.run([str(bindir / "bash"), str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            lines = [l for l in r.stdout.splitlines() if "matched:" in l]
+            self.assertEqual(len(lines), 5, r.stdout)
+            self.assertEqual(len(set(lines)), 5, "duplicate matched lines")
 
 
 if __name__ == "__main__":

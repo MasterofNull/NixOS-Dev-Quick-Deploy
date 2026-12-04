@@ -15,11 +15,13 @@ pattern="${FS_INTEGRITY_PATTERN:-$pattern}"
 # variable. Four whole-boot journals expanded into one bash string made bash
 # SEGV (remove_quoted_nulls) at ~6 GB RSS on a ~2 GB journal.
 # awk drains all input (so journalctl never gets SIGPIPE under pipefail), prints
-# the match count and keeps the first 5 matching lines (truncated) for the report.
+# the match count and keeps the first 5 matching lines per stream (truncated);
+# the report then applies one global dedupe + 5-line cap across all streams.
+raw_file="$(mktemp)"
 match_file="$(mktemp)"
-trap 'rm -f "$match_file"' EXIT
+trap 'rm -f "$raw_file" "$match_file"' EXIT
 count_matches() {
-  { grep -Ei -- "$pattern" || true; } | awk -v out="$match_file" '
+  { grep -Ei -- "$pattern" || true; } | awk -v out="$raw_file" '
     NR <= 5 { print substr($0, 1, 200) >> out }
     END { print NR + 0 }'
 }
@@ -38,6 +40,7 @@ else
 fi
 
 if ((matches > 0)); then
+  awk '!seen[$0]++ && ++kept <= 5' "$raw_file" >"$match_file"
   root_src="${ROOT_SOURCE_OVERRIDE:-$(findmnt -no SOURCE / 2>/dev/null || true)}"
   root_real="${ROOT_REAL_OVERRIDE:-$(readlink -f "$root_src" 2>/dev/null || true)}"
   root_uuid="${ROOT_UUID_OVERRIDE:-}"
