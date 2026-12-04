@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Phase 0 must return a partial per-check result under a deadline, never an all-or-nothing timeout."""
 import importlib.util
+import json
 import os
 import subprocess as sp
 import sys
@@ -119,14 +120,20 @@ def main() -> int:
         probe_path = repo / "scripts" / "testing" / "qa-provider-probe.py"
         probe_path.parent.mkdir(parents=True, exist_ok=True)
         probe_path.write_text(
-            "def run_provider_probe(**kwargs):\n"
-            "    return [{'provider_id': 'codex', 'result': 'fail', 'failure_class': 'nonzero_exit', 'exit_code': 3, 'stderr_summary': 'boom'}]\n",
+            "import json\n"
+            "print(json.dumps({'results': [{'provider_id': 'codex', 'result': 'fail', 'failure_class': 'nonzero_exit', 'exit_code': 3, 'stderr_summary': 'boom'}]}))\n",
             encoding="utf-8",
         )
         orig_run = phase0.subprocess.run
         release_gemini = threading.Event()
 
         def _slow_gemini(*args, **kwargs):
+            if str(probe_path) in args[0]:
+                # Deterministic in-process stand-in for the probe child: a cold Python start
+                # would otherwise race the 0.15 s per-check budget under load.
+                return sp.CompletedProcess(args[0], 1, stdout=json.dumps({"results": [{
+                    "provider_id": "codex", "result": "fail", "failure_class": "nonzero_exit",
+                    "exit_code": 3, "stderr_summary": "boom"}]}), stderr="")
             release_gemini.wait(timeout=5.0)
             raise sp.TimeoutExpired(cmd=args[0], timeout=kwargs.get("timeout", 20))
 
@@ -171,7 +178,7 @@ def main() -> int:
              "exit_code": code, "stderr_summary": name[0].upper() * 4096}
             for name, code in (("codex", 1), ("qwen", 127), ("claude", -15), ("pi", None))
         ]
-        probe_path.write_text(f"def run_provider_probe(**kwargs):\n    return {records!r}\n", encoding="utf-8")
+        probe_path.write_text(f"import json\nprint(json.dumps({{'results': {records!r}}}))\n", encoding="utf-8")
         reason = phase0._check_flagship_cli(cast("RunContext", ctx))[0].reason
         check(len(reason) <= 240, f"alert stays within 240 chars: {len(reason)}")
         for item in records:
