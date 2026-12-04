@@ -183,6 +183,32 @@ def test_j0_snapshot_verify_reproducible_and_private() -> None:
             assert not ab.verify_snapshot(fx.root, sid3)[0]
 
 
+def test_model_known_row_verifies_under_its_captured_definition() -> None:
+    """A row captured under the pre-model_id definition still verifies; a genuine mismatch still fails."""
+    with tempfile.TemporaryDirectory() as t:
+        fx = Fixture(Path(t))
+        sid = snap(fx, PRE_NOW)
+        tdir = ab.telemetry_dir(fx.root)
+        path = tdir / ab.SNAPSHOT_FILE
+        legacy = path.read_text().replace(ab._MODEL_KNOWN_FILTER, ab._MODEL_KNOWN_LEGACY_FILTER)
+        assert legacy != path.read_text()
+        path.write_text(legacy)
+        # the live registry gaining model_id data must not flip verify (inputs are the retained copies)
+        _jsonl(fx.deleg / "registry.jsonl", [{"id": "z", "agent": "codex", "status": "done", "created": "2026-10-10T00:00:00Z",
+                                              "model_id": "m9"}])
+        with env(fx.env(PRE_NOW)):
+            ok, detail = ab.verify_snapshot(fx.root, sid)
+        assert ok, detail
+        lines = [json.loads(ln) for ln in path.read_text().splitlines()]
+        for r in lines:
+            if r["metric_id"] == "registry_model_known_share":
+                r["numerator"] += 1
+        path.write_text("".join(json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n" for r in lines))
+        with env(fx.env(PRE_NOW)):
+            ok, detail = ab.verify_snapshot(fx.root, sid)
+        assert not ok and "registry_model_known_share" in detail, detail
+
+
 def test_cli_snapshot_verify_compare() -> None:
     with tempfile.TemporaryDirectory() as t:
         fx = Fixture(Path(t))
