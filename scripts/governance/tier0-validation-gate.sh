@@ -222,6 +222,20 @@ PY
   fi
 }
 
+# Failing check ids (comma list) from aq-qa table/plain output, so the FAIL line itself names them:
+# CI log viewers collapse the multi-line "QA failed rows" block above it.
+qa_failed_ids() {
+  # Only the check-id column counts: the first id token of a table row (after the ✗ row's leading cells) or the
+  # token after "FAIL " in machine mode; dotted numbers in descriptions (1.25, IPs, versions) are not ids.
+  # Non-live-service failures first, same as log_failed_qa_rows, so the 30 cap cannot drop a real regression.
+  local live_re='(^|[^0-9.])0\.(1\.[123]|2\.[1-5]|3\.[123]|4\.[123]|6\.[12]|7\.4|8\.1|10\.22)([^0-9]|$)'
+  local ids
+  ids=$(printf '%s\n' "$1" | sed 's/\x1b\[[0-9;]*m//g' | grep -E '✗|^FAIL ' \
+    | awk 'match($0, /[0-9]+(\.[0-9]+)+(:[A-Za-z0-9._-]+)?/) { id = substr($0, RSTART, RLENGTH); if (!seen[id]++) print id }' || true)
+  { printf '%s\n' "${ids}" | grep -vE "${live_re}" || true; printf '%s\n' "${ids}" | grep -E "${live_re}" || true; } \
+    | grep -v '^$' | head -n 30 | paste -sd, - || true
+}
+
 skip() {
   ((tap_index++)) || true
   printf '[tier0] SKIP: %s\n' "$*"
@@ -877,7 +891,8 @@ print(f'Parsed {len(stmts)} statement(s) OK')
 # Gate 10: Repo structure validation
 gate_repo_structure() {
   log "Checking repo structure..."
-  if "${SCRIPT_DIR}/repo-structure-lint.sh" --staged 2>&1 | grep -q "PASS"; then
+  # Exit status decides; matching "PASS" in output would be satisfied by a staged file named PASS.md.
+  if "${SCRIPT_DIR}/repo-structure-lint.sh" --staged >/dev/null 2>&1; then
     pass "Repo structure valid"
   else
     fail "Repo structure violations detected"
@@ -955,7 +970,7 @@ gate_roadmap_verification() {
   log "Running roadmap verification..."
   local output
   output=$(clean_git_env_run "${REPO_ROOT}/scripts/testing/verify-flake-first-roadmap-completion.sh" 2>&1)
-  if echo "$output" | grep -q "Summary:.*pass, 0 fail"; then
+  if grep -q "Summary:.*pass, 0 fail" <<<"$output"; then
     local passes
     passes=$(echo "$output" | grep -oP '\d+(?= pass)' | head -1)
     pass "Roadmap verification (${passes} checks)"
@@ -1002,12 +1017,12 @@ gate_qa_phase0() {
   qa_admission_release
   if [[ "${status}" -eq 124 ]]; then
     log_failed_qa_rows "$output" 30
-    fail "QA phase 0 timed out after ${qa_timeout}s (continue-local=${continue_local_timeout}s, flagship-help=${flagship_help_timeout}s)"
+    fail "QA phase 0 timed out [$(qa_failed_ids "$output")] after ${qa_timeout}s (continue-local=${continue_local_timeout}s, flagship-help=${flagship_help_timeout}s)"
     return 1
   fi
   passes=$(echo "$output" | grep -oE '[0-9]+ passed' | head -1 | awk '{print $1}')
   # Anchor the zero: an unanchored "0 failed" also matched "10/20/30 failed" and let a red QA run pass.
-  if echo "$output" | grep -qE "[0-9]+ passed[^0-9]+0 failed"; then
+  if grep -qE "[0-9]+ passed[^0-9]+0 failed" <<<"$output"; then
     pass "QA phase 0 (${passes:-unknown} checks)"
     return 0
   fi
@@ -1028,7 +1043,7 @@ gate_qa_phase0() {
     non_xfail=""
     while IFS= read -r fid; do
       [[ -z "${fid}" ]] && continue
-      if ! echo "${xfail_ids}" | grep -qxF "${fid}"; then
+      if ! grep -qxF "${fid}" <<<"${xfail_ids}"; then
         non_xfail="${non_xfail} ${fid}"
       fi
     done <<< "${failing_ids}"
@@ -1085,11 +1100,11 @@ gate_qa_phase0() {
     live_list=""
     while IFS= read -r ffid; do
       [[ -z "${ffid}" ]] && continue
-      if echo "${xfail_ids:-}" | grep -qxF "${ffid}"; then continue; fi
+      if grep -qxF "${ffid}" <<<"${xfail_ids:-}"; then continue; fi
       base_id="${ffid%%:*}"
-      if echo "${FRESHNESS_CLASS_IDS}" | tr ' ' '\n' | grep -qxF "${base_id}"; then
+      if grep -qxF "${base_id}" < <(echo "${FRESHNESS_CLASS_IDS}" | tr ' ' '\n'); then
         fresh_list="${fresh_list},${ffid}"
-      elif echo "${LIVE_SERVICE_CLASS_IDS}" | tr ' ' '\n' | grep -qxF "${base_id}"; then
+      elif grep -qxF "${base_id}" < <(echo "${LIVE_SERVICE_CLASS_IDS}" | tr ' ' '\n'); then
         live_list="${live_list},${ffid}"
       else
         nonclass_failing="${nonclass_failing} ${ffid}"
@@ -1113,7 +1128,7 @@ gate_qa_phase0() {
   fi
 
   log_failed_qa_rows "$output" 30
-  fail "QA phase 0 failed"
+  fail "QA phase 0 failed: $(qa_failed_ids "$output")"
   return 1
 }
 
@@ -1382,8 +1397,8 @@ if [[ "${MODE}" == "--pre-commit" && "${CI_MODE}" != "1" ]]; then
   _staged_all="$(git diff --cached --name-only --diff-filter=ACMRD 2>/dev/null || true)"
   _staged_exec="$(git diff --cached --raw --diff-filter=ACMRD 2>/dev/null | awk '$1 ~ /^:100755$/ || $2 == "100755" { print $NF }' || true)"
   if [[ -n "${_staged_all}" ]] \
-    && ! printf '%s\n' "${_staged_all}" | grep -qvE '^(docs/|\.agent/|\.agents/|[^/]+\.md$)' \
-    && ! printf '%s\n' "${_staged_all}" | grep -qE '\.(py|sh|nix|yml|yaml)$|(^|/)scripts/' \
+    && ! grep -qvE '^(docs/|\.agent/|\.agents/|[^/]+\.md$)' <<<"${_staged_all}" \
+    && ! grep -qE '\.(py|sh|nix|yml|yaml)$|(^|/)scripts/' <<<"${_staged_all}" \
     && [[ -z "${_staged_exec}" ]]; then
     TIER0_STAGED_NONCODE_ONLY=1
   fi
@@ -1395,7 +1410,7 @@ export TIER0_STAGED_NONCODE_ONLY
 skip_unless_staged() {
   local name="$1" regex="$2"
   [[ "${MODE}" == "--pre-commit" && "${CI_MODE}" != "1" ]] || return 1
-  if git diff --cached --name-only --diff-filter=ACMRD 2>/dev/null | grep -qE "${regex}"; then
+  if grep -qE "${regex}" < <(git diff --cached --name-only --diff-filter=ACMRD 2>/dev/null); then
     return 1
   fi
   skip "${name} not run: nothing it reads is staged (runs in --ci/--pre-deploy/--maintenance and CI)"
