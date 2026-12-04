@@ -16,6 +16,8 @@ import fnmatch, json, os, re, shutil, subprocess, sys, time
 sys.path.insert(0, os.path.join(os.getcwd(), "scripts/governance/lib"))
 from clean_git_env import clean_git_env
 
+TIMING_RE = re.compile(r"\btimeout=\d+s wall=[\d.]+s\b")
+
 def glob_re(p):
     parts = p.split("**")
     if len(parts) == 1:
@@ -86,7 +88,10 @@ def main(argv):
         interp = ["python3"] if parts[0].endswith(".py") else ["bash"]
         r = subprocess.run(interp + parts, capture_output=True, text=True, env={**clean_git_env(), **c.get("env", {})})
         dt = f"{time.time()-t:.1f}s"
-        if r.returncode == 0: results.append((c["id"], "PASS", dt))
+        if r.returncode == 0:
+            # run-test-group.py prints one per-file "timeout=..s wall=..s" line each; keep them visible on PASS so wall-vs-budget drift is observable.
+            timing = [l for l in r.stdout.splitlines() if TIMING_RE.search(l)]
+            results.append((c["id"], "PASS", "\n".join([dt] + timing)))
         else:
             lines = (r.stdout + r.stderr).strip().splitlines()
             tail = "\n".join(lines if ci else lines[-15:])  # CI keeps full output

@@ -57,7 +57,7 @@ TARGET_PATTERNS=(
 # Check if an active Zellij session exists
 HAS_ACTIVE_ZELLIJ=0
 if command -v zellij >/dev/null 2>&1; then
-  if zellij list-sessions 2>/dev/null | grep -qE '^aq-'; then
+  if grep -qE '^aq-' < <(zellij list-sessions 2>/dev/null); then
     HAS_ACTIVE_ZELLIJ=1
   fi
 fi

@@ -126,7 +126,7 @@ CONTEXT_BLOCKS+=("KEY DIRECTORIES:
   data/               — artifacts, canary data, PRSI state artifacts")
 
 # PRSI context
-if echo "$TASK_LOWER" | grep -qE 'prsi|self.?improv|queue|action.queue|loop|pessimistic|recursive'; then
+if grep -qE 'prsi|self.?improv|queue|action.queue|loop|pessimistic|recursive' <<<"$TASK_LOWER"; then
   CONTEXT_BLOCKS+=("PRSI CONTEXT:
   Orchestrator:     scripts/automation/prsi-orchestrator.py
   Runtime queue:    /var/lib/nixos-ai-stack/optimizer/prsi/action-queue.json
@@ -140,7 +140,7 @@ if echo "$TASK_LOWER" | grep -qE 'prsi|self.?improv|queue|action.queue|loop|pess
 fi
 
 # Dashboard context
-if echo "$TASK_LOWER" | grep -qE 'dashboard|command.center|frontend|backend|api|route|aistack'; then
+if grep -qE 'dashboard|command.center|frontend|backend|api|route|aistack' <<<"$TASK_LOWER"; then
   CONTEXT_BLOCKS+=("DASHBOARD CONTEXT:
   Backend:    dashboard/backend/api/routes/
   Frontend:   dashboard/public/ (served from dashboard.html, 5064 lines)
@@ -150,7 +150,7 @@ if echo "$TASK_LOWER" | grep -qE 'dashboard|command.center|frontend|backend|api|
 fi
 
 # AI stack / MCP context
-if echo "$TASK_LOWER" | grep -qE 'hybrid.coordinator|mcp|switchboard|coordinator|server\.py|route_handler|hints|query|health'; then
+if grep -qE 'hybrid.coordinator|mcp|switchboard|coordinator|server\.py|route_handler|hints|query|health' <<<"$TASK_LOWER"; then
   CONTEXT_BLOCKS+=("AI STACK CONTEXT:
   Hybrid coordinator: ai-stack/mcp-servers/hybrid-coordinator/server.py (~779 lines)
   Route handler:      ai-stack/mcp-servers/hybrid-coordinator/route_handler.py
@@ -163,7 +163,7 @@ if echo "$TASK_LOWER" | grep -qE 'hybrid.coordinator|mcp|switchboard|coordinator
 fi
 
 # NixOS / Nix context
-if echo "$TASK_LOWER" | grep -qE 'nix|nixos|module|systemd|service|option|flake|rebuild|deploy'; then
+if grep -qE 'nix|nixos|module|systemd|service|option|flake|rebuild|deploy' <<<"$TASK_LOWER"; then
   CONTEXT_BLOCKS+=("NIX CONTEXT:
   Options (SSOT): nix/modules/core/options.nix (ports, service URLs)
   AI stack module: nix/modules/roles/ai-stack.nix
@@ -174,7 +174,7 @@ if echo "$TASK_LOWER" | grep -qE 'nix|nixos|module|systemd|service|option|flake|
 fi
 
 # Health / service checks
-if echo "$TASK_LOWER" | grep -qE 'health|check|service|running|status|fix|repair|error|fail'; then
+if grep -qE 'health|check|service|running|status|fix|repair|error|fail' <<<"$TASK_LOWER"; then
   CONTEXT_BLOCKS+=("HEALTH CHECK CONTEXT:
   Quick phase-0 check: aq-qa 0
   Full health digest:  aq-report
@@ -184,7 +184,7 @@ if echo "$TASK_LOWER" | grep -qE 'health|check|service|running|status|fix|repair
 fi
 
 # Memory / prior context
-if echo "$TASK_LOWER" | grep -qE 'memory|prior|previous|recall|context|session|history'; then
+if grep -qE 'memory|prior|previous|recall|context|session|history' <<<"$TASK_LOWER"; then
   CONTEXT_BLOCKS+=("MEMORY CONTEXT:
   Search memory:  aq-memory search \"<query>\" --project ai-stack --limit 5
   Import to AIDB: scripts/import-agent-instructions.sh
@@ -194,7 +194,7 @@ fi
 # ---------------------------------------------------------------------------
 # Phase 24: Frontend design (impeccable) context — all agents
 # ---------------------------------------------------------------------------
-if echo "$TASK_LOWER" | grep -qE 'design|ui|ux|frontend|css|component|layout|typography|color|animation|responsive|impeccable|audit.*ui|critique|polish.*ui|accessibility|a11y|dark.mode|animate|colorize|typeset'; then
+if grep -qE 'design|ui|ux|frontend|css|component|layout|typography|color|animation|responsive|impeccable|audit.*ui|critique|polish.*ui|accessibility|a11y|dark.mode|animate|colorize|typeset' <<<"$TASK_LOWER"; then
   CONTEXT_BLOCKS+=("IMPECCABLE DESIGN CONTEXT (all-agent):
   Skill:        impeccable (registered in harness skill registry)
   AIDB project: impeccable-design (35 reference docs: typography, color, motion, UX)
@@ -215,7 +215,7 @@ fi
 # ---------------------------------------------------------------------------
 # Phase 24: Trading agents context — all agents
 # ---------------------------------------------------------------------------
-if echo "$TASK_LOWER" | grep -qE 'trade|trading|stock|ticker|market.anal|portfolio|financial|earnings|fundamental|sentiment.anal|technical.ind|bull|bear|equity|shares|price.target|ohlcv|macd|rsi|bollinger'; then
+if grep -qE 'trade|trading|stock|ticker|market.anal|portfolio|financial|earnings|fundamental|sentiment.anal|technical.ind|bull|bear|equity|shares|price.target|ohlcv|macd|rsi|bollinger' <<<"$TASK_LOWER"; then
   CONTEXT_BLOCKS+=("TRADING AGENTS CONTEXT (all-agent):
   Framework:    ai-stack/trading-agents/ (5-team: analysts+researchers+trader+risk+portfolio)
   Config:       ai-stack/trading-agents/config.py (reads from env vars, never hardcoded)
