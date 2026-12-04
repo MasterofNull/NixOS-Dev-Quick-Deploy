@@ -172,7 +172,7 @@ NIXCODE
 
 subcmd_flatseal() {
     print_section "Launching Flatseal"
-    if flatpak list | grep -q "Flatseal"; then
+    if grep -q "Flatseal" < <(flatpak list); then
         flatpak run com.github.tchx84.Flatseal &
         disown
         echo "Flatseal launched. Use it to manage Flatpak app permissions."

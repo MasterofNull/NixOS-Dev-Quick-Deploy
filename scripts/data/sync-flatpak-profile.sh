@@ -155,7 +155,7 @@ ensure_flathub_remote() {
   local remote_url=""
   local -a remote_urls=("$FLATHUB_REMOTE_URL" "$FLATHUB_REMOTE_FALLBACK_URL")
 
-  if ! flatpak_run remotes --"${INSTALL_SCOPE}" --columns=name 2>/dev/null | grep -Fxq "$FLATHUB_REMOTE_NAME"; then
+  if ! grep -Fxq "$FLATHUB_REMOTE_NAME" < <(flatpak_run remotes --"${INSTALL_SCOPE}" --columns=name 2>/dev/null); then
     echo "Adding ${INSTALL_SCOPE} ${FLATHUB_REMOTE_NAME} remote..."
     for remote_url in "${remote_urls[@]}"; do
       [[ -n "$remote_url" ]] || continue
@@ -214,7 +214,7 @@ install_flatpak_app() {
   fi
 
   printf '%s\n' "$output" >&2
-  if printf '%s\n' "$output" | grep -Fq "No remote refs found for"; then
+  if grep -Fq "No remote refs found for" <<<"$output"; then
     echo "    ↻ retrying after flathub remote repair" >&2
     if ensure_flathub_remote && output="$("${install_cmd[@]}" "$app" 2>&1)"; then
       printf '%s\n' "$output"
@@ -234,7 +234,7 @@ fi
 missing=0
 for app in "${desired_apps[@]}"; do
   [[ -z "$app" ]] && continue
-  if printf '%s\n' "${installed_apps[@]}" | grep -Fxq "$app"; then
+  if grep -Fxq "$app" < <(printf '%s\n' "${installed_apps[@]}"); then
     echo "  ✓ $app"
     continue
   fi
@@ -261,7 +261,7 @@ if [[ "$INSTALL_SCOPE" == "system" ]]; then
   if [[ ${#user_installed[@]} -gt 0 ]]; then
     for app in "${desired_apps[@]}"; do
       [[ -z "$app" ]] && continue
-      if printf '%s\n' "${user_installed[@]}" | grep -Fxq "$app"; then
+      if grep -Fxq "$app" < <(printf '%s\n' "${user_installed[@]}"); then
         echo "  ↳ removing user-scope duplicate: $app"
         flatpak --noninteractive --assumeyes uninstall --user "$app" 2>/dev/null || true
       fi

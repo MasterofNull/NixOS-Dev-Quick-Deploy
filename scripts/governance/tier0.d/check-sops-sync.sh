@@ -115,7 +115,7 @@ done < <(grep -oP '^\s+"\K[A-Za-z][A-Za-z0-9_-]*(?=" = \{$)' "$SECRETS_NIX" | so
 # Check every required Nix key exists in the SOPS file.
 failures=()
 for key in "${nix_keys[@]}"; do
-  if ! echo "$sops_keys" | grep -qx "$key"; then
+  if ! grep -qx "$key" <<<"$sops_keys"; then
     failures+=("$key")
   fi
 done
@@ -158,7 +158,7 @@ fi
 # Also warn if SOPS file has extra keys not declared in Nix (stale entries).
 stale=()
 while IFS= read -r key; do
-  if ! printf '%s\n' "${nix_keys[@]}" | grep -qx "$key"; then
+  if ! grep -qx "$key" < <(printf '%s\n' "${nix_keys[@]}"); then
     stale+=("$key")
   fi
 done <<< "$sops_keys"

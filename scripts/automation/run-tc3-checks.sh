@@ -145,7 +145,7 @@ out = result if isinstance(result, str) else " ".join(str(r) for r in result)
 print(out)
 PYEOF
         )" || expanded=""
-        if echo "${expanded}" | grep -qiE "inputs|follows|lock|flake\.nix"; then
+        if grep -qiE "inputs|follows|lock|flake\.nix" <<<"${expanded}"; then
             pass "TC3.4.1: expansion for 'flake' includes NixOS-specific terms: $(echo "${expanded}" | head -c 120)"
         else
             fail "TC3.4.1: expansion did not include expected NixOS terms. Got: $(echo "${expanded}" | head -c 120)"
@@ -158,7 +158,7 @@ PYEOF
     if curl -fsS --max-time 5 --connect-timeout 3 "${aidb_url}/health" >/dev/null 2>&1; then
         ts_result="$(curl -fsS --max-time 10 --connect-timeout 3 \
             "${aidb_url}/documents?limit=1" 2>/dev/null || echo "")"
-        if echo "${ts_result}" | python3 -c "
+        if grep -q "ok" < <(echo "${ts_result}" | python3 -c "
 import sys, json
 data = json.load(sys.stdin)
 docs = data if isinstance(data, list) else data.get('results', data.get('documents', []))
@@ -174,7 +174,7 @@ has_ts = (
     'imported_at' in payload
 )
 print('ok' if has_ts else 'missing')
-" 2>/dev/null | grep -q "ok"; then
+" 2>/dev/null); then
             pass "TC3.4.2: timestamp field present (ingested_at / last_accessed_at / imported_at)"
         else
             fail "TC3.4.2: no timestamp fields found on retrieved vector (or DB empty)"

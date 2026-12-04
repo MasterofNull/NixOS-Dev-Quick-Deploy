@@ -59,7 +59,7 @@ if [[ "${MODE}" == "--pre-commit" ]]; then
     git diff --cached --unified=0 -- '*.nix' '*.sh' '*.py' 2>/dev/null || true
   } | detect_added_workload_declarations)"
   if [[ -n "${added_workload_declarations}" ]] && \
-     ! git diff --cached --name-only -- "${CONTRACT}" | grep -qx "${CONTRACT}"; then
+     ! grep -qx "${CONTRACT}" < <(git diff --cached --name-only -- "${CONTRACT}"); then
     echo "${TAG} FAIL: a managed service/timer or AQ_SUSPEND_CONTRACT marker was added without a staged ${CONTRACT} update" >&2
     exit 1
   fi
