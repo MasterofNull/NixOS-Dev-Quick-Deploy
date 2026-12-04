@@ -79,7 +79,7 @@ response=$(curl -s -X POST \
 
 if echo "$response" | jq -e '.success' >/dev/null 2>&1; then
     echo "  ✓ Embeddings cleared via AIDB"
-elif echo "$response" | grep -q "endpoint may not exist"; then
+elif grep -q "endpoint may not exist" <<<"$response"; then
     echo "  ℹ AIDB admin endpoint not available - embeddings will be overwritten on re-index"
 else
     echo "  ⚠ Response: $response"

@@ -243,7 +243,7 @@ verify_backup() {
         return 1
     fi
 
-    if ! echo "$tar_list" | grep -q "collection.json\|segments"; then
+    if ! grep -q "collection.json\|segments" <<<"$tar_list"; then
         error "Backup verification failed: missing collection data"
         update_metrics "verification" "$backup_file" 0 0 "failed"
         return 1

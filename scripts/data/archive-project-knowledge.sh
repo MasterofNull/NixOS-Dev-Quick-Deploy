@@ -48,10 +48,10 @@ DEFAULT_SOURCES=(
     "docs/archive/root-docs/KNOWN_ISSUES_TROUBLESHOOTING.md"
 )
 
-info()    { printf '\033[0;32m[archive-knowledge] %s\033[0m\n' "$*"; }
-warn()    { printf '\033[0;33m[archive-knowledge] WARN: %s\033[0m\n' "$*" >&2; }
-error()   { printf '\033[0;31m[archive-knowledge] ERROR: %s\033[0m\n' "$*" >&2; exit 1; }
-section() { printf '\033[0;34m[archive-knowledge] ── %s ──\033[0m\n' "$*"; }
+info()    { printf '\033[0;32m[archive-knowledge] %s\033[0m\n' "$*"; }  # ok-raw-echo
+warn()    { printf '\033[0;33m[archive-knowledge] WARN: %s\033[0m\n' "$*" >&2; }  # ok-raw-echo
+error()   { printf '\033[0;31m[archive-knowledge] ERROR: %s\033[0m\n' "$*" >&2; exit 1; }  # ok-raw-echo
+section() { printf '\033[0;34m[archive-knowledge] ── %s ──\033[0m\n' "$*"; }  # ok-raw-echo
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 SOURCES=()
@@ -102,7 +102,7 @@ is_safe_to_ingest() {
     # Reject git history and binary files.
     [[ "$file" == */.git/* ]] && return 1
     # Quick binary check: if file contains null bytes it's not text.
-    if file --brief --mime-type "$file" 2>/dev/null | grep -qv 'text/'; then
+    if grep -qv 'text/' < <(file --brief --mime-type "$file" 2>/dev/null); then
         return 1
     fi
     return 0
