@@ -993,15 +993,95 @@ class Land:
 
     # ---- checks and merge
     def required_checks(self, repo, deadline):
-        out = self.gh_poll(deadline, "api", f"repos/{repo}/branches/main/protection/required_status_checks", soft=True)
-        if out is None:
-            return None
+        classic = f"repos/{repo}/branches/main/protection/required_status_checks"
+        classic_checks, classic_strict = [], False
         try:
-            d = json.loads(out)
+            out = self.gh_poll(deadline, "api", classic)
+        except Stop as e:
+            # A classic policy can be absent when rulesets govern the branch.
+            # Only gh's explicit HTTP marker means that; every other read failure
+            # is unsafe to reinterpret as an empty policy.
+            if not re.search(r"\bHTTP 404(?:\b|:)", str(e), re.I):
+                raise Stop("checks", f"cannot read required status checks from {classic}: {str(e)[:180]}")
+            classic = None
+        else:
+            try:
+                d = json.loads(out)
+            except ValueError:
+                raise Stop("checks", f"{classic} returned non-JSON")
+            if not isinstance(d, dict):
+                raise Stop("checks", f"{classic} returned an invalid required-status-check policy")
+            contexts, checks = d.get("contexts", []), d.get("checks", [])
+            strict = d.get("strict")
+            if not isinstance(contexts, list) or not isinstance(checks, list):
+                raise Stop("checks", f"{classic} returned an invalid required-status-check policy")
+            if type(strict) is not bool:
+                raise Stop("checks", f"{classic} omitted strict required-status-check policy")
+            classic_checks, classic_strict = contexts + checks, strict
+        rule_checks, rule_strict = self.required_rule_checks(repo, deadline)
+        source = "; ".join(x for x in (classic, f"repos/{repo}/rules/branches/main") if x)
+        return self.set_required_checks(classic_checks + rule_checks, classic_strict or rule_strict, source)
+
+    def set_required_checks(self, checks, strict, source):
+        """Validate policy contexts, retaining check publishers for server-side enforcement."""
+        if not isinstance(checks, list) or not checks:
+            raise Stop("checks", f"{source} has no required status-check contexts")
+        publishers, names = {}, set()
+        for check in checks:
+            if isinstance(check, str):
+                context, integration_id = check, None
+            elif isinstance(check, dict):
+                context = check.get("context")
+                # Classic protection calls this app_id; rulesets call it
+                # integration_id. Keep either identity intact for diagnostics
+                # and leave final publisher enforcement to GitHub's merge API.
+                integration_id = check.get("integration_id") if "integration_id" in check else check.get("app_id")
+            else:
+                raise Stop("checks", f"{source} has an invalid required status-check context")
+            if not isinstance(context, str) or not context:
+                raise Stop("checks", f"{source} has a missing required status-check context")
+            if integration_id is not None and (type(integration_id) is not int or integration_id <= 0):
+                raise Stop("checks", f"{source} has an invalid integration_id for {context}")
+            names.add(context)
+            if integration_id is not None:
+                publishers.setdefault(context, set()).add(integration_id)
+        self.strict = strict
+        self.required_check_publishers = {name: frozenset(ids) for name, ids in publishers.items()}
+        return names
+
+    def required_rule_checks(self, repo, deadline):
+        source = f"repos/{repo}/rules/branches/main"
+        try:
+            out = self.gh_poll(deadline, "api", "--paginate", "--slurp", f"{source}?per_page=100")
+        except Stop as e:
+            raise Stop("checks", f"cannot read effective branch rules from {source}: {str(e)[:180]}")
+        try:
+            pages = json.loads(out)
         except ValueError:
-            return None
-        self.strict = bool(d.get("strict"))
-        return set(d.get("contexts") or []) | {c.get("context") for c in d.get("checks") or [] if c.get("context")}
+            raise Stop("checks", f"{source} returned non-JSON")
+        if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+            raise Stop("checks", f"{source} returned an invalid effective-rules page")
+        rules = [rule for page in pages for rule in page]
+        for rule in rules:
+            if not isinstance(rule, dict) or not isinstance(rule.get("type"), str) or not rule["type"].strip():
+                raise Stop("checks", f"{source} returned an invalid effective branch rule")
+        policies = [r for r in rules if r["type"] == "required_status_checks"]
+        if not policies:
+            return [], False
+        checks, strict = [], False
+        for policy in policies:
+            params = policy.get("parameters")
+            if not isinstance(params, dict):
+                raise Stop("checks", f"{source} has a required-status-check rule without parameters")
+            policy_checks = params.get("required_status_checks")
+            policy_strict = params.get("strict_required_status_checks_policy")
+            if not isinstance(policy_checks, list) or not policy_checks:
+                raise Stop("checks", f"{source} has a required-status-check rule with no contexts")
+            if type(policy_strict) is not bool:
+                raise Stop("checks", f"{source} omitted strict required-status-check policy")
+            checks.extend(policy_checks)
+            strict = strict or policy_strict
+        return checks, strict
 
     def classify(self, c, repo):
         """-> (name, 'pass'|'pending'|'fail', run_id). A check stuck in progress is judged by its job's conclusion."""
@@ -1178,10 +1258,14 @@ class Land:
         deadline = now() + env_int("AQ_LAND_CHECKS_TIMEOUT_S", 14400)
         repo = self.ghjson_poll(deadline, "repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
         self.strict = None
-        required = (self.required_checks(repo, deadline) or set()) | {REVIEW_CHECK}
+        required = self.required_checks(repo, deadline) | {REVIEW_CHECK}
         if not self.strict:
-            say("WARN main protection is not strict (strict=false or unreadable): main can still advance between the final freshness check and the merge; "
+            say("WARN effective required-status-check policy is not strict (strict=false): main can still advance between the final freshness check and the merge; "
                 "the full guarantee needs required_status_checks.strict=true or a merge queue")
+        if self.required_check_publishers:
+            # statusCheckRollup lacks check-suite app IDs; this local name preflight
+            # cannot replace GitHub's (context, integration_id) merge enforcement.
+            say("required-check publisher identities will be verified by GitHub during merge")
         optional = set(self.a.optional_check)
         carried = self.cp.get("expected_checks") or {}
         if carried.get("names") and self.gitrc("merge-base", "--is-ancestor", carried.get("head", ""), head) == 0:

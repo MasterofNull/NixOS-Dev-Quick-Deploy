@@ -234,14 +234,23 @@ elif cmd == "run rerun":
     st.setdefault("rerun_args", []).append(a[3:])
     save()
 elif a[0] == "api":
-    if "required_status_checks" in a[1]:
+    endpoint = a[-1]
+    if "required_status_checks" in endpoint:
+        if st.get("classic_error"):
+            sys.stderr.write(st["classic_error"] + "\n")
+            sys.exit(1)
         if st.get("required") is None:
             sys.exit(1)
-        print(json.dumps({"contexts": st["required"], "strict": st.get("strict", False)}))
-    elif a[1].endswith("/annotations"):
+        print(json.dumps(st.get("classic_payload", {"contexts": st["required"], "strict": st.get("strict", False)})))
+    elif "/rules/branches/main" in endpoint:
+        if st.get("rules_error"):
+            sys.stderr.write(st["rules_error"] + "\n")
+            sys.exit(1)
+        print(json.dumps(st.get("rules_pages", [[]])))
+    elif endpoint.endswith("/annotations"):
         ej = st.get("annotation_error_jobs", {})
-        if ej.get(a[1].split("/")[-2], 0) > 0:
-            ej[a[1].split("/")[-2]] -= 1
+        if ej.get(endpoint.split("/")[-2], 0) > 0:
+            ej[endpoint.split("/")[-2]] -= 1
             save()
             sys.stderr.write("HTTP 502: bad gateway\n")
             sys.exit(1)
@@ -1458,14 +1467,14 @@ class Checks(Base):
         self.env.pop("AQ_LAND_VIRTUAL_STEP_S")
         self.env.update({"AQ_LAND_CHECKS_TIMEOUT_S": "1", "AQ_LAND_POLL_S": "0.2"})
         t0 = time.monotonic()
-        r = self.run_checks([[]], required=None, review=False, expect=1)
+        r = self.run_checks([[]], required=("review-disposition",), review=False, expect=1)
         self.assertIn("timed out waiting for: review-disposition", self.stop_line(r))
         self.assertGreaterEqual(time.monotonic() - t0, 1.0)
         self.assertNotIn("merges", self.ghs())
 
     def test_virtual_clock_always_advances_even_with_a_zero_poll(self):
         self.env.update({"AQ_LAND_VIRTUAL_STEP_S": "0", "AQ_LAND_POLL_S": "0", "AQ_LAND_CHECKS_TIMEOUT_S": "1"})
-        r = self.run_checks([[]], required=None, review=False, expect=1)
+        r = self.run_checks([[]], required=("review-disposition",), review=False, expect=1)
         self.assertIn("timed out waiting for", self.stop_line(r))
 
     def test_non_transient_gh_error_stops_at_once(self):
@@ -1473,14 +1482,14 @@ class Checks(Base):
         self.assertIn("STOP gh: gh pr view failed: HTTP 404", self.stop_line(r))
         self.assertEqual(self.ghs()["n_flaky"], 1)
 
-    def test_empty_rollup_and_unreadable_protection_never_merges(self):
-        r = self.run_checks([[]], required=None, review=False, expect=1)
+    def test_empty_rollup_without_review_disposition_never_merges(self):
+        r = self.run_checks([[]], required=("review-disposition",), review=False, expect=1)
         self.assertIn("timed out waiting for: review-disposition", self.stop_line(r))
         self.assertNotIn("merges", self.ghs())
 
     def test_other_checks_green_without_review_disposition_never_merges(self):
         ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
-        r = self.run_checks([[ok]], required=None, review=False, expect=1)
+        r = self.run_checks([[ok]], required=("review-disposition",), review=False, expect=1)
         self.assertIn("review-disposition", self.stop_line(r))
         self.assertNotIn("merges", self.ghs())
 
@@ -1928,7 +1937,7 @@ class MergeFreshness(Base):
     def test_non_strict_protection_is_flagged_and_logged(self):
         self.gh_state({})
         r = self.land(expect=0)
-        self.assertIn("main protection is not strict", r.stdout)
+        self.assertIn("effective required-status-check policy is not strict", r.stdout)
         self.assertIs(self.jsonl()[0]["strict"], False)
 
     def test_strict_protection_has_no_warning(self):
@@ -1936,6 +1945,75 @@ class MergeFreshness(Base):
         r = self.land(expect=0)
         self.assertNotIn("not strict", r.stdout)
         self.assertIs(self.jsonl()[0]["strict"], True)
+
+    def test_effective_rules_paginate_union_with_classic_and_keep_publishers(self):
+        rule_contexts = ["build", "lint", "security", "unit", "e2e"]
+        required = ["classic-context", "classic-app", *rule_contexts]
+        rollup = [{"name": name, "status": "COMPLETED", "conclusion": "SUCCESS"} for name in required] + [RD_OK]
+        self.gh_state({
+            "rollups": [rollup],
+            "classic_payload": {"contexts": ["classic-context"], "checks": [{"context": "classic-app", "app_id": 15368}], "strict": False},
+            "rules_pages": [
+                [{"type": "pull_request", "parameters": {}}],
+                [{"ruleset_id": 28629929, "type": "required_status_checks", "parameters": {
+                    "required_status_checks": [{"context": name, "integration_id": 15368} for name in rule_contexts],
+                    "strict_required_status_checks_policy": False,
+                }}],
+            ],
+        })
+        r = self.land(expect=0)
+        self.assertIn("effective required-status-check policy is not strict", r.stdout)
+        self.assertIn("publisher identities will be verified by GitHub during merge", r.stdout)
+        self.assertIs(self.jsonl()[0]["strict"], False)
+
+    def test_ruleset_strictness_is_ored_with_classic_policy(self):
+        self.gh_state({
+            "rules_pages": [[{"type": "required_status_checks", "parameters": {
+                "required_status_checks": [{"context": "test", "integration_id": 15368}],
+                "strict_required_status_checks_policy": True,
+            }}]],
+        })
+        r = self.land(expect=0)
+        self.assertNotIn("not strict", r.stdout)
+        self.assertIs(self.jsonl()[0]["strict"], True)
+
+    def test_classic_http_404_uses_effective_rules_but_other_404_text_fails_closed(self):
+        rules = [[{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "test", "integration_id": 15368}],
+            "strict_required_status_checks_policy": False,
+        }}]]
+        self.gh_state({"classic_error": "HTTP 404: Not Found", "rules_pages": rules})
+        self.land(expect=0)
+        self.tearDown_state()
+        self.gh_state({"classic_error": "404 Not Found", "rules_pages": rules})
+        r = self.land(expect=1)
+        self.assertIn("cannot read required status checks", self.stop_line(r))
+
+    def test_malformed_or_empty_effective_policy_stops_before_merge(self):
+        for rules in (
+            [[{"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": False}}]],
+            [[{"type": "required_status_checks", "parameters": {"required_status_checks": [], "strict_required_status_checks_policy": False}}]],
+            [{"not": "a page"}],
+        ):
+            with self.subTest(rules=rules):
+                self.tearDown_state()
+                self.gh_state({"rules_pages": rules})
+                r = self.land(expect=1)
+                self.assertIn("STOP checks", self.stop_line(r))
+                self.assertNotIn("merges", self.ghs())
+
+    def test_mixed_valid_and_malformed_effective_rules_stop_before_merge(self):
+        valid = {"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "test", "integration_id": 15368}],
+            "strict_required_status_checks_policy": False,
+        }}
+        for malformed in ("not-a-rule", {}, {"type": ""}, {"type": " "}, {"type": 1}):
+            with self.subTest(malformed=malformed):
+                self.tearDown_state()
+                self.gh_state({"rules_pages": [[valid, malformed]]})
+                r = self.land(expect=1)
+                self.assertIn("invalid effective branch rule", self.stop_line(r))
+                self.assertNotIn("merges", self.ghs())
 
     def test_resume_adopts_a_github_update_instead_of_a_second_merge(self):
         self.gh_state({"required": ["never-reported"]})
