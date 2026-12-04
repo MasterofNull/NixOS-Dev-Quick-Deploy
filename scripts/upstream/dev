@@ -387,7 +387,7 @@ check_ai_disclosure() {
     commit_msgs=$(git log --format="%B" upstream/master..HEAD 2>/dev/null || git log --format="%B" upstream/main..HEAD 2>/dev/null || git log -5 --format="%B")
 
     # Check for AI disclosure patterns
-    if echo "$commit_msgs" | grep -qi "claude\|gpt\|copilot\|ai.generated\|llm\|anthropic"; then
+    if grep -qi "claude\|gpt\|copilot\|ai.generated\|llm\|anthropic" <<<"$commit_msgs"; then
         return 0  # Has AI mention
     fi
     return 1  # No AI disclosure found
@@ -444,7 +444,7 @@ cmd_submit() {
         echo ""
 
         # Check for AI disclosure requirement
-        if echo "$upstream_template" | grep -qi "AI\|LLM\|generated"; then
+        if grep -qi "AI\|LLM\|generated" <<<"$upstream_template"; then
             log_warn "This repository requires AI code disclosure!"
 
             if ! check_ai_disclosure; then

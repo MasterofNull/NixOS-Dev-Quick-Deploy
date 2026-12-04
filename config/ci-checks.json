@@ -1,6 +1,12 @@
 {
   "version": 1,
   "description": "SSOT for CI-hard checks that run in seconds without network/services. CI workflows call scripts/governance/run-ci-checks.sh --all --only <id>; .githooks/pre-push runs --changed. Edit here, never inline the command in a workflow. Slow checks carry paths so --changed skips them; --all (CI) always runs them.",
+  "test_timeouts": {
+    "scripts/testing/test-aq-land.py": {
+      "timeout_s": 450,
+      "reason": "161 subprocess-heavy landing tests: 104.9 s and 112.2 s unloaded-to-moderate, and still running at the 225 s cap (killed, wall=225.4 s) in a 4-worker tests-aq run at load 21 on 16 cores. Allow twice the worst observed wall time; follow-up: split or virtual-clock the file."
+    }
+  },
   "checks": [
     {
       "id": "python-type-gate",
@@ -2204,6 +2210,9 @@
         "scripts/testing/test-tier0-agent-harness-regression-gate.py",
         "scripts/testing/test-tier0-color-echo-extension.sh",
         "scripts/testing/test-tier0-qa-failed-detail.sh",
+        "scripts/testing/test-backup-postgresql-verify-large.sh",
+        "scripts/testing/test-tier0-repo-structure-gate-exit-status.sh",
+        "scripts/testing/test-ktest-boot-fatal-marker.sh",
         "scripts/testing/test-tier0d-gate-mutation.py",
         "scripts/testing/test-local-ci-contract-preflight.py",
         "scripts/governance/tier0.d/**",
@@ -2316,6 +2325,9 @@
         "scripts/testing/test-tier0-agent-harness-regression-gate.py",
         "scripts/testing/test-tier0-color-echo-extension.sh",
         "scripts/testing/test-tier0-qa-failed-detail.sh",
+        "scripts/testing/test-backup-postgresql-verify-large.sh",
+        "scripts/testing/test-tier0-repo-structure-gate-exit-status.sh",
+        "scripts/testing/test-ktest-boot-fatal-marker.sh",
         "scripts/testing/test-tier0d-gate-mutation.py",
         "scripts/testing/test-local-ci-contract-preflight.py",
         "scripts/testing/test-timeout-guard-behavior.py",
@@ -2659,6 +2671,37 @@
         "git"
       ],
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "contracts-ci-trust-test",
+      "cmd": "scripts/testing/test-contracts-ci-trust.py",
+      "paths": [],
+      "needs": [
+        "python3",
+        "cargo",
+        "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "config-schema-derived-test",
+      "cmd": "scripts/testing/test-config-schema-derived.py",
+      "paths": [],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "contracts-guard-cli-test",
+      "cmd": "scripts/testing/test-contracts-guard-cli.py",
+      "paths": [],
+      "needs": [
+        "python3",
+        "cargo",
+        "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     }
   ],
   "ci_exempt": [
@@ -2829,6 +2872,10 @@
     {
       "script": "scripts/ai/lib/confine.py",
       "reason": "confine-tests workflow path filter only (library under test, not executed by a run step)"
+    },
+    {
+      "script": "scripts/governance/contracts-corpus.sh",
+      "reason": "Takes a checker binary and a trusted root as arguments; CI runs it from contracts-candidate.yml against the candidate-built checker, and contracts-ci-trust-test (test-contracts-ci-trust.py) exercises it locally."
     }
   ],
   "test_exempt": [

@@ -7,12 +7,14 @@ on:
       - '**.sh'
       - 'scripts/**'
       - 'install.sh'
+      - '.github/workflows/validate-shell-scripts.yml'
   pull_request:
     branches: [ main, develop ]
     paths:
       - '**.sh'
       - 'scripts/**'
       - 'install.sh'
+      - '.github/workflows/validate-shell-scripts.yml'
 
 permissions:
   contents: read
