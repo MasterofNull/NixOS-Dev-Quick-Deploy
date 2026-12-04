@@ -2587,6 +2587,24 @@
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     },
     {
+      "id": "delegation-wrapper-root-fixes-tests",
+      "cmd": "scripts/testing/test-delegation-wrapper-root-fixes.py",
+      "paths": [
+        "scripts/ai/delegate-to-codex",
+        "scripts/ai/delegate-to-gemini",
+        "scripts/ai/lib/pgroup.sh",
+        "scripts/ai/lib/gemini-quota-fallback.sh",
+        "scripts/ai/lib/gemini-background-worker.sh",
+        "scripts/ai/lib/codex-background-worker.sh",
+        "scripts/testing/test-delegation-wrapper-root-fixes.py"
+      ],
+      "needs": [
+        "python3",
+        "bash"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
       "id": "gemini-model-guard-tests",
       "cmd": "scripts/testing/test-gemini-model-guard.py",
       "paths": [],
