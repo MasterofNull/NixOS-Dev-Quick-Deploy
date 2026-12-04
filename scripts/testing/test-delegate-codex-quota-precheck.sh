@@ -167,7 +167,7 @@ fi
 # (b) second dispatch fast-fails without invoking the stub while cooldown active.
 rm -f "$MARKER"
 out="$("$DELEGATE" --wait --prompt "quota-precheck-test-b" 2>&1)"; rc=$?
-if [[ $rc -ne 0 ]] && echo "$out" | grep -qi "cooldown"; then
+if [[ $rc -ne 0 ]] && grep -qi "cooldown" <<<"$out"; then
     pass "(b) fast-fail while cooldown active (rc=$rc)"
 else
     fail "(b) expected fast-fail with cooldown message, got rc=$rc: $out"
@@ -305,7 +305,7 @@ printf '%s' "quota" > "$STUB_MODE_FILE"
 out="$(PATH="$WORKDIR:$PATH" "$DELEGATE" --wait --prompt "quota-precheck-test-g-exitcode" 2>&1)"
 tid="$(printf '%s\n' "$out" | grep -oE 'codex-[0-9]{8}-[0-9]{6}-[a-z0-9]+' | tail -1)"
 [[ -n "$tid" ]] && CREATED_TASK_IDS+=("$tid")
-if printf '%s\n' "$out" | grep -q "Task .* failed\."; then
+if grep -q "Task .* failed\." <<<"$out"; then
     pass "(g) wait-mode non-zero codex exit reported as failed (not completed)"
 else
     fail "(g) wait-mode non-zero codex exit — expected 'Task ... failed.', got: $out"

@@ -123,11 +123,11 @@ detect_gpu_vendor() {
   if [[ "${gpu_vendor_local}" == "none" ]]; then
     local vendors
     vendors="$(read_drm_vendor_lines || true)"
-    if echo "${vendors}" | grep -q "0x10de"; then
+    if grep -q "0x10de" <<<"${vendors}"; then
       gpu_vendor_local="nvidia"
-    elif echo "${vendors}" | grep -q "0x1002"; then
+    elif grep -q "0x1002" <<<"${vendors}"; then
       gpu_vendor_local="amd"
-    elif echo "${vendors}" | grep -q "0x8086"; then
+    elif grep -q "0x8086" <<<"${vendors}"; then
       gpu_vendor_local="intel"
     fi
   fi
@@ -138,24 +138,24 @@ detect_gpu_vendor() {
     local drm_drivers=""
     drm_drivers="$(for _drv in /sys/class/drm/card*/device/driver; do [[ -e "${_drv}" ]] && basename "$(readlink -f "${_drv}")"; done 2>/dev/null | sort -u || true)"
 
-    if echo "${drm_drivers}" | grep -qiE "^msm$"; then
+    if grep -qiE "^msm$" <<<"${drm_drivers}"; then
       # Qualcomm MSM DRM driver — Adreno GPU
       gpu_vendor_local="adreno"
-    elif echo "${drm_drivers}" | grep -qiE "^panfrost$|^lima$"; then
+    elif grep -qiE "^panfrost$|^lima$" <<<"${drm_drivers}"; then
       # ARM Mali GPU (open-source Panfrost or Lima driver)
       gpu_vendor_local="mali"
-    elif echo "${drm_drivers}" | grep -qiE "^asahi$"; then
+    elif grep -qiE "^asahi$" <<<"${drm_drivers}"; then
       # Apple AGX (Asahi Linux DRM driver)
       gpu_vendor_local="apple"
     else
       # Try /sys/firmware/devicetree compatible string as last resort
       local dt_compat=""
       dt_compat="$(cat /sys/firmware/devicetree/base/compatible 2>/dev/null | tr '\0' '\n' || true)"
-      if echo "${dt_compat}" | grep -qiE "qcom,adreno"; then
+      if grep -qiE "qcom,adreno" <<<"${dt_compat}"; then
         gpu_vendor_local="adreno"
-      elif echo "${dt_compat}" | grep -qiE "arm,mali"; then
+      elif grep -qiE "arm,mali" <<<"${dt_compat}"; then
         gpu_vendor_local="mali"
-      elif echo "${dt_compat}" | grep -qiE "apple,agx"; then
+      elif grep -qiE "apple,agx" <<<"${dt_compat}"; then
         gpu_vendor_local="apple"
       fi
     fi
@@ -192,8 +192,8 @@ detect_igpu_vendor() {
     vendors="$(read_drm_vendor_lines || true)"
     [[ -n "${vendors}" ]] || { echo "$igpu_vendor_local"; return 0; }
 
-    echo "${vendors}" | grep -q "0x8086" && has_intel=true
-    echo "${vendors}" | grep -q "0x1002" && has_amd=true
+    grep -q "0x8086" <<<"${vendors}" && has_intel=true
+    grep -q "0x1002" <<<"${vendors}" && has_amd=true
     amd_count="$(echo "${vendors}" | grep -c "0x1002" || true)"
 
     if [[ "$primary_gpu" == "nvidia" && "$has_intel" == true ]]; then
