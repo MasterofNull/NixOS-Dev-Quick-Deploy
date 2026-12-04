@@ -1,4 +1,9 @@
-# Owner directive 2026-11-19. Weekly, grouped minor/patch, small PR cap to protect shared CI.
+# Owner directive 2026-11-19, tightened after #802 opened 17 PRs in an hour.
+# CI-budget reason: CI compute is shared and each PR queues ~25 checks, so every
+# entry is monthly, capped at 1 open PR, with one group (patterns ["*"], all update
+# types) so each entry yields at most one PR.
+# Security updates are unaffected: they ignore the schedule and are not bound by
+# open-pull-requests-limit (separate limit of 10), so CVE fixes still arrive promptly.
 # Dependabot keeps the SHA pins used in workflows (it updates the SHA and the trailing version comment).
 # Complements, not replaces, the Grype closure scan.
 version: 2
@@ -6,72 +11,72 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 3
+      interval: "monthly"
+    open-pull-requests-limit: 1
     groups:
-      github_actions_minor_patch:
-        update-types: ["minor", "patch"]
+      github_actions_all:
+        patterns: ["*"]
   - package-ecosystem: "pip"
     directory: "/config"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 3
+      interval: "monthly"
+    open-pull-requests-limit: 1
     groups:
-      pip_minor_patch:
-        update-types: ["minor", "patch"]
+      pip_all:
+        patterns: ["*"]
   - package-ecosystem: "pip"
     directory: "/ai-stack/autonomous-improvement"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 3
+      interval: "monthly"
+    open-pull-requests-limit: 1
     groups:
-      pip_minor_patch:
-        update-types: ["minor", "patch"]
+      pip_all:
+        patterns: ["*"]
   - package-ecosystem: "pip"
     directory: "/ai-stack/mcp-servers/aidb"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 3
+      interval: "monthly"
+    open-pull-requests-limit: 1
     groups:
-      pip_minor_patch:
-        update-types: ["minor", "patch"]
+      pip_all:
+        patterns: ["*"]
   - package-ecosystem: "pip"
     directory: "/ai-stack/mcp-servers/hybrid-coordinator"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 3
+      interval: "monthly"
+    open-pull-requests-limit: 1
     groups:
-      pip_minor_patch:
-        update-types: ["minor", "patch"]
+      pip_all:
+        patterns: ["*"]
   - package-ecosystem: "pip"
     directory: "/ai-stack/mcp-servers/nixos-docs"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 3
+      interval: "monthly"
+    open-pull-requests-limit: 1
     groups:
-      pip_minor_patch:
-        update-types: ["minor", "patch"]
+      pip_all:
+        patterns: ["*"]
   - package-ecosystem: "pip"
     directory: "/dashboard/backend"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 3
+      interval: "monthly"
+    open-pull-requests-limit: 1
     groups:
-      pip_minor_patch:
-        update-types: ["minor", "patch"]
+      pip_all:
+        patterns: ["*"]
   - package-ecosystem: "npm"
     directory: "/ai-stack/mcp-servers/hybrid-coordinator"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 3
+      interval: "monthly"
+    open-pull-requests-limit: 1
     groups:
-      npm_minor_patch:
-        update-types: ["minor", "patch"]
+      npm_all:
+        patterns: ["*"]
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 3
+      interval: "monthly"
+    open-pull-requests-limit: 1
     groups:
-      cargo_minor_patch:
-        update-types: ["minor", "patch"]
+      cargo_all:
+        patterns: ["*"]
