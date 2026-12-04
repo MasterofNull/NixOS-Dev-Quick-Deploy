@@ -673,6 +673,9 @@ jobs:
             --only health-monitor-stale-checkout \
             --only check-workflow-masks-test \
             --only release-workflow-environment-test \
+            --only contracts-ci-trust-test \
+            --only config-schema-derived-test \
+            --only contracts-guard-cli-test \
             --only flake-validation-bounds-test \
             --only tier0-gate-placement-tests \
             --only gate-lane-findings-tests \
