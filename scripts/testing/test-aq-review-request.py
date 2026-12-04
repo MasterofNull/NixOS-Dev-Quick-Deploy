@@ -74,6 +74,18 @@ def test_dry_run_prompt():
         assert "--role review" in r.stdout
 
 
+def test_severity_rule_in_prompt_unless_killed():
+    for killed in (False, True):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            env = setup(t, "+x\n")
+            if killed:
+                env["AQ_REVIEW_SEVERITY_GATED"] = "0"
+            r = run(["--pr", "7", "--lane", "codex", "--dry-run"], env)
+            assert r.returncode == 0, r.stderr
+            assert ("Severity gate:" in prompt_of(t)) is (not killed)
+
+
 def test_truncation():
     with tempfile.TemporaryDirectory() as t:
         t = Path(t)

@@ -93,6 +93,8 @@ def main():
         "`Review-Disposition: PASS_WITH_FOLLOWUPS` | `Review-Disposition: REQUEST_CHANGES`",
         "",
     ]
+    if os.environ.get("AQ_REVIEW_SEVERITY_GATED", "1") != "0":
+        parts[-1:-1] = [(Path(__file__).resolve().parents[2] / "config/review-criteria/severity-gate.md").read_text().strip()]
     if a.focus:
         parts += ["## Focus", a.focus, ""]
     parts += ["## Diff stat", "```", stat, "```", ""]

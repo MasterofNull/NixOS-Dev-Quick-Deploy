@@ -71,8 +71,8 @@ if mode == "hang":
         time.sleep(0.3)
 out = f"{S}/{rid}.log"
 shown = head if mode != "wronghead" else "f" * 40
-verdict = "REQUEST_CHANGES" if mode in ("negative", "cantrun", "finding", "prose", "bullet", "real", "mixed") else "PASS"
-body = {"cantrun": "I am unable to proceed: every command timed out. Please check the status of the environment.\n",
+verdict = "PASS_WITH_FOLLOWUPS" if mode == "followups" else "REQUEST_CHANGES" if mode in ("negative", "cantrun", "finding", "prose", "bullet", "real", "mixed") else "PASS"
+body = {"followups": "## Findings\n- Low scripts/foo.py:1 - comment typo\n", "cantrun": "I am unable to proceed: every command timed out. Please check the status of the environment.\n",
         "real": "The sandbox environment appears to be unresponsive, causing all command attempts to time out. As I cannot access the worktree files or the provided diff to perform the required review, I am unable to proceed with the task.\n\nPlease check the status of the environment.\n",
         "finding": "scripts/ai/aq-land:365 drops valid rejections when a command timed out.\n",
         "prose": "The lock is released twice, which corrupts state. I was also unable to access one file.\n",
@@ -746,6 +746,34 @@ class Lanes(Base):
         self.tearDown_state(); self.gh_state({})
         self.land("--lanes", "local", expect=0)
         self.assertNotIn("worktree path", (self.S / "prompt-local.txt").read_text())
+
+    def test_reviewer_prompt_carries_the_severity_rule_unless_killed(self):
+        self.cfg({"gemini": {"mode": "ok"}})
+        self.land("--lanes", "gemini", expect=0)
+        on = (self.S / "prompt-gemini.txt").read_text()
+        self.assertIn("Severity gate: answer REQUEST_CHANGES only for a High or Medium finding", on)
+        self.assertIn("false claim of a pass or test result counts as correctness", on)
+        self.assertIn("Review-Disposition: <PASS|PASS_WITH_FOLLOWUPS|REQUEST_CHANGES>", on)  # parse contract unchanged
+        self.tearDown_state(); self.gh_state({})
+        self.env["AQ_REVIEW_SEVERITY_GATED"] = "0"
+        self.land("--lanes", "gemini", expect=0)
+        off = (self.S / "prompt-gemini.txt").read_text()
+        self.assertNotIn("Severity gate", off)
+        self.assertIn("Use REQUEST_CHANGES only for a concrete defect you can name.", off)
+
+    def test_pass_with_followups_merges_and_records_the_findings(self):
+        self.cfg({"gemini": {"mode": "followups"}})
+        r = self.land("--lanes", "gemini", expect=0)
+        self.assertIn("Review-Disposition: PASS_WITH_FOLLOWUPS", self.pr_body())
+        path = self.S / "state" / "feat_x" / "followups.md"
+        self.assertIn(str(path), r.stdout + r.stderr)
+        self.assertIn("- Low scripts/foo.py:1 - comment typo", path.read_text())
+        self.assertNotIn("Review-Disposition", path.read_text())
+
+    def test_request_changes_still_stops_and_records_no_followups(self):
+        self.cfg({"gemini": {"mode": "negative"}})
+        self.land(expect=1)
+        self.assertFalse((self.S / "state" / "feat_x" / "followups.md").exists())
 
     def test_codex_wrapper_runs_in_the_directory_aq_land_names(self):
         self.land("--lanes", "codex", expect=0)
