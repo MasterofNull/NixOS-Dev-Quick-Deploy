@@ -203,7 +203,7 @@ _check_output() {
   local out
   _qa_progress_start "$layer" "$id" "$desc"
   out=$("$@" 2>&1) || { _fail "$layer" "$id" "$desc" "command failed"; _qa_progress_stop "fail" "$layer" "$id" "$desc" "command failed"; return; }
-  if printf '%s' "$out" | grep -qE "$pattern"; then
+  if grep -qE "$pattern" <<<"$out"; then
     _pass "$layer" "$id" "$desc"
     _qa_progress_stop "pass" "$layer" "$id" "$desc"
   else
@@ -618,7 +618,7 @@ _check_http_output() {
     _qa_progress_stop "fail" "$layer" "$id" "$desc" "HTTP probe failed"
     return
   fi
-  if printf '%s' "$out" | grep -qE "$pattern"; then
+  if grep -qE "$pattern" <<<"$out"; then
     _pass "$layer" "$id" "$desc"
     _qa_progress_stop "pass" "$layer" "$id" "$desc"
   else
