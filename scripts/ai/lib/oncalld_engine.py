@@ -35,7 +35,7 @@ _SAFE_BRANCH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 
 def configure_logging() -> None:
     """Daemon entrypoint logging: INFO (override AQ_ONCALL_LOG_LEVEL) to stderr, i.e. the journal."""
-    level = getattr(logging, os.getenv("AQ_ONCALL_LOG_LEVEL", "INFO").upper(), logging.INFO)
+    level = logging.getLevelNamesMapping().get(os.getenv("AQ_ONCALL_LOG_LEVEL", "INFO").upper(), logging.INFO)
     logging.basicConfig(level=level, stream=sys.stderr,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 

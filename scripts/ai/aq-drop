@@ -64,12 +64,12 @@ if [[ -z "$_PROMPT" ]]; then
     exit 1
 fi
 
-if ! echo "$_VALID_ROLES" | grep -qw "$_ROLE"; then
+if ! grep -qw "$_ROLE" <<<"$_VALID_ROLES"; then
     echo "Error: --role must be one of: $_VALID_ROLES" >&2
     exit 1
 fi
 
-if ! echo "$_VALID_MODES" | grep -qw "$_MODE"; then
+if ! grep -qw "$_MODE" <<<"$_VALID_MODES"; then
     echo "Error: --mode must be one of: $_VALID_MODES" >&2
     exit 1
 fi

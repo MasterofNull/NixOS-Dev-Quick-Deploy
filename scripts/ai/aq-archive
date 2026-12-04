@@ -10,7 +10,7 @@ from __future__ import annotations
 
 try:  # aq-usage-hook
     import importlib.util as _aqu, os as _aqo
-    _aqs = _aqu.spec_from_file_location("aq_usage", _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"))
+    _aqs = _aqu.spec_from_file_location("aq_usage", _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"))  # contract: D20
     _aqm = _aqu.module_from_spec(_aqs); _aqs.loader.exec_module(_aqm); _aqm.record(__file__, __name__)  # pyright: ignore[reportArgumentType, reportOptionalMemberAccess]
 except Exception:
     pass
@@ -32,7 +32,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 
 import delegation_dir as dd  # noqa: E402
-import work_ledger as wl  # noqa: E402
+import work_ledger as wl  # contract: D20  noqa: E402
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 DATE_FORMAT = "%Y%m%d"
