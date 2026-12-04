@@ -18,7 +18,7 @@ if [[ "${CI_MERGE_PARITY_SKIP:-}" == "1" ]]; then
   echo "WARN: CI_MERGE_PARITY_SKIP=1 -> merge-commit parity NOT checked (CI tests the merge commit)" >&2; exit 0
 fi
 cd "${ROOT}"
-if [[ "${BASE}" == */* ]] && git remote | grep -qx "${BASE%%/*}"; then
+if [[ "${BASE}" == */* ]] && grep -qx "${BASE%%/*}" < <(git remote); then
   git fetch --quiet "${BASE%%/*}" "${BASE#*/}" 2>/dev/null \
     || echo "WARN: git fetch ${BASE%%/*} ${BASE#*/} failed; merging against a possibly STALE local ${BASE}" >&2
 else

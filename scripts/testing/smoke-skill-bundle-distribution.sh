@@ -47,7 +47,7 @@ python "${ROOT}/scripts/governance/skill-bundle-registry.py" install \
   --index "file://${INDEX}" \
   --skill-name "${SKILL_NAME}" \
   --target-dir "${TMP_DIR}/url-installed" >/dev/null
-find "${TMP_DIR}/url-installed" -mindepth 2 -maxdepth 2 -type f -name SKILL.md | grep -q . || fail "url-based install missing SKILL.md"
+grep -q . < <(find "${TMP_DIR}/url-installed" -mindepth 2 -maxdepth 2 -type f -name SKILL.md) || fail "url-based install missing SKILL.md"
 pass "bundle install via file URL index"
 
 if command -v openssl >/dev/null 2>&1; then
@@ -60,7 +60,7 @@ if command -v openssl >/dev/null 2>&1; then
     --target-dir "${TMP_DIR}/signed-install" \
     --signature "${INDEX}.sig" \
     --public-key "${TMP_DIR}/public.pem" >/dev/null
-  find "${TMP_DIR}/signed-install" -mindepth 2 -maxdepth 2 -type f -name SKILL.md | grep -q . || fail "signed install missing SKILL.md"
+  grep -q . < <(find "${TMP_DIR}/signed-install" -mindepth 2 -maxdepth 2 -type f -name SKILL.md) || fail "signed install missing SKILL.md"
   pass "signed bundle install with index verification"
 fi
 
