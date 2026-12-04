@@ -604,7 +604,7 @@ check_pattern "docs/operations/AI-AGENT-SURFACE-MATRIX.md" 'declarative package|
 check_pattern "scripts/testing/smoke-flagship-cli-surfaces.sh" 'exec python3 "\$\{runner\}" --machine' 'Flagship CLI compatibility entrypoint delegates via canonical exec python3 --machine'
 check_absent_pattern "scripts/testing/smoke-flagship-cli-surfaces.sh" 'commands=\(|(^|[^A-Za-z0-9_])timeout([^A-Za-z0-9_]|$)|bash -c|eval ' 'Flagship CLI compatibility entrypoint has no legacy provider loop, GNU timeout, bash -c, eval, or second lifecycle owner'
 check_pattern "scripts/testing/harness_qa/phases/phase0.py" '0\.6\.1.*flagship agent CLI help smokes' 'aq-qa includes flagship agent CLI smoke coverage'
-check_pattern "scripts/testing/harness_qa/phases/phase0.py" 'module\.run_provider_probe\(' 'Phase-0 registers the canonical provider-probe aggregate via a direct module call'
+check_pattern "scripts/testing/harness_qa/phases/phase0.py" '"--qa-invocation-id"' 'Phase-0 flagship provider-probe aggregate runs the probe runner as its own process (signal controller needs a main thread)'
 check_pattern "scripts/ai/aq-gaps" 'No operator-actionable gaps after synthetic/curated filtering' 'aq-gaps suppresses synthetic and curated gap noise'
 check_pattern "scripts/data/sync-knowledge-sources" 'SCRIPT_DIR/../\.\.' 'Knowledge source sync resolves repository root correctly'
 check_pattern "scripts/governance/tier0-validation-gate.sh" 'collect_changed_files\(\)' 'Tier 0 validation gate centralizes changed-file detection'

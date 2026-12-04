@@ -572,18 +572,44 @@ def _check_flagship_cli(ctx: RunContext) -> list[CheckResult]:
     if not ctx.should_run(7):
         return results
     runner_path = ctx.repo_root / "scripts" / "testing" / "qa-provider-probe.py"
-    spec = importlib.util.spec_from_file_location("qa_provider_probe", runner_path)
-    if spec is None or spec.loader is None:
+    if not runner_path.is_file():
         return [failed(7, "0.6.1", "flagship agent CLI help smokes", "probe runner unavailable")]
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    aggregate = module.run_provider_probe(
-        repo_root=ctx.repo_root,
-        qa_invocation_id=ctx.qa_invocation_id,
-        executable_path=ctx.primary_user_path,
-        primary_home=ctx.primary_home,
-        canonical=True,
-    )
+    if not ctx.qa_invocation_id:
+        return [failed(7, "0.6.1", "flagship agent CLI help smokes", "reserved qa_invocation_id missing")]
+    # The probe lifecycle installs process-wide signal handlers, which only a main thread
+    # may do; phase 0 checks run in scheduler worker threads, so the probe runs as its own
+    # process (its own main thread) rather than being imported here.
+    def _probe_failed(why: str, proc=None) -> list[CheckResult]:
+        parts = [why]
+        if proc is not None:
+            parts.append(f"rc={proc.returncode}")
+            parts.append(f"stderr={(proc.stderr or '').strip()[:100]!r}")
+            parts.append(f"stdout={(proc.stdout or '').strip()[:60]!r}")
+        return [failed(7, "0.6.1", "flagship agent CLI help smokes", "; ".join(parts)[:240])]
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(runner_path), "--machine", "--qa-invocation-id", ctx.qa_invocation_id],
+            cwd=ctx.repo_root, text=True, capture_output=True, timeout=230, check=False,
+            env={**os.environ, "PATH": ctx.primary_user_path, "HOME": ctx.primary_home},
+        )
+    except subprocess.TimeoutExpired:
+        res = _probe_failed("probe runner timed out after 230s")
+        res[0]._timed_out = True
+        return res
+    except OSError as exc:
+        return _probe_failed(f"probe runner failed: {type(exc).__name__}: {exc}")
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError:
+        return _probe_failed("probe runner emitted no JSON", proc)
+    aggregate = payload.get("results") if isinstance(payload, dict) else None
+    if not isinstance(aggregate, list) or not all(isinstance(i, dict) for i in aggregate):
+        return _probe_failed("probe runner JSON is not an object with a list 'results'", proc)
+    if not aggregate:
+        return _probe_failed("probe runner returned an empty 'results' list", proc)
+    if proc.returncode != 0 and not any(i.get("result") != "pass" for i in aggregate):
+        return _probe_failed("probe runner exited non-zero without a failing result", proc)
     bad = [item for item in aggregate if item.get("result") != "pass"]
     if bad:
         heads = [
