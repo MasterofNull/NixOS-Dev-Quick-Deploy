@@ -58,7 +58,7 @@ jobs:
       - name: Comment PR with audit results
         if: always() && github.event_name == 'pull_request'
         continue-on-error: true  # NON-GATING: PR comment is cosmetic; fork PRs have a read-only token
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd  # v8
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
         with:
           script: |
             const fs = require('fs');
@@ -148,7 +148,7 @@ jobs:
           df -h /
 
       - name: Install Nix
-        uses: cachix/install-nix-action@08dcb3a5e62fa31e2da3d490afc4176ef55ecd72  # v30
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877  # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-25.11
           extra_nix_config: |
