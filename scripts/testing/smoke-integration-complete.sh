@@ -103,7 +103,7 @@ check_config_defaults() {
     # Check for problematic patterns (enabled: false outside experimental)
     if grep -q "enabled: false" "${config}"; then
         # Check if it's in experimental/opt-in section
-        if grep -B5 "enabled: false" "${config}" | grep -q -i "experimental\|opt.*in\|manual"; then
+        if grep -q -i "experimental\|opt.*in\|manual" < <(grep -B5 "enabled: false" "${config}"); then
             pass "${name} has appropriate defaults (experimental features disabled)"
         else
             warn "${name} has disabled features outside experimental section"

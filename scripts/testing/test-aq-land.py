@@ -1172,6 +1172,7 @@ class DepFastLane(Base):
         (tree / "scripts" / "ai").mkdir(parents=True)
         (tree / "scripts" / "ai" / "lib").symlink_to(ROOT / "scripts/ai/lib")
         (tree / "scripts" / "governance").symlink_to(ROOT / "scripts/governance")
+        (tree / "scripts" / "ai" / "aq-slice-claim").symlink_to(ROOT / "scripts/ai/aq-slice-claim")
         copy = tree / "scripts" / "ai" / "aq-land"
         copy.write_text(TOOL.read_text())
         self.dep_branch()
@@ -1251,6 +1252,7 @@ class Preflight(Base):
         self.g("reset", "-q", "--hard", "origin/main")
         self.change(".agents/tool", "#!/bin/sh\n")
         self.g("update-index", "--chmod=+x", ".agents/tool")
+        (self.wd / ".agents/tool").chmod(0o755)  # the work tree must agree with the index, or the dirty-tree guard rightly refuses
         self.g("commit", "-qm", "exec")
         self.land(expect=0)
 

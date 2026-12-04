@@ -10,7 +10,7 @@ if ! command -v journalctl >/dev/null 2>&1; then
   exit 0
 fi
 
-if journalctl -b --no-pager 2>/dev/null | grep -Eiq "${patterns}"; then
+if grep -Eiq "${patterns}" < <(journalctl -b --no-pager 2>/dev/null); then
   echo "INFO: TLS-related journal lines detected; inspect with journalctl -b --no-pager | grep -Ei '${patterns}'"
 else
   echo "PASS: no TLS warning patterns detected in current boot journal"

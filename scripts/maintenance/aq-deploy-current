@@ -158,7 +158,7 @@ fi
 if [[ -x scripts/ai/aq-qa ]]; then
   qa_out="$(AQ_CONFINE_REQUIRE_CONTEXT=1 scripts/ai/aq-qa 0 --machine 2>&1)" || true
   echo "$qa_out" | tail -n 25
-  if echo "$qa_out" | grep -qE '^SUMMARY .* 0 failed'; then
+  if grep -qE '^SUMMARY .* 0 failed' <<<"$qa_out"; then
     echo "$TAG PASS: aq-qa 0 (live stack) reports 0 failed"
   else
     echo "$TAG FAIL: aq-qa 0 --machine did not report '0 failed' (no SUMMARY line counts as failure)" >&2
