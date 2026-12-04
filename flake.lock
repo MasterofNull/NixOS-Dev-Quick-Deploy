@@ -172,6 +172,18 @@
         "type": "github"
       }
     },
+    "hostLocal": {
+      "flake": false,
+      "locked": {
+        "path": "./nix/hosts/local-stub",
+        "type": "path"
+      },
+      "original": {
+        "path": "./nix/hosts/local-stub",
+        "type": "path"
+      },
+      "parent": []
+    },
     "impermanence": {
       "inputs": {
         "home-manager": "home-manager_2",
@@ -393,6 +405,7 @@
       "inputs": {
         "disko": "disko",
         "home-manager": "home-manager",
+        "hostLocal": "hostLocal",
         "impermanence": "impermanence",
         "lanzaboote": "lanzaboote",
         "nixified-ai": "nixified-ai",
