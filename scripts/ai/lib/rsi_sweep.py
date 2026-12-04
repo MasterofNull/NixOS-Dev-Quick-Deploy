@@ -11,10 +11,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
+
+from delegation_dir import resolve_delegation_dir
 
 _REPO = Path(__file__).resolve().parents[3]
 AGENT = "rsi-steward"
@@ -23,6 +27,148 @@ QA_MAX_AGE_S = int(os.getenv("RSI_SWEEP_QA_MAX_AGE_S", str(6 * 3600)))
 CODE_SCANNING_REFRESH_S = int(os.getenv("RSI_SWEEP_CODE_SCANNING_REFRESH_S", "3600"))
 CODE_SCANNING_MAX_AGE_S = int(os.getenv("RSI_SWEEP_CODE_SCANNING_MAX_AGE_S", str(48 * 3600)))
 _TAIL_BYTES = 1 << 20
+
+
+_LANDING_FAILURE_KINDS = (
+    "tier0_failed", "review_exhausted", "review_negative", "ci_checks_failed", "ci_checks_timeout",
+)
+_LANDING_CI_KINDS = ("ci_checks_failed", "ci_checks_timeout")
+_LANDING_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_LANDING_ASCII = re.compile(r"[ -~]{1,255}")
+_LANDING_HEAD = re.compile(r"[0-9a-f]{40}")
+
+
+def _landing_branch_valid(branch):
+    # Mirror check-ref-format --branch for literal names, without interpreting @{-n}.
+    return (
+        isinstance(branch, str)
+        and _LANDING_ASCII.fullmatch(branch)
+        and branch != "HEAD"
+        and not branch.startswith("-")
+        and not branch.endswith(".")
+        and not re.search(r"[ ~^:?*\[\\]|\.\.|@\{", branch)
+        and all(part and not part.startswith(".") and not part.endswith(".lock") for part in branch.split("/"))
+    )
+
+
+def _reject_json_constant(value):
+    raise ValueError(value)
+
+
+def _landing_failure_row(line):
+    try:
+        row = json.loads(line.decode("utf-8"), parse_constant=_reject_json_constant)
+        if not isinstance(row, dict) or type(row.get("schema")) is not int or row["schema"] != 1:
+            return None
+        kind, head, at, pr = (row[key] for key in ("kind", "head_sha", "at", "pr"))
+        if kind not in _LANDING_FAILURE_KINDS or not _LANDING_HEAD.fullmatch(head):
+            return None
+        if not _LANDING_TIMESTAMP.fullmatch(at):
+            return None
+        timestamp = datetime.fromisoformat(at[:-1]).replace(tzinfo=timezone.utc).timestamp()
+        branch = None
+        if pr is None:
+            branch = row.get("branch")
+            if not _landing_branch_valid(branch):
+                return None
+        elif type(pr) is not int or not 1 <= pr <= 2**31 - 1:
+            return None
+        checks = {None}
+        if kind in _LANDING_CI_KINDS:
+            raw_checks = row.get("checks")
+            if not isinstance(raw_checks, list) or not raw_checks:
+                return None
+            checks = set()
+            for check in raw_checks:
+                name = check.get("name") if isinstance(check, dict) else None
+                if not isinstance(name, str) or not _LANDING_ASCII.fullmatch(name) or name.strip() != name:
+                    return None
+                checks.add(name)
+        return kind, head, at, timestamp, pr, branch, checks
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return None
+
+
+def observe_landing_failures(now):
+    summary = {
+        "status": "absent",
+        "coverage": {
+            "bytes_read": 0, "tail_limited": False, "leading_fragment": False,
+            "trailing_fragment": False, "short_read": False,
+        },
+        "invalid_rows": 0, "stale_rows": 0, "future_rows": 0,
+        "per_kind": dict.fromkeys(_LANDING_FAILURE_KINDS, 0),
+        "groups": [], "omitted_groups": 0,
+    }
+    try:
+        path = resolve_delegation_dir(_REPO / "scripts" / "ai") / "outputs" / "aq-land" / "failure-events.jsonl"
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return summary
+    except (OSError, ValueError, SystemExit):
+        summary["status"] = "unreadable"
+        return summary
+
+    try:
+        snapshot = os.fstat(fd)
+        if not stat.S_ISREG(snapshot.st_mode):
+            summary["status"] = "unreadable"
+            return summary
+        if snapshot.st_size == 0:
+            summary["status"] = "empty"
+            return summary
+        size = min(snapshot.st_size, _TAIL_BYTES)
+        offset = snapshot.st_size - size
+        data = os.pread(fd, size, offset)
+    except OSError:
+        summary["status"] = "unreadable"
+        return summary
+    finally:
+        os.close(fd)
+
+    summary["status"] = "read"
+    coverage = summary["coverage"]
+    coverage.update(
+        bytes_read=len(data), tail_limited=offset > 0,
+        leading_fragment=bool(offset and data and not data.startswith(b"\n")),
+        trailing_fragment=bool(data and not data.endswith(b"\n")), short_read=len(data) < size,
+    )
+    rows = data.split(b"\n")
+    # Remove the last fragment (or empty suffix) and the prefix up to the boundary LF.
+    complete_rows = rows[1:-1] if offset else rows[:-1]
+    groups = {}
+    for line in complete_rows:
+        row = _landing_failure_row(line)
+        if row is None:
+            summary["invalid_rows"] += 1
+            continue
+        kind, head, at, timestamp, pr, branch, checks = row
+        if timestamp < now - 24 * 3600:
+            summary["stale_rows"] += 1
+            continue
+        if timestamp > now:
+            summary["future_rows"] += 1
+            continue
+        summary["per_kind"][kind] += 1
+        for check in checks:
+            key = (kind, head, pr, branch, check)
+            count, latest_ts, latest_at = groups.get(key, (0, timestamp, at))
+            if timestamp > latest_ts:
+                latest_ts, latest_at = timestamp, at
+            groups[key] = count + 1, latest_ts, latest_at
+
+    ordered = sorted(groups, key=lambda key: (
+        -groups[key][0], -groups[key][1], key[0], key[1], key[2] or 0, key[3] or "", key[4] or "",
+    ))
+    for key in ordered[:25]:
+        kind, head, pr, branch, check = key
+        count, _, latest_at = groups[key]
+        summary["groups"].append(
+            {"kind": kind, "head_sha": head, "pr": pr, "branch": branch, "check": check,
+             "count": count, "latest_at": latest_at}
+        )
+    summary["omitted_groups"] = max(0, len(groups) - 25)
+    return summary
 
 
 class Findings(list):
@@ -90,7 +236,6 @@ _SKILL_RE = re.compile(r"failed to load skill\s+(\S+)", re.I)
 
 
 def _parse_iso(value):
-    from datetime import datetime, timezone
     try:
         dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
@@ -459,7 +604,7 @@ def adapter_qa_phase0(progress=None, max_age_s=None, now=None, health_monitor_js
 
     # Both sources failed or unavailable
     if progress_failed:
-        return "unknown", [], f"aq-qa output unavailable"
+        return "unknown", [], "aq-qa output unavailable"
     if progress_age is not None and progress_age > max_age:
         return "unknown", [], f"aq-qa output stale ({int(progress_age)}s > {max_age}s)"
     return "unknown", [], "aq-qa output unavailable"
@@ -807,6 +952,7 @@ def _open_incidents():
 
 
 def run(dry_run=False, as_json=False, adapters=None) -> int:
+    started_at = time.time()
     os.environ.pop("REDIS_URL", None)
     import rsi_lifecycle
     adapters = adapters or {
@@ -863,6 +1009,7 @@ def run(dry_run=False, as_json=False, adapters=None) -> int:
                "healthy_sources": sorted(k for k, v in report.items() if v["state"] == "ok")}
     # Healthy only when every source positively reported ok; unknown and findings both deny it.
     summary["healthy"] = bool(report) and len(summary["healthy_sources"]) == len(report)
+    summary["observations"] = {"landing_failures": observe_landing_failures(started_at)}
     if as_json:
         print(json.dumps(summary, sort_keys=True))
     else:
