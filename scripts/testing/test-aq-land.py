@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests for scripts/ai/aq-land with a local bare origin and stubbed gh, delegates, receipt tool and tier0 (no network)."""
+import datetime
 import fcntl
 import json
 import os
@@ -224,7 +225,7 @@ elif cmd == "run view":
 elif cmd == "run rerun":
     st.setdefault("rerun_calls", []).append(a[2])
     save()
-    if st.get("rerun_fail"):
+    if st.get("rerun_fail") or (st.get("rerun_needs_idle") and st.get("run_status", ["completed"])[0] != "completed"):
         sys.stderr.write("HTTP 403: cannot rerun\n")
         sys.exit(1)
     st.setdefault("reruns", []).append(a[2])
@@ -234,14 +235,23 @@ elif cmd == "run rerun":
     st.setdefault("rerun_args", []).append(a[3:])
     save()
 elif a[0] == "api":
-    if "required_status_checks" in a[1]:
+    endpoint = a[-1]
+    if "required_status_checks" in endpoint:
+        if st.get("classic_error"):
+            sys.stderr.write(st["classic_error"] + "\n")
+            sys.exit(1)
         if st.get("required") is None:
             sys.exit(1)
-        print(json.dumps({"contexts": st["required"], "strict": st.get("strict", False)}))
-    elif a[1].endswith("/annotations"):
+        print(json.dumps(st.get("classic_payload", {"contexts": st["required"], "strict": st.get("strict", False)})))
+    elif "/rules/branches/main" in endpoint:
+        if st.get("rules_error"):
+            sys.stderr.write(st["rules_error"] + "\n")
+            sys.exit(1)
+        print(json.dumps(st.get("rules_pages", [[]])))
+    elif endpoint.endswith("/annotations"):
         ej = st.get("annotation_error_jobs", {})
-        if ej.get(a[1].split("/")[-2], 0) > 0:
-            ej[a[1].split("/")[-2]] -= 1
+        if ej.get(endpoint.split("/")[-2], 0) > 0:
+            ej[endpoint.split("/")[-2]] -= 1
             save()
             sys.stderr.write("HTTP 502: bad gateway\n")
             sys.exit(1)
@@ -1172,6 +1182,7 @@ class DepFastLane(Base):
         (tree / "scripts" / "ai").mkdir(parents=True)
         (tree / "scripts" / "ai" / "lib").symlink_to(ROOT / "scripts/ai/lib")
         (tree / "scripts" / "governance").symlink_to(ROOT / "scripts/governance")
+        (tree / "scripts" / "ai" / "aq-slice-claim").symlink_to(ROOT / "scripts/ai/aq-slice-claim")
         copy = tree / "scripts" / "ai" / "aq-land"
         copy.write_text(TOOL.read_text())
         self.dep_branch()
@@ -1251,6 +1262,7 @@ class Preflight(Base):
         self.g("reset", "-q", "--hard", "origin/main")
         self.change(".agents/tool", "#!/bin/sh\n")
         self.g("update-index", "--chmod=+x", ".agents/tool")
+        (self.wd / ".agents/tool").chmod(0o755)  # the work tree must agree with the index, or the dirty-tree guard rightly refuses
         self.g("commit", "-qm", "exec")
         self.land(expect=0)
 
@@ -1458,14 +1470,14 @@ class Checks(Base):
         self.env.pop("AQ_LAND_VIRTUAL_STEP_S")
         self.env.update({"AQ_LAND_CHECKS_TIMEOUT_S": "1", "AQ_LAND_POLL_S": "0.2"})
         t0 = time.monotonic()
-        r = self.run_checks([[]], required=None, review=False, expect=1)
+        r = self.run_checks([[]], required=("review-disposition",), review=False, expect=1)
         self.assertIn("timed out waiting for: review-disposition", self.stop_line(r))
         self.assertGreaterEqual(time.monotonic() - t0, 1.0)
         self.assertNotIn("merges", self.ghs())
 
     def test_virtual_clock_always_advances_even_with_a_zero_poll(self):
         self.env.update({"AQ_LAND_VIRTUAL_STEP_S": "0", "AQ_LAND_POLL_S": "0", "AQ_LAND_CHECKS_TIMEOUT_S": "1"})
-        r = self.run_checks([[]], required=None, review=False, expect=1)
+        r = self.run_checks([[]], required=("review-disposition",), review=False, expect=1)
         self.assertIn("timed out waiting for", self.stop_line(r))
 
     def test_non_transient_gh_error_stops_at_once(self):
@@ -1473,14 +1485,14 @@ class Checks(Base):
         self.assertIn("STOP gh: gh pr view failed: HTTP 404", self.stop_line(r))
         self.assertEqual(self.ghs()["n_flaky"], 1)
 
-    def test_empty_rollup_and_unreadable_protection_never_merges(self):
-        r = self.run_checks([[]], required=None, review=False, expect=1)
+    def test_empty_rollup_without_review_disposition_never_merges(self):
+        r = self.run_checks([[]], required=("review-disposition",), review=False, expect=1)
         self.assertIn("timed out waiting for: review-disposition", self.stop_line(r))
         self.assertNotIn("merges", self.ghs())
 
     def test_other_checks_green_without_review_disposition_never_merges(self):
         ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
-        r = self.run_checks([[ok]], required=None, review=False, expect=1)
+        r = self.run_checks([[ok]], required=("review-disposition",), review=False, expect=1)
         self.assertIn("review-disposition", self.stop_line(r))
         self.assertNotIn("merges", self.ghs())
 
@@ -1825,6 +1837,73 @@ class SelfHealing(Base):
         self.assertNotIn("reruns", self.ghs())
         self.assertEqual(self.kinds(), ["ci_checks_failed"])
 
+    OK = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+
+    def red_at(self, offset_s, job=3, name="test", run=12):
+        t = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=offset_s)
+        return {**self.bad(job), "name": name, "detailsUrl": f"https://x/actions/runs/{run}/job/{job}", "completedAt": t.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+    def test_stale_red_with_unchanged_head_is_rerun_once_then_lands_on_green(self):
+        stale = self.red_at(-86400)
+        r = self.land_checks([[stale], [stale], [{"name": "test", "status": "IN_PROGRESS", "detailsUrl": "https://x/nojob"}], [self.OK]], annotations={"3": []}, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["rerun_args"], st["merges"]), (["12"], [["--failed"]], 1))
+        self.assertEqual(r.stdout.count("stale failure from"), 1)
+        self.assertIn("before this invocation", r.stdout)
+
+    def test_stale_red_that_is_red_again_after_the_rerun_stops(self):
+        r = self.land_checks([[self.red_at(-86400)], [self.red_at(3600, 4)]], annotations={"3": [], "4": []}, expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertEqual(self.ghs()["reruns"], ["12"])
+        self.assertNotIn("merges", self.ghs())
+
+    def test_fresh_red_completed_after_the_invocation_started_stops_without_a_rerun(self):
+        r = self.land_checks([[self.red_at(3600)]], annotations={"3": []}, expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertNotIn("reruns", self.ghs())
+        self.assertEqual(self.kinds(), ["ci_checks_failed"])
+
+    def test_red_completed_after_start_but_before_the_main_tip_is_rerun(self):
+        sh(self.S, "git", "clone", "-q", str(self.origin), str(self.S / "c3"))
+        future = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "newer main"], cwd=self.S / "c3", check=True,
+                       env={**os.environ, "GIT_COMMITTER_DATE": future, "GIT_AUTHOR_DATE": future})
+        sh(self.S / "c3", "git", "push", "-q", "origin", "HEAD:main")
+        r = self.land_checks([[self.red_at(60)], [self.red_at(60)], [self.OK]], annotations={"3": []}, expect=0)
+        self.assertEqual(self.ghs()["reruns"], ["12"])
+        self.assertIn("before main tip", r.stdout)
+
+    def test_two_stale_checks_of_one_run_make_one_rerun(self):
+        a, b = self.red_at(-86400, 3, "lint"), self.red_at(-86400, 5, "test")
+        ok = [{**self.OK, "name": "lint"}, self.OK]
+        self.gh_state({"rollups": [[a, b, RD_OK], [a, b, RD_OK], ok + [RD_OK]], "required": ["test", "lint"], "jobs": {}, "annotations": {"3": [], "5": []}})
+        r = self.land("--lanes", "gemini", expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["rerun_calls"], st["merges"]), (["12"], ["12"], 1))
+        self.assertEqual(r.stdout.count("stale failure from"), 1)
+
+    def test_a_fresh_red_beside_a_stale_one_stops_without_any_rerun(self):
+        stale, fresh = self.red_at(-86400, 3, "lint"), self.red_at(3600, 5, "test", run=13)
+        self.gh_state({"rollups": [[stale, fresh, RD_OK]], "required": ["test", "lint"], "jobs": {}, "annotations": {"3": [], "5": []}})
+        r = self.land("--lanes", "gemini", expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertNotIn("lint", self.stop_line(r))
+        self.assertNotIn("rerun_calls", self.ghs())
+
+    def test_stale_rerun_waits_for_an_active_run_to_finish(self):
+        stale = self.red_at(-86400)
+        self.land_checks([[stale]] * 3 + [[self.OK]], annotations={"3": []}, run_status=["in_progress", "in_progress", "completed"], rerun_needs_idle=True, expect=0)
+        st = self.ghs()
+        self.assertEqual((st["reruns"], st["rerun_calls"], st["merges"]), (["12"], ["12"], 1))
+
+    def test_failing_stale_rerun_call_stops_as_an_ordinary_failure(self):
+        r = self.land_checks([[self.red_at(-86400)]], annotations={"3": []}, rerun_fail=True, expect=1)
+        self.assertIn("failed: test", self.stop_line(r))
+        self.assertEqual(self.ghs()["rerun_calls"], ["12"])
+        self.assertNotIn("reruns", self.ghs())
+        self.assertIn("gh run rerun 12 failed", r.stdout)
+        self.assertEqual(self.kinds(), ["ci_checks_failed"])
+
     def land_checks(self, rollups, expect, **extra):
         rollups = [r + [RD_OK] for r in rollups]
         self.gh_state({"rollups": rollups, "required": ["test"], "jobs": {}, **extra})
@@ -1928,7 +2007,7 @@ class MergeFreshness(Base):
     def test_non_strict_protection_is_flagged_and_logged(self):
         self.gh_state({})
         r = self.land(expect=0)
-        self.assertIn("main protection is not strict", r.stdout)
+        self.assertIn("effective required-status-check policy is not strict", r.stdout)
         self.assertIs(self.jsonl()[0]["strict"], False)
 
     def test_strict_protection_has_no_warning(self):
@@ -1936,6 +2015,75 @@ class MergeFreshness(Base):
         r = self.land(expect=0)
         self.assertNotIn("not strict", r.stdout)
         self.assertIs(self.jsonl()[0]["strict"], True)
+
+    def test_effective_rules_paginate_union_with_classic_and_keep_publishers(self):
+        rule_contexts = ["build", "lint", "security", "unit", "e2e"]
+        required = ["classic-context", "classic-app", *rule_contexts]
+        rollup = [{"name": name, "status": "COMPLETED", "conclusion": "SUCCESS"} for name in required] + [RD_OK]
+        self.gh_state({
+            "rollups": [rollup],
+            "classic_payload": {"contexts": ["classic-context"], "checks": [{"context": "classic-app", "app_id": 15368}], "strict": False},
+            "rules_pages": [
+                [{"type": "pull_request", "parameters": {}}],
+                [{"ruleset_id": 28629929, "type": "required_status_checks", "parameters": {
+                    "required_status_checks": [{"context": name, "integration_id": 15368} for name in rule_contexts],
+                    "strict_required_status_checks_policy": False,
+                }}],
+            ],
+        })
+        r = self.land(expect=0)
+        self.assertIn("effective required-status-check policy is not strict", r.stdout)
+        self.assertIn("publisher identities will be verified by GitHub during merge", r.stdout)
+        self.assertIs(self.jsonl()[0]["strict"], False)
+
+    def test_ruleset_strictness_is_ored_with_classic_policy(self):
+        self.gh_state({
+            "rules_pages": [[{"type": "required_status_checks", "parameters": {
+                "required_status_checks": [{"context": "test", "integration_id": 15368}],
+                "strict_required_status_checks_policy": True,
+            }}]],
+        })
+        r = self.land(expect=0)
+        self.assertNotIn("not strict", r.stdout)
+        self.assertIs(self.jsonl()[0]["strict"], True)
+
+    def test_classic_http_404_uses_effective_rules_but_other_404_text_fails_closed(self):
+        rules = [[{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "test", "integration_id": 15368}],
+            "strict_required_status_checks_policy": False,
+        }}]]
+        self.gh_state({"classic_error": "HTTP 404: Not Found", "rules_pages": rules})
+        self.land(expect=0)
+        self.tearDown_state()
+        self.gh_state({"classic_error": "404 Not Found", "rules_pages": rules})
+        r = self.land(expect=1)
+        self.assertIn("cannot read required status checks", self.stop_line(r))
+
+    def test_malformed_or_empty_effective_policy_stops_before_merge(self):
+        for rules in (
+            [[{"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": False}}]],
+            [[{"type": "required_status_checks", "parameters": {"required_status_checks": [], "strict_required_status_checks_policy": False}}]],
+            [{"not": "a page"}],
+        ):
+            with self.subTest(rules=rules):
+                self.tearDown_state()
+                self.gh_state({"rules_pages": rules})
+                r = self.land(expect=1)
+                self.assertIn("STOP checks", self.stop_line(r))
+                self.assertNotIn("merges", self.ghs())
+
+    def test_mixed_valid_and_malformed_effective_rules_stop_before_merge(self):
+        valid = {"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "test", "integration_id": 15368}],
+            "strict_required_status_checks_policy": False,
+        }}
+        for malformed in ("not-a-rule", {}, {"type": ""}, {"type": " "}, {"type": 1}):
+            with self.subTest(malformed=malformed):
+                self.tearDown_state()
+                self.gh_state({"rules_pages": [[valid, malformed]]})
+                r = self.land(expect=1)
+                self.assertIn("invalid effective branch rule", self.stop_line(r))
+                self.assertNotIn("merges", self.ghs())
 
     def test_resume_adopts_a_github_update_instead_of_a_second_merge(self):
         self.gh_state({"required": ["never-reported"]})

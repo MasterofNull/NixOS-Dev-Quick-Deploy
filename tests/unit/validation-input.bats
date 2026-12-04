@@ -11,6 +11,13 @@ setup() {
     source "$LIB_DIR/l7-interaction/validation-input.sh"
 }
 
+use_writable_config_paths() {
+    AI_STACK_CONFIG_DIR="$BATS_TEST_TMPDIR/config"
+    AI_STACK_ENV_FILE="$AI_STACK_CONFIG_DIR/.env"
+    mkdir -p "$AI_STACK_CONFIG_DIR"
+    : > "$AI_STACK_ENV_FILE"
+}
+
 # ============================================================================
 # validate_hostname
 # ============================================================================
@@ -276,23 +283,31 @@ setup() {
 # ============================================================================
 
 @test "validate_config_settings: passes with default settings" {
+    use_writable_config_paths
+
     run validate_config_settings
     [[ "$status" -eq 0 ]]
 }
 
 @test "validate_config_settings: fails when required variable is empty" {
+    use_writable_config_paths
     AI_STACK_NAMESPACE=""
+
     run validate_config_settings
-    [[ "$status" -ne 0 ]]
+    [[ "$status" -eq 30 ]]
 }
 
 @test "validate_config_settings: fails when env file parent is not writable" {
+    use_writable_config_paths
     AI_STACK_ENV_FILE="/proc/1/blocked.env"
+
     run validate_config_settings
-    [[ "$status" -ne 0 ]]
+    [[ "$status" -eq 30 ]]
 }
 
 @test "validate_config: wrapper calls validate_config_settings" {
+    use_writable_config_paths
+
     run validate_config
     [[ "$status" -eq 0 ]]
 }
