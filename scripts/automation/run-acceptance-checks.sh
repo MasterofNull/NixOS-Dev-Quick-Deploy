@@ -45,8 +45,8 @@ fi
 
 unit_declared() {
   local unit="$1"
-  systemctl list-unit-files --type=service --type=target 2>/dev/null | awk '{print $1}' | grep -qx "$unit" \
-    || systemctl list-units --all --type=service --type=target 2>/dev/null | awk '{print $1}' | grep -qx "$unit"
+  grep -qx "$unit" < <(systemctl list-unit-files --type=service --type=target 2>/dev/null | awk '{print $1}') \
+    || grep -qx "$unit" < <(systemctl list-units --all --type=service --type=target 2>/dev/null | awk '{print $1}')
 }
 
 assert_file_has_literal() {

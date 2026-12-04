@@ -95,13 +95,13 @@ health() {
 
     # Process check
     echo "Processes:"
-    if pgrep -a llama-server | grep -q "8080"; then
+    if grep -q "8080" < <(pgrep -a llama-server); then
         echo -e "${GREEN}✓ Chat model running${NC}"
     else
         echo -e "${RED}✗ Chat model not found${NC}"
     fi
 
-    if pgrep -a llama-server | grep -q "8081"; then
+    if grep -q "8081" < <(pgrep -a llama-server); then
         echo -e "${GREEN}✓ Embedding model running${NC}"
     else
         echo -e "${RED}✗ Embedding model not found${NC}"

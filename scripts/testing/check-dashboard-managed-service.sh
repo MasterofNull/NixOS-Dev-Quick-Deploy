@@ -11,7 +11,7 @@ if ! command -v systemctl >/dev/null 2>&1; then
   exit 0
 fi
 
-if ! systemctl list-unit-files "${SERVICE}" --no-legend 2>/dev/null | grep -q "${SERVICE}"; then
+if ! grep -q "${SERVICE}" < <(systemctl list-unit-files "${SERVICE}" --no-legend 2>/dev/null); then
   echo "SKIP: ${SERVICE} is not installed on this host"
   exit 0
 fi

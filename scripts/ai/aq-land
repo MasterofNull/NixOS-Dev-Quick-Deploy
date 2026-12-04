@@ -23,6 +23,15 @@ A changed file outside them stops the landing in preflight, before any review, a
 <state>/owned-path-refusals.jsonl. Always allowed: the declaration file itself and docs/harness-first/evidence/
 (every slice must ship its evidence file, whose name is not known in advance). No declaration: WARN, no block.
 
+PR claim: every run first takes an aq-slice-claim claim keyed by the branch (store <state>/claims), held through review and merge
+and released on success or any stop; another live holder refuses the run (kind land_claim_held). The same lane may re-enter after
+its holder died (a resume). The TTL is lock wait + every lane's review limit + the checks deadline + a rerun margin
+(AQ_LAND_CLAIM_TTL_S overrides), refreshed before the CI wait, so a killed land stops blocking once it expires. AQ_LAND_NO_CLAIM=1 bypasses it.
+Head agreement: tracked changes not in HEAD stop the run before each review and before the merge (land_dirty_tree); at the merge a
+local HEAD that is not the PR head (a follow-up commit never pushed) stops it too (land_head_mismatch): commit, push, re-run.
+--enqueue-land (repair hand-off): records <state>/land-queue/<branch>.json with an owner (--author-lane) and keeps that lane's
+claim, so no other lane lands the branch meanwhile; the owner's next aq-land lands it and marks the item landed.
+
 The body file holds `## Details` (without a review record), `## What`, `## How`, `## Why`; aq-land
 inserts the `### Review record` (and any lane substitution) before `## What`.
 """
@@ -35,6 +44,7 @@ except Exception:
     pass
 
 import argparse
+import datetime
 import fcntl
 import fnmatch
 import hashlib
@@ -244,6 +254,7 @@ class LaneRejected(Exception):
 
 
 RUNNER_RERUNS_PER_RUN = 2
+CLAIM_MARGIN_S = 300 + RUNNER_RERUNS_PER_RUN * 300  # slack over the land deadlines: a stop-and-rerun cycle plus one poll round per bounded runner rerun
 RUNNER_LOST = re.compile(r"hosted runner lost communication with the server", re.I)
 MINT_REJECTS_REVIEW =re.compile(r"no substantive review|wrapper-recorded output hash|output file does not match|"
                                  r"modified after the wrapper|registry row (?:head|pr) ", re.I)
@@ -314,6 +325,8 @@ class Land:
             if getattr(a, attr):
                 setattr(a, attr, str(Path(getattr(a, attr)).resolve()))
         os.chdir(self.W)
+        self.t_start = time.time()  # wall clock, comparable with GitHub's completedAt
+        self.stale_reruns = {}  # check name -> completedAt of the stale failure whose run was already rerun this invocation
         self.gh_bin = os.environ.get("AQ_LAND_GH", "gh")
         self.delegates = Path(os.environ.get("AQ_LAND_DELEGATE_DIR", HERE))
         self.receipt_tool = os.environ.get("AQ_LAND_RECEIPT_TOOL", str(HERE / "aq-review-receipt"))
@@ -332,6 +345,10 @@ class Land:
         self.dir = self.state_root / self.slug
         self.dir.mkdir(parents=True, exist_ok=True)
         self.cp_path = self.dir / "checkpoint.json"
+        self.claim_key = f"land-{self.slug}"  # keyed by branch: a PR is 1:1 with its head branch and the key exists before the PR does
+        self.claim_owner = f"aq-land:{a.author_lane}"
+        self.claim_bin = os.environ.get("AQ_LAND_SLICE_CLAIM", str(HERE / "aq-slice-claim"))
+        self.claim_held, self.keep_claim = False, False
         try:
             self.cp = json.loads(self.cp_path.read_text())
         except (OSError, ValueError):
@@ -993,15 +1010,95 @@ class Land:
 
     # ---- checks and merge
     def required_checks(self, repo, deadline):
-        out = self.gh_poll(deadline, "api", f"repos/{repo}/branches/main/protection/required_status_checks", soft=True)
-        if out is None:
-            return None
+        classic = f"repos/{repo}/branches/main/protection/required_status_checks"
+        classic_checks, classic_strict = [], False
         try:
-            d = json.loads(out)
+            out = self.gh_poll(deadline, "api", classic)
+        except Stop as e:
+            # A classic policy can be absent when rulesets govern the branch.
+            # Only gh's explicit HTTP marker means that; every other read failure
+            # is unsafe to reinterpret as an empty policy.
+            if not re.search(r"\bHTTP 404(?:\b|:)", str(e), re.I):
+                raise Stop("checks", f"cannot read required status checks from {classic}: {str(e)[:180]}")
+            classic = None
+        else:
+            try:
+                d = json.loads(out)
+            except ValueError:
+                raise Stop("checks", f"{classic} returned non-JSON")
+            if not isinstance(d, dict):
+                raise Stop("checks", f"{classic} returned an invalid required-status-check policy")
+            contexts, checks = d.get("contexts", []), d.get("checks", [])
+            strict = d.get("strict")
+            if not isinstance(contexts, list) or not isinstance(checks, list):
+                raise Stop("checks", f"{classic} returned an invalid required-status-check policy")
+            if type(strict) is not bool:
+                raise Stop("checks", f"{classic} omitted strict required-status-check policy")
+            classic_checks, classic_strict = contexts + checks, strict
+        rule_checks, rule_strict = self.required_rule_checks(repo, deadline)
+        source = "; ".join(x for x in (classic, f"repos/{repo}/rules/branches/main") if x)
+        return self.set_required_checks(classic_checks + rule_checks, classic_strict or rule_strict, source)
+
+    def set_required_checks(self, checks, strict, source):
+        """Validate policy contexts, retaining check publishers for server-side enforcement."""
+        if not isinstance(checks, list) or not checks:
+            raise Stop("checks", f"{source} has no required status-check contexts")
+        publishers, names = {}, set()
+        for check in checks:
+            if isinstance(check, str):
+                context, integration_id = check, None
+            elif isinstance(check, dict):
+                context = check.get("context")
+                # Classic protection calls this app_id; rulesets call it
+                # integration_id. Keep either identity intact for diagnostics
+                # and leave final publisher enforcement to GitHub's merge API.
+                integration_id = check.get("integration_id") if "integration_id" in check else check.get("app_id")
+            else:
+                raise Stop("checks", f"{source} has an invalid required status-check context")
+            if not isinstance(context, str) or not context:
+                raise Stop("checks", f"{source} has a missing required status-check context")
+            if integration_id is not None and (type(integration_id) is not int or integration_id <= 0):
+                raise Stop("checks", f"{source} has an invalid integration_id for {context}")
+            names.add(context)
+            if integration_id is not None:
+                publishers.setdefault(context, set()).add(integration_id)
+        self.strict = strict
+        self.required_check_publishers = {name: frozenset(ids) for name, ids in publishers.items()}
+        return names
+
+    def required_rule_checks(self, repo, deadline):
+        source = f"repos/{repo}/rules/branches/main"
+        try:
+            out = self.gh_poll(deadline, "api", "--paginate", "--slurp", f"{source}?per_page=100")
+        except Stop as e:
+            raise Stop("checks", f"cannot read effective branch rules from {source}: {str(e)[:180]}")
+        try:
+            pages = json.loads(out)
         except ValueError:
-            return None
-        self.strict = bool(d.get("strict"))
-        return set(d.get("contexts") or []) | {c.get("context") for c in d.get("checks") or [] if c.get("context")}
+            raise Stop("checks", f"{source} returned non-JSON")
+        if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+            raise Stop("checks", f"{source} returned an invalid effective-rules page")
+        rules = [rule for page in pages for rule in page]
+        for rule in rules:
+            if not isinstance(rule, dict) or not isinstance(rule.get("type"), str) or not rule["type"].strip():
+                raise Stop("checks", f"{source} returned an invalid effective branch rule")
+        policies = [r for r in rules if r["type"] == "required_status_checks"]
+        if not policies:
+            return [], False
+        checks, strict = [], False
+        for policy in policies:
+            params = policy.get("parameters")
+            if not isinstance(params, dict):
+                raise Stop("checks", f"{source} has a required-status-check rule without parameters")
+            policy_checks = params.get("required_status_checks")
+            policy_strict = params.get("strict_required_status_checks_policy")
+            if not isinstance(policy_checks, list) or not policy_checks:
+                raise Stop("checks", f"{source} has a required-status-check rule with no contexts")
+            if type(policy_strict) is not bool:
+                raise Stop("checks", f"{source} omitted strict required-status-check policy")
+            checks.extend(policy_checks)
+            strict = strict or policy_strict
+        return checks, strict
 
     def classify(self, c, repo):
         """-> (name, 'pass'|'pending'|'fail', run_id). A check stuck in progress is judged by its job's conclusion."""
@@ -1042,6 +1139,48 @@ class Land:
             self.lookup_error = self.lookup_malformed = f"annotations response is not a JSON list: {r.stdout.strip()[:120]!r}"
             return None
         return any(RUNNER_LOST.search(str(x.get("message") or "")) for x in notes if isinstance(x, dict))
+
+    def stale_failure(self, name, run_id, completed):
+        """Why a failed check is stale, "spent" while our rerun of it is still unreflected in the rollup, else "".
+        Stale = its conclusion predates this invocation or main's tip. Pull-request CI runs on the merge ref, so a red from a flake or an older main says nothing about current main.
+        Fresh, undated, run-less, or already rerun (and judged again) stays an ordinary failure."""
+        if name in self.stale_reruns:
+            return "spent" if self.stale_reruns[name] == completed else ""
+        if not run_id or not completed:
+            return ""
+        try:
+            done = datetime.datetime.fromisoformat(completed.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return ""
+        tip = self.git("log", "-1", "--format=%ct", "refs/remotes/origin/main", check=False)
+        tip_t = float(tip) if tip.isdigit() else 0.0
+        if done >= max(self.t_start, tip_t):
+            return ""
+        return "before this invocation" if done < self.t_start else "before main tip"
+
+    def rerun_stale(self, n, head, stale, unknown_runs):
+        """Rerun the failed jobs of each run holding stale failures, once per run per invocation, after the poll found no fresh failure; -> names that must now fail.
+        Like a lost runner, the run must have finished (`--failed` is refused on an active run) and share no unclassified failure."""
+        bad = []
+        for run_id, items in stale.items():
+            if run_id in unknown_runs:
+                continue
+            status, _ = self.run_attempt(n, head, items[0][0], run_id)
+            if status != "completed":
+                continue
+            for name, completed, _why in items:
+                self.stale_reruns[name] = completed
+            if run_id in self.poll_rerun_tried:
+                continue  # a lost-runner rerun of this run already restarts its failed jobs
+            self.poll_rerun_tried.add(run_id)
+            names = ", ".join(x[0] for x in items)
+            r = self.gh("run", "rerun", run_id, "--failed", check=False)
+            if r.returncode != 0:
+                say(f"{names}: stale failure ({items[0][2]}); gh run rerun {run_id} failed: {(r.stderr or r.stdout).strip()[:120]}")
+                bad.extend(x[0] for x in items)
+                continue
+            say(f"{names}: stale failure from {items[0][1]}, {items[0][2]}; re-ran failed jobs of run {run_id} once, waiting")
+        return bad
 
     def runner_lost_state(self, head, name):
         rl = self.cp.get("runner_lost") or {}
@@ -1176,12 +1315,19 @@ class Land:
 
     def wait_and_merge(self, n, head):
         deadline = now() + env_int("AQ_LAND_CHECKS_TIMEOUT_S", 14400)
+        self.guard_tree("merge")
+        self.guard_pr_head(n, "merge", deadline)
+        self.acquire_claim(ttl=env_int("AQ_LAND_CLAIM_TTL_S", 0) or env_int("AQ_LAND_CHECKS_TIMEOUT_S", 14400) + CLAIM_MARGIN_S, refresh=True)  # heartbeat: a live land never expires under itself
         repo = self.ghjson_poll(deadline, "repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
         self.strict = None
-        required = (self.required_checks(repo, deadline) or set()) | {REVIEW_CHECK}
+        required = self.required_checks(repo, deadline) | {REVIEW_CHECK}
         if not self.strict:
-            say("WARN main protection is not strict (strict=false or unreadable): main can still advance between the final freshness check and the merge; "
+            say("WARN effective required-status-check policy is not strict (strict=false): main can still advance between the final freshness check and the merge; "
                 "the full guarantee needs required_status_checks.strict=true or a merge queue")
+        if self.required_check_publishers:
+            # statusCheckRollup lacks check-suite app IDs; this local name preflight
+            # cannot replace GitHub's (context, integration_id) merge enforcement.
+            say("required-check publisher identities will be verified by GitHub during merge")
         optional = set(self.a.optional_check)
         carried = self.cp.get("expected_checks") or {}
         if carried.get("names") and self.gitrc("merge-base", "--is-ancestor", carried.get("head", ""), head) == 0:
@@ -1199,19 +1345,20 @@ class Land:
                 raise Stop("checks", f"PR #{n} is {v['state']}", kind="checks_pr_not_open")
             if v["headRefOid"] != head:
                 raise Stop("checks", f"PR head is {v['headRefOid'][:12]}, not {head[:12]}; refusing to reuse checks for another head", kind="checks_head_changed")
-            seen, job_of, cancelled = {}, {}, set()
+            seen, job_of, cancelled, completed_of = {}, {}, set(), {}
             for c in v.get("statusCheckRollup") or []:
                 self.job_cancelled = False
                 name, st, run_id = self.classify(c, repo)
                 prev = seen.get(name)
                 if prev is None or rank[st] >= rank[prev[0]]:
                     seen[name] = (st, run_id)
+                    completed_of[name] = c.get("completedAt") or ""
                     job_of[name] = (re.search(r"/job/(\d+)", c.get("detailsUrl") or "") or [None, ""])[1]
                     cancelled.discard(name)
                     if str(c.get("conclusion") or "").upper() == "CANCELLED" or self.job_cancelled:
                         cancelled.add(name)
             self.poll_views, self.poll_rerun_tried = {}, set()
-            pending, failed, lost, unknown_runs = [], [], [], set()
+            pending, failed, lost, unknown_runs, stale = [], [], [], set(), {}
             for name in sorted(set(seen) | required):
                 if name in optional and name not in required:
                     continue
@@ -1228,12 +1375,20 @@ class Land:
                     elif st == "unknown":
                         unknown_runs.add(run_id)
                         st = "pending"
+                    elif st == "fail":
+                        why = self.stale_failure(name, run_id, completed_of.get(name, ""))
+                        if why:
+                            if why != "spent":
+                                stale.setdefault(run_id, []).append((name, completed_of[name], why))
+                            st = "pending"
                 (failed if st == "fail" else pending if st == "pending" else []).append(name)
             if lost and not failed:  # `gh run rerun --failed` retries every failed job of the run: rerun only when each one is confirmed infrastructure
                 for name in lost:
                     if seen[name][1] in unknown_runs:
                         continue  # an unclassified failure shares this run; wait for its lookup to resolve or time out into an ordinary failure
                     self.handle_lost_check(repo, n, head, name, seen[name][1], job_of.get(name))
+            if stale and not failed:  # only when no check is freshly red: a rerun must not start a run we are about to stop on
+                failed = self.rerun_stale(n, head, stale, unknown_runs)
             if failed:
                 self.save(ci_failures=self.cp.get("ci_failures", 0) + 1)
                 detail = "failed: " + ", ".join(failed)
@@ -1259,6 +1414,8 @@ class Land:
                 self.record_failure("checks", "ci_checks_timeout", pr=n, head=head, checks=checks, detail=detail)
                 raise Stop("checks", detail + "; re-run aq-land to resume")
             nap(poll)
+        self.guard_tree("merge")
+        self.guard_pr_head(n, "merge", deadline)
         self.verify_receipt_before_merge(n, head)
         r = self.gh("pr", "merge", str(n), "--squash", "--match-head-commit", head, check=False)
         if r.returncode != 0:
@@ -1320,6 +1477,96 @@ class Land:
                 os.close(fd)
         except Exception as e:
             print(f"aq-land: WARN failure-events not logged: {type(e).__name__}", file=sys.stderr)
+
+    # ---- PR-level claim (one lane lands a PR at a time) and local/remote head agreement
+    def claim_ttl(self):
+        """Longest a healthy land runs without a refresh: lock wait + every lane's review limit + the checks deadline + margin."""
+        review_env = env_int("AQ_LAND_REVIEW_TIMEOUT_S", 0)
+        reviews = sum(review_env or t for _, t, _ in LANES.values())
+        return (env_int("AQ_LAND_CLAIM_TTL_S", 0)
+                or env_int("AQ_LAND_LOCK_WAIT_S", 7200) + reviews + env_int("AQ_LAND_CHECKS_TIMEOUT_S", 14400) + CLAIM_MARGIN_S)
+
+    def claim_call(self, *args):
+        env = {**os.environ, "AQ_SLICE_CLAIMS_DIR": str(self.state_root / "claims")}
+        try:
+            r = subprocess.run([self.claim_bin, *args, "--json"], capture_output=True, text=True, timeout=60, env=env)
+            return json.loads(r.stdout or "null") or {}
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            return {"ok": False, "reason": "claim-tool-error", "error": e.__class__.__name__}
+
+    def acquire_claim(self, ttl=None, refresh=False):
+        if os.environ.get("AQ_LAND_NO_CLAIM") == "1":
+            return
+        res = self.claim_call("acquire", self.claim_key, "--owner", self.claim_owner, "--holder-pid", str(os.getpid()),
+                              "--reenter", "--head", self.safe_head() or "none", "--ttl", str(ttl or self.claim_ttl()))
+        if res.get("ok"):
+            self.claim_held = True
+            if not refresh:
+                say(f"claim {self.claim_key}: {res.get('reason')}")
+            return
+        if res.get("reason") == "already-held":
+            raise Stop("claim", f"PR for {self.branch} is claimed by {res.get('current_owner')} (pid {res.get('current_pid')}, held since {res.get('held_since')}); "
+                                f"not landing it concurrently. Wait for that land to finish or its claim to expire (TTL), then re-run aq-land",
+                       kind="land_claim_held")
+        raise Stop("claim", f"cannot take the PR claim for {self.branch}: {res.get('reason')} {res.get('error', '')}".strip()
+                            + " (AQ_LAND_NO_CLAIM=1 bypasses the claim; the owner decides)", kind="land_claim_error")
+
+    def release_claim(self):
+        if self.claim_held and not self.keep_claim:
+            self.claim_held = False
+            self.claim_call("release", self.claim_key, "--owner", self.claim_owner, "--holder-pid", str(os.getpid()),
+                            "--host", os.uname().nodename)
+
+    def guard_tree(self, point):
+        """A tracked change not in HEAD (staged or not) is not what is being reviewed or merged. aq-land writes no tracked file itself."""
+        dirty = [x for x in self.nul_names("HEAD") + self.nul_names("--cached") if x]
+        dirty = list(dict.fromkeys(dirty))
+        if dirty:
+            raise Stop("guard", f"before {point}: {len(dirty)} tracked file(s) differ from HEAD ({', '.join(dirty[:8])}); commit them "
+                                f"(or pass --commit-msg-file), push, and re-run aq-land so the review covers them", kind="land_dirty_tree")
+
+    def guard_pr_head(self, n, point, deadline):
+        """At merge time local HEAD must be the PR head GitHub merges; a commit made after the push (a follow-up fix) would be silently left out.
+        Not applied before review: there a HEAD ahead of the PR is the normal re-land input, which aq-land reviews and then pushes."""
+        v = self.ghjson_poll(deadline, "pr", "view", str(n), "--json", "headRefOid")
+        remote, head = (v or {}).get("headRefOid") or "", self.head()
+        if not remote:
+            raise Stop("guard", f"before {point}: PR #{n} head is unreadable (no headRefOid); refusing to merge unverified", kind="land_head_mismatch")
+        if remote != head:
+            ahead = self.gitrc("merge-base", "--is-ancestor", remote, head) == 0
+            raise Stop("guard", f"before {point}: local HEAD {head[:12]} {'is ahead of' if ahead else 'differs from'} PR #{n} head {remote[:12]}; "
+                                f"{'commit, push' if ahead else 'fetch and reconcile'}, and re-run aq-land so the review covers the PR head",
+                       kind="land_head_mismatch")
+
+    def enqueue_land(self):
+        """Hand a repaired branch to aq-land: record a land item with an owner and keep the claim for that owner until it lands."""
+        self.guard_tree("enqueue")
+        pr = self.find_pr()
+        qdir = self.state_root / "land-queue"
+        qdir.mkdir(parents=True, exist_ok=True)
+        item = {"branch": self.branch, "pr": pr["number"] if pr else None, "head": self.head(), "owner": self.a.author_lane,
+                "claim": self.claim_key, "status": "queued", "queued_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        tmp = qdir / f".{self.slug}.tmp"
+        tmp.write_text(json.dumps(item, indent=2))
+        os.replace(tmp, qdir / f"{self.slug}.json")
+        self.keep_claim = True
+        say(f"queued land item for {self.branch} (owner {self.a.author_lane}): {qdir / (self.slug + '.json')}")
+
+    def queued_item(self):
+        try:
+            item = json.loads((self.state_root / "land-queue" / f"{self.slug}.json").read_text())
+        except (OSError, ValueError):
+            return None
+        return item if item.get("status") == "queued" else None
+
+    def close_queue_item(self, n, status="landed"):
+        item = self.queued_item()
+        if item:
+            item.update(status=status, pr=n, **{f"{status}_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+            path = self.state_root / "land-queue" / f"{self.slug}.json"
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(item, indent=2))
+            os.replace(tmp, path)
 
     def safe_head(self):
         try:
@@ -1415,6 +1662,7 @@ class Land:
                 self.check_owned(self.changed_paths(), recheck=True)  # HEAD may have moved since preflight; before each review and the push
                 rec = self.cp.get("review")
                 if not self.review_valid(rec, head):
+                    self.guard_tree("review")
                     if not gated:
                         self.gate_committed()
                         gated = True
@@ -1438,13 +1686,34 @@ class Land:
         return n
 
     def go(self):
+        self.acquire_claim()
+        queued = self.queued_item()
+        if queued and queued.get("owner") != self.a.author_lane:
+            raise Stop("queue", f"the queued land item for {self.branch} is owned by {queued.get('owner')}, not {self.a.author_lane}; "
+                                f"only the owner lands or cancels it", kind="land_queue_not_owner")
+        if queued:
+            self.keep_claim = True  # the owner's claim survives a failed attempt; released on landing or --cancel-queued
+        if self.a.cancel_queued:
+            if not queued:
+                raise Stop("queue", f"no queued land item for {self.branch} to cancel", kind="land_queue_missing")
+            self.close_queue_item(queued.get("pr"), status="cancelled")
+            self.keep_claim = False
+            say(f"cancelled the queued land item for {self.branch}")
+            return 0
+        if self.a.enqueue_land:
+            self.enqueue_land()
+            return 0
         self.preflight()
         pr = self.find_pr()
         if pr and pr["state"] == "MERGED":
             say(f"PR #{pr['number']} already merged")
+            self.close_queue_item(pr["number"])
+            self.keep_claim = False
             return 0
         if pr and pr["state"] == "OPEN":
             self.adopt_remote_update()
+        if self.queued_item():
+            say(f"landing the queued item for {self.branch}")
         if self.settled(pr):
             say(f"resuming PR #{pr['number']}: pushed, reviewed and receipted")
             n = pr["number"]
@@ -1453,6 +1722,8 @@ class Land:
             with Lock(self.state_root / "lock", env_int("AQ_LAND_LOCK_WAIT_S", 7200), self.branch):
                 n = self.locked()
         self.wait_and_merge(n, self.head())
+        self.close_queue_item(n)
+        self.keep_claim = False
         self.record_outcome(n)
         self.collect_trajectory(n)
         return 0
@@ -1529,6 +1800,10 @@ def main():
                     help="max gh pr update-branch rounds when main moves past the PR before merge (env AQ_LAND_MAX_UPDATES)")
     ap.add_argument("--optional-check", action="append", default=[])
     ap.add_argument("--owned", default="")
+    ap.add_argument("--cancel-queued", action="store_true",
+                    help="owner cancels its queued land item and releases the kept PR claim")
+    ap.add_argument("--enqueue-land", action="store_true",
+                    help="repair hand-off: record a land item owned by --author-lane and keep its PR claim; do not land now (aq-land by that lane lands it later)")
     a = ap.parse_args()
     stage = "start"
     land = None
@@ -1541,6 +1816,9 @@ def main():
             land.record_failure(e.stage, e.kind, head=land.safe_head(), detail=str(e))
     except Exception as e:  # one line, no traceback
         print(f"aq-land: STOP {stage}: unexpected {e.__class__.__name__}: {str(e)[:200]}", file=sys.stderr)
+    finally:
+        if land is not None:
+            land.release_claim()
     return 1
 
 
