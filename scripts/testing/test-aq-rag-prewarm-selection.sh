@@ -70,11 +70,11 @@ OUTPUT="$(
   "${SCRIPT}" --from-report "${REPORT_PATH}" --max-prompts 2 --replay 1 --json
 )"
 
-printf '%s\n' "${OUTPUT}" | grep -q '"route_search_synthesis"' || {
+grep -q '"route_search_synthesis"' <<<"${OUTPUT}" || {
   echo "FAIL: expected route_search_synthesis prompt id" >&2
   exit 1
 }
-printf '%s\n' "${OUTPUT}" | grep -q '"memory_recall_contextualise"' || {
+grep -q '"memory_recall_contextualise"' <<<"${OUTPUT}" || {
   echo "FAIL: expected memory_recall_contextualise prompt id" >&2
   exit 1
 }
@@ -121,7 +121,7 @@ OUTPUT_ZERO_RECALL="$(
   "${SCRIPT}" --from-report "${REPORT_PATH_ZERO_RECALL}" --max-prompts 2 --replay 1 --json
 )"
 
-printf '%s\n' "${OUTPUT_ZERO_RECALL}" | grep -q '"memory_recall_contextualise"' || {
+grep -q '"memory_recall_contextualise"' <<<"${OUTPUT_ZERO_RECALL}" || {
   echo "FAIL: expected zero-recall posture to force memory_recall_contextualise seed" >&2
   exit 1
 }

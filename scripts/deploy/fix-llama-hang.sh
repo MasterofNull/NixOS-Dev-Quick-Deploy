@@ -47,7 +47,7 @@ RESPONSE=$(curl -s -X POST http://localhost:8080/v1/chat/completions \
   -d '{"model": "Qwen3-4B-Instruct", "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 10}' \
   --max-time 30)
 
-if echo "$RESPONSE" | grep -q "choices"; then
+if grep -q "choices" <<<"$RESPONSE"; then
     echo "  ✓ Chat completions working"
 else
     echo "  ✗ Chat completions failed"
