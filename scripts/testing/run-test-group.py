@@ -4,7 +4,7 @@
 State paths (RSI ledger/backlog, on-call, triage) are pointed at the per-test temp dir, and the group fails,
 naming the files, if `git status` (paths + content hashes) differs after the run (P0.6: tests cannot mutate live state).
 
-Each test gets a 120 s timeout, repo-locating GIT_* stripped, stdin closed and a private
+Each test gets a 120 s default timeout (manifest test_timeouts can override it), repo-locating GIT_* stripped, stdin closed and a private
 AQ_DELEGATION_DIR and DASHBOARD_DATA_DIR and no ambient PYTHONPATH/PR-context vars so no test touches the shared delegation ledger. Fails if any test fails.
 """
 import hashlib
@@ -84,15 +84,18 @@ def tree_state() -> dict:
     return state
 
 
-def run_one(test: str):
+def run_one(test: str, timeout: int):
     """Never raises: any runner-level exception becomes this file's FAIL."""
+    started = time.monotonic()
     try:
-        return _run_one(test)
+        return _run_one(test, timeout)
     except Exception as e:  # noqa: BLE001
         return test, 1, f"runner error: {type(e).__name__}: {e}"
+    finally:
+        print(f"{test} timeout={timeout}s wall={time.monotonic() - started:.1f}s", flush=True)
 
 
-def _run_one(test: str):
+def _run_one(test: str, timeout: int):
     interp = "python3" if test.endswith(".py") else "bash"
     d = tempfile.mkdtemp(prefix="aq-test-group-", dir="/tmp")
     try:
@@ -118,10 +121,10 @@ def _run_one(test: str):
         proc = subprocess.Popen([interp, test], cwd=REPO, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
-            out, err = proc.communicate(timeout=TIMEOUT)
+            out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             _killpg(proc.pid)
-            return test, 124, f"timeout after {TIMEOUT}s\n{_drain(proc)}"
+            return test, 124, f"timeout after {timeout}s\n{_drain(proc)}"
         finally:
             _killpg(proc.pid)
             if proc.returncode is None:
@@ -147,9 +150,25 @@ def main(argv) -> int:
     if entry is None or not entry.get("tests"):
         print(f"FAIL: no check '{argv[0]}' with a tests list", file=sys.stderr)
         return 2
+    overrides = manifest.get("test_timeouts", {})
+    if not isinstance(overrides, dict):
+        print("FAIL: test_timeouts must be an object", file=sys.stderr)
+        return 2
+    timeouts = {}
+    for path, override in overrides.items():
+        reason = override.get("reason") if isinstance(override, dict) else None
+        if not isinstance(reason, str) or not reason.strip():
+            print(f"FAIL: test_timeouts[{path}] requires a nonempty reason", file=sys.stderr)
+            return 2
+        seconds = override.get("timeout_s")
+        if type(seconds) is not int or not 1 <= seconds <= 600:
+            print(f"FAIL: test_timeouts[{path}].timeout_s must be an integer from 1 to 600", file=sys.stderr)
+            return 2
+        timeouts[path] = seconds
+    tests = entry["tests"]
     before = tree_state()
     with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(pool.map(run_one, entry["tests"]))
+        results = list(pool.map(run_one, tests, (timeouts.get(test, TIMEOUT) for test in tests)))
     after = tree_state()
     mutated = sorted({k[3:] for k in before.keys() ^ after.keys()} |
                      {k[3:] for k in before.keys() & after.keys() if before[k] != after[k]})

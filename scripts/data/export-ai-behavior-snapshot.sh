@@ -68,11 +68,11 @@ _export_jsonl() {
 # ---------------------------------------------------------------------------
 _table_exists() {
     local tbl="$1"
-    psql -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USER" -d "$PG_DB" \
+    grep -q '^1$' < <(psql -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USER" -d "$PG_DB" \
         --no-psqlrc -t -A \
         -c "SELECT 1 FROM information_schema.tables
             WHERE table_schema='public' AND table_name='${tbl}';" \
-        2>/dev/null | grep -q '^1$'
+        2>/dev/null)
 }
 
 # ---------------------------------------------------------------------------
