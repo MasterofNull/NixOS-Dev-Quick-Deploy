@@ -44,6 +44,7 @@ from rich.console import Console
 from rich.layout import Layout
 from rich.live import Live
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.spinner import Spinner
 from rich.syntax import Syntax
@@ -278,6 +279,21 @@ def dispatch_subagent(lane: str, prompt: str, role: str = "implementer"):
         console.print(f"[bold red]Failed to dispatch sub-agent: {e}[/bold red]")
 
 
+def stream_timeout() -> httpx.Timeout:
+    """Connect fast, but allow a long gap between chunks (slow local prompt eval)."""
+    read_s = float(os.environ.get("AQ_REPL_STREAM_READ_TIMEOUT_S", "180"))
+    return httpx.Timeout(read_s, connect=10.0)
+
+
+def describe_exception(exc: BaseException, elapsed: float, got_first_token: bool) -> str:
+    """str(httpx.ReadTimeout) is empty; always name the type and the phase."""
+    msg = str(exc).strip()
+    if isinstance(exc, httpx.TimeoutException):
+        phase = "waiting for the next token" if got_first_token else "waiting for the first token"
+        return f"{type(exc).__name__} after {elapsed:.0f}s {phase}" + (f": {msg}" if msg else "")
+    return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+
+
 async def stream_chat(prompt: str, route_key: Optional[str] = None):
     """Send prompt to active backend (or route_key override) and stream response."""
     if route_key and route_key in ROUTES:
@@ -302,7 +318,7 @@ async def stream_chat(prompt: str, route_key: Optional[str] = None):
     console.print(f"\n[bold {route['color']}]{route['label']}[/bold {route['color']}] ───")
 
     try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with httpx.AsyncClient(timeout=stream_timeout()) as client:
             async with client.stream("POST", route["url"], json=payload) as response:
                 if response.status_code != 200:
                     body = await response.aread()
@@ -310,8 +326,8 @@ async def stream_chat(prompt: str, route_key: Optional[str] = None):
                     return
 
                 async for line in response.aiter_lines():
-                    if not line:
-                        continue
+                    if not line or line.startswith(":"):
+                        continue  # blank / SSE keepalive comment
                     if line.startswith("data: "):
                         data_str = line[6:].strip()
                         if data_str == "[DONE]":
@@ -344,7 +360,8 @@ async def stream_chat(prompt: str, route_key: Optional[str] = None):
     except httpx.ConnectError:
         console.print(f"[bold red]Connection error to {route['url']}. Ensure AI services are running.[/bold red]")
     except Exception as e:
-        console.print(f"[bold red]Streaming error: {e}[/bold red]")
+        detail = describe_exception(e, time.monotonic() - t0, bool(collected_tokens))
+        console.print(f"[bold red]Streaming error: {escape(detail)}[/bold red]")
 
 
 async def broadcast_chat(prompt: str):
