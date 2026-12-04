@@ -24,24 +24,14 @@ jobs:
           sudo apt-get install -y bats jq
       
       - name: Run unit tests
-        run: |
-          if [ -d "tests/unit" ] && [ "$(ls tests/unit/*.bats 2>/dev/null | wc -l)" -gt 0 ]; then
-            echo "Running BATS unit tests..."
-            bats tests/unit/*.bats || {
-              echo "⚠️  Unit tests failed but continuing (tests are new)"
-              exit 0
-            }
-          else
-            echo "✓ No unit tests found yet - skipping"
-            exit 0
-          fi
+        run: ./tests/run-unit-tests.sh
       
       - name: Test Summary
         if: always()
         run: |
-          echo "### Unit Test Results ✅" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Status:** ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
+          echo "### Unit Test Results" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Status:** ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
 
   integration-tests:
     name: Integration Tests

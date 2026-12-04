@@ -19,9 +19,30 @@ set_status() {
         || echo "[gemini-background-worker] registry update failed for $task_id" >> "$output_file"
 }
 
+# shellcheck disable=SC1091
+source "$lib_dir/pgroup.sh"
 start_ms="$(date +%s%3N 2>/dev/null || echo 0)"
-"$@" >> "$output_file" 2>&1
-exit_code=$?
+# CLI chain in its own process group: a TERM to this worker kills the group, never orphans agy.
+unset AQ_PGROUP_LEADER  # a detached worker is an outermost group leader (it owns the SIGKILL escalation)
+pgroup_init
+cancelled=0
+trap 'cancelled=1; pgroup_kill' TERM INT HUP
+if [[ "$cancelled" -eq 0 ]]; then
+    pgroup_launch "$@" >> "$output_file" 2>&1
+fi
+if [[ "$cancelled" -eq 0 ]]; then
+    pgroup_wait_provider
+else
+    pgroup_kill
+    pgroup_wait_provider 2>/dev/null || true
+fi
+exit_code="$(pgroup_rc)"
+if [[ "$cancelled" -ne 0 ]]; then
+    pgroup_release
+    set_status failed
+    exit 143
+fi
+pgroup_release
 python3 "$lib_dir/registry-update.py" model-report "$registry" "$task_id" "$model_report" \
     || echo "[gemini-background-worker] model record failed for $task_id" >> "$output_file"
 end_ms="$(date +%s%3N 2>/dev/null || echo 0)"
