@@ -34,7 +34,7 @@ printf 'step 1: waiting for AIDB health at %s/health (timeout %ds)\n' "$AIDB_URL
 _elapsed=0
 while true; do
     _resp="$(curl -s --max-time 3 "${AIDB_URL}/health" 2>/dev/null || true)"
-    if printf '%s' "$_resp" | grep -q '"status".*"ok"'; then
+    if grep -q '"status".*"ok"' <<<"$_resp"; then
         printf 'step 1: AIDB healthy\n'
         break
     fi

@@ -57,7 +57,7 @@ for file in "${CRITICAL_FILES[@]}"; do
     # Check recent activity (last 24h)
     # Using find without command substitution in the shell call to avoid security blocks
     # We just want to know if it matches the criteria
-    if find "$FILE_PATH" -mmin -1440 | grep -q .; then
+    if grep -q . < <(find "$FILE_PATH" -mmin -1440); then
         log_pass "Recent activity detected in $file."
     else
         echo -e "${RED}WARN:${NC} No activity in $file for >24h (might be idle, but check service status)."

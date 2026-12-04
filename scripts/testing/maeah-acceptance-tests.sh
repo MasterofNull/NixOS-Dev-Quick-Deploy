@@ -211,7 +211,7 @@ fi
 # Fetch and search inline to avoid pipefail/head truncation issues.
 # section-model-lifecycle is at ~byte 110KB in dashboard.html.
 DASHBOARD_HTML_OK=0
-if (set +o pipefail; curl -sf "$DASHBOARD_URL/" 2>/dev/null | grep -q "section-model-lifecycle"); then
+if grep -q "section-model-lifecycle" < <(curl -sf "$DASHBOARD_URL/" 2>/dev/null); then
   DASHBOARD_HTML_OK=1
 fi
 if [[ "$DASHBOARD_HTML_OK" -eq 1 ]]; then
