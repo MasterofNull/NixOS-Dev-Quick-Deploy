@@ -198,7 +198,7 @@ class AdoptionTests(unittest.TestCase):
 
     def test_phase0_direct_adoption_and_dashboard_skip(self) -> None:
         phase = (ROOT / "scripts/testing/harness_qa/phases/phase0.py").read_text()
-        self.assertIn("module.run_provider_probe(", phase)
+        self.assertIn('"--qa-invocation-id"', phase)
         self.assertIn('"0.6.1"', phase)
         self.assertIn('_dashboard_host_only_skip(7, "0.6.1"', phase)
         self.assertNotIn('cmd_ok("bash", str(script), env=env)', phase)
@@ -383,8 +383,8 @@ class RoadmapVerifierFixtureTests(unittest.TestCase):
         no_exec = smoke_text.replace('exec python3 "${runner}" --machine', "true")
         self.assertFalse(self._evaluate(checks, no_exec, phase0_text))
 
-        # Phase-0 direct call removed -> must fail.
-        no_phase0_call = phase0_text.replace("module.run_provider_probe(", "module.unused_call(")
+        # Phase-0 probe-runner invocation removed -> must fail.
+        no_phase0_call = phase0_text.replace('"--qa-invocation-id"', '"--unused"')
         self.assertFalse(self._evaluate(checks, smoke_text, no_phase0_call))
 
         # Legacy loop reintroduced -> must fail (negative assertion catches it).

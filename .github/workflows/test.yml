@@ -672,9 +672,13 @@ jobs:
             --only pm-tracker-owner-acceptance \
             --only health-monitor-stale-checkout \
             --only check-workflow-masks-test \
+            --only contracts-ci-trust-test \
+            --only config-schema-derived-test \
+            --only contracts-guard-cli-test \
             --only flake-validation-bounds-test \
             --only tier0-gate-placement-tests \
             --only gate-lane-findings-tests \
+            --only delegation-wrapper-root-fixes-tests \
             --only registry-model-id-tests \
             --only l2b-write-golden-tests \
             --only gemini-quota-fallback-tests \

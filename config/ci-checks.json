@@ -891,6 +891,7 @@
         "scripts/testing/test-aq-integrity-scan-contract.py",
         "scripts/testing/test-aq-land.py",
         "scripts/testing/test-aq-land-pre-review-gate.py",
+        "scripts/testing/test-aq-land-claim.py",
         "scripts/testing/test-aq-local-dogfood-run-guard.py",
         "scripts/testing/test-aq-local-review.py",
         "scripts/testing/test-aq-main-sync.py",
@@ -999,6 +1000,7 @@
         "scripts/testing/test-aq-integrity-scan-contract.py",
         "scripts/testing/test-aq-land.py",
         "scripts/testing/test-aq-land-pre-review-gate.py",
+        "scripts/testing/test-aq-land-claim.py",
         "scripts/testing/test-aq-local-dogfood-run-guard.py",
         "scripts/testing/test-aq-local-review.py",
         "scripts/testing/test-aq-main-sync.py",
@@ -1644,6 +1646,7 @@
         "scripts/testing/test-frontier-scan-topic.py",
         "scripts/testing/test-frontier-sources.py",
         "scripts/testing/test-fs-integrity-monitor-bounded.py",
+        "scripts/testing/test-fs-integrity-false-positive.py",
         "scripts/testing/test-gate-checkout.py",
         "scripts/testing/test-gepa-prompt-compile.py",
         "scripts/testing/test-gitleaks-ci-parity.py",
@@ -1738,6 +1741,7 @@
         "scripts/testing/test-frontier-scan-topic.py",
         "scripts/testing/test-frontier-sources.py",
         "scripts/testing/test-fs-integrity-monitor-bounded.py",
+        "scripts/testing/test-fs-integrity-false-positive.py",
         "scripts/testing/test-gate-checkout.py",
         "scripts/testing/test-gepa-prompt-compile.py",
         "scripts/testing/test-gitleaks-ci-parity.py",
@@ -1954,6 +1958,7 @@
         "scripts/testing/test-prsi-sync-idempotent.py",
         "scripts/testing/test-python-tooling-policy.py",
         "scripts/testing/test-qa-evidence-store.py",
+        "scripts/testing/test-qa-flagship-cli-worker-thread.py",
         "scripts/testing/test-qa-host-mode.py",
         "scripts/testing/test-qa-provider-probe-adoption.py",
         "scripts/testing/test-qa-provider-probe-observer.py",
@@ -2082,6 +2087,7 @@
         "scripts/testing/test-prsi-sync-idempotent.py",
         "scripts/testing/test-python-tooling-policy.py",
         "scripts/testing/test-qa-evidence-store.py",
+        "scripts/testing/test-qa-flagship-cli-worker-thread.py",
         "scripts/testing/test-qa-host-mode.py",
         "scripts/testing/test-qa-provider-probe-adoption.py",
         "scripts/testing/test-qa-provider-probe-observer.py",
@@ -2581,6 +2587,24 @@
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     },
     {
+      "id": "delegation-wrapper-root-fixes-tests",
+      "cmd": "scripts/testing/test-delegation-wrapper-root-fixes.py",
+      "paths": [
+        "scripts/ai/delegate-to-codex",
+        "scripts/ai/delegate-to-gemini",
+        "scripts/ai/lib/pgroup.sh",
+        "scripts/ai/lib/gemini-quota-fallback.sh",
+        "scripts/ai/lib/gemini-background-worker.sh",
+        "scripts/ai/lib/codex-background-worker.sh",
+        "scripts/testing/test-delegation-wrapper-root-fixes.py"
+      ],
+      "needs": [
+        "python3",
+        "bash"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
       "id": "gemini-model-guard-tests",
       "cmd": "scripts/testing/test-gemini-model-guard.py",
       "paths": [],
@@ -2666,6 +2690,37 @@
       ],
       "needs": [
         "python3",
+        "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "contracts-ci-trust-test",
+      "cmd": "scripts/testing/test-contracts-ci-trust.py",
+      "paths": [],
+      "needs": [
+        "python3",
+        "cargo",
+        "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "config-schema-derived-test",
+      "cmd": "scripts/testing/test-config-schema-derived.py",
+      "paths": [],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "contracts-guard-cli-test",
+      "cmd": "scripts/testing/test-contracts-guard-cli.py",
+      "paths": [],
+      "needs": [
+        "python3",
+        "cargo",
         "git"
       ],
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
@@ -2839,6 +2894,10 @@
     {
       "script": "scripts/ai/lib/confine.py",
       "reason": "confine-tests workflow path filter only (library under test, not executed by a run step)"
+    },
+    {
+      "script": "scripts/governance/contracts-corpus.sh",
+      "reason": "Takes a checker binary and a trusted root as arguments; CI runs it from contracts-candidate.yml against the candidate-built checker, and contracts-ci-trust-test (test-contracts-ci-trust.py) exercises it locally."
     }
   ],
   "test_exempt": [

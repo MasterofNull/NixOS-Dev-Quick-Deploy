@@ -39,7 +39,7 @@ _LIB_DIR = str(SCRIPT_DIR / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 
-import work_ledger as wl  # noqa: E402
+import work_ledger as wl  # contract: D20  noqa: E402
 from delegation_dir import resolve_delegation_dir  # noqa: E402
 
 REPO_ROOT = SCRIPT_DIR.parent.parent
