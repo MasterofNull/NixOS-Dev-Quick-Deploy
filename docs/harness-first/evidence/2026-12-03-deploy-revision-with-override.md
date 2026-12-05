@@ -1,6 +1,6 @@
 # system.configurationRevision recorded when deploying with --override-input
 
-## Details
+## Objective
 After `nixos-rebuild switch --flake git+file://<wt>?rev=<sha>#hyperd-ai-dev --override-input hostLocal path:<repo>/nix/hosts`,
 `nixos-version --configuration-revision` printed `unknown`.
 
@@ -26,7 +26,21 @@ New flake input `deployRev` (flake=false, default a pinned nixpkgs rev already i
 This branch is stacked on fix/deploy-host-local-overrides; the host-local fixes from that branch's review (staged single-file input, one host for lookup and build, relative-import refusal,
 failed closure diff, wrapper test) are carried here too and merge cleanly once that branch lands.
 
-## Verification
+## Workflow/Session IDs
+This evidence originated in the deploy-revision stream. The Codex host MVP integrated the
+work in commit `798557662df1c80d072f554e125be468509799e1`. The original reviewer session
+ID was not available in the inherited evidence.
+
+## Delegation Decision
+The original stream records an Opus review and fixes above. Codex integrated the existing
+work into the host MVP and preserved the original evidence.
+
+## Commands Executed
+- `nix eval` for `system.configurationRevision` with and without the host override.
+- `bash scripts/testing/test-host-local-overrides.sh`
+- `python3 scripts/testing/test-aq-deploy-current-rev.py`
+
+## Validation Evidence
 Fail-before: pre-fix HEAD (0511938dc) archived to a scratch git repo with the new test copied in:
 ```
 $ (cd $S && bash scripts/testing/test-host-local-overrides.sh)
@@ -36,3 +50,15 @@ FAIL: wrapper: dry run did not complete (... DEPLOY_REV: unbound variable)
 ```
 After: `bash scripts/testing/test-host-local-overrides.sh` -> 20 PASS, `ALL PASS` (flake evaluated through `git+file://<copy of the staged tree>?rev=<sha>`; configurationRevision == that sha under
 `--override-input`); `python3 scripts/testing/test-aq-deploy-current-rev.py` -> all checks passed.
+
+## Rollback Plan
+Before activation, leave the running generation in place. After activation, the owner can
+select the previous NixOS generation if the deployment must be withdrawn.
+
+## Residual Risk
+The wrapper probe used stubbed privileged commands. Its revision assertions do not attest
+that a live host switch or post-switch QA ran.
+
+## Hint Feedback
+Use the version printed by the running generation to check that deployment selected the
+intended Git commit. A revision shown by flake metadata alone does not prove this.
