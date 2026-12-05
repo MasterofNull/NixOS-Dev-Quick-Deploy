@@ -41,6 +41,8 @@ Disable the timer with `mySystem.deployment.ledgerSync.enable = false` and rebui
 
 The live checkout retains the source ledger edits. The sync may retire its own worktree after verifying an exact merged PR or that main already contains its committed changes. For a failed gate or an unresolved PR, inspect the retained worktree and the journal before rerunning. Divergence on a whole-document ledger requires operator reconciliation before the batch can land.
 
+A retained batch that still needs operator action exits unsuccessfully and reports its worktree path. When a ledger has staged and unstaged changes, the sync requires identical content or a complete append to a staged append-only ledger. Other differences leave both copies intact and stop the batch. The ledger fixture exercises both outcomes and checks the exit status after a failed landing.
+
 ## Residual Risk
 
 The owner rebuild, scheduled execution, GitHub landing with real credentials, and alert delivery are still pending. Failed or divergent batches require an operator to reconcile the retained copies.

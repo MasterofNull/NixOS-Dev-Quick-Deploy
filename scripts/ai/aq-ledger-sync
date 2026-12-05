@@ -62,12 +62,12 @@ def load_config(repo: Path, upstream: str) -> dict:
     return json.loads(p.read_text())
 
 
-def dirty_state(repo: Path) -> tuple[list[str], list[str]]:
-    """(tracked changed paths, untracked-not-ignored paths)."""
+def dirty_state(repo: Path) -> tuple[dict[str, str], list[str]]:
+    """Return tracked paths with their Git status and untracked paths."""
     out = git(repo, "--no-optional-locks", "status", "--porcelain=v1", "--no-renames", "-z", "-uno")
-    tracked = [entry[3:] for entry in out.split("\0") if entry]
+    tracked = {entry[3:]: entry[:2] for entry in out.split("\0") if entry}
     untracked = [p for p in git(repo, "ls-files", "-o", "--exclude-standard", "--directory", "--no-empty-directory").splitlines() if p]
-    return sorted(set(tracked)), untracked
+    return dict(sorted(tracked.items())), untracked
 
 
 def _merge_file_union(base: bytes, ours: bytes, theirs: bytes) -> bytes:
@@ -240,14 +240,14 @@ def sync(a: argparse.Namespace, repo: Path, gitdir: Path) -> int:
                 continue
         pending.append(old)
     if pending:
-        say(f"skip: previous sync still pending ({pending[0]}); land it or retire the worktree")
-        return 0
+        say(f"ERROR: previous sync still pending ({pending[0]}); inspect the retained worktree before retrying")
+        return 1
     if not tracked:
         say("clean: no ledger changes")
         return 0
 
     plan, conflicts = {}, []
-    for path in tracked:
+    for path, status in tracked.items():
         fp = repo / path
         if fp.resolve() != repo.resolve() / path:
             say(f"refuse: ledger {path} is a symlink or resolves outside the checkout")
@@ -266,6 +266,14 @@ def sync(a: argparse.Namespace, repo: Path, gitdir: Path) -> int:
         base_content = git_bytes(repo, "show", f"{base}:{path}")
         origin_content = git_bytes(repo, "show", f"{upstream}:{path}")
         local = fp.read_bytes()
+        if status[0] != " ":
+            staged = git_bytes(repo, "show", f":{path}")
+            if staged != local and not (
+                ledgers[path] == "union" and staged is not None and local.startswith(staged)
+                and (not staged or staged.endswith(b"\n"))
+            ):
+                say(f"ERROR: ledger {path} has divergent staged and working copies; reconcile them before syncing")
+                return 1
         if local in (base_content, origin_content):
             continue
         merged = merge_content(ledgers[path], base_content, origin_content, local)
@@ -325,8 +333,8 @@ def sync(a: argparse.Namespace, repo: Path, gitdir: Path) -> int:
                   "--body-file", str(out / "pr-body.md"), "--commit-msg-file", str(out / "commit-msg.txt"),
                   "--allow-docs-only", "--lanes", "local,codex"], wt)
     if rc:
-        say(f"land pending (aq-land rc={rc}); the worktree stays until its PR merges: {wt}")
-        return 0
+        say(f"ERROR: aq-land failed (rc={rc}); retained sync worktree for recovery: {wt}")
+        return 1
     say(f"landed {branch}; local ledger edits remain in the checkout")
     return 0
 

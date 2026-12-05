@@ -78,7 +78,7 @@ try:
         inc = json.loads(git(work, "show", f"{br[0]}:.agent/collaboration/rsi-incidents.json"))["incidents"]
         check(set(inc) == {"x", "z"} and inc["x"]["n"] == 2, f"t1 local JSON copied verbatim: {inc}")
     rc2, out2 = run(work, "--no-gate", "--no-land")
-    check("previous sync still pending" in out2, f"t1 single-flight pending: {out2}")
+    check(rc2 == 1 and "previous sync still pending" in out2, f"t1 single-flight pending: {out2}")
 
     # 2. non-allowlisted tracked dirt -> refuse, no branch, files untouched
     work, _ = fixture(os.path.join(tmp, "t2"))
@@ -159,13 +159,22 @@ try:
           f"t6 upstream symlink refused: {rc} {out}")
 
     work, _ = fixture(os.path.join(tmp, "t7"))
-    bindir = os.path.join(tmp, "bin")
     md = ".agent/memory/issues-backlog.md"
     write(work, md, "staged\n", "a")
     git(work, "add", md)
     write(work, md, "worktree-only\n", "a")
     snap = open(os.path.join(work, md)).read()
-    rc, out = run(work, "--no-gate", PATH=bindir + os.pathsep + os.environ["PATH"])
+    rc, out = run(work, "--no-gate", "--no-land")
+    check(rc == 0 and "committed chore/ledger-sync-" in out, f"t7 staged append plus later append: {out}")
+
+    work, _ = fixture(os.path.join(tmp, "t7-divergent"))
+    write(work, md, "staged\n", "a")
+    git(work, "add", md)
+    write(work, md, "a\nb\nworktree-only\n")
+    snap = open(os.path.join(work, md)).read()
+    rc, out = run(work, "--no-gate", "--no-land")
+    check(rc == 1 and "divergent staged and working copies" in out
+          and "ledger-sync" not in git(work, "branch"), f"t7 divergent snapshot refused: {rc} {out}")
     check(open(os.path.join(work, md)).read() == snap and "staged" in git(work, "diff", "--cached", md),
           f"t7 staged edit kept: {out}")
 
@@ -179,6 +188,15 @@ try:
     if len(retained) == 1:
         check("+x" in git(os.path.join(worktrees, retained[0]), "diff", "--cached", md),
               "t8 staged data retained for recovery")
+    work, _ = fixture(os.path.join(tmp, "t8-land"))
+    write(work, md, "x\n", "a")
+    bindir = os.path.join(tmp, "bin")
+    write(bindir, "aq-land", "#!/bin/sh\nexit 23\n")
+    os.chmod(os.path.join(bindir, "aq-land"), 0o755)
+    rc, out = run(work, "--no-gate", PATH=bindir + os.pathsep + os.environ["PATH"])
+    check(rc == 1 and "aq-land failed (rc=23)" in out
+          and len(os.listdir(os.path.join(work, ".agents/delegation/worktrees"))) == 1,
+          f"t8 failed landing retained and reported: {rc} {out}")
     work, _ = fixture(os.path.join(tmp, "t9"))
     write(work, md, "pending lock\n", "a")
     with open(os.path.join(work, ".git/aq-ledger-sync.lock"), "w") as lock:
