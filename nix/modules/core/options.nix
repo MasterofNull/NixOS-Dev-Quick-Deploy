@@ -609,6 +609,16 @@
         };
       };
 
+      # Daily: land the live checkout's append-only ledger dirt as one PR and restore the checkout
+      # (scripts/ai/aq-ledger-sync, allowlist config/ledger-sync.json). Refuses when anything else is dirty.
+      ledgerSync = {
+        enable = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = "Enable the daily ledger sync of the live main checkout (aq-ledger-sync).";
+        };
+      };
+
       bootloaderEspMinFreeMb = lib.mkOption {
         type = lib.types.ints.positive;
         default = 128;
@@ -1701,6 +1711,86 @@
             model swapping via aq-model-switch --embed <key> without nixos-rebuild.
             The activation script seeds the symlink from activeModel on first apply.
           '';
+        };
+      };
+
+      smallResident = {
+        enable = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = ''
+            Run the SMALL_RESIDENT tier model (scripts/ai/lib/model_tier.py) as its own
+            CPU-only llama.cpp instance. dispatch.py routes SMALL_RESIDENT task classes
+            (classification, json_repair, tool_schema_validation, short_critique,
+            path_grep_summary) to it via LLAMA_SMALL_RESIDENT_URL and falls back to the
+            main model when it is down. Sizing: scripts/ai/lib/model_budget.py --summary.
+          '';
+        };
+
+        port = lib.mkOption {
+          type = lib.types.port;
+          default = 8083;
+          description = "TCP port; wired from mySystem.ports.smallResident in core/base.nix.";
+        };
+
+        model = lib.mkOption {
+          type = lib.types.str;
+          default = "/var/lib/llama-cpp/models/qwen2.5-1.5b-instruct-q6_k.gguf";
+          description = "Path to the SMALL_RESIDENT GGUF.";
+        };
+
+        huggingFaceRepo = lib.mkOption {
+          type = lib.types.str;
+          default = "Qwen/Qwen2.5-1.5B-Instruct-GGUF";
+          description = "HuggingFace repo the model is fetched from (hash-pinned by sha256).";
+        };
+
+        huggingFaceFile = lib.mkOption {
+          type = lib.types.str;
+          default = "qwen2.5-1.5b-instruct-q6_k.gguf";
+          description = "GGUF filename inside the HuggingFace repo.";
+        };
+
+        sha256 = lib.mkOption {
+          type = lib.types.strMatching "[a-fA-F0-9]{64}";
+          default = "e16d94f3b1eb243f6f6be9eee51090ef5dfd741324394fd5b6e0e425c33df5c7";
+          description = "Required SHA-256 of the GGUF; the fetch unit refuses a mismatching download.";
+        };
+
+        ctxSize = lib.mkOption {
+          type = lib.types.ints.positive;
+          default = 4096;
+          description = "Total context tokens across all parallel slots.";
+        };
+
+        parallel = lib.mkOption {
+          type = lib.types.ints.positive;
+          default = 2;
+          description = "Parallel decode slots.";
+        };
+
+        threads = lib.mkOption {
+          type = lib.types.ints.positive;
+          default = 2;
+          description = "CPU threads. Small so the 35B main model keeps its cores.";
+        };
+
+        gpuLayers = lib.mkOption {
+          type = lib.types.ints.unsigned;
+          default = 0;
+          description = "GPU offload layers. 0 (CPU-only): the Renoir GPU layer budget belongs to the main model.";
+        };
+
+        memoryMax = lib.mkOption {
+          type = lib.types.str;
+          default = "2560M";
+          description = "systemd MemoryMax (about 1.4 GB weights + KV + compute buffers, with headroom).";
+        };
+
+        maxRoutedTokens = lib.mkOption {
+          type = lib.types.ints.positive;
+          default = 512;
+          description = "dispatch.py routes a task to this tier only when its max_tokens is at or below this bound.";
         };
       };
 
@@ -3573,6 +3663,12 @@
         type = lib.types.port;
         default = 8082;
         description = "aq-decide T1 dedicated embedding instance HTTP port.";
+      };
+
+      smallResident = lib.mkOption {
+        type = lib.types.port;
+        default = 8083;
+        description = "llama.cpp SMALL_RESIDENT tier (classification/verification) HTTP port.";
       };
 
       qdrantHttp = lib.mkOption {

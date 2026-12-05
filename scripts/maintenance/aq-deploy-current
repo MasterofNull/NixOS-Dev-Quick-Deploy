@@ -81,7 +81,37 @@ fi
 # Build from the committed HEAD, not the working tree: agent appends to tracked inert files
 # (issues-backlog.md, rsi-incidents.json, ...) would otherwise make the flake record `<rev>-dirty`.
 # Build-affecting dirt already STOPped above, so the pinned tree equals what the working tree builds.
-FLAKE="git+file://$REPO?rev=$(git rev-parse HEAD)"
+DEPLOY_REV="$(git rev-parse HEAD)"
+FLAKE="git+file://$REPO?rev=$DEPLOY_REV"
+
+# Host-local overrides (gitignored nix/hosts/<host>/deploy-options.local.nix) are not in a git-pinned
+# tree, so layer them in through flake input `hostLocal` (nix/lib/host-local-modules.nix). Only the
+# path is ever printed, never the file contents. The host for the lookup and the configuration that is
+# built both come from DEPLOY_HOST. The input is a staged copy of just that one file: other hosts' ignored
+# files (secrets.sops.yaml, facts.nix, ...) never reach the store. A standalone copy cannot resolve
+# relative imports, so an override with relative path literals is refused (it would evaluate under
+# nixos-quick-deploy's full-tree projection but fail here) instead of silently diverging.
+DEPLOY_HOST="hyperd"
+DEPLOY_CONFIG="$DEPLOY_HOST-ai-dev"
+HOST_LOCAL_FILE="$REPO/nix/hosts/$DEPLOY_HOST/deploy-options.local.nix"
+HOST_LOCAL_ARGS=()
+if [[ -f "$HOST_LOCAL_FILE" ]]; then
+  if [[ "$(sed 's/#.*$//' "$HOST_LOCAL_FILE")" =~ (^|[[:space:]\[\(=])\.\.?/ ]]; then
+    die "$HOST_LOCAL_FILE uses relative path literals (./ or ../); it must be self-contained to apply identically here and under nixos-quick-deploy"
+  fi
+  # mktemp -d is 0700 and unpredictable: no pre-planted path in a shared /tmp can redirect the writes below.
+  HOST_LOCAL_STAGE="$(mktemp -d)"
+  trap 'rm -rf "$HOST_LOCAL_STAGE"' EXIT
+  mkdir -p "$HOST_LOCAL_STAGE/hosts/$DEPLOY_HOST" "$HOST_LOCAL_STAGE/rev"
+  cp "$HOST_LOCAL_FILE" "$HOST_LOCAL_STAGE/hosts/$DEPLOY_HOST/deploy-options.local.nix"
+  # Any --override-input drops self.rev in the flake; hand the pinned revision in explicitly (flake input deployRev).
+  printf '%s\n' "$DEPLOY_REV" > "$HOST_LOCAL_STAGE/rev/rev"
+  HOST_LOCAL_ARGS=(--override-input hostLocal "path:$HOST_LOCAL_STAGE/hosts" --override-input deployRev "path:$HOST_LOCAL_STAGE/rev")
+  HOST_LOCAL_STATE="applied"
+else
+  HOST_LOCAL_STATE="absent"
+fi
+echo "$TAG host-local overrides: $HOST_LOCAL_FILE: $HOST_LOCAL_STATE"
 
 # 5. guards exactly as nrs
 scripts/governance/check-deploy-source.sh || die "check-deploy-source.sh failed"
@@ -89,9 +119,16 @@ scripts/governance/pre-rebuild-preflight.sh || die "pre-rebuild-preflight.sh fai
 
 # 6. dry run
 if ((DRY)); then
-  nixos-rebuild dry-build --flake "$FLAKE#hyperd-ai-dev"
-  nix build --no-link --print-out-paths "$FLAKE#homeConfigurations.hyperd.activationPackage"
-  echo "$TAG DRY RUN OK. A real run would: sudo nixos-rebuild switch --flake <HEAD-pinned>#hyperd-ai-dev;"
+  nixos-rebuild dry-build --flake "$FLAKE#$DEPLOY_CONFIG" "${HOST_LOCAL_ARGS[@]}"
+  nix build --no-link --print-out-paths "$FLAKE#homeConfigurations.$DEPLOY_HOST.activationPackage"
+  if [[ "$HOST_LOCAL_STATE" == applied ]]; then
+    # Closure diff of the system with vs without overrides; nix prints package/version deltas only.
+    with_out="$(nix build --no-link --print-out-paths "${HOST_LOCAL_ARGS[@]}" "$FLAKE#nixosConfigurations.$DEPLOY_CONFIG.config.system.build.toplevel")"
+    without_out="$(nix build --no-link --print-out-paths "$FLAKE#nixosConfigurations.$DEPLOY_CONFIG.config.system.build.toplevel")"
+    echo "$TAG closure diff, without -> with host-local overrides:"
+    nix store diff-closures "$without_out" "$with_out" || die "closure diff failed; the host-local overrides' effect was not shown"
+  fi
+  echo "$TAG DRY RUN OK. A real run would: sudo nixos-rebuild switch --flake <HEAD-pinned>#$DEPLOY_CONFIG ${HOST_LOCAL_ARGS[*]};"
   echo "$TAG   home-manager switch --flake .#hyperd; then verify revision == $(git rev-parse --short=8 HEAD)."
   echo "$TAG   8b would reseed the MCP integrity baseline with audit diff and start its check after revision verification."
   exit 0
@@ -99,10 +136,10 @@ fi
 
 # 7. real switch
 started="$(date +%s)"
-sudo nixos-rebuild switch --flake "$FLAKE#hyperd-ai-dev"
+sudo nixos-rebuild switch --flake "$FLAKE#$DEPLOY_CONFIG" "${HOST_LOCAL_ARGS[@]}"
 bash scripts/governance/check-deploy-source.sh "$REPO"
 bash scripts/governance/check-checkout-fresh.sh
-home-manager switch --flake "$FLAKE#hyperd"
+home-manager switch --flake "$FLAKE#$DEPLOY_HOST"
 
 # 8. verify
 rc=0

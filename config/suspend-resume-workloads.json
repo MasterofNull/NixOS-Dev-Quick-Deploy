@@ -9,7 +9,7 @@
       "typed resume outcome",
       "telemetry, dashboard, and QA evidence"
     ],
-    "out_of_scope": "Three classes of systemd unit are deliberately NOT registered as managed workloads because they have no long-running or suspend/resume semantics: (1) disposable test-only VM hosts (nix/hosts/aqos-vm, nix/hosts/aqos-install-vm) declare fire-once Type=oneshot boot-marker services (e.g. aqos-install-vm-dogfood-marker, aqos-install-vm-ai-dev-factory-topology) that print a boot marker and exit; (2) periodic timer-driven maintenance/monitor oneshots that fire, run one bounded sweep, and exit (e.g. disk-health-monitor, fast-lane-staleness-monitor; qdrant-scratch-gc, which prunes stale agent-ctx-* Qdrant scratch collections; and ai-frontier-scan, a weekly bounded fetch of due frontier sources whose interrupted run is re-run on the next tick; and aq-main-sync, a 15-minute Persistent=true oneshot that fast-forwards the live main checkout with merge --ff-only, so a missed tick runs after resume, it is idempotent, and a fetch that fails right after resume falls back to the local origin/main ref) - a timer re-runs them and there is no in-flight state to suspend/resume: an interrupted sweep is simply re-run on the next timer tick (qdrant-scratch-gc mutates rather than being read-only, but a partial sweep leaves the store consistent and holds no checkpoint/resume state). (3) aq-activation-keygen (nix/modules/services/activation-signing.nix) is a fire-once boot Type=oneshot with RemainAfterExit that creates /var/lib/aq-activation/signing.key only if absent and rewrites signing.pub; it has no long-running state, and an interrupted run is re-run at next boot (idempotent, exclusive-create key file). aq-activation-deployment-id (same file) is a fire-once boot Type=oneshot that writes /etc/aq-activation/deployment-id only if absent (never overwrites); it has no long-running state, and an interrupted run is re-run at next boot (idempotent)."
+    "out_of_scope": "Three classes of systemd unit are deliberately NOT registered as managed workloads because they have no long-running or suspend/resume semantics: (1) disposable test-only VM hosts (nix/hosts/aqos-vm, nix/hosts/aqos-install-vm) declare fire-once Type=oneshot boot-marker services (e.g. aqos-install-vm-dogfood-marker, aqos-install-vm-ai-dev-factory-topology) that print a boot marker and exit; (2) periodic timer-driven maintenance/monitor oneshots that fire, run one bounded sweep, and exit (e.g. llama-cpp-small-resident-model-fetch, a one-shot sha256-pinned GGUF download that a timer re-runs until the model is present and hash-matching, writing to a temp file and renaming only after verification; disk-health-monitor, fast-lane-staleness-monitor; qdrant-scratch-gc, which prunes stale agent-ctx-* Qdrant scratch collections; and ai-frontier-scan, a weekly bounded fetch of due frontier sources whose interrupted run is re-run on the next tick; and aq-main-sync, a 15-minute Persistent=true oneshot that fast-forwards the live main checkout with merge --ff-only, so a missed tick runs after resume, it is idempotent, and a fetch that fails right after resume falls back to the local origin/main ref; and aq-ledger-sync, a daily Persistent=true oneshot that lands the checkout's append-only ledger dirt as one PR, so a missed tick runs after resume, an interrupted run leaves a chore/ledger-sync-* worktree that makes the next run skip and the checkout untouched until the land succeeds) - a timer re-runs them and there is no in-flight state to suspend/resume: an interrupted sweep is simply re-run on the next timer tick (qdrant-scratch-gc mutates rather than being read-only, but a partial sweep leaves the store consistent and holds no checkpoint/resume state). (3) aq-activation-keygen (nix/modules/services/activation-signing.nix) is a fire-once boot Type=oneshot with RemainAfterExit that creates /var/lib/aq-activation/signing.key only if absent and rewrites signing.pub; it has no long-running state, and an interrupted run is re-run at next boot (idempotent, exclusive-create key file). aq-activation-deployment-id (same file) is a fire-once boot Type=oneshot that writes /etc/aq-activation/deployment-id only if absent (never overwrites); it has no long-running state, and an interrupted run is re-run at next boot (idempotent)."
   },
   "workloads": [
     {
@@ -287,6 +287,46 @@
       },
       "compliance": "partial",
       "next_slice": "Surface llm-speed-probe.jsonl on the dashboard; health-spider advisory already reads it."
+    },
+    {
+      "id": "llama-cpp-small-resident",
+      "workload_class": "managed-daemon",
+      "implementation_paths": [
+        "nix/modules/roles/ai-stack.nix",
+        "scripts/ai/lib/dispatch.py",
+        "scripts/ai/lib/model_tier.py"
+      ],
+      "suspend_behavior": {
+        "mode": "restart_on_failure_path_activated",
+        "resume_trigger": "llama-cpp-small-resident.service (Restart=on-failure; started by llama-cpp-small-resident.path once the GGUF exists)",
+        "implementation_status": "partial"
+      },
+      "state_safety": {
+        "checkpoint_required": false,
+        "idempotency": "Stateless small-model inference daemon (loopback only); in-flight requests must tolerate interruption and dispatch fails open to the main model when it is unreachable.",
+        "signal_behavior": "systemd stop/restart lifecycle"
+      },
+      "readiness": {
+        "strategy": "bounded_health_poll",
+        "evidence": "scripts/ai/lib/dispatch.py:_wait_for_service on LLAMA_SMALL_RESIDENT_URL; dispatch falls back to the main model when the small server is down",
+        "max_wait_seconds": 180,
+        "implementation_status": "partial"
+      },
+      "resume_outcomes": {
+        "required": [
+          "ready",
+          "timeout",
+          "interrupted"
+        ],
+        "implementation_status": "planned"
+      },
+      "observability": {
+        "telemetry": "planned",
+        "dashboard": "planned",
+        "qa": "planned"
+      },
+      "compliance": "partial",
+      "next_slice": "Typed resume outcome telemetry for the small resident daemon alongside llama-cpp-inference SR-3."
     }
   ]
 }

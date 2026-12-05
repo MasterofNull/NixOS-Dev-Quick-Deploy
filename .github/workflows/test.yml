@@ -151,6 +151,9 @@ jobs:
         with:
           nix_path: nixpkgs=channel:nixos-25.11
 
+      - name: Test host-local deployment overrides
+        run: ./scripts/governance/run-ci-checks.sh --all --only host-local-overrides
+
       - name: Add 4G swap
         # `nix flake show` + `nix flake check --offline --no-build` peaks above 7 GB RAM
         # on ubuntu-latest; provision 4G swap before evaluation and log root disk headroom.

@@ -25,7 +25,8 @@ def sh(repo, *args):
 
 def entry(**kw):
     e = {"feature": "foo", "entrypoint": "scripts/ai/aq-foo", "live_caller": "scripts/ai/caller.sh",
-         "enable": None, "health_signal": "scripts/ai/health.py:foo_health", "deferral": None}
+         "enable": None, "health_signal": "scripts/ai/health.py:foo_health", "deferral": None,
+         "consumers": [{"path": "scripts/ai/caller.sh", "kind": "caller"}]}
     e.update(kw)
     return e
 
@@ -125,7 +126,9 @@ class Case(unittest.TestCase):
 
     def test_deferred_entry_passes(self):
         d = {"date": date.today().isoformat(), "reason": "no caller yet", "tracking": "backlog"}
-        repo = self.make_repo([entry(enable="services.aiFoo.enable", deferral=d)],
+        repo = self.make_repo([entry(enable="services.aiFoo.enable", deferral=d, consumers=[],
+                                     unfinished_reason="no caller yet", owner_next_step="wire",
+                                     review_by=(date.today() + timedelta(days=7)).isoformat())],
                               files={"scripts/ai/caller.sh": "nothing\n"})
         rc, out = self.run_check(repo)
         self.assertEqual(rc, 0, out)
@@ -147,6 +150,247 @@ class Case(unittest.TestCase):
         repo = self.make_repo([entry(entrypoint="scripts/ai/aq-bar", live_caller="scripts/ai/caller.sh")],
                               files={"scripts/ai/caller.sh": "aq-bar\n"},
                               new_files={"scripts/ai/aq-bar": "#!/bin/sh\n"})
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 0, out)
+
+    def test_missing_consumers_field_fails(self):
+        e = entry()
+        del e["consumers"]
+        rc, out = self.run_check(self.make_repo([e]))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("`consumers` list is required", out)
+
+    def test_no_consumer_without_reason_fails(self):
+        rc, out = self.run_check(self.make_repo([entry(consumers=[])]))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("no production consumer", out)
+
+    def test_test_only_consumer_is_not_production(self):
+        c = [{"path": "scripts/ai/caller.sh", "kind": "test-only"}]
+        rc, out = self.run_check(self.make_repo([entry(consumers=c)]))
+        self.assertEqual(rc, 1, out)
+
+    def test_consumer_path_must_exist(self):
+        c = [{"path": "scripts/ai/ghost.sh", "kind": "caller"}]
+        rc, out = self.run_check(self.make_repo([entry(consumers=c)]))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("ghost.sh is not an existing file", out)
+
+    def test_bad_consumer_kind_fails(self):
+        c = [{"path": "scripts/ai/caller.sh", "kind": "vibes"}]
+        rc, out = self.run_check(self.make_repo([entry(consumers=c)]))
+        self.assertEqual(rc, 1, out)
+
+    def test_documented_unfinished_passes_and_is_counted(self):
+        e = entry(consumers=[], unfinished_reason="nothing calls it", owner_next_step="wire",
+                  review_by=(date.today() + timedelta(days=7)).isoformat())
+        rc, out = self.run_check(self.make_repo([e]))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("unfinished (no production consumer): 1", out)
+        self.assertIn("unfinished: foo", out)
+
+    def test_unfinished_needs_next_step_and_review_date(self):
+        rc, out = self.run_check(self.make_repo(
+            [entry(consumers=[], unfinished_reason="x", owner_next_step="maybe")]))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("owner_next_step", out)
+        self.assertIn("review_by", out)
+
+    def test_overdue_review_warns_only(self):
+        e = entry(consumers=[], unfinished_reason="x", owner_next_step="archive",
+                  review_by=(date.today() - timedelta(days=3)).isoformat())
+        rc, out = self.run_check(self.make_repo([e]))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("review_by", out)
+
+    def test_directory_is_not_a_consumer(self):
+        c = [{"path": "scripts/ai", "kind": "caller"}]
+        rc, out = self.run_check(self.make_repo([entry(consumers=c)]))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("not an existing file", out)
+
+    def test_consumer_must_reference_the_capability(self):
+        repo = self.make_repo([entry(consumers=[{"path": "scripts/ai/other.sh", "kind": "caller"}])],
+                              files={"scripts/ai/other.sh": "echo unrelated\n"})
+        rc, out = self.run_check(repo)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("does not reference", out)
+
+    def test_comment_mention_is_not_a_consumer(self):
+        repo = self.make_repo([entry(consumers=[{"path": "scripts/ai/other.sh", "kind": "caller"}])],
+                              files={"scripts/ai/other.sh": "# TODO call aq-foo someday\necho x\n"})
+        rc, out = self.run_check(repo)
+        self.assertEqual(rc, 1, out)
+
+    def test_staged_consumer_uses_index_content(self):
+        path = "scripts/ai/other.sh"
+        consumer = {"path": path, "kind": "caller"}
+        repo = self.make_repo([entry(consumers=[consumer])], files={path: "aq-foo run\n"})
+        (repo / path).write_text("other run\n")
+        sh(repo, "add", path)
+        (repo / path).write_text("aq-foo run\n")
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"consumer {path} does not reference", out)
+        sh(repo, "add", path)
+        (repo / path).write_text("other run\n")
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 0, out)
+
+    def test_shell_diagnostic_is_not_a_consumer(self):
+        path = "scripts/ai/other.sh"
+        consumer = {"path": path, "kind": "caller"}
+        for message in ('echo "Use aq-foo to continue" >&2\n',
+                        "printf '%s\\n' 'Use aq-foo to continue' >&2\n",
+                        "echo '$(aq-foo run)'\n"):
+            with self.subTest(message=message):
+                repo = self.make_repo([entry(consumers=[consumer])], files={path: message})
+                rc, out = self.run_check(repo)
+                self.assertEqual(rc, 1, out)
+                self.assertIn(f"consumer {path} does not reference", out)
+
+    def test_shell_diagnostic_preserves_command(self):
+        path = "scripts/ai/other.sh"
+        consumer = {"path": path, "kind": "caller"}
+        for body in ('echo "Starting"; aq-foo run\n',
+                     'printf "%s\\n" "$(aq-foo run)"\n'):
+            with self.subTest(body=body):
+                repo = self.make_repo([entry(consumers=[consumer])], files={path: body})
+                rc, out = self.run_check(repo)
+                self.assertEqual(rc, 0, out)
+
+    def test_ref_token_accepts_indirect_consumer(self):
+        c = [{"path": "scripts/ai/other.sh", "kind": "route", "ref": "/foo/run"}]
+        repo = self.make_repo([entry(consumers=c)], files={"scripts/ai/other.sh": "POST /foo/run\n"})
+        rc, out = self.run_check(repo)
+        self.assertEqual(rc, 0, out)
+        c[0]["ref"] = "/missing"
+        rc, out = self.run_check(self.make_repo([entry(consumers=c)], files={"scripts/ai/other.sh": "POST /foo/run\n"}))
+        self.assertEqual(rc, 1, out)
+
+    def test_null_unfinished_reason_fails(self):
+        for reason in (None, "", "   ", 7):
+            e = entry(consumers=[], unfinished_reason=reason, owner_next_step="wire",
+                      review_by=(date.today() + timedelta(days=7)).isoformat())
+            rc, out = self.run_check(self.make_repo([e]))
+            self.assertEqual(rc, 1, (reason, out))
+
+    def test_wired_entry_rejects_explicit_null_unfinished_reason(self):
+        rc, out = self.run_check(self.make_repo([entry(unfinished_reason=None)]))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("unfinished_reason must be a non-blank string", out)
+
+    def test_wired_entry_counts_zero_unfinished(self):
+        rc, out = self.run_check(self.make_repo([entry()]))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("unfinished (no production consumer): 0", out)
+
+    NEW_OPT = {"nix/modules/new.nix": "{ options.services.aiNew = { enable = lib.mkEnableOption \"new\"; }; }\n"}
+    ON = {"nix/profiles/p.nix": "{ services.aiNew.enable = true; }\n"}
+
+    def test_new_option_enabled_in_same_change_passes(self):
+        repo = self.make_repo([entry()], new_files={**self.NEW_OPT, **self.ON})
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 0, out)
+
+    def test_new_option_not_enabled_fails(self):
+        repo = self.make_repo([entry()], new_files=self.NEW_OPT)
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("services.aiNew.enable", out)
+
+    def test_new_option_requires_literal_true_at_exact_path(self):
+        for config in (
+            "{ services.aiNew.enable = true && false; }",
+            "{ other.services.aiNew.enable = true; }",
+            "{ other = { aiNew = { enable = true; }; }; }",
+        ):
+            with self.subTest(config=config):
+                repo = self.make_repo([entry()], new_files={
+                    **self.NEW_OPT, "nix/profiles/p.nix": config + "\n"})
+                rc, out = self.run_check(repo, "--staged")
+                self.assertEqual(rc, 1, out)
+                self.assertIn("new option services.aiNew.enable is not enabled", out)
+
+    def test_new_option_accepts_exact_nested_config_path(self):
+        config = (
+            '{ config = lib.mkIf (cfg.profile == "dev") {\n'
+            '  services.aiNew = { enable = lib.mkDefault true; };\n'
+            '}; }\n'
+        )
+        repo = self.make_repo([entry()], new_files={**self.NEW_OPT, "nix/profiles/p.nix": config})
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 0, out)
+
+    def test_new_option_before_existing_declaration_on_same_line_fails(self):
+        path = "nix/modules/new.nix"
+        existing = self.NEW_OPT[path]
+        edited = existing.replace("{ enable", '{ extra = lib.mkEnableOption "extra"; enable')
+        repo = self.make_repo([entry()], files={path: existing}, new_files={path: edited})
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("new option services.aiNew.extra is not enabled", out)
+        self.assertNotIn("new option services.aiNew.enable is not enabled", out)
+
+    def test_new_option_with_dated_deferral_passes(self):
+        d = {"date": date.today().isoformat(), "reason": "needs hw", "review_by": "2026-12-20"}
+        repo = self.make_repo([entry(feature="new", enable="services.aiNew.enable", deferral=d)],
+                              new_files=self.NEW_OPT)
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 0, out)
+
+    def test_new_option_deferral_without_review_by_fails(self):
+        d = {"date": date.today().isoformat(), "reason": "needs hw"}
+        repo = self.make_repo([entry(feature="new", enable="services.aiNew.enable", deferral=d)],
+                              new_files=self.NEW_OPT)
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 1, out)
+
+    NESTED = ("{ lib, ... }:\n{\n  options = {\n    mySystem.aiStack.deep = {\n"
+              "      enable = lib.mkEnableOption \"deep\";\n    };\n  };\n}\n")
+
+    def test_nested_declaration_resolves_full_path(self):
+        repo = self.make_repo([entry()], new_files={"nix/modules/deep.nix": self.NESTED})
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("mySystem.aiStack.deep.enable", out)
+        on = {"nix/profiles/p.nix": "{ mySystem.aiStack.deep.enable = true; }\n"}
+        repo = self.make_repo([entry()], new_files={"nix/modules/deep.nix": self.NESTED, **on})
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 0, out)
+
+    def test_unresolvable_declaration_fails(self):
+        repo = self.make_repo([entry()], new_files={
+            "nix/modules/odd.nix": "{ config = { x = lib.mkEnableOption \"x\"; }; }\n"})
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 1, out)
+
+    def test_staged_ignores_unstaged_enable(self):
+        repo = self.make_repo([entry()], new_files=self.NEW_OPT)
+        (repo / "nix/profiles/p.nix").write_text("{ services.aiNew.enable = true; }\n")
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 1, out)
+
+    def test_staged_ignores_unstaged_deferral(self):
+        repo = self.make_repo([entry()], new_files=self.NEW_OPT)
+        d = {"date": date.today().isoformat(), "reason": "hw", "review_by": "2026-12-20"}
+        (repo / "config/activation-manifest.json").write_text(json.dumps(
+            {"schema_version": 1, "features": [entry(feature="new", enable="services.aiNew.enable",
+                                                      deferral=d)]}))
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 1, out)
+
+    def test_commented_out_enable_does_not_count(self):
+        repo = self.make_repo([entry()], new_files={
+            **self.NEW_OPT, "nix/profiles/p.nix": "{\n  # services.aiNew.enable = true;\n}\n"})
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 1, out)
+
+    def test_editing_existing_option_description_passes(self):
+        repo = self.make_repo([entry()], files=self.NEW_OPT)
+        edited = self.NEW_OPT["nix/modules/new.nix"].replace('"new"', '"new, reworded"')
+        (repo / "nix/modules/new.nix").write_text(edited)
+        sh(repo, "add", "nix/modules/new.nix")
         rc, out = self.run_check(repo, "--staged")
         self.assertEqual(rc, 0, out)
 
