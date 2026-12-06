@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Exercise switchboard tracing through the ASGI proxy and HTTP upstream."""
 
 import asyncio
