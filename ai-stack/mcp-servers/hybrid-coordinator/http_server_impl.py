@@ -1376,7 +1376,7 @@ async def _execute_query_search(
     )
 
     cached_result = None
-    if cache_enabled and _should_use_cache(query):
+    if generate_response and cache_enabled and _should_use_cache(query):
         cached_result = _get_cached_response(query, context=request_context)
 
     if cached_result:
@@ -1411,6 +1411,7 @@ async def _execute_query_search(
     if (
         cache_enabled
         and generate_response
+        and _should_use_cache(query)
         and result.get("response")
         and not result.get("error")
         and not result.get("truncated")

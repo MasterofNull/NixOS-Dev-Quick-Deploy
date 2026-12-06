@@ -55,14 +55,15 @@ def query_cache(monkeypatch):
     }
     exec(compile(ast.Module(body=[definition], type_ignores=[]), str(path), "exec"), scope)
 
-    def search(result):
+    def search(result, *, query=QUERY, generate_response=True):
         async def route_search(**kwargs):
+            assert kwargs["generate_response"] is generate_response
             return result
 
         scope["_route_search"] = route_search
 
         async def run():
-            return await scope["_execute_query_search"](QUERY, {}, False, {}, True)
+            return await scope["_execute_query_search"](query, {}, False, {}, generate_response)
 
         return asyncio.run(run())
 
@@ -79,6 +80,27 @@ def test_synthesized_response_without_score_is_cached(query_cache):
     assert cache.CACHE_QUALITY_THRESHOLD <= cached["cache_metadata"]["quality_score"] <= 100
     metrics = cache.get_cache_stats()
     assert metrics["cache_writes"] == metrics["cache_hits"] == 1
+
+
+@pytest.mark.parametrize("cache_populated", [False, True], ids=["empty", "populated"])
+def test_retrieval_only_bypasses_response_cache(query_cache, cache_populated):
+    search, cache = query_cache
+    retrieval = {"results": RESULT["results"]}
+
+    if cache_populated:
+        assert search(RESULT) == RESULT
+        assert search(RESULT)["from_cache"] is True
+
+    stats_before = cache.get_cache_stats()
+    assert search(retrieval, generate_response=False) == retrieval
+    assert cache.get_cache_stats() == stats_before
+
+
+def test_short_query_does_not_enter_response_cache(query_cache):
+    search, cache = query_cache
+
+    assert search(RESULT, query="coordinator") == RESULT
+    assert cache.get_cache_stats()["cache_writes"] == 0
 
 
 @pytest.mark.parametrize("overrides", [
