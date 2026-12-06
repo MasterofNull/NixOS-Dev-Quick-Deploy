@@ -259,6 +259,20 @@
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },
     {
+      "id": "closure-changes-filter-test",
+      "cmd": "scripts/testing/test-closure-changes-filter.py",
+      "paths": [
+        ".github/workflows/security.yml",
+        "scripts/testing/test-closure-changes-filter.py"
+      ],
+      "needs": [
+        "python3",
+        "bash",
+        "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
       "id": "flake-validation-bounds-test",
       "cmd": "scripts/testing/test-flake-validation-bounds.py",
       "paths": [
