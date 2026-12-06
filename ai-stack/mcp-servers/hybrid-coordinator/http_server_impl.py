@@ -1375,28 +1375,17 @@ async def _execute_query_search(
         max_tokens_override=_max_tokens_override,
     )
 
-    # Phase 8.10 — Parallel retrieval + cache check.
-    _retrieval_task: Optional[asyncio.Task] = None
     cached_result = None
     if cache_enabled and _should_use_cache(query):
-        _retrieval_task = asyncio.create_task(
-            asyncio.wait_for(_route_search(**_route_kwargs), timeout=_llm_timeout_s)
-        )
         cached_result = _get_cached_response(query, context=request_context)
 
     if cached_result:
-        if _retrieval_task is not None and not _retrieval_task.done():
-            _retrieval_task.cancel()
         cached_response, cache_metadata = cached_result
         logger.info("Cache hit for query: %s...", query[:60])
         return {"response": cached_response, "from_cache": True, "cache_metadata": cache_metadata, "query": query}
 
-    if _retrieval_task is None:
-        _retrieval_task = asyncio.create_task(
-            asyncio.wait_for(_route_search(**_route_kwargs), timeout=_llm_timeout_s)
-        )
     try:
-        result = await _retrieval_task
+        result = await asyncio.wait_for(_route_search(**_route_kwargs), timeout=_llm_timeout_s)
     except asyncio.TimeoutError:
         logger.warning(
             "route_search_llm_timeout: query truncated after %.0fs (generate_response=%s)",
@@ -1418,16 +1407,23 @@ async def _execute_query_search(
         result["truncated"] = True
         result["truncation_reason"] = "llm_timeout"
 
-    if cache_enabled and result.get("response"):
-        quality_score = result.get("quality_score", 0)
-        if quality_score > 0:
-            _cache_response(
-                query=query,
-                response=result["response"],
-                quality_score=quality_score,
-                confidence=result.get("confidence", 1.0),
-                context=request_context,
-            )
+    retrieval = result.get("results")
+    if (
+        cache_enabled
+        and generate_response
+        and result.get("response")
+        and not result.get("error")
+        and not result.get("truncated")
+        and result.get("finish_reason") not in ("length", "content_filter")
+        and not (isinstance(retrieval, dict) and retrieval.get("synthesis_fallback"))
+    ):
+        _cache_response(
+            query=query,
+            response=result["response"],
+            quality_score=result.get("quality_score"),
+            confidence=result.get("confidence", 1.0),
+            context=request_context,
+        )
     return result
 
 
