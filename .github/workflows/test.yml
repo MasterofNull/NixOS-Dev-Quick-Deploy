@@ -155,12 +155,6 @@ jobs:
         with:
           nix_path: nixpkgs=channel:nixos-25.11
 
-      - name: Enable Nix build caching
-        uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7  # v15
-        with:
-          use-gha-cache: "enabled"
-          use-flakehub: "disabled"
-
       - name: Add 4G swap
         # `nix flake show` + `nix flake check --offline --no-build` peaks above 7 GB RAM
         # on ubuntu-latest; provision 4G swap before evaluation and log root disk headroom.
@@ -703,6 +697,7 @@ jobs:
           ./scripts/governance/run-ci-checks.sh --all \
             --only source-trust-tests \
             --only check-workflow-masks-test \
+            --only closure-changes-filter-test \
             --only config-schema-derived-test \
             --only registry-model-id-tests \
             --only timer-stagger-regression-tests \
@@ -771,10 +766,11 @@ jobs:
     name: Manifest test groups (every scripts/testing/test-*)
     runs-on: ubuntu-latest
     needs: [manifest-tests]
-    if: ${{ always() }}
+    if: ${{ !cancelled() && always() }}
     permissions: {}
     steps:
       - name: Require all manifest shards to pass
+        if: always()
         env:
           SHARD_RESULT: ${{ needs.manifest-tests.result }}
         run: test "$SHARD_RESULT" = success
