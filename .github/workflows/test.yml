@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [ main ]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -611,7 +615,11 @@ jobs:
           ./scripts/governance/run-ci-checks.sh --all --only factory-kit-tests
 
   manifest-tests:
-    name: Manifest test groups (every scripts/testing/test-*)
+    name: Manifest test groups shard ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -658,81 +666,114 @@ jobs:
           # Tests build throwaway repos and push "main"; git's default branch on the runner is master.
           git config --global init.defaultBranch main
 
-      - name: Run every declared test (a red test fails the job)
+      - name: Run manifest checks (shard 1)
+        if: matrix.shard == 1
         run: |
           chmod +x scripts/governance/run-ci-checks.sh
           ./scripts/governance/run-ci-checks.sh --all \
             --only pm-tracker-untrusted-hold \
             --only pm-tracker-activation-cap \
-            --only ai-stack-health-monitor-tests \
-            --only aq-baseline-test \
-            --only sweep-tracker-claims \
-            --only sweep-tracker-claims-test \
-            --only source-trust-tests \
-            --only pm-tracker-owner-acceptance \
-            --only health-monitor-stale-checkout \
-            --only check-workflow-masks-test \
-            --only contracts-ci-trust-test \
-            --only config-schema-derived-test \
-            --only contracts-guard-cli-test \
             --only flake-validation-bounds-test \
             --only tier0-gate-placement-tests \
-            --only gate-lane-findings-tests \
-            --only delegation-wrapper-root-fixes-tests \
-            --only registry-model-id-tests \
-            --only l2b-write-golden-tests \
             --only gemini-quota-fallback-tests \
-            --only gemini-model-guard-tests \
-            --only timer-stagger-regression-tests \
             --only qa-phase0-bounded-tests \
-            --only llama-post-switch-validate-tests \
-            --only activation-manifest-tests \
-            --only lean-ctx-shell-security \
-            --only rea-sandbox-tests \
-            --only intelligence-classifier-tests \
             --only delegate-headless-budget-tests \
-            --only dispatch-preflight-tests \
             --only constrained-decoding-tests \
-            --only local-power-gate-tests \
-            --only delegation-dir-resolution-tests \
             --only aq-review-request-tests \
-            --only aq-transcribe-acquisition-tests \
-            --only llm-speed-probe-tests \
-            --only hook-git-env-isolation \
             --only delegate-sleep-inhibit \
             --only mobility-sleep-resilience \
-            --only ci-test-coverage-gate \
-            --only bash-tool-policy-test \
             --only tier0-host-only-tests-gate \
-            --only tier0-stale-known-failing-gate \
-            --only claude-dispatch-payload-safety-test \
             --only delegate-to-claude-lifecycle-test \
             --only qa-provider-probe-lifecycle-test \
-            --only service-manager-sudo-commands-test \
             --only tier0-qa-admission-test \
-            --only tier0-focused-ci-output-test \
-            --only mcp-integrity-baseline-test \
             --only mcp-integrity-unit-path-test \
-            --only sweep-lanes-test \
             --only sweep-dashboard-test \
-            --only sweep-dashboard-report \
-            --only sweep-enabled-units-test \
+            --only tests-misc-i-m \
+            --only tests-misc-n-r
+
+      - name: Run manifest checks (shard 2)
+        if: matrix.shard == 2
+        run: |
+          chmod +x scripts/governance/run-ci-checks.sh
+          ./scripts/governance/run-ci-checks.sh --all \
+            --only source-trust-tests \
+            --only check-workflow-masks-test \
+            --only closure-changes-filter-test \
+            --only config-schema-derived-test \
+            --only registry-model-id-tests \
+            --only timer-stagger-regression-tests \
+            --only llama-post-switch-validate-tests \
+            --only activation-manifest-tests \
+            --only delegation-dir-resolution-tests \
+            --only bash-tool-policy-test \
+            --only tier0-stale-known-failing-gate \
+            --only claude-dispatch-payload-safety-test \
             --only sweep-findings-batch1-test \
-            --only dashboard-routing-ratio-test \
             --only tests-agent \
             --only tests-aq \
             --only tests-aqos \
             --only tests-capability \
+            --only tests-dashboard
+
+      - name: Run manifest checks (shard 3)
+        if: matrix.shard == 3
+        run: |
+          chmod +x scripts/governance/run-ci-checks.sh
+          ./scripts/governance/run-ci-checks.sh --all \
+            --only aq-baseline-test \
+            --only sweep-tracker-claims-test \
+            --only gate-lane-findings-tests \
+            --only delegation-wrapper-root-fixes-tests \
+            --only l2b-write-golden-tests \
+            --only local-power-gate-tests \
+            --only aq-transcribe-acquisition-tests \
+            --only llm-speed-probe-tests \
+            --only hook-git-env-isolation \
+            --only ci-test-coverage-gate \
+            --only tier0-focused-ci-output-test \
+            --only sweep-dashboard-report \
+            --only sweep-enabled-units-test \
+            --only dashboard-routing-ratio-test \
             --only tests-context \
-            --only tests-dashboard \
             --only tests-delegate \
             --only tests-factory \
             --only tests-local \
-            --only tests-misc-a-c \
-            --only tests-misc-d-h \
-            --only tests-misc-i-m \
-            --only tests-misc-n-r \
             --only tests-misc-s-z
+
+      - name: Run manifest checks (shard 4)
+        if: matrix.shard == 4
+        run: |
+          chmod +x scripts/governance/run-ci-checks.sh
+          ./scripts/governance/run-ci-checks.sh --all \
+            --only ai-stack-health-monitor-tests \
+            --only sweep-tracker-claims \
+            --only pm-tracker-owner-acceptance \
+            --only health-monitor-stale-checkout \
+            --only contracts-ci-trust-test \
+            --only contracts-guard-cli-test \
+            --only gemini-model-guard-tests \
+            --only lean-ctx-shell-security \
+            --only rea-sandbox-tests \
+            --only intelligence-classifier-tests \
+            --only dispatch-preflight-tests \
+            --only service-manager-sudo-commands-test \
+            --only mcp-integrity-baseline-test \
+            --only sweep-lanes-test \
+            --only tests-misc-a-c \
+            --only tests-misc-d-h
+
+  manifest-tests-result:
+    name: Manifest test groups (every scripts/testing/test-*)
+    runs-on: ubuntu-latest
+    needs: [manifest-tests]
+    if: ${{ !cancelled() && always() }}
+    permissions: {}
+    steps:
+      - name: Require all manifest shards to pass
+        if: always()
+        env:
+          SHARD_RESULT: ${{ needs.manifest-tests.result }}
+        run: test "$SHARD_RESULT" = success
 
   validate-structure:
     name: Validate Project Structure
