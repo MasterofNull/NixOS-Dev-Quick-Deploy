@@ -65,3 +65,7 @@ Post-fix unit tests:
 ## Residual Risk
 
 - Post-rebuild live check required to confirm `quality_cache_stats.cache_writes > 0` and `"ai-switchboard"` in Tempo `service.name` tags.
+
+## Hint Feedback
+
+- No hint updates required; live `:8003/status` and Tempo `:3200` checks surfaced both defects directly.
