@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import tempfile
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -26,6 +27,9 @@ import rsi_paths  # noqa: E402
 _RUNTIME = rsi_paths.runtime_dir(_REPO_ROOT)
 _BACKLOG = Path(os.environ.get("RSI_BACKLOG_FILE") or _REPO_ROOT / ".agent" / "memory" / "issues-backlog.md")
 _WORKAROUNDS = Path(os.environ.get("RSI_WORKAROUNDS_FILE") or _REPO_ROOT / ".agent" / "WORKAROUND-REGISTER.md")
+
+_ARCHIVE_THRESHOLD = 900
+_INCIDENT_CAPACITY = 1000
 
 
 def _now() -> str:
@@ -99,6 +103,69 @@ def _save(path: Path, state: dict) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def _read_state(ledger: Path) -> dict:
+    try:
+        return json.loads(rsi_paths.read_ledger_text(ledger, _REPO_ROOT))
+    except FileNotFoundError:
+        return {"version": 1, "incidents": {}}
+
+
+def _resolved_before(incident: dict, now: datetime, older_than_days: int) -> bool:
+    try:
+        resolved_at = datetime.fromisoformat(incident.get("resolved_at", "").replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return False
+    return (resolved_at.tzinfo is not None
+            and (now - resolved_at).total_seconds() > older_than_days * 86400)
+
+
+def _archive(ledger: Path, state: dict, older_than_days: int, *,
+             all_resolved: bool = False, dry_run: bool = False, keep_id: str | None = None) -> dict:
+    incidents = state["incidents"]
+    now = datetime.now(timezone.utc)
+    selected = {
+        incident_id: incident for incident_id, incident in incidents.items()
+        if incident_id != keep_id and incident.get("status") == "resolved"
+        and (all_resolved or _resolved_before(incident, now, older_than_days))
+    }
+    archive_path = None
+    if selected:
+        archive_dir = ledger.parent / "archive"
+        stamp = now.strftime("%Y%m%dT%H%M%S.%fZ")
+        archive_path = archive_dir / f"rsi-incidents-{stamp}-{uuid.uuid4().hex}.json"
+        if not dry_run:
+            archive_dir.mkdir(exist_ok=True)
+            _save(archive_path, {"version": state.get("version", 1), "archived_at": now.isoformat(),
+                                 "incidents": selected})
+            # Make the archive durable before removing rows from the active ledger.
+            for directory in (archive_dir, ledger.parent):
+                fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            remaining = {key: incident for key, incident in incidents.items() if key not in selected}
+            _save(ledger, {**state, "incidents": remaining})
+            state["incidents"] = remaining
+    return {"archived_count": len(selected),
+            "remaining_open_count": sum(incident.get("status") == "open" for incident in incidents.values()),
+            "archive_path": str(archive_path) if archive_path else None,
+            "dry_run": dry_run}
+
+
+def archive(older_than_days: int = 7, *, all_resolved: bool = False, dry_run: bool = False) -> dict:
+    """Move resolved incidents to a runtime archive, or preview an atomic ledger snapshot."""
+    if older_than_days < 0:
+        raise ValueError("--older-than-days must be non-negative")
+    ledger = _RUNTIME / "rsi-incidents.json"
+    if dry_run:
+        return _archive(ledger, _read_state(ledger), older_than_days, all_resolved=all_resolved, dry_run=True)
+    _RUNTIME.mkdir(parents=True, exist_ok=True)
+    with (_RUNTIME / "rsi-incidents.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _archive(ledger, _read_state(ledger), older_than_days, all_resolved=all_resolved)
+
+
 def _touch_new_marker(incident_id: str, stamp: str) -> None:
     """Dispatch trigger: rewritten only when an incident is newly opened, never on count/last_seen bumps.
 
@@ -142,13 +209,14 @@ def failure(agent: str, subject: str, producer: str, path: str, authority: str,
     ledger = _RUNTIME / "rsi-incidents.json"
     with (_RUNTIME / "rsi-incidents.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        seeded = rsi_paths.seed_text(ledger, _REPO_ROOT)
-        state = json.loads(rsi_paths.read_ledger_text(ledger, _REPO_ROOT)) if ledger.exists() else (
-            json.loads(seeded) if seeded else {"version": 1, "incidents": {}})
+        state = _read_state(ledger)
+        if len(state["incidents"]) >= _ARCHIVE_THRESHOLD:
+            _archive(ledger, state, 14, keep_id=slug)
         incidents = state["incidents"]
         previous = incidents.get(slug)
-        if previous is None and len(incidents) >= 1000:
-            raise ValueError("RSI incident capacity reached (1000); archive resolved evidence explicitly")
+        if previous is None and len(incidents) >= _INCIDENT_CAPACITY:
+            raise ValueError(f"RSI incident capacity reached ({_INCIDENT_CAPACITY}); "
+                             "archive resolved evidence explicitly")
         incident = dict(previous or {})
         incident.update(id=slug, producer=producer, path=path, authority=authority,
                         error=os_error, root_fix=root_fix, status="open", agent=agent,
