@@ -61,4 +61,7 @@ Post-fix unit tests:
 
 - Purely additive OTLP instrumentation (fail-open when collector or SDK unavailable) and bounded quality-score derivation for valid non-empty responses (errors/empty/truncated responses remain rejected).
 - Rollback: `git revert` this commit and redeploy `nixos-rebuild switch`.
+
+## Residual Risk
+
 - Post-rebuild live check required to confirm `quality_cache_stats.cache_writes > 0` and `"ai-switchboard"` in Tempo `service.name` tags.
