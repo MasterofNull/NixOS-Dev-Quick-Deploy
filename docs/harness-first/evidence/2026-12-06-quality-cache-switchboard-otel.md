@@ -57,7 +57,7 @@ Post-fix unit tests:
 18 passed in 2.40s
 ```
 
-## Rollback & Residual Risks
+## Rollback Plan
 
 - Purely additive OTLP instrumentation (fail-open when collector or SDK unavailable) and bounded quality-score derivation for valid non-empty responses (errors/empty/truncated responses remain rejected).
 - Rollback: `git revert` this commit and redeploy `nixos-rebuild switch`.
