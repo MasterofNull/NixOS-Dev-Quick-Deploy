@@ -111,8 +111,10 @@ class FastClassifier:
         return text.strip().lower()
 
     @classmethod
-    def classify(cls, source: str, message: str, cursor: str = "", timestamp: str = "") -> TriageClassification:
+    def classify(cls, source: str, message: str | None, cursor: str = "", timestamp: str = "") -> TriageClassification:
         t0 = time.perf_counter()
+        if message is None:
+            message = ""
         norm_sig = cls.normalize_signature(message)
         correlation_key = hashlib.sha256(f"{source}:{norm_sig}".encode("utf-8")).hexdigest()[:16]
 
@@ -151,7 +153,8 @@ class FastClassifier:
                 confidence = 0.75
 
         actionable = severity in ("CRITICAL", "HIGH") and confidence >= 0.85
-        summary = message.strip().splitlines()[0][:120] if message else "empty message"
+        lines = message.strip().splitlines()
+        summary = lines[0][:120] if lines else "empty message"
 
         repro_cmd = None
         if actionable and source:
