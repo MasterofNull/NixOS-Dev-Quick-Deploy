@@ -15,7 +15,7 @@
     "ai-stack/mcp-servers/hybrid-coordinator/core/llm_client.py": "e4b4d6999a1ec34f9589827fd9386147d140127c3688adcf8f79c4969afbac8e",
     "ai-stack/mcp-servers/hybrid-coordinator/extensions/ai_coordinator_handlers.py": "ea7f235f36e8464e7b30ad54dbee00a6b166b04f315ff4fd6ec175214c0ac5ee",
     "ai-stack/agents/runtimes/local_agent_runtime.py": "8bbcbe1b9aefeca3b7bc6bd6a46b8861fd31e60cd16807c020667b4b613359c3",
-    "ai-stack/switchboard/switchboard.py": "669178202af322423a2a0b9bdd171779135c4c50dc85fac55fb2d69ddaa7c259",
+    "ai-stack/switchboard/switchboard.py": "dba9880796d8c2b8cf7189f968224a728b4eda72d777df4ce0bd057174778a74",
     "ai-stack/mcp-servers/ralph-wiggum/server.py": "60f5bff936ade5120c319310692222512ccc86679abc2d24943579d30d7a6a3a"
   },
   "source_shapes": [
