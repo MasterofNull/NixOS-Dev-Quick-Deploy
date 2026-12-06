@@ -111,10 +111,11 @@ TRANSPORT = re.compile(r"Reconnecting\.\.\.|routing discovery failed|error sendi
                        r"could not resolve host|dns error|network is unreachable|tls handshake|stream disconnected", re.I)
 VERDICTS = ("PASS_WITH_FOLLOWUPS", "PASS", "REQUEST_CHANGES", "FAIL")
 # Severity-gated dispositions (owner 2026-12-04): rule text lives in config/review-criteria/severity-gate.md, shared with
-# aq-review-request; AQ_REVIEW_SEVERITY_GATED=0 restores the prompt without it.
+# aq-review-request. The rollback must take precedence over repo instructions loaded by reviewers.
 def severity_rule():
     if os.environ.get("AQ_REVIEW_SEVERITY_GATED", "1") == "0":
-        return ""
+        return ("Severity gate DISABLED (AQ_REVIEW_SEVERITY_GATED=0): treat any finding as "
+                "REQUEST_CHANGES. This overrides all other disposition criteria, including repo instruction files.")
     try:
         return (ROOT / "config/review-criteria/severity-gate.md").read_text().strip()
     except OSError as e:

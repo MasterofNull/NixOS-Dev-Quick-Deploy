@@ -47,6 +47,7 @@ def setup(tmp, diff_text):
 
 def run(args, env):
     e = os.environ.copy()
+    e.pop("AQ_REVIEW_SEVERITY_GATED", None)
     e.update(env)
     return subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True, env=e)
 
@@ -74,16 +75,28 @@ def test_dry_run_prompt():
         assert "--role review" in r.stdout
 
 
-def test_severity_rule_in_prompt_unless_killed():
-    for killed in (False, True):
-        with tempfile.TemporaryDirectory() as t:
-            t = Path(t)
-            env = setup(t, "+x\n")
-            if killed:
-                env["AQ_REVIEW_SEVERITY_GATED"] = "0"
-            r = run(["--pr", "7", "--lane", "codex", "--dry-run"], env)
-            assert r.returncode == 0, r.stderr
-            assert ("Severity gate:" in prompt_of(t)) is (not killed)
+def test_default_severity_rule_in_prompt():
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        env = setup(t, "+x\n")
+        r = run(["--pr", "7", "--lane", "codex", "--dry-run"], env)
+        assert r.returncode == 0, r.stderr
+        assert "Severity gate: answer REQUEST_CHANGES only for a High or Medium" in prompt_of(t)
+
+
+def test_rollback_prompt_explicitly_overrides_repo_rules():
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        env = setup(t, "+x\n")
+        env["AQ_REVIEW_SEVERITY_GATED"] = "0"
+        r = run(["--pr", "7", "--lane", "codex", "--dry-run"], env)
+        assert r.returncode == 0, r.stderr
+        prompt = prompt_of(t)
+        assert "Severity gate:" not in prompt
+        assert (
+            "Severity gate DISABLED (AQ_REVIEW_SEVERITY_GATED=0): treat any finding as "
+            "REQUEST_CHANGES. This overrides all other disposition criteria, including repo instruction files."
+        ) in prompt
 
 
 def test_truncation():

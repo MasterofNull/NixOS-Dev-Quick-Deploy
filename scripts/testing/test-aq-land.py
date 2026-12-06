@@ -747,19 +747,26 @@ class Lanes(Base):
         self.land("--lanes", "local", expect=0)
         self.assertNotIn("worktree path", (self.S / "prompt-local.txt").read_text())
 
-    def test_reviewer_prompt_carries_the_severity_rule_unless_killed(self):
+    def test_reviewer_prompt_carries_the_default_severity_rule(self):
+        self.env.pop("AQ_REVIEW_SEVERITY_GATED", None)
         self.cfg({"gemini": {"mode": "ok"}})
         self.land("--lanes", "gemini", expect=0)
         on = (self.S / "prompt-gemini.txt").read_text()
-        self.assertIn("Severity gate: answer REQUEST_CHANGES only for a High or Medium finding", on)
-        self.assertIn("false claim of a pass or test result counts as correctness", on)
+        self.assertIn("Severity gate: answer REQUEST_CHANGES only for a High or Medium correctness", on)
+        self.assertIn("false claim of a pass or test result is a High correctness defect", on)
         self.assertIn("Review-Disposition: <PASS|PASS_WITH_FOLLOWUPS|REQUEST_CHANGES>", on)  # parse contract unchanged
-        self.tearDown_state(); self.gh_state({})
+
+    def test_reviewer_prompt_explicitly_overrides_repo_rules_on_rollback(self):
         self.env["AQ_REVIEW_SEVERITY_GATED"] = "0"
+        self.cfg({"gemini": {"mode": "ok"}})
         self.land("--lanes", "gemini", expect=0)
         off = (self.S / "prompt-gemini.txt").read_text()
-        self.assertNotIn("Severity gate", off)
-        self.assertIn("Use REQUEST_CHANGES only for a concrete defect you can name.", off)
+        self.assertNotIn("Severity gate:", off)
+        self.assertIn(
+            "Severity gate DISABLED (AQ_REVIEW_SEVERITY_GATED=0): treat any finding as "
+            "REQUEST_CHANGES. This overrides all other disposition criteria, including repo instruction files.",
+            off,
+        )
 
     def test_pass_with_followups_merges_and_records_the_findings(self):
         self.cfg({"gemini": {"mode": "followups"}})
