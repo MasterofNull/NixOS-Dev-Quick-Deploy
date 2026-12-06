@@ -688,7 +688,8 @@ jobs:
             --only tier0-qa-admission-test \
             --only mcp-integrity-unit-path-test \
             --only sweep-dashboard-test \
-            --only tests-misc-i-m
+            --only tests-misc-i-m \
+            --only tests-misc-n-r
 
       - name: Run manifest checks (shard 2)
         if: matrix.shard == 2
@@ -710,9 +711,9 @@ jobs:
             --only sweep-findings-batch1-test \
             --only tests-agent \
             --only tests-aq \
-            --only tests-dashboard \
-            --only tests-misc-a-c \
-            --only tests-misc-n-r
+            --only tests-aqos \
+            --only tests-capability \
+            --only tests-dashboard
 
       - name: Run manifest checks (shard 3)
         if: matrix.shard == 3
@@ -733,6 +734,8 @@ jobs:
             --only sweep-dashboard-report \
             --only sweep-enabled-units-test \
             --only dashboard-routing-ratio-test \
+            --only tests-context \
+            --only tests-delegate \
             --only tests-factory \
             --only tests-local \
             --only tests-misc-s-z
@@ -756,10 +759,7 @@ jobs:
             --only service-manager-sudo-commands-test \
             --only mcp-integrity-baseline-test \
             --only sweep-lanes-test \
-            --only tests-aqos \
-            --only tests-capability \
-            --only tests-context \
-            --only tests-delegate \
+            --only tests-misc-a-c \
             --only tests-misc-d-h
 
   manifest-tests-result:

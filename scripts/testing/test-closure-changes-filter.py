@@ -2,12 +2,12 @@
 """Exercise the security workflow's closure-change filter against Git diffs."""
 
 import os
-import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from textwrap import dedent
+
+import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/security.yml"
 PACKAGED_HELPER = "scripts/ai/lib/network_dns_policy.py"
@@ -15,10 +15,15 @@ PACKAGED_HELPER = "scripts/ai/lib/network_dns_policy.py"
 
 class ClosureChangesFilterTest(unittest.TestCase):
     def test_pull_request_paths(self) -> None:
-        _, _, closure_job = WORKFLOW.read_text(encoding="utf-8").partition("\n  closure-changes:\n")
-        script = re.search(r"^        run: \|\n((?: {10}[^\n]*\n|\n)+)", closure_job, re.MULTILINE)
-        if script is None:
-            self.fail("Missing closure-changes shell step in security.yml")
+        workflow = Path(os.environ.get("CLOSURE_CHANGES_WORKFLOW", WORKFLOW))
+        doc = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+        steps = doc["jobs"]["closure-changes"]["steps"]
+        diff_steps = [step for step in steps if isinstance(step, dict) and step.get("id") == "diff"]
+        if len(diff_steps) != 1:
+            self.fail(f"Expected exactly one closure-changes step with id 'diff' in {workflow}")
+        script = diff_steps[0].get("run")
+        if not isinstance(script, str) or not script.strip():
+            self.fail(f"Missing shell script for closure-changes step 'diff' in {workflow}")
 
         cases = {
             "nix/modules/core/options.nix": "true",
@@ -61,7 +66,7 @@ class ClosureChangesFilterTest(unittest.TestCase):
                     git("commit", "--quiet", "-m", "Change one file")
                     output.write_text("", encoding="utf-8")
                     result = subprocess.run(
-                        ["bash", "-c", dedent(script[1])],
+                        ["bash", "-c", script],
                         cwd=repo,
                         env=env,
                         capture_output=True,
