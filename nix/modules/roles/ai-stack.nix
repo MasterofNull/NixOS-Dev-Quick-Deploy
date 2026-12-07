@@ -1097,13 +1097,6 @@ in {
     # Model path is controlled by mySystem.aiStack.llamaCpp.model; the unit
     # starts automatically once a GGUF file exists at that path.
     (lib.mkIf (roleEnabled && llama.enable) {
-      systemd.services.ai-hybrid-coordinator.environment.LLAMA_MODEL_NAME =
-        lib.mkIf (cfg.mcpServers.enable && ai.backend == "llamacpp") (
-          if llama.activeModel != null
-          then llama.activeModel
-          else lib.removeSuffix ".gguf" hfFile
-        );
-
       users.groups.llama = {};
       users.users.llama = {
         isSystemUser = true;

@@ -323,10 +323,10 @@ class RuntimeUnitTests(unittest.TestCase):
         cls.catalog = (root / "systemd/aidb-library-catalog-sync.service").read_text()
 
     def test_coordinator_reports_configured_model(self) -> None:
+        mcp_servers = (SOURCE.parents[1] / "nix/modules/services/mcp-servers.nix").read_text()
         self.assertRegex(
-            self.role,
-            r"systemd\.services\.ai-hybrid-coordinator\.environment\.LLAMA_MODEL_NAME"
-            r"\s*=\s*lib\.mkIf\b[^;]+then llama\.activeModel",
+            mcp_servers,
+            r'"LLAMA_MODEL_NAME=\$\{\s*if llama\.activeModel != null\s*then llama\.activeModel',
         )
 
     def test_llama_reuses_prompt_cache_without_slot_persistence(self) -> None:
