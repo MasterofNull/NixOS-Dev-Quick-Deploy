@@ -438,6 +438,43 @@ class T(unittest.TestCase):
         self.assertEqual(self.g("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=clone), str(clone / ".git"))
         return clone
 
+    def test_published_subject_reuse_and_source_revocation(self):
+        head = self._repo()
+        remote = "https://github.com/o/r.git"
+        self.g("config", f"url.{self.bare}.insteadOf", remote)
+        self.g("remote", "set-url", "origin", remote)
+        minted, receipt_file = self._ob(head)
+        self.assertEqual(minted.returncode, 0, minted.stderr)
+        receipt = json.loads(receipt_file.read_text())
+        self.assertRegex(receipt["subject_diff_sha256"], r"^[0-9a-f]{64}$")
+        published = self._publish(receipt_file)
+        self.assertEqual(published.returncode, 0, published.stderr)
+
+        self.g("checkout", "-q", "main")
+        (self.work / "main-only").write_text("upstream")
+        self.g("add", "main-only")
+        self.g("commit", "-qm", "upstream")
+        self.g("push", "-q", "origin", "main")
+        self.g("checkout", "-q", "pr")
+        self.g("merge", "--no-edit", "origin/main")
+        merged = self.g("rev-parse", "HEAD")
+        args = ("verify", "--pr", "7", "--head", merged)
+        self.assertNotEqual(self._checkout_tool(self.work, *args).returncode, 0)
+        opts = ("--allow-subject-diff-reuse", "--require-revocation-check", "--json")
+        reused = self._checkout_tool(self.work, *args, *opts)
+        self.assertEqual(reused.returncode, 0, reused.stderr)
+        self.assertEqual(json.loads(reused.stdout)["reviewed_head_sha"], head)
+
+        (self.work / "b").write_text("changed PR file")
+        self.g("add", "b")
+        self.g("commit", "-qm", "change PR")
+        changed = self.g("rev-parse", "HEAD")
+        self.assertNotEqual(self._checkout_tool(self.work, "verify", "--pr", "7", "--head", changed, *opts).returncode, 0)
+
+        revoked = self._checkout_tool(self.work, "revoke", "--pr", "7", "--head", head, "--reason", "test", "--no-rerun")
+        self.assertEqual(revoked.returncode, 0, revoked.stderr)
+        self.assertNotEqual(self._checkout_tool(self.work, *args, *opts).returncode, 0)
+
     def _shared_review(self, delegation_dir, output_file):
         review = self.log.read_text()
         self.reg = delegation_dir / "registry.jsonl"
@@ -759,6 +796,7 @@ class T(unittest.TestCase):
         (sb / "scripts/governance/tier0.d").mkdir(parents=True)
         shutil.copytree(ROOT / "scripts/ai/lib", sb / "scripts/ai/lib")
         shutil.copy(TOOL, sb / "scripts/ai/aq-review-receipt")
+        shutil.copy(ROOT / "scripts/governance/check-review-disposition.py", sb / "scripts/governance/check-review-disposition.py")
         gate = sb / "scripts/governance/tier0.d/check-review-receipt-integrity.sh"
         shutil.copy(ROOT / "scripts/governance/tier0.d/check-review-receipt-integrity.sh", gate)
         subprocess.run(["git", "-C", str(sb), "init", "-q"], check=True)

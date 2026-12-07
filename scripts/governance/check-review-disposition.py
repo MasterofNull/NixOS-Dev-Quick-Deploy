@@ -64,6 +64,7 @@ NOT cryptographic: CI cannot see the local registry and any lane can write the
 files. Per-lane signing is tracked in WORKAROUND-REGISTER (WR-REVIEW-1). Off-branch receipts are no stronger: any lane holding the shared token can push
 to review-receipts (Design Decision 4); the upgrade path is a separate issuer identity.
 """
+import hashlib
 import json
 import os
 import re
@@ -92,53 +93,97 @@ def norm(lane):
     return re.sub(r"\s+", " ", lane.strip().lower())
 
 
-def _git(*args):
-    return subprocess.run(["git", *args], capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+def _git(*args, cwd=None):
+    return subprocess.run(["git", "--no-replace-objects", *args], cwd=cwd, capture_output=True, text=True, check=True, timeout=60).stdout.strip()
 
 
-def _is_ancestor(a, b):
-    r = subprocess.run(["git", "merge-base", "--is-ancestor", a, b], capture_output=True, timeout=60)
+def _is_ancestor(a, b, cwd=None):
+    r = subprocess.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", a, b], cwd=cwd, capture_output=True, timeout=60)
     if r.returncode not in (0, 1):
         raise subprocess.SubprocessError("merge-base failed")
     return r.returncode == 0
 
 
-def merge_only_update(rhead, head, base):
+def subject_base(base, head, root=None):
+    bases = _git("merge-base", "--all", base, head, cwd=root).splitlines()
+    if len(bases) != 1 or not HEX40.fullmatch(bases[0]):
+        raise ValueError("PR must have one merge base")
+    return bases[0]
+
+
+def subject_diff(base, head, root=None):
+    """Hash the paths, modes and full object IDs on both sides of each change."""
+    if not all(isinstance(sha, str) and HEX40.fullmatch(sha) for sha in (base, head)):
+        raise ValueError("subject diff requires full commit IDs")
+    raw = subprocess.run(
+        ["git", "--no-replace-objects", "diff", "--raw", "-z", "--no-abbrev", "--no-renames",
+         "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--no-relative",
+         "--no-color", "-O/dev/null", base, head, "--"],
+        cwd=root, capture_output=True, check=True, timeout=60,
+    ).stdout
+    return hashlib.sha256(raw).hexdigest(), set(raw.split(b"\0")[1::2])
+
+
+def subject_matches(receipt, root=None):
+    try:
+        base, head = receipt.get("base_commit"), receipt.get("reviewed_head_sha")
+        digest, _ = subject_diff(base, head, root)
+        return (digest == receipt.get("subject_diff_sha256")
+                and subject_base(base, head, root) == base)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return False
+
+
+def subject_reuse(receipt, head, base, root=None):
+    reviewed = receipt.get("reviewed_head_sha")
+    try:
+        if not subject_matches(receipt, root):
+            return False
+        digest, paths = subject_diff(subject_base(base, head, root), head, root)
+        if digest != receipt["subject_diff_sha256"]:
+            return False
+        _, changed = subject_diff(reviewed, head, root)
+        return not (paths & changed) and merge_only_update(reviewed, head, base, root)[0]
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return False
+
+
+def merge_only_update(rhead, head, base, root=None):
     """Return (ok, detail): head is reviewed rhead plus clean automatic merges of the base (fail closed)."""
     try:
         if not base:
             return False, "base sha unavailable"
         try:
-            _git("cat-file", "-e", rhead + "^{commit}")
+            _git("cat-file", "-e", rhead + "^{commit}", cwd=root)
         except (subprocess.CalledProcessError, OSError):
             return False, "reviewed commit unavailable"
-        if not _is_ancestor(rhead, head):
+        if not _is_ancestor(rhead, head, root):
             return False, "reviewed head is not an ancestor of PR head"
         try:
-            _git("cat-file", "-e", base + "^{commit}")
+            _git("cat-file", "-e", base + "^{commit}", cwd=root)
         except (subprocess.CalledProcessError, OSError):
             try:
-                subprocess.run(["git", "fetch", "--no-tags", "-q", FETCH_REMOTE, base], capture_output=True, check=True, timeout=180)
-                _git("cat-file", "-e", base + "^{commit}")
+                subprocess.run(["git", "fetch", "--no-tags", "-q", FETCH_REMOTE, base], cwd=root, capture_output=True, check=True, timeout=180)
+                _git("cat-file", "-e", base + "^{commit}", cwd=root)
             except (subprocess.SubprocessError, OSError):
                 return False, "base commit unavailable"
         cur = head
         for _ in range(500):
             if cur == rhead:
                 return True, "merge-only"
-            parents = _git("rev-list", "--parents", "-n1", cur).split()[1:]
+            parents = _git("rev-list", "--parents", "-n1", cur, cwd=root).split()[1:]
             if len(parents) != 2:
                 return False, f"net change differs from reviewed head (non-merge commit {cur[:12]} or reviewed head off the first-parent chain)"
             first, other = parents
-            if not _is_ancestor(other, base):
+            if not _is_ancestor(other, base, root):
                 return False, f"merge {cur[:12]} brings in a commit that is not in the base branch"
-            mt = subprocess.run(["git", "merge-tree", "--write-tree", "--no-messages", first, other],
-                                capture_output=True, text=True, timeout=120)
+            mt = subprocess.run(["git", "--no-replace-objects", "merge-tree", "--write-tree", "--no-messages", first, other],
+                                cwd=root, capture_output=True, text=True, timeout=120)
             if mt.returncode == 1:
                 return False, f"net change differs from reviewed head (merge {cur[:12]} conflicts when redone)"
             if mt.returncode != 0 or not HEX40.fullmatch(mt.stdout.split("\n")[0].strip()):
                 return False, "git merge-tree --write-tree unavailable or failed (needs git >= 2.38)"
-            if mt.stdout.split("\n")[0].strip() != _git("rev-parse", f"{cur}^{{tree}}"):
+            if mt.stdout.split("\n")[0].strip() != _git("rev-parse", f"{cur}^{{tree}}", cwd=root):
                 return False, f"net change differs from reviewed head (merge {cur[:12]} is not the automatic merge result)"
             cur = first
         return False, "too many commits since the reviewed head"
@@ -198,7 +243,7 @@ def check_offbranch_receipt(r, repo, pr_number, rhead, reviewer, author, disp):
     return errs
 
 
-def load_offbranch_receipt(remote, pr_number, rhead):
+def load_offbranch_receipt(remote, pr_number, rhead, target_head=None):
     """Fetch review-receipts and read this PR/head receipt: (receipt|None, error|None).
 
     None+None means the branch or file is absent; any fetch/parse problem is an error (fail closed).
@@ -224,13 +269,16 @@ def load_offbranch_receipt(remote, pr_number, rhead):
             return None, None
         if mode != "100644":
             return None, f"{path} on {RECEIPT_BRANCH} must be a regular file (mode {mode})"
-        rpath = f"{REVOCATION_DIR}/pr{pr_number}-{rhead[:12]}.json"
-        if _git("ls-tree", tip, "--", rpath).strip():
+        for revoked_head in dict.fromkeys((rhead, target_head or rhead)):
+            rpath = f"{REVOCATION_DIR}/pr{pr_number}-{revoked_head[:12]}.json"
+            if not _git("ls-tree", tip, "--", rpath):
+                continue
             try:
-                reason = str(json.loads(_git("show", f"{tip}:{rpath}")).get("reason", ""))[:200]
+                revocation = json.loads(_git("show", f"{tip}:{rpath}"))
+                reason = str(revocation.get("reason", ""))[:200] if isinstance(revocation, dict) else "unreadable revocation record"
             except (ValueError, subprocess.SubprocessError):
                 reason = "unreadable revocation record"
-            return None, f"receipt for PR {pr_number} head {rhead[:12]} was REVOKED: {reason}"
+            return None, f"receipt for PR {pr_number} head {revoked_head[:12]} was REVOKED: {reason}"
         data = json.loads(_git("show", f"{tip}:{path}"))
         if not isinstance(data, dict):
             return None, f"{path} on {RECEIPT_BRANCH} is not a JSON object"
@@ -265,10 +313,7 @@ def check(event, receipt_loader):
         errors.append("Reviewed-head-sha must be 40 lowercase hex")
     elif rhead != head:
         ok, detail = merge_only_update(rhead, head, base) if head else (False, "no PR head")
-        if ok:
-            print(f"review rebound: head {head[:12]} is a merge-only update of reviewed {rhead[:12]} "
-                  f"(clean automatic merge of the base, {detail})")
-        else:
+        if not ok:
             errors.append(f"stale review: Reviewed-head-sha {rhead[:12]} != PR head {head[:12]} ({detail})")
     reviewer = field(body, "Reviewed-by")
     author = field(body, "Author-lane")
@@ -286,6 +331,13 @@ def check(event, receipt_loader):
             r, rerr = receipt_loader(pr_number, rhead)
     if r is not None:
         errors += check_offbranch_receipt(r, repo, pr_number, rhead, reviewer, author, disp)
+        if not errors and rhead != head:
+            if not subject_reuse(r, head, base):
+                errors.append(f"stale review: cannot reuse receipt from {rhead[:12]} for {head[:12]}")
+            else:
+                print(f"review rebound: {rhead[:12]} to {head[:12]} (PR diff unchanged)")
+        elif not errors and "subject_diff_sha256" in r and not subject_matches(r):
+            errors.append("receipt subject_diff_sha256 does not match the reviewed diff")
     elif rerr:
         errors.append(rerr)
     else:
@@ -361,7 +413,7 @@ def evaluate(event, get=None, remote="origin", fetch_head=True):
             return [f"cannot fetch live PR head {head[:12]}; failing closed"]
     live_event = {"repository": {"full_name": repo},
                   "pull_request": {"number": number, "body": body, "head": {"sha": head}, "base": {"sha": trusted_tip}}}
-    errors = check(live_event, lambda n, rh: load_offbranch_receipt(remote, n, rh))
+    errors = check(live_event, lambda n, rh: load_offbranch_receipt(remote, n, rh, head))
     if errors:
         return errors
     try:

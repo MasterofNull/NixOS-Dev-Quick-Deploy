@@ -271,10 +271,14 @@ else:
 '''
 
 STUB_RECEIPT = r'''#!/usr/bin/env python3
-import json, os, sys
+import glob, hashlib, json, os, shutil, subprocess, sys
 S = os.environ["STUB_DIR"]
 a = sys.argv[1:]
 open(f"{S}/receipt.log", "a").write(" ".join(a) + "\n")
+def subject(head):
+    base = subprocess.check_output(["git", "merge-base", "origin/main", head]).decode().strip()
+    raw = subprocess.check_output(["git", "diff", "--raw", "-z", "--no-abbrev", "--no-renames", base, head])
+    return base, hashlib.sha256(raw).hexdigest()
 if a[0] == "mint":
     rid = a[a.index("--run-id") + 1]
     lane = rid.split("-")[0]
@@ -284,13 +288,28 @@ if a[0] == "mint":
     if os.path.exists(f"{S}/mint_fail_generic"):
         sys.stderr.write("mint FAILED: cannot bind head to tree/base/repo\n")
         sys.exit(1)
-    json.dump({"run_id": rid, "reviewer_lane": "local-direct" if lane == "local" else lane, "reviewed_head_sha": a[a.index("--head") + 1]},
+    head = a[a.index("--head") + 1]
+    base, digest = subject(head)
+    json.dump({"run_id": rid, "reviewer_lane": "local-direct" if lane == "local" else lane,
+               "reviewed_head_sha": head, "base_commit": base, "subject_diff_sha256": digest,
+               "verdict": "PASS", "schema": 2},
               open(a[a.index("--out") + 1], "w"))
 elif a[0] == "verify":
+    head = a[a.index("--head") + 1]
+    if "--json" in a:
+        for path in glob.glob(f"{S}/published-*.json"):
+            receipt = json.load(open(path))
+            source = receipt["reviewed_head_sha"]
+            if "--reviewed-head" in a and source != a[a.index("--reviewed-head") + 1]:
+                continue
+            if source == head or ("--allow-subject-diff-reuse" in a and receipt["subject_diff_sha256"] == subject(head)[1]):
+                print(json.dumps(receipt))
+                sys.exit(0)
+        sys.exit(1)
     g = json.load(open(f"{S}/gh.json"))
     draft = g["prs"][0].get("draft")
     if draft:
-        assert a[1:] == ["--require-revocation-check", "--pr", "77", "--head", a[-1]]
+        assert a[1:6] == ["--require-revocation-check", "--pr", "77", "--head", head]
         g.setdefault("calls", []).append("RECEIPT verify")
         if g.get("move_head_on_verify"):
             g["head_override"] = "f" * 40
@@ -304,6 +323,7 @@ else:
         g = json.load(open(f"{S}/gh.json")); g.setdefault("calls", []).append("RECEIPT publish"); json.dump(g, open(f"{S}/gh.json", "w"))
     done = f"{S}/published"
     key = os.path.basename(a[1])
+    shutil.copyfile(a[1], f"{S}/published-{key}")
     seen = open(done).read().split() if os.path.exists(done) else []
     if key in seen:
         print("already published")
@@ -494,6 +514,15 @@ class StaleEvidence(Base):
         self.assertNotEqual(pushed, reviewed)
         self.assertIn(f"Reviewed-head-sha: {reviewed}", self.pr_body())
         self.assertIn(f"--head {reviewed}", (self.S / "receipt.log").read_text())
+        rows = [json.loads(line) for line in (self.S / "state/review-telemetry.jsonl").read_text().splitlines()]
+        fresh, reused = rows
+        self.assertEqual([row["pr"] for row in rows], [77, 77])
+        self.assertFalse(fresh["reused"])
+        self.assertIsNone(fresh["estimated_tokens"])
+        self.assertTrue(reused["reused"])
+        self.assertTrue(reused["tokens_saved"])
+        self.assertEqual(reused["reused_from_head_sha"], reviewed)
+        self.assertEqual(reused["subject_diff_sha256"], fresh["subject_diff_sha256"])
 
     def test_push_survives_main_moving_when_branch_tracks_origin_main(self):
         """A branch made from refs/remotes/origin/main tracks it; pre-push's sync check then reads main as the upstream."""

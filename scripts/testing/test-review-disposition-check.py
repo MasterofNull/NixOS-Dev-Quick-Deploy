@@ -386,17 +386,20 @@ class OffBranch(unittest.TestCase):
         self.assertTrue(any("tree" in e for e in self.evaluate()))
 
     def test_stale_head_rejected(self):
-        self.publish(self.rec())
+        digest, _ = crd.subject_diff(self.base, self.head, self.wd)
+        self.publish(self.rec(subject_diff_sha256=digest))
         (pathlib.Path(self.wd) / "feat.txt").write_text("changed\n")
         self.g("commit", "-qam", "more")
         new = self.g("rev-parse", "HEAD")
+        self.assertNotEqual(crd.subject_diff(self.base, new, self.wd)[0], digest)
         self.g("push", "-q", "-f", "origin", f"{new}:refs/pull/1/head")
         self.live["head"]["sha"] = new
         errs = self.evaluate()
         self.assertTrue(any("stale review" in e or "net change differs" in e for e in errs), errs)
 
     def test_merge_only_update_keeps_receipt_valid(self):
-        self.publish(self.rec())
+        digest, _ = crd.subject_diff(self.base, self.head, self.wd)
+        self.publish(self.rec(subject_diff_sha256=digest))
         self.g("checkout", "-q", "main")
         (pathlib.Path(self.wd) / "other.txt").write_text("o\n")
         self.g("add", "."); self.g("commit", "-qm", "main moves")
@@ -407,7 +410,13 @@ class OffBranch(unittest.TestCase):
         new = self.g("rev-parse", "HEAD")
         self.g("push", "-q", "-f", "origin", f"{new}:refs/pull/1/head")
         self.live["head"]["sha"], self.live["base"]["sha"] = new, nb
+        self.assertEqual(crd.subject_diff(nb, new, self.wd)[0], digest)
         self.assertEqual(self.evaluate(), [])
+        self.publish(self.rec())
+        self.assertTrue(any("cannot reuse receipt" in e for e in self.evaluate()))
+        self.publish(self.rec(subject_diff_sha256=digest))
+        self.publish({}, name=f"revocations/pr1-{self.head[:12]}.json", raw='{"reason":"revoked"}')
+        self.assertTrue(any("REVOKED" in e for e in self.evaluate()))
 
     def test_unreadable_offbranch_receipt_fails(self):
         cases = {"malformed": dict(raw="{nope"), "null": dict(raw="null"), "list": dict(raw="[]"),
@@ -584,12 +593,15 @@ class Relocation(unittest.TestCase):
         self.assertTrue(self.stale(self.errs(base)), self.errs(base))
 
     def test_hand_resolved_conflict_rejected(self):
+        digest, _ = crd.subject_diff(self.base0, self.reviewed, self.d)
         changed = list(self.LINES); changed[3] = "Z"
         base = self.main_commit("m.txt", changed)
         r = subprocess.run(["git", "-C", self.d, "merge", "--no-ff", "-m", "x", "main"], capture_output=True)
         self.assertNotEqual(r.returncode, 0)  # really conflicts
         self.write("m.txt", self.edit(first=True))
         self.g("add", "."); self.g("commit", "-qm", "Update branch (resolved by hand)")
+        head = self.g("rev-parse", "HEAD")
+        self.assertNotEqual(crd.subject_diff(base, head, self.d)[0], digest)
         self.assertTrue(self.stale(self.errs(base)), self.errs(base))
 
     def test_merge_of_commit_outside_base_rejected(self):
