@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+"""Regression tests for audit arguments and skill import URL validation."""
+
 import ast
 import asyncio
 import ipaddress
@@ -123,3 +126,7 @@ def test_skill_import_pins_public_address_and_disables_redirects(skill_fetch, re
     assert request.extensions["sni_hostname"] == "allowed.example"
     assert make_client.call_args.kwargs["follow_redirects"] is False
     assert make_client.call_args.kwargs["trust_env"] is False
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__]))
