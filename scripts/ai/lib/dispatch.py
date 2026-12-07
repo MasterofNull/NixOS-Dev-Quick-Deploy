@@ -594,8 +594,22 @@ class DirectRunner:
         progress_file = Path(str(output_file) + ".progress.json")
         _start = time.monotonic()
         _queued_run_id = None
+        messages = _prepend_grounding([], config)
+        messages.append({"role": "user", "content": prompt})
+        payload = build_llama_payload(
+            messages,
+            max_tokens=config.max_tokens,
+            stream=True,
+            role=config.role,
+            task_type=config.task_type,
+        )
         _task_class = _auto_assign.infer_task_class(prompt) if _auto_assign is not None else None
-        _small_url = _model_tier.small_resident_url(_task_class, config.max_tokens, len(prompt)) if _model_tier is not None else None
+        prompt_chars = sum(len(message["content"]) for message in payload["messages"])
+        _small_url = (
+            _model_tier.small_resident_url(_task_class, payload["max_tokens"], prompt_chars)
+            if _model_tier is not None
+            else None
+        )
         _llama_url = _small_url or config.llama_url
         if _small_url:
             print(f"[dispatch] tier=SMALL_RESIDENT task_class={_task_class} url={_small_url}", file=sys.stderr)
@@ -662,15 +676,6 @@ class DirectRunner:
                 except Exception:
                     pass
 
-        messages = _prepend_grounding([], config)
-        messages.append({"role": "user", "content": prompt})
-        payload = build_llama_payload(
-            messages,
-            max_tokens=config.max_tokens,
-            stream=True,
-            role=config.role,
-            task_type=config.task_type,
-        )
         # Commit-review verdicts are machine-read (aq-land, aq-review-receipt). Opt-in only: other reviewer calls (rsi_convene) want free text.
         _verdict_schema = (
             REVIEW_VERDICT_SCHEMA

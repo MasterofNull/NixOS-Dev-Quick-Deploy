@@ -19,6 +19,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "ai-stack" / "mcp-servers" / "shared"))
@@ -75,6 +76,8 @@ def run_direct(main_url: str, prompt: str, max_tokens: int, outdir: Path, name: 
 
 
 def main() -> int:
+    import dispatch
+
     main_hits: list[str] = []
     small_hits: list[str] = []
     main_srv, main_url = make_stub(main_hits)
@@ -83,6 +86,7 @@ def main() -> int:
 
     os.environ["LLAMA_SMALL_RESIDENT_URL"] = small_url
     os.environ["LLAMA_SMALL_RESIDENT_MAX_TOKENS"] = "512"
+    os.environ["LLAMA_SMALL_RESIDENT_SLOT_TOKENS"] = "0"
 
     # 1. SMALL_RESIDENT class -> small server only
     run_direct(main_url, "classify these tickets by severity", 256, out, "small")
@@ -98,19 +102,24 @@ def main() -> int:
     os.environ["LLAMA_SMALL_RESIDENT_SLOT_TOKENS"] = "2048"
     run_direct(main_url, "classify these tickets by severity " + "x" * 9000, 256, out, "oversize")
     assert len(main_hits) == 3 and len(small_hits) == 1, (small_hits, main_hits)
+
+    # A short prompt can still exceed the slot once system messages are added.
+    with patch.object(dispatch, "_load_grounding", return_value="x" * 4700):
+        run_direct(main_url, "classify these tickets by severity", 256, out, "grounded")
+    assert len(main_hits) == 4 and len(small_hits) == 1, (small_hits, main_hits)
     del os.environ["LLAMA_SMALL_RESIDENT_SLOT_TOKENS"]
 
     # 2c. env unset -> main
     del os.environ["LLAMA_SMALL_RESIDENT_URL"]
     run_direct(main_url, "classify these tickets by severity", 256, out, "unset")
-    assert len(main_hits) == 4 and len(small_hits) == 1
+    assert len(main_hits) == 5 and len(small_hits) == 1
 
     # 2d. small server dead -> fail open to main
     small_srv.shutdown()
     small_srv.server_close()
     os.environ["LLAMA_SMALL_RESIDENT_URL"] = small_url
     run_direct(main_url, "classify these tickets by severity", 256, out, "dead")
-    assert len(main_hits) == 5 and len(small_hits) == 1
+    assert len(main_hits) == 6 and len(small_hits) == 1
 
     # 3. switchboard embedding consumer -> shared embedding instance
     embed_hits: list[str] = []
@@ -136,7 +145,7 @@ def main() -> int:
 
     sim = asyncio.run(go())
     assert embed_hits == ["/v1/embeddings"] and abs(sim - 1.0) < 1e-9, (embed_hits, sim)
-    print("PASS small-resident routing (5 cases) + switchboard embedding consumer")
+    print("PASS small-resident routing (7 cases) + switchboard embedding consumer")
     return 0
 
 

@@ -80,6 +80,18 @@ try:
     rc2, out2 = run(work, "--no-gate", "--no-land")
     check(rc2 == 1 and "previous sync still pending" in out2, f"t1 single-flight pending: {out2}")
 
+    work, other = fixture(os.path.join(tmp, "t1-landed"))
+    ledger = ".agent/memory/issues-backlog.md"
+    write(other, ledger, "already-landed\nnew-upstream\n", "a")
+    git(other, "commit", "-qam", "landed ledger and follow-up")
+    git(other, "push", "-q", "origin", "main")
+    write(work, ledger, "already-landed\n", "a")
+    rc, out = run(work, "--no-gate", "--no-land")
+    check(rc == 0 and "clean: no changes to sync against fetched origin/main" in out, f"t1-landed clean: {rc} {out}")
+    check("ledger-sync" not in git(work, "branch"), "t1-landed no redundant sync branch")
+    md = git(work, "show", f"origin/main:{ledger}")
+    check(md == "a\nb\nalready-landed\nnew-upstream\n", f"t1-landed ledger: {md!r}")
+
     # 2. non-allowlisted tracked dirt -> refuse, no branch, files untouched
     work, _ = fixture(os.path.join(tmp, "t2"))
     write(work, ".agent/memory/issues-backlog.md", "more\n", "a")

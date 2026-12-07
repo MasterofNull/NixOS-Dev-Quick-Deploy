@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 TAG = "[aq-ledger-sync]"
@@ -88,7 +89,13 @@ def merge_content(kind: str, base: bytes | None, origin: bytes | None, local: by
     if origin is None:
         return local if base is None else None
     if kind == "union":
-        return _merge_file_union(base or b"", origin, local)
+        base = base or b""
+        if local.startswith(base) and (not base or base.endswith(b"\n")):
+            appended = Counter(local[len(base):].splitlines(keepends=True))
+            landed = Counter(origin.splitlines(keepends=True)) - Counter(base.splitlines(keepends=True))
+            if appended <= landed:
+                return origin
+        return _merge_file_union(base, origin, local)
     if kind == "verbatim-if-base-unchanged":
         return local if origin == base else None
     return None

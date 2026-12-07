@@ -266,6 +266,7 @@ let
 
   embed = ai.embeddingServer;
   sr = ai.smallResident;
+  srModelPin = builtins.hashString "sha256" (builtins.toJSON [sr.sha256 sr.huggingFaceRepo sr.huggingFaceFile]);
 
   # Embedding server HF download vars (same pattern as chat model).
   embedHfRepo = embed.huggingFaceRepo;
@@ -1762,6 +1763,7 @@ in {
 
       systemd.services.llama-cpp-small-resident-model-fetch = {
         description = "SMALL_RESIDENT GGUF download (sha256-pinned, scheduled, not blocking boot)";
+        restartTriggers = [srModelPin];
         after = ["network-online.target" "local-fs.target"];
         wants = ["network-online.target"];
         serviceConfig = {
@@ -1814,8 +1816,11 @@ in {
 
       systemd.timers.llama-cpp-small-resident-model-fetch = {
         wantedBy = ["timers.target"];
+        # Rearm the short delay even when the fetch oneshot has already exited.
+        restartTriggers = [srModelPin];
         timerConfig = {
           OnActiveSec = "2min";
+          OnUnitActiveSec = "1h";
           Unit = "llama-cpp-small-resident-model-fetch.service";
         };
       };
