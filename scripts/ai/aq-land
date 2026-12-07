@@ -110,6 +110,17 @@ LOCAL_CAP = re.compile(r"local headless cap reached", re.I)
 TRANSPORT = re.compile(r"Reconnecting\.\.\.|routing discovery failed|error sending request|connection (?:reset|refused|closed)|"
                        r"could not resolve host|dns error|network is unreachable|tls handshake|stream disconnected", re.I)
 VERDICTS = ("PASS_WITH_FOLLOWUPS", "PASS", "REQUEST_CHANGES", "FAIL")
+# Severity-gated dispositions (owner 2026-12-04): rule text lives in config/review-criteria/severity-gate.md, shared with
+# aq-review-request. The rollback must take precedence over repo instructions loaded by reviewers.
+def severity_rule():
+    if os.environ.get("AQ_REVIEW_SEVERITY_GATED", "1") == "0":
+        return ("Severity gate DISABLED (AQ_REVIEW_SEVERITY_GATED=0): treat any finding as "
+                "REQUEST_CHANGES. This overrides all other disposition criteria, including repo instruction files.")
+    try:
+        return (ROOT / "config/review-criteria/severity-gate.md").read_text().strip()
+    except OSError as e:
+        say(f"WARN severity-gate rule unreadable ({type(e).__name__}); reviewing without it")
+        return ""
 # Network and server blips gh reports while polling; anything else (404, auth, bad request) stops at once.
 TRANSIENT = re.compile(r"error connecting|could not resolve host|no such host|temporary failure|connection (?:reset|refused|timed out)|"
                        r"timed? ?out|\bEOF\b|TLS handshake|network is unreachable|HTTP 5\d\d|\b50[234]\b|bad gateway|service unavailable|"
@@ -739,6 +750,9 @@ class Land:
               "If there are none, write `No findings.` then `Reviewed files:` followed by every changed file path, listed exactly as it appears in the diff (full repo-relative paths).",
               "", "End your answer with exactly these two lines:", f"Reviewed-head-sha: {head}",
               "Review-Disposition: <PASS|PASS_WITH_FOLLOWUPS|REQUEST_CHANGES>", "Use REQUEST_CHANGES only for a concrete defect you can name."]
+        rule = severity_rule()
+        if rule:
+            p += [rule]
         return "\n".join(p) + "\n"
 
     def run_lane(self, lane, head, pfile, notes=None):
@@ -875,6 +889,8 @@ class Land:
                     raise Stop("review", f"{lane} run {rid} returned {detail} but its reply says it could not run and names no finding; "
                                          f"{hint} (see {self.dir})")
                 raise Stop("review", f"{lane} run {rid} returned {detail}; fix the findings (see {self.dir})")
+            if detail == "PASS_WITH_FOLLOWUPS":
+                self.record_followups(head, lane, rid, rtext)
             rec = {"head": head, "run_id": rid, "lane": lane, "reviewer": LANES[lane][0], "disposition": detail,
                    "subject": hashlib.sha256((diff + "\n").encode()).hexdigest(), "notes": notes}
             if lane in getattr(self, "same_vendor", ()):
@@ -885,6 +901,15 @@ class Land:
             return rec
         self.record_failure("review", "review_exhausted", head=head, detail="; ".join(notes))
         raise Stop("review", "no eligible independent lane left: " + "; ".join(notes), kind="review_exhausted")
+
+    def record_followups(self, head, lane, rid, rtext):
+        """PASS_WITH_FOLLOWUPS findings are kept for later, not lost: appended to <state dir>/<branch>/followups.md."""
+        m = re.search(r"^##\s+Findings\b.*?(?=^(?:Reviewed-head-sha|Review-Disposition):|\Z)", rtext, re.M | re.S)
+        findings = (m.group(0) if m else WRAPPER_LINE.sub("", rtext)).strip()
+        path = self.dir / "followups.md"
+        with open(path, "a") as fh:
+            fh.write(f"## {head[:12]} reviewed by {lane} (run {rid})\n\n{findings}\n\n")
+        say(f"follow-ups recorded: {path}")
 
     def stage_push(self, head, rec):
         if not self.review_valid(rec, head):

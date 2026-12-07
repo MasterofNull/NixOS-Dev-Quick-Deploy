@@ -1,0 +1,3 @@
+Severity gate: answer REQUEST_CHANGES only for a High or Medium correctness, security, or data-loss defect in the code, configuration, or test logic, including broken behavior or a failing check at that severity, or for materially false evidence about what was verified. A false claim of a pass or test result is a High correctness defect.
+
+When there are findings but no such defects, answer PASS_WITH_FOLLOWUPS. Missing or imprecise evidence-document formatting, citation wording, and non-material PR-body details always belong in PASS_WITH_FOLLOWUPS under that condition, never REQUEST_CHANGES. List every finding. Answer PASS when there are no findings.
