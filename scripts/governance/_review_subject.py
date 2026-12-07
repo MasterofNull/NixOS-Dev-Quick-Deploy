@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Git subject diffs and merge-chain verification for review receipts."""
 
 import hashlib

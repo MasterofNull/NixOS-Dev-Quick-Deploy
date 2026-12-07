@@ -37,7 +37,7 @@ from instance_label import build_label  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "scripts/governance"))
 try:
-    import review_subject as crd
+    import _review_subject as crd
 except ImportError:
     crd = None  # Minimal worktree fixtures only exercise path resolution.
 

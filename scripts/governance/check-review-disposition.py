@@ -74,7 +74,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from review_subject import (  # noqa: E402
+from _review_subject import (  # noqa: E402
     HEX40,
     _git,
     first_parent_updates,
