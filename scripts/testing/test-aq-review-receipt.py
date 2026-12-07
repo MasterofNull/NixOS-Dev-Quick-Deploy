@@ -419,8 +419,8 @@ class T(unittest.TestCase):
         self._head = g("rev-parse", "HEAD")
         return self._head
 
-    def _ob(self, head, **extra):
-        self.write_log(f"reviewed {head[:12]}\n## Findings\nnone in b\nReview-Disposition: PASS\n")
+    def _ob(self, head, *, reviewed_path="b", **extra):
+        self.write_log(f"reviewed {head[:12]}\n## Findings\nnone in {reviewed_path}\nReview-Disposition: PASS\n")
         out = self.d / "ob.json"
         r = subprocess.run([sys.executable, str(TOOL), "--root", str(self.work), "--registry", str(self.reg), "mint", "--run-id", "r1",
                             "--pr", "7", "--head", head, "--author-lane", "claude", "--offbranch", "--repo", "o/r", "--out", str(out)],
@@ -437,6 +437,128 @@ class T(unittest.TestCase):
         self.g("remote", "set-url", "origin", str(self.bare), cwd=clone)
         self.assertEqual(self.g("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=clone), str(clone / ".git"))
         return clone
+
+    def test_published_subject_reuse_and_source_revocation(self):
+        head = self._repo()
+        remote = "https://github.com/o/r.git"
+        self.g("config", f"url.{self.bare}.insteadOf", remote)
+        self.g("remote", "set-url", "origin", remote)
+        minted, receipt_file = self._ob(head)
+        self.assertEqual(minted.returncode, 0, minted.stderr)
+        receipt = json.loads(receipt_file.read_text())
+        self.assertRegex(receipt["subject_diff_sha256"], r"^[0-9a-f]{64}$")
+        published = self._publish(receipt_file)
+        self.assertEqual(published.returncode, 0, published.stderr)
+
+        self.g("checkout", "-q", "main")
+        (self.work / "main-only").write_text("upstream")
+        self.g("add", "main-only")
+        self.g("commit", "-qm", "upstream")
+        self.g("push", "-q", "origin", "main")
+        self.g("checkout", "-q", "pr")
+        self.g("merge", "--no-edit", "origin/main")
+        merged = self.g("rev-parse", "HEAD")
+        args = ("verify", "--pr", "7", "--head", merged)
+        self.assertNotEqual(self._checkout_tool(self.work, *args).returncode, 0)
+        opts = ("--allow-subject-diff-reuse", "--require-revocation-check", "--json")
+        reused = self._checkout_tool(self.work, *args, *opts)
+        self.assertEqual(reused.returncode, 0, reused.stderr)
+        self.assertEqual(json.loads(reused.stdout)["reviewed_head_sha"], head)
+
+        (self.work / "b").write_text("changed PR file")
+        self.g("add", "b")
+        self.g("commit", "-qm", "change PR")
+        changed = self.g("rev-parse", "HEAD")
+        self.assertNotEqual(self._checkout_tool(self.work, "verify", "--pr", "7", "--head", changed, *opts).returncode, 0)
+
+        revoked = self._checkout_tool(self.work, "revoke", "--pr", "7", "--head", merged, "--reason", "test", "--no-rerun")
+        self.assertEqual(revoked.returncode, 0, revoked.stderr)
+        rejected = self._checkout_tool(self.work, *args, *opts)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("target head receipt REVOKED", rejected.stderr)
+
+        revoked = self._checkout_tool(self.work, "revoke", "--pr", "7", "--head", head, "--reason", "test", "--no-rerun")
+        self.assertEqual(revoked.returncode, 0, revoked.stderr)
+        rejected = self._checkout_tool(self.work, "verify", "--pr", "7", "--head", head, *opts)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("REVOKED", rejected.stderr)
+
+    def _published_review_with_two_updates(self, *, reviewed_path="b"):
+        head = self.g("rev-parse", "HEAD")
+        remote = "https://github.com/o/r.git"
+        self.g("config", f"url.{self.bare}.insteadOf", remote)
+        self.g("remote", "set-url", "origin", remote)
+        minted, receipt = self._ob(head, reviewed_path=reviewed_path)
+        self.assertEqual(minted.returncode, 0, minted.stderr)
+        published = self._publish(receipt)
+        self.assertEqual(published.returncode, 0, published.stderr)
+        updates = []
+        for name in ("upstream-one", "upstream-two"):
+            self.g("checkout", "-q", "main")
+            (self.work / name).write_text(name)
+            self.g("add", name)
+            self.g("commit", "-qm", name)
+            self.g("push", "-q", "origin", "main")
+            self.g("checkout", "-q", "pr")
+            self.g("merge", "--no-edit", "origin/main")
+            updates.append(self.g("rev-parse", "HEAD"))
+        return receipt, *updates
+
+    def test_intermediate_revocation_blocks_subject_reuse(self):
+        _, intermediate, target = self._published_review_with_two_updates()
+        args = ("verify", "--pr", "7", "--head", target, "--allow-subject-diff-reuse")
+        reused = self._checkout_tool(self.work, *args)
+        self.assertEqual(reused.returncode, 0, reused.stderr)
+        revoked = self._checkout_tool(self.work, "revoke", "--pr", "7", "--head", intermediate,
+                                      "--reason", "test", "--no-rerun")
+        self.assertEqual(revoked.returncode, 0, revoked.stderr)
+        rejected = self._checkout_tool(self.work, *args)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn(f"intermediate head {intermediate[:12]} receipt REVOKED", rejected.stderr)
+
+    def test_intermediate_request_changes_blocks_automatic_subject_reuse(self):
+        receipt, intermediate, target = self._published_review_with_two_updates()
+        passing_run = self.reg.read_text()
+        self.log = self.d / "out/rev2.log"
+        self.log.write_text(f"reviewed {intermediate[:12]}\n## Findings\nFix b before merge\n"
+                            "Review-Disposition: REQUEST_CHANGES\n")
+        self.set_entry(id="r2", output_file="out/rev2.log")
+        self.reg.write_text(passing_run + self.reg.read_text())
+        negative = self.d / "negative.json"
+        minted = self._checkout_tool(self.work, "mint", "--run-id", "r2", "--pr", "7",
+                                     "--head", intermediate, "--author-lane", "claude",
+                                     "--repo", "o/r", "--out", str(negative))
+        self.assertEqual(minted.returncode, 0, minted.stderr)
+        published = self._publish(negative)
+        self.assertEqual(published.returncode, 0, published.stderr)
+        args = ("verify", "--pr", "7", "--head", target, "--allow-subject-diff-reuse")
+        for source in ((), (str(receipt),)):
+            with self.subTest(source=source):
+                rejected = self._checkout_tool(self.work, *args, *source)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn(f"receipt for head {intermediate[:12]} has REQUEST_CHANGES", rejected.stderr)
+        explicit = self._checkout_tool(self.work, *args, "--reviewed-head", self._head)
+        self.assertEqual(explicit.returncode, 0, explicit.stderr)
+
+    def test_audit_accepts_historical_receipt_with_missing_reviewed_commit(self):
+        (self.work / "reviewed.txt").write_text("reviewed change\n")
+        self.g("add", "reviewed.txt")
+        self.g("commit", "-qm", "add reviewed file")
+        head = self.g("rev-parse", "HEAD")
+        receipt, _, _ = self._published_review_with_two_updates(reviewed_path="reviewed.txt")
+        clone = self.bare.parent / "main-only"
+        self.g("clone", "-q", str(self.bare), str(clone))
+        missing = subprocess.run(["git", "-C", str(clone), "cat-file", "-e", head],
+                                 capture_output=True)
+        self.assertNotEqual(missing.returncode, 0)
+        merges = self.d / "merges.json"
+        merges.write_text("[]")
+        audit = self._checkout_tool(clone, "audit", "--branch", "--merges-json", str(merges))
+        self.assertEqual(audit.returncode, 0, audit.stdout + audit.stderr)
+        self.assertRegex(audit.stdout, r"pr7-[0-9a-f]+[.]json +codex +PASS +OK")
+        strict = self._checkout_tool(clone, "verify", str(receipt), "--pr", "7", "--head", head)
+        self.assertNotEqual(strict.returncode, 0)
+        self.assertIn("subject_diff_sha256 does not match", strict.stderr)
 
     def _shared_review(self, delegation_dir, output_file):
         review = self.log.read_text()
@@ -759,6 +881,7 @@ class T(unittest.TestCase):
         (sb / "scripts/governance/tier0.d").mkdir(parents=True)
         shutil.copytree(ROOT / "scripts/ai/lib", sb / "scripts/ai/lib")
         shutil.copy(TOOL, sb / "scripts/ai/aq-review-receipt")
+        shutil.copy(ROOT / "scripts/governance/check-review-disposition.py", sb / "scripts/governance/check-review-disposition.py")
         gate = sb / "scripts/governance/tier0.d/check-review-receipt-integrity.sh"
         shutil.copy(ROOT / "scripts/governance/tier0.d/check-review-receipt-integrity.sh", gate)
         subprocess.run(["git", "-C", str(sb), "init", "-q"], check=True)

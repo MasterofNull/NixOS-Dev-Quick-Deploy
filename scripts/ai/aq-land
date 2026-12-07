@@ -610,8 +610,8 @@ class Land:
             return False
         if rec["head"] == head:
             return True
-        ok, _ = self.crd.merge_only_update(rec["head"], head, self.git("rev-parse", "refs/remotes/origin/main"))
-        return ok
+        return self.crd.subject_reuse({**rec, "reviewed_head_sha": rec["head"]}, head,
+                                      self.git("rev-parse", "refs/remotes/origin/main"), self.W)
 
     def detect_fast_lane(self, head):
         """Dependabot + manifest-only net diff of base...head -> 'dependency-bump'.
@@ -718,7 +718,9 @@ class Land:
                 skipped.append(f"local: diff {diff_bytes} bytes over the small-diff limit")
             elif lane != "local" and reg is not None and not (grant := reg[0]._check(reg[1], lane, REVIEW_ROLE)).get("eligible"):
                 skipped.append(f"{lane}: no live registry grant for {REVIEW_ROLE} ({grant.get('status')})")
-            elif any(lane in lanes and self.review_valid({"head": h}, self.head()) for h, lanes in (self.cp.get("rejected_lanes") or {}).items()):
+            elif any(lane in lanes and (h == self.head() or self.crd.merge_only_update(
+                h, self.head(), self.git("rev-parse", "refs/remotes/origin/main"))[0])
+                for h, lanes in (self.cp.get("rejected_lanes") or {}).items()):
                 skipped.append(f"{lane}: receipt mint rejected its review of this head")
             elif lane not in order:
                 order.append(lane)
@@ -786,6 +788,71 @@ class Land:
         return res
 
     def run_once(self, lane, head, pfile, model=""):
+        started = time.monotonic()
+        self.review_tokens = None
+        result = self._run_once(lane, head, pfile, model)
+        kind, verdict, run_id, reply = result
+        self.record_review_attempt(head, self.review_subject_diff, lane, verdict if kind != "unavailable" else None,
+                                   run_id, time.monotonic() - started, reply, estimated_tokens=self.review_tokens)
+        return result
+
+    def record_review_attempt(self, head, digest, lane, verdict, run_id, duration, reply="", reused_from=None, estimated_tokens=None):
+        counts = None
+        findings = re.search(r"^##\s+Findings[^\n]*\n(.*?)(?=^##\s|^Reviewed-head-sha:|\Z)", reply, re.M | re.S)
+        if findings:
+            severities = re.findall(r"^\s*[-*]\s+(high|medium|low)\b", findings[1], re.M | re.I)
+            if severities or re.search(r"^No findings\.", findings[1].strip(), re.I):
+                counts = {s: sum(item.lower() == s for item in severities) for s in ("high", "medium", "low")}
+        round_number = self.cp.get("review_round", 0) + 1
+        session = self.cp.get("review_telemetry_session") or str(time.time_ns())
+        row = {"session_id": session, "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+               "pr": self.cp.get("pr"), "branch": self.branch, "head_sha": head, "subject_diff_sha256": digest,
+               "round": round_number, "reviewer_lane": lane, "verdict": verdict, "run_id": run_id or None,
+               "reused": reused_from is not None, "reused_from_head_sha": reused_from, "tokens_saved": reused_from is not None,
+               "findings_count": counts, "duration_s": round(duration, 3), "estimated_tokens": estimated_tokens}
+        path = self.state_root / "review-telemetry.jsonl"
+        try:
+            with path.with_suffix(".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with path.open("a") as stream:
+                    stream.write(json.dumps(row) + "\n")
+            self.save(review_round=round_number, review_telemetry_session=session,
+                      review_telemetry_unbound=self.cp.get("review_telemetry_unbound") or row["pr"] is None)
+        except OSError as exc:
+            print(f"aq-land: WARN unable to record review telemetry: {exc}", file=sys.stderr)
+
+    def bind_review_telemetry(self, pr):
+        if not self.cp.get("review_telemetry_unbound"):
+            return
+        path = self.state_root / "review-telemetry.jsonl"
+        try:
+            with path.with_suffix(".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                try:
+                    lines = path.read_bytes().splitlines()
+                except FileNotFoundError:
+                    print(f"aq-land: WARN review telemetry is missing: {path}", file=sys.stderr)
+                else:
+                    rows = []
+                    for number, line in enumerate(lines, 1):
+                        try:
+                            row = json.loads(line)
+                        except (json.JSONDecodeError, UnicodeDecodeError):
+                            row = None
+                        if not isinstance(row, dict):
+                            print(f"aq-land: WARN skipping invalid review telemetry at {path}:{number}", file=sys.stderr)
+                            continue
+                        if row.get("session_id") == self.cp.get("review_telemetry_session") and row.get("pr") is None:
+                            row["pr"] = pr
+                        rows.append(row)
+                    tmp = path.with_suffix(".tmp")
+                    tmp.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                    tmp.replace(path)
+            self.save(review_telemetry_unbound=False)
+        except OSError as exc:
+            print(f"aq-land: WARN unable to bind review telemetry: {exc}", file=sys.stderr)
+
+    def _run_once(self, lane, head, pfile, model=""):
         agent, hard, stall = LANES[lane]
         hard = env_int("AQ_LAND_REVIEW_TIMEOUT_S", hard)
         stall = env_int("AQ_LAND_STALL_S", stall) if stall else 0  # the override tunes streaming lanes; it cannot re-enable it for the others
@@ -830,6 +897,10 @@ class Land:
         stdout_text = out.read_text(errors="replace")
         m = re.search(r"Output file:\s+(\S+)", stdout_text)
         out_file_text = Path(m.group(1)).read_text(errors="replace") if m and Path(m.group(1)).is_file() else ""
+        if lane == "codex" and out_file_text:
+            footer = re.findall(r"^tokens used[ \t]*\n([0-9][0-9,]*)[ \t]*$", out_file_text, re.M)
+            if footer:
+                self.review_tokens = int(footer[-1].replace(",", ""))
         text = stdout_text + ("\n" + out_file_text if out_file_text else "")
         reply_text = out_file_text if out_file_text.strip() else stdout_text
         verdicts = re.findall(rf"^Review-Disposition:[ \t]*({'|'.join(VERDICTS)})[ \t]*$", text, re.M)
@@ -854,8 +925,9 @@ class Land:
         return ("ok" if verdicts[-1].startswith("PASS") else "negative"), verdicts[-1], rid.group(1), reply_text
 
     def review(self, head):
-        base = "refs/remotes/origin/main"
-        diff = self.git("diff", f"{base}...{head}")
+        base = self.crd.subject_base("refs/remotes/origin/main", head, self.W)
+        self.review_subject_diff, _ = self.crd.subject_diff(base, head, self.W)
+        diff = self.git("diff", base, head)
         diff_file = self.dir / f"subject-{head[:12]}.diff"
         diff_file.write_text(diff + "\n")
         self.detect_fast_lane(head)
@@ -892,6 +964,7 @@ class Land:
             if detail == "PASS_WITH_FOLLOWUPS":
                 self.record_followups(head, lane, rid, rtext)
             rec = {"head": head, "run_id": rid, "lane": lane, "reviewer": LANES[lane][0], "disposition": detail,
+                   "base_commit": base, "subject_diff_sha256": self.review_subject_diff,
                    "subject": hashlib.sha256((diff + "\n").encode()).hexdigest(), "notes": notes}
             if lane in getattr(self, "same_vendor", ()):
                 rec.update(same_vendor_fallback=True, reviewer_model=lane)
@@ -974,6 +1047,7 @@ class Land:
             say(f"PR #{n} created as draft")
         else:
             n = pr["number"]
+        self.bind_review_telemetry(n)
         self.save(pr=n)
         return n
 
@@ -994,7 +1068,7 @@ class Land:
             say(f"PR #{n} body updated for reviewed head {rec['head'][:9]}")
         if not live["isDraft"]:
             return
-        r = run([self.receipt_tool, "verify", "--require-revocation-check", "--pr", str(n), "--head", rec["head"]],
+        r = run(self.receipt_verify_args(n, rec["head"], head),
                 cwd=self.W, check=False, stage="receipt", timeout=300)
         if r.returncode != 0:
             raise Stop("receipt", f"published receipt could not be verified for PR #{n}: {(r.stderr or r.stdout).strip()[:300]}", kind="receipt_verify_failed")
@@ -1011,7 +1085,8 @@ class Land:
         if self.cp.get("receipt") == key:
             return
         f = self.dir / f"pr{n}-{rec['head'][:12]}.json"
-        r = run([self.receipt_tool, "mint", "--run-id", rec["run_id"], "--pr", str(n), "--head", rec["head"],
+        base = ["--base", rec["base_commit"]] if rec.get("base_commit") else []
+        r = run([self.receipt_tool, "mint", "--run-id", rec["run_id"], "--pr", str(n), "--head", rec["head"], *base,
                  "--author-lane", self.a.author_lane, "--out", str(f)], cwd=self.W, check=False, stage="receipt", timeout=300)
         if r.returncode != 0 or not f.is_file():
             why = (r.stderr or r.stdout).strip()
@@ -1326,13 +1401,51 @@ class Land:
     def save_runner_lost(self, rl, head, name, cs):
         self.save(runner_lost={**rl, "checks": {**rl.get("checks", {}), f"{head}:{name}": cs}})
 
+    def receipt_verify_args(self, n, reviewed, head, local=()):
+        cmd = [self.receipt_tool, "verify", "--require-revocation-check", *local, "--pr", str(n), "--head", head]
+        if reviewed != head:
+            cmd += ["--allow-subject-diff-reuse", "--reviewed-head", reviewed]
+        return cmd
+
+    def reuse_review(self, n, head):
+        started = time.monotonic()
+        cmd = [*self.receipt_verify_args(n, head, head), "--allow-subject-diff-reuse",
+               "--author-lane", self.a.author_lane, "--json"]
+        result = run(cmd, cwd=self.W, check=False, stage="receipt", timeout=300)
+        if result.returncode:
+            return None
+        try:
+            data = json.loads(result.stdout)
+        except ValueError:
+            return None
+        if (not isinstance(data, dict) or data.get("schema") != 2
+                or data.get("verdict") not in {"PASS", "PASS_WITH_FOLLOWUPS"}):
+            return None
+        reviewed, base = data["reviewed_head_sha"], data["base_commit"]
+        reviewer, run_id = data["reviewer_lane"], data["run_id"]
+        previous = self.cp.get("review") or {}
+        if (previous.get("head"), previous.get("run_id")) != (reviewed, run_id):
+            previous = {}
+        patch = self.git("diff", "--no-ext-diff", "--binary", base, reviewed) + "\n"
+        rec = {**previous, "head": reviewed, "base_commit": base, "run_id": run_id, "reviewer": reviewer,
+               "lane": previous.get("lane", reviewer), "disposition": data["verdict"],
+               "subject": previous.get("subject") or hashlib.sha256(patch.encode()).hexdigest(),
+               "subject_diff_sha256": data.get("subject_diff_sha256"), "notes": previous.get("notes", []),
+               "reused_from_head_sha": reviewed, "reused_for_head_sha": head}
+        if previous.get("reused_for_head_sha") != head:
+            self.record_review_attempt(head, rec["subject_diff_sha256"], rec["lane"], rec["disposition"],
+                                       run_id, time.monotonic() - started, reused_from=reviewed)
+        self.save(receipt=f"{n}:{reviewed}", review=rec)
+        say(f"reused review {run_id} for PR #{n} at {head[:12]}")
+        return rec
+
     def verify_receipt_before_merge(self, n, head):
         """Re-verify the receipt against its recorded run (hash, content, lanes) and the revocation list; refuse on failure."""
         rh = (self.cp.get("review") or {}).get("head") or head
         f = self.dir / f"pr{n}-{rh[:12]}.json"
         # No local receipt (resumed run): verify the published one; absent/unreadable/revoked fails closed.
-        target = [str(f)] if f.is_file() else []
-        r = run([self.receipt_tool, "verify", "--require-revocation-check", *target, "--pr", str(n), "--head", rh],
+        target = [str(f)] if rh == head and f.is_file() else []
+        r = run(self.receipt_verify_args(n, rh, head, target),
                 cwd=self.W, check=False,
                 stage="merge", timeout=300)
         if r.returncode != 0:
@@ -1661,6 +1774,8 @@ class Land:
             raise Stop("merge", f"origin/{branch} is not the PR head {new[:12]} after update-branch")
         if not self.review_valid(self.cp.get("review"), new):
             raise Stop("merge", f"updated head {new[:12]} is not a clean merge of main onto the reviewed head; it needs a fresh review (re-run aq-land)")
+        if not self.reuse_review(n, new):
+            raise Stop("merge", f"no reusable receipt for updated head {new[:12]}; re-run aq-land to review it")
         if self.gitrc("merge", "--ff-only", f"refs/remotes/origin/{branch}") != 0:
             raise Stop("merge", f"local branch cannot fast-forward to the updated PR head {new[:12]}")
         return new
@@ -1670,7 +1785,7 @@ class Land:
         h = self.head()
         r = run(["git", "-C", self.W, "ls-remote", "origin", f"refs/heads/{self.branch}"], timeout=120, check=False).stdout.split()
         rec = self.cp.get("review")
-        return bool(pr and pr["state"] == "OPEN" and r and r[0] == h and self.review_valid(rec, h)
+        return bool(pr and pr["state"] == "OPEN" and r and r[0] == h and rec and rec["head"] == h
                     and self.cp.get("receipt") == f"{pr['number']}:{rec['head']}" and not self.git("diff", "--cached", "--name-only"))
 
     def main_advanced(self):
@@ -1686,7 +1801,15 @@ class Land:
                 head = self.head()
                 self.check_owned(self.changed_paths(), recheck=True)  # HEAD may have moved since preflight; before each review and the push
                 rec = self.cp.get("review")
-                if not self.review_valid(rec, head):
+                valid = self.review_valid(rec, head)
+                n = self.cp.get("pr")
+                if n and (not valid or rec["head"] != head):
+                    reused = self.reuse_review(n, head)
+                    if reused:
+                        rec, valid = reused, True
+                    elif valid and self.cp.get("receipt") == f"{n}:{rec['head']}":
+                        valid = False
+                if not valid:
                     self.guard_tree("review")
                     if not gated:
                         self.gate_committed()
@@ -1706,6 +1829,12 @@ class Land:
                 self.stage_receipt(n, rec)  # a body edit triggers review-disposition, which needs the receipt already published
             except LaneRejected:
                 continue
+            if rec["head"] != head and rec.get("reused_for_head_sha") != head:
+                rec = self.reuse_review(n, head)
+                if rec is None:
+                    self.save(review={})
+                    gated = False
+                    continue
             break
         self.stage_ready(n, rec, head)
         return n
@@ -1736,7 +1865,10 @@ class Land:
             self.keep_claim = False
             return 0
         if pr and pr["state"] == "OPEN":
+            self.save(pr=pr["number"])
             self.adopt_remote_update()
+        elif self.cp.get("pr"):
+            self.save(pr=None)
         if self.queued_item():
             say(f"landing the queued item for {self.branch}")
         if self.settled(pr):
