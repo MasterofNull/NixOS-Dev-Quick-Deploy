@@ -95,7 +95,18 @@ def main() -> None:
         ],
         f"'all' must be one exact call per unit: {executed}",
     )
-    print("PASS: service_manager single and all actions build exact per-unit commands")
+    for service, action in (
+        ("-invalid", "restart"),
+        ("ai-aidb*", "restart"),
+        ("ai-aidb other", "restart"),
+        ("unlisted", "restart"),
+        ("ai-aidb", "unsupported"),
+    ):
+        result, calls = run_with(
+            True, lambda manager, unit=service, operation=action: manager._run_unit_action(unit, operation)
+        )
+        assert_true(not result["success"] and not calls, f"invalid action reached subprocess: {calls}")
+    print("PASS: exact single and batch systemctl argv, plus 5 rejected inputs")
 
 
 if __name__ == "__main__":

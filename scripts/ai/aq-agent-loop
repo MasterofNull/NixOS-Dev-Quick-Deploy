@@ -429,8 +429,12 @@ async def run_task(
         os.environ["AGENT_PROGRESS_FILE"] = f"{output_file}.progress.json"
         os.environ["AGENT_STEPS_FILE"] = f"{output_file}.steps.jsonl"
     else:
-        import tempfile as _tf
-        _tmp_base = _tf.mktemp(prefix="aq-agent-", suffix=".tmp")
+        import atexit
+        import tempfile
+
+        sidecars = tempfile.TemporaryDirectory(prefix="aq-agent-")
+        atexit.register(sidecars.cleanup)
+        _tmp_base = Path(sidecars.name) / "task"
         os.environ["AGENT_PROGRESS_FILE"] = f"{_tmp_base}.progress.json"
         os.environ["AGENT_STEPS_FILE"] = f"{_tmp_base}.steps.jsonl"
 

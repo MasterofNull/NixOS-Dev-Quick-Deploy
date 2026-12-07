@@ -2,6 +2,7 @@
 import fnmatch
 import logging
 import os
+import re
 import shutil
 import subprocess
 from typing import Any, Dict, List
@@ -111,6 +112,7 @@ class ServiceManager:
                 capture_output=True,
                 text=True,
                 check=False,
+                shell=False,
             )
             message = (result.stdout or result.stderr).strip()
             if result.returncode == 0 and not message:
@@ -174,7 +176,18 @@ class ServiceManager:
         return listing_allows_nopasswd(probe.stdout, command)
 
     def _systemctl_action_command(self, action: str, unit: str) -> List[str]:
-        base = [SYSTEMCTL_BIN, "--no-block", action, unit]
+        allowed_actions = {"start": "start", "stop": "stop", "restart": "restart"}
+        if action not in allowed_actions:
+            raise ValueError("Unsupported systemd action")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]*\.service", unit):
+            raise ValueError("Invalid systemd unit name")
+        for service_id in get_monitored_units(include_dashboard=True):
+            approved_unit = self._to_unit(service_id)
+            if unit == approved_unit:
+                break
+        else:
+            raise ValueError("Systemd unit is not monitored")
+        base = [SYSTEMCTL_BIN, "--no-block", allowed_actions[action], approved_unit]
         if self._sudo_allows(base):
             return [SUDO_BIN, "-n", *base]
         return base
