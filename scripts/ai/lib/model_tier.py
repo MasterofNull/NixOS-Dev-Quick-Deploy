@@ -7,6 +7,8 @@ work without spending the scarce 35B large-session slot on ambiguous requests.
 
 from __future__ import annotations
 
+import os
+import urllib.request
 from enum import StrEnum
 from typing import Literal
 
@@ -91,4 +93,29 @@ def _normalize_task_class(task_class: TaskClass | str) -> TaskClass | None:
     try:
         return TaskClass(task_class)
     except ValueError:
+        return None
+
+
+def small_resident_url(task_class: TaskClass | str | None, max_tokens: int, prompt_chars: int = 0) -> str | None:
+    """Endpoint of the SMALL_RESIDENT server for this request, or None to use the main model.
+
+    LLAMA_SMALL_RESIDENT_URL is set from Nix (mySystem.aiStack.smallResident). Only requests
+    whose task class routes to SMALL_RESIDENT, whose max_tokens is within
+    LLAMA_SMALL_RESIDENT_MAX_TOKENS and whose prompt fits one slot (LLAMA_SMALL_RESIDENT_SLOT_TOKENS) are redirected; a failed /health probe falls back to None
+    so a down small server never blocks the lane.
+    """
+    url = os.environ.get("LLAMA_SMALL_RESIDENT_URL", "").rstrip("/")
+    if not url or task_class is None:
+        return None
+    if route(task_class).tier is not Tier.SMALL_RESIDENT:
+        return None
+    if max_tokens > int(os.environ.get("LLAMA_SMALL_RESIDENT_MAX_TOKENS", "512")):
+        return None
+    slot = int(os.environ.get("LLAMA_SMALL_RESIDENT_SLOT_TOKENS", "0"))
+    if slot and prompt_chars // 3 + max_tokens + 256 > slot:  # conservative chars/3; oversize prompts stay on the main model
+        return None
+    try:
+        with urllib.request.urlopen(f"{url}/health", timeout=2) as resp:
+            return url if resp.status == 200 else None
+    except OSError:
         return None

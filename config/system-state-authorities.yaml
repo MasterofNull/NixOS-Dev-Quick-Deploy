@@ -552,6 +552,7 @@ decisions:
   - {id: D26, decision: "Paid-API and Node/npm exception policy", context: K3, kind: gate, owner: "contract guard", current_owner: UNOWNED, tag: OR, slice: S1d}
   - {id: D27, decision: "Intent-lock and session continuity", context: K1, kind: state, owner: coordinator, tag: UQ, writers: [RESUME.json, PULSE.log, coordinator], writers_verified: false, slice: S4a}
   - {id: D28, decision: "Local-only landing waiver", context: K3, kind: admission, owner: "coordinator approval store, candidate-bound", tag: NEW, slice: S2}
+  - {id: D29, decision: "Process-group ownership and cleanup for delegation wrappers that use scripts/ai/lib/pgroup.sh (delegate-to-local launches its own group with setsid and is outside this decision)", context: K1, kind: execution, owner: "scripts/ai/lib/pgroup.sh (process-group runner for delegation wrappers that source it)", tag: NEW, slice: S1b}
 
 endpoints:
   - {id: coordinator-http, owner: K1, contract: "config/schemas/agent-dispatch-envelope.schema.json", env_vars: [HYBRID_URL, HYBRID_COORDINATOR_URL, COORDINATOR_URL], literals: ["127.0.0.1:8003", "localhost:8003"], callers: []}

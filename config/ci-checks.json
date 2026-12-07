@@ -259,6 +259,20 @@
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },
     {
+      "id": "closure-changes-filter-test",
+      "cmd": "scripts/testing/test-closure-changes-filter.py",
+      "paths": [
+        ".github/workflows/security.yml",
+        "scripts/testing/test-closure-changes-filter.py"
+      ],
+      "needs": [
+        "python3",
+        "bash",
+        "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
       "id": "flake-validation-bounds-test",
       "cmd": "scripts/testing/test-flake-validation-bounds.py",
       "paths": [
@@ -357,6 +371,22 @@
         "python3"
       ],
       "ci_workflow": ".github/workflows/test.yml#syntax"
+    },
+    {
+      "id": "host-local-overrides",
+      "cmd": "scripts/testing/test-host-local-overrides.sh",
+      "paths": [
+        "flake.nix",
+        "flake.lock",
+        "nix/lib/host-local-modules.nix",
+        "scripts/maintenance/aq-deploy-current",
+        "scripts/testing/test-host-local-overrides.sh"
+      ],
+      "needs": [
+        "git",
+        "nix"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#flake-validation"
     },
     {
       "id": "activation-manifest-tests",
@@ -832,6 +862,8 @@
       "cmd": "scripts/testing/run-test-group.py tests-aq",
       "paths": [
         "scripts/maintenance/aq-main-sync",
+        "scripts/ai/aq-ledger-sync",
+        "config/ledger-sync.json",
         "scripts/testing/test-no-tmpfs-guard.py",
         "scripts/testing/run-test-group.py",
         "scripts/ai/lib/delegation-dir.sh",
@@ -845,6 +877,8 @@
         "scripts/ai/lib/merge_manifests.py",
         "scripts/ai/aq-context-packet",
         "scripts/ai/aq-gap-import",
+        "nix/modules/roles/ai-stack.nix",
+        "systemd/aidb-library-catalog-sync.service",
         "scripts/ai/aq-knowledge-import.sh",
         "scripts/ai/aq-ledger",
         "scripts/ai/aq-resume",
@@ -895,6 +929,9 @@
         "scripts/testing/test-aq-local-dogfood-run-guard.py",
         "scripts/testing/test-aq-local-review.py",
         "scripts/testing/test-aq-main-sync.py",
+        "scripts/testing/test-aq-ledger-sync.py",
+        "scripts/testing/test-checkout-dirt-alert.py",
+        "scripts/testing/test-ctx-freshness-single-flight.sh",
         "scripts/testing/test-aq-mcp-conformance.py",
         "scripts/testing/test-aq-model-switch-nixos.py",
         "scripts/testing/test-aq-oncalld.py",
@@ -1004,6 +1041,9 @@
         "scripts/testing/test-aq-local-dogfood-run-guard.py",
         "scripts/testing/test-aq-local-review.py",
         "scripts/testing/test-aq-main-sync.py",
+        "scripts/testing/test-aq-ledger-sync.py",
+        "scripts/testing/test-checkout-dirt-alert.py",
+        "scripts/testing/test-ctx-freshness-single-flight.sh",
         "scripts/testing/test-aq-mcp-conformance.py",
         "scripts/testing/test-aq-model-switch-nixos.py",
         "scripts/testing/test-aq-oncalld.py",
@@ -1825,6 +1865,7 @@
         "scripts/testing/test-model-optimization-advanced-runtime.py",
         "scripts/testing/test-model-optimization-implementation.py",
         "scripts/testing/test-model-probe-freshness.py",
+        "scripts/testing/test-model-safety-packaging.py",
         "scripts/testing/test-model-symlink-verification.sh",
         "scripts/testing/test-model-tier.py",
         "scripts/testing/test-model-tiering-health.py",
@@ -1832,7 +1873,8 @@
         "scripts/testing/test-multi-agent-collaboration.py",
         "scripts/testing/test-multi-agent-coordination.py",
         "scripts/testing/test-multi-modal-retrieval-ranking.py",
-        "scripts/testing/test-multidomain-sweeper.py"
+        "scripts/testing/test-multidomain-sweeper.py",
+        "scripts/testing/test-small-resident-embedder-consumers.py"
       ],
       "needs": [
         "python3",
@@ -1885,6 +1927,7 @@
         "scripts/testing/test-model-optimization-advanced-runtime.py",
         "scripts/testing/test-model-optimization-implementation.py",
         "scripts/testing/test-model-probe-freshness.py",
+        "scripts/testing/test-model-safety-packaging.py",
         "scripts/testing/test-model-symlink-verification.sh",
         "scripts/testing/test-model-tier.py",
         "scripts/testing/test-model-tiering-health.py",
@@ -1892,7 +1935,8 @@
         "scripts/testing/test-multi-agent-collaboration.py",
         "scripts/testing/test-multi-agent-coordination.py",
         "scripts/testing/test-multi-modal-retrieval-ranking.py",
-        "scripts/testing/test-multidomain-sweeper.py"
+        "scripts/testing/test-multidomain-sweeper.py",
+        "scripts/testing/test-small-resident-embedder-consumers.py"
       ]
     },
     {
@@ -2157,6 +2201,8 @@
       "id": "tests-misc-s-z",
       "cmd": "scripts/testing/run-test-group.py tests-misc-s-z",
       "paths": [
+        "ai-stack/switchboard/switchboard.py",
+        "config/routing-policy.yaml",
         "scripts/testing/run-test-group.py",
         "scripts/testing/test-safety-gate.py",
         "scripts/testing/test-scheduler-context-issuer.py",
@@ -2200,6 +2246,8 @@
         "scripts/testing/test-switchboard-profile-policy.py",
         "scripts/testing/test-switchboard-strict-reply-trim.py",
         "scripts/testing/test-switchboard-tool-working-set-gc.py",
+        "scripts/testing/test-switchboard-semantic-routing.py",
+        "scripts/testing/test-switchboard-tracing.py",
         "scripts/testing/test-switchboard-useful-ratio.py",
         "scripts/data/sync-knowledge-sources",
         "scripts/testing/test-sync-knowledge-sources-dry-run.py",
@@ -2315,6 +2363,8 @@
         "scripts/testing/test-switchboard-profile-policy.py",
         "scripts/testing/test-switchboard-strict-reply-trim.py",
         "scripts/testing/test-switchboard-tool-working-set-gc.py",
+        "scripts/testing/test-switchboard-semantic-routing.py",
+        "scripts/testing/test-switchboard-tracing.py",
         "scripts/testing/test-switchboard-useful-ratio.py",
         "scripts/testing/test-sync-knowledge-sources-dry-run.py",
         "scripts/testing/test-sync-knowledge-sources-retry.py",

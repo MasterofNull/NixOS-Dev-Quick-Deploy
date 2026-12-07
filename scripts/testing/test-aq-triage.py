@@ -34,6 +34,15 @@ class TestAqTriage(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp_dir.cleanup()
 
+    def test_blank_messages_classify_as_noise(self) -> None:
+        for message in ("   ", "\n\t\n", "", None):
+            with self.subTest(message=message):
+                result = FastClassifier.classify(source="test.service", message=message)
+                self.assertEqual(result.summary, "empty message")
+                self.assertEqual(result.severity, "NOISE")
+                self.assertEqual(result.incident_class, "BENIGN_INFO")
+                self.assertFalse(result.actionable)
+
     def test_fixture_1_classification_accuracy(self) -> None:
         """Fixture 1: Verify correct severity, class, and actionable tags across categories."""
         cases = [

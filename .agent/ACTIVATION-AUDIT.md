@@ -845,3 +845,14 @@ Existing live QA path; repaired producer and full regression suite pass, indepen
 - Observable: `hybrid_source_trust_results_total{class,flagged,mode}`, `rag_injection_filtered` log; aq-qa probe and dashboard deferred 2026-11-27 (A4).
 - Intervenable: `AI_SOURCE_TRUST_MODE=off|observe|enforce`.
 - PM-tracked: `.agents/plans/athena-patterns-20261127/tracker.json`.
+
+---
+
+# Slice: SMALL_RESIDENT tier + shared embedding instance (2026-12-03, Simurg@claude/sonnet-5.5, owner-approved)
+
+| Feature | Integrated | ON | Validated | Observable | Intervenable |
+|---------|-----------|----|-----------|------------|--------------|
+| SMALL_RESIDENT Qwen2.5-1.5B Q6_K (:8083, CPU-only) | consumer: dispatch.py DirectRunner via `model_tier.small_resident_url()` (classification, json_repair, tool_schema_validation, short_critique, path_grep_summary, max_tokens <= 512) | ON in ai-dev profile; takes effect after rebuild + model fetch (owner act) | test-small-resident-embedder-consumers.py (5 routing cases, fail-before shown); nix eval of drvPath + env | `[dispatch] tier=SMALL_RESIDENT` stderr line, `llama-cpp-small-resident` Prometheus job (`/metrics`), journald | `mySystem.aiStack.smallResident.enable=false` or unset `LLAMA_SMALL_RESIDENT_URL`; routing fails open to the main model |
+| Shared embedding instance (bge-m3 :8081) | already consumed by switchboard EMBEDDING_URL, AIDB/hybrid EMBEDDING_SERVICE_URL; now hash-pinned + MemoryMax 1536M | already ON | consumer test hits `/v1/embeddings` via switchboard path | existing `llama-cpp-embed` Prometheus job | `embeddingServer.enable`; `aqDecide.embedder` asserted off (no second process) |
+
+Evidence: docs/harness-first/evidence/2026-12-03-small-resident-embedder.md. The prior DEFERRED row (2026-07-09 SMALL_RESIDENT deploy) is superseded by this slice once the owner rebuilds.

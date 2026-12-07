@@ -12,7 +12,7 @@ fallback="${GEMINI_FALLBACK_MODEL:-$(gemini_lane_cfg fallback)}"
 fallback="${fallback:-gemini-4-hydrogen}"
 gemini_model_guard "$fallback" || exit 2
 # shellcheck disable=SC1091
-source "$(dirname "${BASH_SOURCE[0]}")/pgroup.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/pgroup.sh"  # contract: D29
 cmd=("$@")
 
 model=""
