@@ -1352,6 +1352,12 @@
           '';
         };
 
+        cacheReuse = lib.mkOption {
+          type = lib.types.ints.unsigned;
+          default = 256;
+          description = "Minimum prompt-cache chunk size for llama-server KV reuse. Set to 0 to disable.";
+        };
+
         specType = lib.mkOption {
           type = lib.types.str;
           default = "";
