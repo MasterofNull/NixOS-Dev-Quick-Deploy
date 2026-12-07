@@ -27,6 +27,7 @@ import time
 import math
 import datetime
 import pathlib
+from contextlib import ExitStack, contextmanager
 from typing import Optional, Union, Dict, List
 from urllib.parse import urlparse
 
@@ -39,6 +40,60 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from shared.circuit_breaker import CircuitBreakerRegistry, CircuitBreakerError, CircuitState, CircuitBreakerOpenError
 from shared.llm_config import build_llama_payload
 from shared.retry_backoff import retry_with_backoff
+
+_tracer_provider = None
+_tracer = None
+
+
+def _init_tracing():
+    global _tracer_provider, _tracer
+    endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
+    if not endpoint:
+        return
+    try:
+        from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+        from opentelemetry.sdk.resources import Resource
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+        exporter = OTLPSpanExporter(endpoint=endpoint)
+        provider = TracerProvider(
+            resource=Resource.create({"service.name": os.getenv("OTEL_SERVICE_NAME", "ai-switchboard")}),
+        )
+        provider.add_span_processor(BatchSpanProcessor(exporter))
+        _tracer = provider.get_tracer(__name__)
+        _tracer_provider = provider
+    except Exception as exc:
+        print(f"[switchboard] tracing unavailable: {type(exc).__name__}", file=sys.stderr)
+
+
+@contextmanager
+def _trace_span(name):
+    stack = ExitStack()
+    span = None
+    if _tracer is not None:
+        try:
+            span = stack.enter_context(
+                _tracer.start_as_current_span(name, record_exception=False, set_status_on_exception=False)
+            )
+        except Exception:
+            pass
+    try:
+        yield span
+    finally:
+        try:
+            stack.close()
+        except Exception:
+            pass
+
+
+def _set_trace_attributes(span, attributes):
+    if span is not None:
+        try:
+            span.set_attributes(attributes)
+        except Exception:
+            pass
+
 
 # Configuration from Environment
 LLAMA_URL = os.environ.get("LLAMA_CPP_URL", "http://127.0.0.1:8080").rstrip("/")
@@ -2627,40 +2682,40 @@ def _profile_flag(profile: str, key: str, fallback):
     value = _profile_settings(profile).get(key, fallback)
     return fallback if value is None else value
 
-def _route_target(request: Request, payload: dict | None, profile: str) -> str:
+def _route_target(request: Request, payload: dict | None, profile: str) -> tuple[str, str]:
     profile_provider = str(_profile_settings(profile).get("forceProvider") or "").strip().lower()
     if profile_provider == "local":
-        return "local"
+        return "local", "profile"
     if profile_provider == "remote":
-        return "remote" if REMOTE_URL else "local"
+        return ("remote", "profile") if REMOTE_URL else ("local", "remote_unconfigured")
 
     route_hint = request.headers.get(ROUTE_HINT_HEADER, "").strip().lower()
     provider_hint = request.headers.get(PROVIDER_HINT_HEADER, "").strip().lower()
 
     if ROUTING_MODE == "local_only":
-        return "local"
+        return "local", "routing_mode"
     if ROUTING_MODE == "remote_only":
-        return "remote" if REMOTE_URL else "local"
+        return ("remote", "routing_mode") if REMOTE_URL else ("local", "remote_unconfigured")
 
     if route_hint in ("local", "remote"):
-        return route_hint if (route_hint != "remote" or REMOTE_URL) else "local"
+        return (route_hint, "route_header") if route_hint != "remote" or REMOTE_URL else ("local", "remote_unconfigured")
     if provider_hint in ("local", "remote"):
-        return provider_hint if (provider_hint != "remote" or REMOTE_URL) else "local"
+        return (provider_hint, "provider_header") if provider_hint != "remote" or REMOTE_URL else ("local", "remote_unconfigured")
 
     model = ""
     if isinstance(payload, dict):
         model = str(payload.get("model", "")).strip().lower()
     if any(model.startswith(prefix) for prefix in REMOTE_MODEL_PREFIXES):
-        return "remote" if REMOTE_URL else "local"
+        return ("remote", "model_prefix") if REMOTE_URL else ("local", "remote_unconfigured")
 
     # Phase 158: intent-based routing — fires only when no explicit override was set
     intent_target = _classify_routing_intent(payload)
     if intent_target is not None:
-        return intent_target
+        return intent_target, "intent"
 
     if DEFAULT_PROVIDER == "remote" and REMOTE_URL:
-        return "remote"
-    return "local"
+        return "remote", "default"
+    return "local", "default"
 
 def _remote_model_alias(name: str) -> str:
     lowered = (name or "").strip().lower()
@@ -2829,27 +2884,33 @@ async def _call_upstream_with_resilience(
                 params=params,
             )
 
-    try:
-        # Wrap retry logic around the circuit breaker call
-        if breaker:
-            return await retry_with_backoff(
-                breaker.call,
-                _do_request,
-                max_attempts=3,
-                breaker=breaker,
-                retry_on_exceptions=(httpx.TimeoutException, httpx.NetworkError),
-            )
-        else:
-            return await retry_with_backoff(
-                _do_request,
-                max_attempts=3,
-                retry_on_exceptions=(httpx.TimeoutException, httpx.NetworkError),
-            )
-    except CircuitBreakerOpenError:
-        raise
-    except Exception as exc:
-        print(f"[switchboard] upstream_call_failed service={service_name} error={exc}", file=sys.stderr)
-        raise
+    start = time.perf_counter()
+    with _trace_span("switchboard.upstream") as span:
+        try:
+            # Wrap retry logic around the circuit breaker call.
+            if breaker:
+                response = await retry_with_backoff(
+                    breaker.call,
+                    _do_request,
+                    max_attempts=3,
+                    breaker=breaker,
+                    retry_on_exceptions=(httpx.TimeoutException, httpx.NetworkError),
+                )
+            else:
+                response = await retry_with_backoff(
+                    _do_request,
+                    max_attempts=3,
+                    retry_on_exceptions=(httpx.TimeoutException, httpx.NetworkError),
+                )
+            _set_trace_attributes(span, {"http.status_code": response.status_code})
+            return response
+        except CircuitBreakerOpenError:
+            raise
+        except Exception as exc:
+            print(f"[switchboard] upstream_call_failed service={service_name} error={exc}", file=sys.stderr)
+            raise
+        finally:
+            _set_trace_attributes(span, {"ai.route.latency_ms": (time.perf_counter() - start) * 1000})
 
 def _effective_profile(request: Request) -> str:
     profile = request.headers.get(PROFILE_HINT_HEADER, "").strip().lower()
@@ -2971,6 +3032,7 @@ async def _warm_local_profile_prefix(profile: str) -> None:
 @app.on_event("startup")
 async def _startup():
     global _local_sem, _remote_sem, _hints_client, _embed_client, _local_health_client, _local_active_request, _local_last_completion
+    _init_tracing()
     _local_sem = asyncio.Semaphore(LOCAL_CONCURRENCY)
     _remote_sem = asyncio.Semaphore(REMOTE_CONCURRENCY)
     _local_active_request = None
@@ -2989,6 +3051,7 @@ async def _startup():
 @app.on_event("shutdown")
 async def _shutdown():
     global _hints_client, _embed_client, _local_health_client, _local_active_request, _local_last_completion
+    global _tracer_provider, _tracer
     for client in (_hints_client, _embed_client, _local_health_client):
         if client is not None:
             try:
@@ -2998,6 +3061,13 @@ async def _shutdown():
     _local_active_request = None
     _local_last_completion = None
     _hints_client = _embed_client = _local_health_client = None
+    provider = _tracer_provider
+    _tracer_provider = _tracer = None
+    if provider is not None:
+        try:
+            await asyncio.to_thread(provider.shutdown)
+        except Exception as exc:
+            print(f"[switchboard] tracing shutdown failed: {type(exc).__name__}", file=sys.stderr)
 
 # --- Health ---
 
@@ -3109,6 +3179,20 @@ async def health():
 
 @app.api_route("/v1/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
 async def proxy(path: str, request: Request):
+    start = time.perf_counter()
+    with _trace_span("switchboard.route") as span:
+        try:
+            response = await _proxy(path, request, span)
+            _set_trace_attributes(span, {"http.status_code": response.status_code})
+            return response
+        except Exception:
+            _set_trace_attributes(span, {"http.status_code": 500})
+            raise
+        finally:
+            _set_trace_attributes(span, {"ai.route.latency_ms": (time.perf_counter() - start) * 1000})
+
+
+async def _proxy(path: str, request: Request, span):
     body = await request.body()
     payload = None
     input_trimmed = False
@@ -3131,7 +3215,12 @@ async def proxy(path: str, request: Request):
         original_is_stream = bool(payload.get("stream") is True)
 
     profile = _effective_profile(request)
-    target_type = _route_target(request, payload, profile)
+    target_type, route_reason = _route_target(request, payload, profile)
+    _set_trace_attributes(span, {
+        "ai.profile": profile,
+        "ai.route.provider": target_type,
+        "ai.route.reason": route_reason,
+    })
     target = REMOTE_URL if target_type == "remote" and REMOTE_URL else LLAMA_URL
     # Record routing decision for dashboard stats (chat/completions only — skip health polls).
     if path == "chat/completions":
@@ -3246,6 +3335,10 @@ async def proxy(path: str, request: Request):
         if not allowed:
             if REMOTE_BUDGET_FALLBACK_LOCAL and not explicit_remote and path != "embeddings":
                 target_type = "local"
+                _set_trace_attributes(span, {
+                    "ai.route.provider": target_type,
+                    "ai.route.reason": "remote_budget_fallback",
+                })
                 target = EMBEDDING_URL if path == "embeddings" and EMBEDDING_URL else LLAMA_URL
                 budget_fallback = True
             else:
