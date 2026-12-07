@@ -2464,7 +2464,8 @@ in {
           MemoryMax = "512M";
           Environment = [
             "GAPS_JSONL=${mutableLogDir}/query-gaps.jsonl"
-            "AQ_DELEGATION_DIR=${stateDir}/delegation"
+            "AQ_DELEGATION_DIR=${stateDir}/.agents/delegation"
+            "GAP_IMPORT_LANE=local"
             "AIDB_PORT=${toString cfg.mcpServers.aidbPort}"
             "AIDB_URL=http://127.0.0.1:${toString cfg.mcpServers.aidbPort}"
             "LLAMA_PORT=${toString llama.port}"

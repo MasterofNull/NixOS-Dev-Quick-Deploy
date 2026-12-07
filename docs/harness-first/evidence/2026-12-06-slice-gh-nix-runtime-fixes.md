@@ -76,3 +76,4 @@ Inspecting the binary named by the running unit established the supported flags.
 
 ### Review Follow-up
 - Set `ai-gap-import.service` `WorkingDirectory = stateDir;` (avoiding `EROFS` when delegates create `.agents/sessions` relative to `$PWD`) and exported `AIDB_URL=http://127.0.0.1:${aidbPort}` for `rebuild-qdrant-collections.sh`.
+- Nested `AQ_DELEGATION_DIR=${stateDir}/.agents/delegation` (so `TaskRegistry` `parent.parent` stays inside writable `stateDir`) and pinned `GAP_IMPORT_LANE=local`.

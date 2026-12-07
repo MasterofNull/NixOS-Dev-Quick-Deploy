@@ -352,7 +352,8 @@ class RuntimeUnitTests(unittest.TestCase):
         service = service.split("\n      };", 1)[0]
         self.assertIn("StateDirectory = stateName;", service)
         self.assertIn("ReadWritePaths = [stateDir];", service)
-        self.assertIn('"AQ_DELEGATION_DIR=${stateDir}/delegation"', service)
+        self.assertIn('"AQ_DELEGATION_DIR=${stateDir}/.agents/delegation"', service)
+        self.assertIn('"GAP_IMPORT_LANE=local"', service)
         for package in ("pkgs.git", "pkgs.gnused", "pkgs.postgresql"):
             self.assertIn(package, service)
 
