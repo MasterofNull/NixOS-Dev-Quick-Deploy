@@ -73,14 +73,14 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ai" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from review_subject import (  # noqa: E402
     HEX40,
     _git,
     first_parent_updates,
     merge_only_update,
-    subject_base,
-    subject_diff,
+    subject_base as subject_base,
+    subject_diff as subject_diff,
     subject_matches,
     subject_reuse,
 )

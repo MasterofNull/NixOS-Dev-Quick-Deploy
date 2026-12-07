@@ -35,11 +35,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from delegation_dir import resolve_delegation_dir, resolve_main_root  # noqa: E402
 from instance_label import build_label  # noqa: E402
 
+sys.path.insert(0, str(ROOT / "scripts/governance"))
 try:
     import review_subject as crd
-except ModuleNotFoundError as exc:
-    if exc.name != "review_subject":
-        raise
+except ImportError:
     crd = None  # Minimal worktree fixtures only exercise path resolution.
 
 # Registry + outputs live in the MAIN worktree's delegation dir (shared by worktree copies).
@@ -692,7 +691,7 @@ def verify_target(data, root, reg, revoked, a, pinned_main, negative_reviews):
         base = pinned_main()
         if (base and data.get("repo") == _repo_slug(root)
                 and data.get("tree") == _git(root, "rev-parse", f"{reviewed}^{{tree}}")
-                and crd.subject_reuse(data, a.head, base, root)):
+                and crd.subject_reuse(data, a.head, base, root, remote=a.remote)):
             for head in crd.first_parent_updates(reviewed, a.head, root):
                 if _rkey(a.pr, head) in revoked:
                     return [f"intermediate head {head[:12]} receipt REVOKED"]
