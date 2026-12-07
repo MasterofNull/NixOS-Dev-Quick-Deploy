@@ -70,3 +70,6 @@ Validation used temporary Git repositories and test fixtures. Tier0 and a live G
 ## Hint Feedback
 
 The existing receipt branch and CI clean-merge proof provided the integration points. The tests exercise the Git comparison with real fixture repositories and feed wrapper output into the telemetry checks.
+
+### Post-Merge Boundaries Follow-up
+- Extracted shared subject-diff/chain helpers into `scripts/governance/_review_subject.py` (with `#!/usr/bin/env python3` shebang and leading-underscore helper naming matching `_check_env_contract.py`) so `scripts/ai/aq-review-receipt` has only its baseline `spec_from_file_location` call and `harness-contracts boundaries` + `delegation-dir-resolution-tests` pass.

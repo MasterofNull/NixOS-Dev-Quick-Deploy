@@ -20,7 +20,6 @@ except Exception:
 import argparse
 from functools import cache
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -32,12 +31,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-_spec = importlib.util.spec_from_file_location("review_disposition", ROOT / "scripts/governance/check-review-disposition.py")
-crd = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(crd)
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from delegation_dir import resolve_delegation_dir, resolve_main_root  # noqa: E402
 from instance_label import build_label  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "scripts/governance"))
+try:
+    import _review_subject as crd
+except ImportError:
+    crd = None  # Minimal worktree fixtures only exercise path resolution.
 
 # Registry + outputs live in the MAIN worktree's delegation dir (shared by worktree copies).
 DEFAULT_REGISTRY = resolve_delegation_dir(Path(__file__).resolve().parent) / "registry.jsonl"
@@ -295,6 +297,9 @@ def cmd_mint(a) -> int:
         "output_bytes": entry["output_bytes"], "registry_output_sha256": entry["output_sha256"],
         "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    if crd is None:
+        print("mint FAILED: review_subject module unavailable", file=sys.stderr)
+        return 1
     try:
         base = a.base or crd.subject_base("refs/remotes/origin/main", a.head, root)
         if crd.subject_base(base, a.head, root) != base:
@@ -448,7 +453,9 @@ def verify_data(r, root: Path, registry: Path, revoked=None, *, historical=False
     legacy = (str(r.get("created_at", ""))[:10] < HASH_ENFORCED_FROM and entry is not None and not entry.get("output_sha256"))
     if r.get("schema") == 2 and entry and not legacy:
         errs += binding_errors(r, entry)
-    if "subject_diff_sha256" in r:
+    if "subject_diff_sha256" in r and crd is None:
+        errs.append("review_subject module unavailable")
+    elif "subject_diff_sha256" in r:
         head = str(r.get("reviewed_head_sha", ""))
         missing = False
         if historical and crd.HEX40.fullmatch(head):
@@ -684,7 +691,7 @@ def verify_target(data, root, reg, revoked, a, pinned_main, negative_reviews):
         base = pinned_main()
         if (base and data.get("repo") == _repo_slug(root)
                 and data.get("tree") == _git(root, "rev-parse", f"{reviewed}^{{tree}}")
-                and crd.subject_reuse(data, a.head, base, root)):
+                and crd.subject_reuse(data, a.head, base, root, remote=a.remote)):
             for head in crd.first_parent_updates(reviewed, a.head, root):
                 if _rkey(a.pr, head) in revoked:
                     return [f"intermediate head {head[:12]} receipt REVOKED"]
