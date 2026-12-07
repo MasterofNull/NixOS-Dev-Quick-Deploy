@@ -413,7 +413,7 @@ def binding_errors(r, entry) -> list[str]:
     return errs
 
 
-def verify_data(r, root: Path, registry: Path, revoked=None) -> list[str]:
+def verify_data(r, root: Path, registry: Path, revoked=None, *, historical=False) -> list[str]:
     if not isinstance(r, dict) or r.get("schema") not in (1, 2):
         return ["not a schema 1 or 2 receipt"]
     if revoked and _rkey(r.get("pr"), r.get("reviewed_head_sha")) in revoked:
@@ -448,8 +448,17 @@ def verify_data(r, root: Path, registry: Path, revoked=None) -> list[str]:
     legacy = (str(r.get("created_at", ""))[:10] < HASH_ENFORCED_FROM and entry is not None and not entry.get("output_sha256"))
     if r.get("schema") == 2 and entry and not legacy:
         errs += binding_errors(r, entry)
-    if "subject_diff_sha256" in r and not crd.subject_matches(r, root):
-        errs.append("receipt subject_diff_sha256 does not match the reviewed diff")
+    if "subject_diff_sha256" in r:
+        head = str(r.get("reviewed_head_sha", ""))
+        missing = False
+        if historical and crd.HEX40.fullmatch(head):
+            try:
+                missing = _git(root, "cat-file", "--batch-check", input=head + "\n") == f"{head} missing"
+            except (subprocess.SubprocessError, OSError):
+                pass
+        if (not re.fullmatch(r"[0-9a-f]{64}", str(r["subject_diff_sha256"]))
+                or (not missing and not crd.subject_matches(r, root))):
+            errs.append("receipt subject_diff_sha256 does not match the reviewed diff")
     if r.get("schema") == 2:
         for k in ("tree", "base_commit"):
             if not re.fullmatch(r"[0-9a-f]{40}", str(r.get(k, ""))):
@@ -652,7 +661,7 @@ def cmd_revoke(a) -> int:
     return result
 
 
-def verify_target(data, root, reg, revoked, a, pinned_main):
+def verify_target(data, root, reg, revoked, a, pinned_main, negative_reviews):
     if not isinstance(data, dict) or data.get("_unreadable"):
         return ["no readable receipt"]
     reviewed = data.get("reviewed_head_sha")
@@ -676,6 +685,13 @@ def verify_target(data, root, reg, revoked, a, pinned_main):
         if (base and data.get("repo") == _repo_slug(root)
                 and data.get("tree") == _git(root, "rev-parse", f"{reviewed}^{{tree}}")
                 and crd.subject_reuse(data, a.head, base, root)):
+            for head in crd.first_parent_updates(reviewed, a.head, root):
+                if _rkey(a.pr, head) in revoked:
+                    return [f"intermediate head {head[:12]} receipt REVOKED"]
+                negative = negative_reviews.get(head)
+                if (negative and negative.get("repo") == data["repo"]
+                        and not verify_data(negative, root, reg, revoked)):
+                    return [f"receipt for head {head[:12]} has REQUEST_CHANGES"]
             return []
     except (subprocess.SubprocessError, OSError, ValueError):
         pass
@@ -690,28 +706,28 @@ def cmd_verify(a) -> int:
             or ((not a.receipt or a.allow_subject_diff_reuse) and not (a.pr and a.head))):
         print("verify FAILED: use a positive --pr and a 40 lowercase hex --head for published verification or reuse", file=sys.stderr)
         return 1
+    automatic_reuse = a.allow_subject_diff_reuse and not a.reviewed_head
+    published = []
     try:
-        if a.receipt:
-            revoked, rerr = load_revocations(root, a.remote)
-            candidates = [json.loads(Path(a.receipt).read_text(encoding="utf-8"))]
-        else:
+        tip = None
+        if not a.receipt or automatic_reuse:
             tip = _branch_tip(root, a.remote)
-            revoked, rerr = load_revocations(root, a.remote, tip)
             prefix = f"pr{a.pr}-"
             key = _rkey(a.pr, a.reviewed_head or a.head)
-            receipts = _branch_json(root, tip, "receipts", prefix if a.allow_subject_diff_reuse and not a.reviewed_head else key) if tip else {}
-            candidates = []
+            receipts = _branch_json(root, tip, "receipts", prefix if automatic_reuse else key) if tip else {}
             for k, data in receipts.items():
                 if (not isinstance(data, dict) or data.get("pr") != a.pr
                         or _rkey(a.pr, data.get("reviewed_head_sha")) != k
                         or (k == key and (a.reviewed_head or a.head) != data.get("reviewed_head_sha"))):
                     raise ValueError("published receipt pr/head does not match its path")
-                candidates.append(data)
-            candidates.sort(key=lambda data: (
+                published.append(data)
+            published.sort(key=lambda data: (
                 data["reviewed_head_sha"] == (a.reviewed_head or a.head),
                 _ts(data.get("created_at")) or float("-inf"),
                 data["reviewed_head_sha"],
             ), reverse=True)
+        revoked, rerr = load_revocations(root, a.remote, tip)
+        candidates = [json.loads(Path(a.receipt).read_text(encoding="utf-8"))] if a.receipt else published
     except (subprocess.SubprocessError, OSError, ValueError) as exc:
         print(f"verify FAILED: cannot read receipt ({exc.__class__.__name__}); failing closed", file=sys.stderr)
         return 1
@@ -728,8 +744,10 @@ def cmd_verify(a) -> int:
             return None
 
     errs = [f"no readable published receipt for PR {a.pr} on {RECEIPT_BRANCH}"]
+    negative_reviews = {data["reviewed_head_sha"]: data for data in published
+                        if automatic_reuse and data.get("verdict") == "REQUEST_CHANGES"}
     for data in candidates:
-        errs = verify_target(data, root, reg, revoked, a, pinned_main)
+        errs = verify_target(data, root, reg, revoked, a, pinned_main, negative_reviews)
         if not errs:
             print(json.dumps(data) if a.json else "receipt OK")
             return 0
@@ -802,7 +820,7 @@ def cmd_audit(a) -> int:
     for name, r in receipts:
         if a.since and str(r.get("created_at", ""))[:10] < a.since:
             continue
-        errs = verify_data(r, root, reg, revoked)
+        errs = verify_data(r, root, reg, revoked, historical=True)
         isrev = bool(errs) and errs[0].startswith("receipt REVOKED")
         if isrev:
             result = "REVOKED (" + errs[0][17:80] + ")"

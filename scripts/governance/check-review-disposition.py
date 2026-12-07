@@ -243,6 +243,12 @@ def check_offbranch_receipt(r, repo, pr_number, rhead, reviewer, author, disp):
     return errs
 
 
+def first_parent_updates(reviewed, target, root=None):
+    if reviewed == target:
+        return []
+    return _git("rev-list", "--first-parent", f"{reviewed}..{target}", cwd=root).splitlines()
+
+
 def load_offbranch_receipt(remote, pr_number, rhead, target_head=None):
     """Fetch review-receipts and read this PR/head receipt: (receipt|None, error|None).
 
@@ -269,7 +275,7 @@ def load_offbranch_receipt(remote, pr_number, rhead, target_head=None):
             return None, None
         if mode != "100644":
             return None, f"{path} on {RECEIPT_BRANCH} must be a regular file (mode {mode})"
-        for revoked_head in dict.fromkeys((rhead, target_head or rhead)):
+        for revoked_head in (rhead, *first_parent_updates(rhead, target_head or rhead)):
             rpath = f"{REVOCATION_DIR}/pr{pr_number}-{revoked_head[:12]}.json"
             if not _git("ls-tree", tip, "--", rpath):
                 continue

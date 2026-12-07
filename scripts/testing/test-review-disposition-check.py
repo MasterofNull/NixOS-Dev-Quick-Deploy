@@ -423,6 +423,27 @@ class OffBranch(unittest.TestCase):
         self.publish({}, name=f"revocations/pr1-{self.head[:12]}.json", raw='{"reason":"revoked"}')
         self.assertTrue(any("REVOKED" in e for e in self.evaluate()))
 
+    def test_intermediate_revocation_blocks_subject_reuse(self):
+        digest, _ = crd.subject_diff(self.base, self.head, self.wd)
+        self.publish(self.rec(subject_diff_sha256=digest))
+        heads = []
+        for name in ("upstream-one", "upstream-two"):
+            self.g("checkout", "-q", "main")
+            (pathlib.Path(self.wd) / name).write_text(name)
+            self.g("add", name)
+            self.g("commit", "-qm", name)
+            self.g("push", "-q", "origin", "main")
+            self.g("checkout", "-q", "pr")
+            self.g("merge", "-q", "--no-edit", "main")
+            heads.append(self.g("rev-parse", "HEAD"))
+        intermediate, target = heads
+        self.g("push", "-q", "origin", f"{target}:refs/pull/1/head")
+        self.live["head"]["sha"], self.live["base"]["sha"] = target, self.g("rev-parse", "main")
+        self.assertEqual(self.evaluate(), [])
+        self.publish({}, name=f"revocations/pr1-{intermediate[:12]}.json", raw='{"reason":"revoked"}')
+        errors = self.evaluate()
+        self.assertTrue(any(intermediate[:12] in e and "REVOKED" in e for e in errors), errors)
+
     def test_unreadable_offbranch_receipt_fails(self):
         cases = {"malformed": dict(raw="{nope"), "null": dict(raw="null"), "list": dict(raw="[]"),
                  "symlink": dict(mode="120000")}
@@ -596,6 +617,16 @@ class Relocation(unittest.TestCase):
         self.write("m.txt", self.edit(first=False))
         self.g("add", "."); self.g("commit", "-qm", "Update branch")
         self.assertTrue(self.stale(self.errs(base)), self.errs(base))
+
+    def test_clean_upstream_edit_to_pr_file_blocks_subject_reuse(self):
+        digest, _ = crd.subject_diff(self.base0, self.reviewed, self.d)
+        base = self.main_commit("m.txt", self.edit(first=False))
+        self.g("merge", "-q", "--no-ff", "-m", "Update branch", "main")
+        head = self.g("rev-parse", "HEAD")
+        receipt = {"reviewed_head_sha": self.reviewed, "base_commit": self.base0,
+                   "subject_diff_sha256": digest}
+        self.assertTrue(crd.merge_only_update(self.reviewed, head, base, self.d)[0])
+        self.assertFalse(crd.subject_reuse(receipt, head, base, self.d))
 
     def test_hand_resolved_conflict_rejected(self):
         digest, _ = crd.subject_diff(self.base0, self.reviewed, self.d)
