@@ -90,15 +90,59 @@ let
     publish_verified_model() (
       set -e
       local stage="$1" model="$2" repo="$3" receipt_dir
-      receipt_dir="$(mktemp -d "$STATE_DIRECTORY/.receipt-XXXXXX")"
+      local -a repo_args=()
+      if [ -n "$repo" ]; then
+        repo_args=(--hf-repo "$repo")
+      fi
+      receipt_dir="$(mktemp -d "$STATE_DIRECTORY/.receipt-XXXXXX")" || exit 1
       trap 'rm -f -- "$receipt_dir/provenance.json"; rmdir -- "$receipt_dir"' EXIT
       ${verifyModelSafety}/bin/aq-verify-model-safety \
-        --hf-repo "$repo" --provenance-dir "$receipt_dir" --published-path "$model" "$stage"
-      chown root:llama "$stage"
-      chmod 0640 "$stage"
-      mv -fT -- "$stage" "$model"
+        "''${repo_args[@]}" --provenance-dir "$receipt_dir" --published-path "$model" "$stage" || exit 1
+      chown root:llama "$stage" || exit 1
+      chmod 0640 "$stage" || exit 1
+      mv -fT -- "$stage" "$model" || exit 1
       mv -fT -- "$receipt_dir/provenance.json" "$STATE_DIRECTORY/provenance.json"
     )
+
+    model_file_sha256() {
+      ${pkgs.coreutils}/bin/sha256sum -- "$1" | ${pkgs.gawk}/bin/awk '{print $1}'
+    }
+
+    retain_existing_model() {
+      local model="$1" meta="$2" desired="$3" filename="$4" pin="$5" repo="$6"
+      local current="" actual
+      [ -f "$model" ] && [ ! -L "$model" ] || return 1
+      if trusted_model_file "$meta"; then
+        current="$(cat -- "$meta")" || return 1
+      fi
+
+      actual="$(model_file_sha256 "$model")" || return 1
+      if [ -n "$pin" ] && [ "$actual" != "$pin" ]; then
+        return 1
+      fi
+      if [ "$current" != "$desired" ]; then
+        [ -z "$current" ] || return 1
+        [ -n "$pin" ] || [ "$(basename -- "$model")" = "$filename" ] || return 1
+      fi
+
+      if trusted_model_file "$model" && trusted_model_file "$meta" &&
+         [ "$current" = "$desired" ] &&
+         ${pkgs.jq}/bin/jq -e --arg path "$model" --arg sha "$actual" \
+           '.model_path == $path and .sha256 == $sha' "$STATE_DIRECTORY/provenance.json" >/dev/null 2>&1; then
+        return 0
+      fi
+
+      # Verify and publish a private inode. A legacy writer may still hold the original open.
+      (
+        local tmp
+        tmp="$(mktemp "$(dirname -- "$model")/.fetch-existing-XXXXXX")" || exit 1
+        trap 'rm -f -- "$tmp"' EXIT
+        cp --reflink=auto -- "$model" "$tmp" &&
+          [ "$(model_file_sha256 "$tmp")" = "$actual" ] &&
+          publish_verified_model "$tmp" "$model" "$repo" &&
+          write_model_source_meta "$meta" "$desired"
+      )
+    }
 
     write_model_source_meta() (
       local meta_tmp
@@ -1357,45 +1401,13 @@ in {
 
               check_model_directory "$model_dir" yes
 
+              if retain_existing_model "$model" "$model_meta" "$desired_ref" \
+                  ${lib.escapeShellArg hfFile} ${lib.escapeShellArg (lib.toLower hfSha256)} ${lib.escapeShellArg (if hfRepo != null then hfRepo else "")}; then
+                echo "llama-cpp: verified model and provenance available at $model"
+                exit 0
+              fi
               if [ -f "$model" ]; then
-                if [ -f "$model_meta" ] && [ ! -L "$model_meta" ]; then
-                  current_ref="$(cat "$model_meta" 2>/dev/null || true)"
-                else
-                  current_ref=""
-                fi
-
-                if [ "$current_ref" = "$desired_ref" ]; then
-                  echo "llama-cpp: model already present and matches requested source at $model"
-                  exit 0
-                fi
-
-                # Backward compatibility: if metadata file is missing but hash matches,
-                # keep the model and stamp metadata so future runs are idempotent.
-                # Skip this check if sha256 is not configured (empty string).
-                ${
-                if hfSha256Valid
-                then ''
-                  if [ -z "$current_ref" ]; then
-                    existing_sha="$(${pkgs.coreutils}/bin/sha256sum "$model" | ${pkgs.gawk}/bin/awk '{print $1}')"
-                    if [ "$existing_sha" = "${hfSha256}" ]; then
-                      write_model_source_meta "$model_meta" "$desired_ref"
-                      echo "llama-cpp: model hash matches requested source; metadata recorded"
-                      exit 0
-                    fi
-                  fi
-                ''
-                else ""
-              }
-
-                # If sha is not pinned, retain an existing manually placed
-                # concrete catalog file and stamp metadata by repo/file ref.
-                if [ -z "$current_ref" ] && [ -z "${hfSha256}" ] && [ "$(basename "$model")" = "${hfFile}" ]; then
-                  write_model_source_meta "$model_meta" "$desired_ref"
-                  echo "llama-cpp: model filename matches requested source; metadata recorded"
-                  exit 0
-                fi
-
-                echo "llama-cpp: existing model differs from requested source; downloading verified replacement before swap"
+                echo "llama-cpp: existing model could not be retained; checking for a verified replacement"
               fi
 
             ''
@@ -1578,39 +1590,16 @@ in {
               model=${lib.escapeShellArg embed.model}
               model_dir="$(dirname -- "$model")"
               model_meta="$model.source-meta"
-              desired_ref="${embedHfRepo}:${embedHfFile}:${embedHfSha256}"
+              desired_ref="${if embedHfRepo != null then embedHfRepo else ""}:${embedHfFile}:${embedHfSha256}"
               check_model_directory "$model_dir" yes
 
+              if retain_existing_model "$model" "$model_meta" "$desired_ref" \
+                  ${lib.escapeShellArg embedHfFile} ${lib.escapeShellArg (lib.toLower embedHfSha256)} ${lib.escapeShellArg (if embedHfRepo != null then embedHfRepo else "")}; then
+                echo "llama-cpp-embed: verified model and provenance available at $model"
+                exit 0
+              fi
               if [ -f "$model" ]; then
-                if [ -f "$model_meta" ] && [ ! -L "$model_meta" ]; then
-                  current_ref="$(cat "$model_meta" 2>/dev/null || true)"
-                else
-                  current_ref=""
-                fi
-
-                if [ "$current_ref" = "$desired_ref" ]; then
-                  echo "llama-cpp-embed: model already present and matches requested source at $model"
-                  exit 0
-                fi
-
-                # If sha is pinned and matches, retain model and stamp metadata.
-                if [ -z "$current_ref" ] && [ -n "${embedHfSha256}" ]; then
-                  existing_sha="$(${pkgs.coreutils}/bin/sha256sum "$model" | ${pkgs.gawk}/bin/awk '{print $1}')"
-                  if [ "$existing_sha" = "${embedHfSha256}" ]; then
-                    write_model_source_meta "$model_meta" "$desired_ref"
-                    echo "llama-cpp-embed: model hash matches requested source; metadata recorded"
-                    exit 0
-                  fi
-                fi
-
-                # If sha is not pinned, fallback to filename/source check.
-                if [ -z "$current_ref" ] && [ -z "${embedHfSha256}" ] && [ "$(basename "$model")" = "${embedHfFile}" ]; then
-                  write_model_source_meta "$model_meta" "$desired_ref"
-                  echo "llama-cpp-embed: model filename matches requested source; metadata recorded"
-                  exit 0
-                fi
-
-                echo "llama-cpp-embed: existing model differs from requested source; downloading verified replacement before swap"
+                echo "llama-cpp-embed: existing model could not be retained; checking for a verified replacement"
               fi
 
             ''
@@ -1818,7 +1807,8 @@ in {
         restartTriggers = [srModelPin];
         timerConfig = {
           OnActiveSec = "2min";
-          OnUnitActiveSec = "1h";
+          OnBootSec = "2min";
+          OnCalendar = "hourly";
           Unit = "llama-cpp-small-resident-model-fetch.service";
         };
       };

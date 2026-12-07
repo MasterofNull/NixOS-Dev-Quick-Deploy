@@ -18,8 +18,8 @@ Owner-approved 2026-12-03. Implementer: Simurg@claude/sonnet-5.5. Uncommitted, n
     fetch unit stamps metadata and does not re-download.
 - Port: `mySystem.ports.smallResident = 8083` (options.nix), wired to `aiStack.smallResident.port` in base.nix.
 - Units (ai-stack.nix): `llama-cpp-small-resident-model-fetch` (sha-verified; safety check packaged into the store as `aq-verify-model-safety`, source `scripts/testing/verify-model-safety.sh`) triggered by
-  a 2 min timer; `llama-cpp-small-resident.path` starts `llama-cpp-small-resident.service` once the file exists, so
-  a missing model never fails a switch. CPU-only (`--n-gpu-layers 0`), 2 threads, ctx 4096, parallel 2.
+  a timer with an initial 2 min delay and an hourly schedule. After verification,
+  the fetch unit starts `llama-cpp-small-resident.service` via `ExecStartPost`, so a missing model never fails a switch. CPU-only (`--n-gpu-layers 0`), 2 threads, ctx 4096, parallel 2.
 - Env from Nix: `LLAMA_SMALL_RESIDENT_URL=http://127.0.0.1:8083`, `LLAMA_SMALL_RESIDENT_MAX_TOKENS=512`.
 - Consumer: `scripts/ai/lib/model_tier.py` `small_resident_url()`; `scripts/ai/lib/dispatch.py` DirectRunner uses it for
   the slot wait and the chat POST. Fail-open to the main model when env is unset, class is not SMALL_RESIDENT,
@@ -54,8 +54,8 @@ above the 12 ceiling in CLAUDE.md. Left for owner decision; changing it alters e
 - Regression: test-model-tier PASS count unchanged, `test-constrained-decoding` PASS, test-model-budget `ALL PASS`, `test-local-inference-budget` `18/18`.
 
 ## Review fixes (MVP mode, independent review of head eb2cb31f)
-- HIGH: llama-cpp-small-resident.service now has an ExecCondition that re-hashes the GGUF against the pin (a mismatch skips the start instead of serving it); the path unit now triggers the hash-verifying fetch unit, and the fetch unit starts the server after verification (ExecStartPost), so a replaced file is also re-verified.
-- MEDIUM: the fetch unit has Restart=on-failure with RestartSec=10min, so an exhausted download is retried.
+- HIGH: llama-cpp-small-resident.service now has an ExecCondition that re-hashes the GGUF against the pin (a mismatch skips the start instead of serving it); the timer triggers the fetch unit, which starts the server via `ExecStartPost` after verifying the model.
+- MEDIUM: the timer retries failed fetches on an hourly calendar schedule. The oneshot uses `Restart=no`.
 - MEDIUM: model_tier.small_resident_url takes the prompt size and keeps a request on the main model when prompt/3 + max_tokens + 256 exceeds one slot (LLAMA_SMALL_RESIDENT_SLOT_TOKENS = ctxSize / parallel); test case 2b2 added to test-small-resident-embedder-consumers.py.
 - MEDIUM: verify-model-safety.sh pickle scan keeps byte boundaries (" 80 04 "); regression bytes 18 00 41 added to test-model-safety-packaging.py.
 - LOW: sha256 pin is lower-cased before comparison (uppercase pins in options.nix are accepted).
@@ -75,9 +75,8 @@ Add the SMALL_RESIDENT model tier with hash-pinned models, memory caps and a sha
 Each fetcher stores its provenance in its own root-owned systemd state directory.
 When a legacy model needs a receipt, the fetcher copies it, verifies the copy and
 publishes that same file. The server checks the current SHA-256 pin at startup.
-The fetch service retries failed downloads and starts the model service after
-verification. It no longer depends on a path unit that can retrigger on an
-existing file. The dashboard preserves root ownership of the model directory.
+The timer schedules the next fetch hourly. The fetch service starts the model
+service after verification. The dashboard preserves root ownership of the model directory.
 
 The packaging regression, Bash syntax check and both Nix module parse checks
 passed. The offline Nix system dry run also passed from an isolated snapshot
