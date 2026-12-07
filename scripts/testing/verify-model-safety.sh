@@ -161,7 +161,7 @@ if [[ -n "${HF_REPO}" && -n "${HF_COMMIT}" ]]; then
 elif [[ -n "${HF_REPO}" ]]; then
   # Try to fetch latest commit from HF API
   echo -e "Fetching latest commit from HuggingFace API for ${HF_REPO}..."
-  hf_api_json="$(curl -sf "${HF_API_BASE}/repos/${HF_REPO}/revision/main" 2>/dev/null || echo "")"
+  hf_api_json="$(curl -sf --connect-timeout 10 --max-time 30 "${HF_API_BASE}/models/${HF_REPO}/revision/main" 2>/dev/null || echo "")"
   hf_commit_to_record="$(
     printf '%s' "${hf_api_json}" \
       | sed -n 's/.*"oid"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \

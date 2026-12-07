@@ -1283,7 +1283,7 @@ in {
           # 35B model + mmap + concurrent connections can exhaust this under load.
           LimitNOFILE = "65535";
           # GPU backend environment for Vulkan/ROCm acceleration.
-          Environment = gpuEnvList;
+          Environment = gpuEnvList ++ lib.optional (resolvedAccel == "vulkan") "XDG_CACHE_HOME=/var/lib/llama-cpp/runtime/.cache";
           # Phase 13.1.3 — inference server never needs internet access;
           # model weights are fetched by a separate dedicated download service.
           IPAddressAllow = ["127.0.0.1/8" "::1/128"];

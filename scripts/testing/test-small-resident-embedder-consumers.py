@@ -88,8 +88,12 @@ def main() -> int:
     os.environ["LLAMA_SMALL_RESIDENT_MAX_TOKENS"] = "512"
     os.environ["LLAMA_SMALL_RESIDENT_SLOT_TOKENS"] = "0"
 
-    # 1. SMALL_RESIDENT class -> small server only
-    run_direct(main_url, "classify these tickets by severity", 256, out, "small")
+    # 1. SMALL_RESIDENT class -> small server only, even with the GPU queue enabled
+    with patch.dict(os.environ, {"SLOT_QUEUE": "1"}), patch.object(
+        dispatch._slot_queue, "acquire"
+    ) as acquire:
+        run_direct(main_url, "classify these tickets by severity", 256, out, "small")
+        acquire.assert_not_called()
     assert small_hits == ["/v1/chat/completions"] and main_hits == [], (small_hits, main_hits)
 
     # 2a. MID_RESIDENT class (diff_analysis) -> main

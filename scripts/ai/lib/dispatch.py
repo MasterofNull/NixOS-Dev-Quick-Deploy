@@ -614,7 +614,7 @@ class DirectRunner:
         if _small_url:
             print(f"[dispatch] tier=SMALL_RESIDENT task_class={_task_class} url={_small_url}", file=sys.stderr)
         try:
-            if _slot_queue is not None and _slot_queue.enabled():
+            if not _small_url and _slot_queue is not None and _slot_queue.enabled():
                 # F2.5 path: banded queue (P1/P2/P3 + aging) with typed
                 # backpressure. LOCAL_DELAYED keeps the lane queued
                 # (never-skip-local); only deadline exhaustion rejects.
