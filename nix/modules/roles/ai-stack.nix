@@ -1771,9 +1771,7 @@ in {
           User = "root";
           StateDirectory = "aq-model-provenance-small-resident";
           StateDirectoryMode = "0700";
-          # A failed download (retries exhausted) is retried instead of waiting for a manual start.
-          Restart = "on-failure";
-          RestartSec = "10min";
+          Restart = "no";
           # Start the server only after this unit verified the pinned hash (also covers a replaced file).
           ExecStartPost = "+${pkgs.systemd}/bin/systemctl start --no-block llama-cpp-small-resident.service";
           ExecStart = pkgs.writeShellScript "llama-small-resident-model-fetch" ''
@@ -1821,6 +1819,7 @@ in {
         timerConfig = {
           OnActiveSec = "2min";
           OnUnitActiveSec = "1h";
+          OnUnitInactiveSec = "10min";
           Unit = "llama-cpp-small-resident-model-fetch.service";
         };
       };
@@ -2436,10 +2435,14 @@ in {
     # AQ_LEDGER_SYNC=0. Without forge credentials the unit stops after the local commit and logs the pending land.
     (lib.mkIf (roleEnabled && cfg.deployment.ledgerSync.enable) {
       systemd.services.aq-ledger-sync = {
-        description = "Land main-checkout ledger appends as one PR and restore the checkout";
+        description = "Land main-checkout ledger appends as one PR";
         after = ["network-online.target"];
         wants = ["network-online.target"];
-        path = [pkgs.git pkgs.coreutils pkgs.python3 pkgs.bash pkgs.util-linux];
+        path = [pkgs.git pkgs.coreutils pkgs.python3 pkgs.bash pkgs.util-linux pkgs.nodejs "/run/current-system/sw"];
+        script = ''
+          export PATH=${lib.escapeShellArg "${cfg.mcpServers.repoPath}/scripts/ai"}:"$PATH"
+          exec ${pkgs.python3}/bin/python3 ${lib.escapeShellArg "${cfg.mcpServers.repoPath}/scripts/ai/aq-ledger-sync"} --repo ${lib.escapeShellArg cfg.mcpServers.repoPath}
+        '';
         serviceConfig = {
           Type = "oneshot";
           User = cfg.primaryUser;
@@ -2447,15 +2450,13 @@ in {
           Environment = [
             "HOME=${config.users.users.${cfg.primaryUser}.home}"
             "GIT_TERMINAL_PROMPT=0"
-            "PATH=${cfg.mcpServers.repoPath}/scripts/ai:/run/current-system/sw/bin"
           ];
-          ExecStart = "${pkgs.python3}/bin/python3 ${cfg.mcpServers.repoPath}/scripts/ai/aq-ledger-sync --repo ${cfg.mcpServers.repoPath}";
           StandardOutput = "journal";
           StandardError = "journal";
           NoNewPrivileges = true;
           ProtectSystem = "strict";
           ProtectHome = "read-only";
-          ReadWritePaths = [cfg.mcpServers.repoPath];
+          ReadWritePaths = [cfg.mcpServers.repoPath "${config.users.users.${cfg.primaryUser}.home}/.codex"];
           PrivateTmp = true;
           Nice = 19;
           CPUWeight = 20;
