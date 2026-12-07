@@ -18,7 +18,9 @@ except Exception:
     pass
 
 import argparse
+from functools import cache
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -30,6 +32,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+_spec = importlib.util.spec_from_file_location("review_disposition", ROOT / "scripts/governance/check-review-disposition.py")
+crd = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(crd)
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from delegation_dir import resolve_delegation_dir, resolve_main_root  # noqa: E402
 from instance_label import build_label  # noqa: E402
@@ -291,9 +296,12 @@ def cmd_mint(a) -> int:
         "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     try:
+        base = a.base or crd.subject_base("refs/remotes/origin/main", a.head, root)
+        if crd.subject_base(base, a.head, root) != base:
+            raise ValueError("receipt base is not an ancestor of the reviewed head")
         receipt.update(schema=2, repo=a.repo or _repo_slug(root), policy_version=POLICY_VERSION,
                        tree=_git(root, "rev-parse", f"{a.head}^{{tree}}"),
-                       base_commit=a.base or _git(root, "merge-base", a.head, "refs/remotes/origin/main"))
+                       base_commit=base, subject_diff_sha256=crd.subject_diff(base, a.head, root)[0])
     except (subprocess.SubprocessError, OSError, ValueError) as exc:
         print(f"mint FAILED: cannot bind head to tree/base/repo ({exc.__class__.__name__}); fetch the head and origin/main", file=sys.stderr)
         return 1
@@ -315,6 +323,9 @@ def _git(root, *args, env=None, input=None, timeout=GIT_TIMEOUT):
 def _repo_slug(root) -> str:
     url = _git(root, "remote", "get-url", "origin")
     m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
+    if not m:
+        configured = _git(root, "config", "--get", "remote.origin.url")
+        m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", configured)
     if not m:
         raise ValueError("cannot derive owner/repo from origin; pass --repo")
     return m.group(1)
@@ -346,13 +357,19 @@ def _branch_tip(root, remote):
     return _fetch_pinned(root, remote, ref)
 
 
-def _branch_json(root, tip, prefix) -> dict:
+def _branch_json(root, tip, prefix, stem_prefix="") -> dict:
     """{filename-stem: parsed json} for every regular .json file under `prefix/` at `tip`."""
     out = {}
-    for name in _git(root, "ls-tree", "--name-only", tip, f"{prefix}/").splitlines():
-        if name.endswith(".json"):
+    for entry in _git(root, "ls-tree", "-z", tip, f"{prefix}/").split("\0"):
+        mode, _, name = entry.partition("\t")
+        if name.endswith(".json") and Path(name).stem.startswith(stem_prefix):
             try:
-                out[Path(name).stem] = json.loads(_git(root, "show", f"{tip}:{name}"))
+                if not mode.startswith("100644 blob "):
+                    raise ValueError("not a regular file")
+                record = json.loads(_git(root, "show", f"{tip}:{name}"))
+                if not isinstance(record, dict):
+                    raise ValueError("not a JSON object")
+                out[Path(name).stem] = record
             except (ValueError, subprocess.CalledProcessError):
                 out[Path(name).stem] = {"_unreadable": True}
     return out
@@ -364,7 +381,10 @@ def load_revocations(root: Path, remote: str, tip=None):
     ld = _local_rev_dir()
     for f in sorted(ld.glob("*.json")) if ld.is_dir() else []:
         try:
-            revoked[f.stem] = json.loads(f.read_text(encoding="utf-8"))
+            record = json.loads(f.read_text(encoding="utf-8"))
+            if not isinstance(record, dict):
+                raise ValueError("not a revocation record")
+            revoked[f.stem] = record
         except (OSError, ValueError):
             revoked[f.stem] = {"_unreadable": True}
             err = f"cannot read local revocation {f.name}"
@@ -373,8 +393,7 @@ def load_revocations(root: Path, remote: str, tip=None):
             tip = _branch_tip(root, remote)
         if tip:
             branch_revocations = _branch_json(root, tip, REVOCATION_DIR)
-            unreadable = [key for key, record in branch_revocations.items()
-                          if not isinstance(record, dict) or record.get("_unreadable")]
+            unreadable = [key for key, record in branch_revocations.items() if record.get("_unreadable")]
             if unreadable:
                 err = f"cannot read revocations from {RECEIPT_BRANCH} on {remote} (unreadable {unreadable[0]}.json)"
             revoked.update(branch_revocations)
@@ -394,7 +413,7 @@ def binding_errors(r, entry) -> list[str]:
     return errs
 
 
-def verify_data(r, root: Path, registry: Path, revoked=None) -> list[str]:
+def verify_data(r, root: Path, registry: Path, revoked=None, *, historical=False) -> list[str]:
     if not isinstance(r, dict) or r.get("schema") not in (1, 2):
         return ["not a schema 1 or 2 receipt"]
     if revoked and _rkey(r.get("pr"), r.get("reviewed_head_sha")) in revoked:
@@ -429,6 +448,17 @@ def verify_data(r, root: Path, registry: Path, revoked=None) -> list[str]:
     legacy = (str(r.get("created_at", ""))[:10] < HASH_ENFORCED_FROM and entry is not None and not entry.get("output_sha256"))
     if r.get("schema") == 2 and entry and not legacy:
         errs += binding_errors(r, entry)
+    if "subject_diff_sha256" in r:
+        head = str(r.get("reviewed_head_sha", ""))
+        missing = False
+        if historical and crd.HEX40.fullmatch(head):
+            try:
+                missing = _git(root, "cat-file", "--batch-check", input=head + "\n") == f"{head} missing"
+            except (subprocess.SubprocessError, OSError):
+                pass
+        if (not re.fullmatch(r"[0-9a-f]{64}", str(r["subject_diff_sha256"]))
+                or (not missing and not crd.subject_matches(r, root))):
+            errs.append("receipt subject_diff_sha256 does not match the reviewed diff")
     if r.get("schema") == 2:
         for k in ("tree", "base_commit"):
             if not re.fullmatch(r"[0-9a-f]{40}", str(r.get(k, ""))):
@@ -631,58 +661,99 @@ def cmd_revoke(a) -> int:
     return result
 
 
-def _verify_published(root, reg, revoked, tip, a) -> list[str]:
-    """Verify the receipt published on the receipts branch for --pr/--head; absent or unreadable fails closed."""
+def verify_target(data, root, reg, revoked, a, pinned_main, negative_reviews):
+    if not isinstance(data, dict) or data.get("_unreadable"):
+        return ["no readable receipt"]
+    reviewed = data.get("reviewed_head_sha")
+    if a.pr is not None and (type(data.get("pr")) is not int or data["pr"] != a.pr):
+        return [f"receipt pr does not match --pr {a.pr}"]
+    if a.reviewed_head and reviewed != a.reviewed_head:
+        return ["receipt reviewed head does not match --reviewed-head"]
+    if a.author_lane and norm(data.get("author_lane")) != norm(a.author_lane):
+        return ["receipt author lane does not match --author-lane"]
+    errs = verify_data(data, root, reg, revoked)
+    if errs or not a.head or reviewed == a.head:
+        return errs
+    if (not a.allow_subject_diff_reuse or data.get("schema") != 2
+            or data.get("verdict") not in {"PASS", "PASS_WITH_FOLLOWUPS"}
+            or not data.get("subject_diff_sha256")):
+        return [f"receipt reviewed_head_sha does not match --head {a.head}"]
+    if _rkey(a.pr, a.head) in revoked:
+        return ["target head receipt REVOKED"]
     try:
-        data = _branch_json(root, tip, "receipts").get(_rkey(a.pr, a.head)) if tip else None
-    except (subprocess.SubprocessError, OSError) as exc:
-        return [f"cannot read published receipt ({exc.__class__.__name__}); failing closed"]
-    if not data or data.get("_unreadable"):
-        return [f"no readable published receipt for PR {a.pr} head {a.head[:12]} on {RECEIPT_BRANCH}"]
-    if data.get("pr") != a.pr or data.get("reviewed_head_sha") != a.head:
-        return ["published receipt pr/head does not match its path"]
-    return verify_data(data, root, reg, revoked)
+        base = pinned_main()
+        if (base and data.get("repo") == _repo_slug(root)
+                and data.get("tree") == _git(root, "rev-parse", f"{reviewed}^{{tree}}")
+                and crd.subject_reuse(data, a.head, base, root)):
+            for head in crd.first_parent_updates(reviewed, a.head, root):
+                if _rkey(a.pr, head) in revoked:
+                    return [f"intermediate head {head[:12]} receipt REVOKED"]
+                negative = negative_reviews.get(head)
+                if (negative and negative.get("repo") == data["repo"]
+                        and not verify_data(negative, root, reg, revoked)):
+                    return [f"receipt for head {head[:12]} has REQUEST_CHANGES"]
+            return []
+    except (subprocess.SubprocessError, OSError, ValueError):
+        pass
+    return ["receipt cannot be reused for this head"]
 
 
 def cmd_verify(a) -> int:
     root = Path(a.root).resolve()
     reg = Path(a.registry) if a.registry else DEFAULT_REGISTRY
-    if a.pr is not None and a.pr <= 0:
-        print("verify FAILED: --pr must be positive", file=sys.stderr)
+    if (a.pr is not None and a.pr <= 0
+            or any(sha and not re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (a.head, a.reviewed_head))
+            or ((not a.receipt or a.allow_subject_diff_reuse) and not (a.pr and a.head))):
+        print("verify FAILED: use a positive --pr and a 40 lowercase hex --head for published verification or reuse", file=sys.stderr)
         return 1
-    if a.receipt:
-        if a.head and not re.fullmatch(r"[0-9a-f]{40}", a.head):
-            print("verify FAILED: --head must be 40 lowercase hex", file=sys.stderr)
-            return 1
-        revoked, rerr = load_revocations(root, a.remote)
-        errs = verify_receipt(Path(a.receipt), root, reg, revoked, expected_pr=a.pr, expected_head=a.head)
-    elif a.pr is not None and a.pr > 0 and re.fullmatch(r"[0-9a-f]{40}", a.head):
-        try:
+    automatic_reuse = a.allow_subject_diff_reuse and not a.reviewed_head
+    published = []
+    try:
+        tip = None
+        if not a.receipt or automatic_reuse:
             tip = _branch_tip(root, a.remote)
-        except (subprocess.SubprocessError, OSError) as exc:
-            tip = None
-            rerr = f"cannot read {RECEIPT_BRANCH} from {a.remote} ({exc.__class__.__name__})"
-            revoked, _ = load_revocations(root, a.remote, "")
-        else:
-            revoked, rerr = load_revocations(root, a.remote, tip)
-        if tip is None:
-            errs = [rerr + "; failing closed"]
-            rerr = None
-        else:
-            errs = _verify_published(root, reg, revoked, tip, a)
-    else:
-        revoked, rerr = load_revocations(root, a.remote)
-        errs = ["give a receipt file, or --pr and --head (40 hex) to verify the published receipt"]
+            prefix = f"pr{a.pr}-"
+            key = _rkey(a.pr, a.reviewed_head or a.head)
+            receipts = _branch_json(root, tip, "receipts", prefix if automatic_reuse else key) if tip else {}
+            for k, data in receipts.items():
+                if (not isinstance(data, dict) or data.get("pr") != a.pr
+                        or _rkey(a.pr, data.get("reviewed_head_sha")) != k
+                        or (k == key and (a.reviewed_head or a.head) != data.get("reviewed_head_sha"))):
+                    raise ValueError("published receipt pr/head does not match its path")
+                published.append(data)
+            published.sort(key=lambda data: (
+                data["reviewed_head_sha"] == (a.reviewed_head or a.head),
+                _ts(data.get("created_at")) or float("-inf"),
+                data["reviewed_head_sha"],
+            ), reverse=True)
+        revoked, rerr = load_revocations(root, a.remote, tip)
+        candidates = [json.loads(Path(a.receipt).read_text(encoding="utf-8"))] if a.receipt else published
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        print(f"verify FAILED: cannot read receipt ({exc.__class__.__name__}); failing closed", file=sys.stderr)
+        return 1
     if rerr:
-        if a.require_revocation_check or (not a.receipt and a.pr is not None and a.pr > 0):
-            errs.append(rerr + "; failing closed")
-        else:
-            print(f"verify WARN: {rerr}", file=sys.stderr)
-    for e in errs:
-        print(f"verify FAILED: {e}", file=sys.stderr)
-    if not errs:
-        print("receipt OK")
-    return 1 if errs else 0
+        if a.require_revocation_check or a.allow_subject_diff_reuse or not a.receipt:
+            print(f"verify FAILED: {rerr}; failing closed", file=sys.stderr)
+            return 1
+        print(f"verify WARN: {rerr}", file=sys.stderr)
+    @cache
+    def pinned_main():
+        try:
+            return _fetch_pinned(root, a.remote, "refs/heads/main")
+        except (subprocess.SubprocessError, OSError, ValueError):
+            return None
+
+    errs = [f"no readable published receipt for PR {a.pr} on {RECEIPT_BRANCH}"]
+    negative_reviews = {data["reviewed_head_sha"]: data for data in published
+                        if automatic_reuse and data.get("verdict") == "REQUEST_CHANGES"}
+    for data in candidates:
+        errs = verify_target(data, root, reg, revoked, a, pinned_main, negative_reviews)
+        if not errs:
+            print(json.dumps(data) if a.json else "receipt OK")
+            return 0
+    for error in errs:
+        print(f"verify FAILED: {error}", file=sys.stderr)
+    return 1
 
 
 def _bursts(items, window_s: int, limit: int):
@@ -749,7 +820,7 @@ def cmd_audit(a) -> int:
     for name, r in receipts:
         if a.since and str(r.get("created_at", ""))[:10] < a.since:
             continue
-        errs = verify_data(r, root, reg, revoked)
+        errs = verify_data(r, root, reg, revoked, historical=True)
         isrev = bool(errs) and errs[0].startswith("receipt REVOKED")
         if isrev:
             result = "REVOKED (" + errs[0][17:80] + ")"
@@ -814,6 +885,10 @@ def main() -> int:
     v.add_argument("--pr", type=int, default=None)
     v.add_argument("--head", default="")
     v.add_argument("--remote", default="origin")
+    v.add_argument("--allow-subject-diff-reuse", action="store_true")
+    v.add_argument("--reviewed-head", default="")
+    v.add_argument("--author-lane", default="")
+    v.add_argument("--json", action="store_true")
     v.add_argument("--require-revocation-check", action="store_true", help="fail when revocations cannot be read (merge gate)")
     v.set_defaults(fn=cmd_verify)
     u = sub.add_parser("audit")
