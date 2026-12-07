@@ -45,6 +45,68 @@ let
   llama = ai.llamaCpp;
   swb = ai.switchboard;
   dataDir = "/var/lib/llama-cpp";
+  # Phase 11.3 model safety check, packaged into the store: system services must never execute out of the repo checkout.
+  verifyModelSafety = pkgs.writeShellApplication {
+    name = "aq-verify-model-safety";
+    runtimeInputs = with pkgs; [coreutils gnugrep gnused curl];
+    text = builtins.readFile ../../../scripts/testing/verify-model-safety.sh;
+  };
+  trustedModelPaths = ''
+    trusted_model_path() {
+      local owner mode
+      [ ! -L "$1" ] && read -r owner mode < <(stat -c '%u %a' -- "$1") &&
+        [ "$owner" = 0 ] && (( (8#$mode & 0022) == 0 ))
+    }
+
+    ensure_model_directory() {
+      local dir="$1" create="$2"
+      if [ "$dir" != / ]; then
+        ensure_model_directory "$(dirname -- "$dir")" "$create" || return 1
+      fi
+      if [ "$create" = yes ] && [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
+        if mkdir -m 0750 -- "$dir"; then
+          chgrp llama -- "$dir" || return 1
+        fi
+      fi
+      if [ ! -d "$dir" ] || ! trusted_model_path "$dir"; then
+        echo "Model directory must be root-owned, without symlinks or group/other write permission: $dir" >&2
+        return 1
+      fi
+    }
+
+    check_model_directory() {
+      local dir="$1"
+      if [[ "$dir" != /* ]] || [ "$dir" != "$(realpath -ms -- "$dir")" ]; then
+        echo "Model directory must be an absolute, normalized path: $dir" >&2
+        return 1
+      fi
+      ensure_model_directory "$dir" "$2"
+    }
+
+    trusted_model_file() {
+      [ -f "$1" ] && trusted_model_path "$1"
+    }
+
+    publish_verified_model() (
+      set -e
+      local stage="$1" model="$2" repo="$3" receipt_dir
+      receipt_dir="$(mktemp -d "$STATE_DIRECTORY/.receipt-XXXXXX")"
+      trap 'rm -f -- "$receipt_dir/provenance.json"; rmdir -- "$receipt_dir"' EXIT
+      ${verifyModelSafety}/bin/aq-verify-model-safety \
+        --hf-repo "$repo" --provenance-dir "$receipt_dir" --published-path "$model" "$stage"
+      chown root:llama "$stage"
+      chmod 0640 "$stage"
+      mv -fT -- "$stage" "$model"
+      mv -fT -- "$receipt_dir/provenance.json" "$STATE_DIRECTORY/provenance.json"
+    )
+
+    write_model_source_meta() (
+      local meta_tmp
+      meta_tmp="$(mktemp "$(dirname -- "$1")/.source-meta-XXXXXX")" || return 1
+      trap 'rm -f -- "$meta_tmp"' EXIT
+      printf '%s\n' "$2" > "$meta_tmp" && mv -fT -- "$meta_tmp" "$1"
+    )
+  '';
   mutableOptimizerDir = cfg.deployment.mutableSpaces.aiStackOptimizerDir;
   mutableLogDir = cfg.deployment.mutableSpaces.aiStackLogDir;
   mutableRsiDir = cfg.deployment.mutableSpaces.aiStackRsiDir;
@@ -203,6 +265,7 @@ let
   llamaServerExec = "${pkgs.llama-cpp}/bin/llama-server";
 
   embed = ai.embeddingServer;
+  sr = ai.smallResident;
 
   # Embedding server HF download vars (same pattern as chat model).
   embedHfRepo = embed.huggingFaceRepo;
@@ -770,7 +833,8 @@ let
       name = "BGE-M3";
       repo = "gpustack/bge-m3-GGUF";
       file = "bge-m3-Q8_0.gguf";
-      sha256 = null;
+      # Verified 2026-12-03: matches HF LFS oid and the sha256sum of the live on-disk file.
+      sha256 = "950f4a8e5e19477a6d3c26d2f162233c20002c601f75e4b002e3239997821167";
       dimensions = 1024;
       maxTokens = 8192;
       ramEstimate = "~0.6 GB Q8";
@@ -1002,6 +1066,15 @@ in {
           message = "mySystem.aiStack.embeddingServer.huggingFaceRepo \"${embedHfRepo}\" is not in mySystem.aiStack.modelAllowlist. Add to allowlist or change model repo.";
         }
         {
+          # One shared embedding instance (owner 2026-12-03): the dedicated aq-decide process is a second copy.
+          assertion = !(cfg.aiStack.aqDecide.embedder.enable && embed.enable);
+          message = "mySystem.aiStack.aqDecide.embedder.enable must be false while mySystem.aiStack.embeddingServer.enable is true: one shared embedding instance serves RAG, switchboard and aq-decide.";
+        }
+        {
+          assertion = !sr.enable || cfg.aiStack.modelAllowlist == [] || builtins.elem sr.huggingFaceRepo cfg.aiStack.modelAllowlist;
+          message = "mySystem.aiStack.smallResident.huggingFaceRepo \"${sr.huggingFaceRepo}\" is not in mySystem.aiStack.modelAllowlist. Add to allowlist or change model repo.";
+        }
+        {
           assertion = !cfg.aiStack.aqDecide.embedder.enable || cfg.aiStack.modelAllowlist == [] || builtins.elem cfg.aiStack.aqDecide.embedder.huggingFaceRepo cfg.aiStack.modelAllowlist;
           message = "mySystem.aiStack.aqDecide.embedder.huggingFaceRepo \"${cfg.aiStack.aqDecide.embedder.huggingFaceRepo}\" is not in mySystem.aiStack.modelAllowlist. Add to allowlist or change model repo.";
         }
@@ -1102,7 +1175,7 @@ in {
         group = "llama";
         description = "llama.cpp inference server";
         home = "/var/lib/llama-cpp";
-        createHome = true;
+        # tmpfiles owns the model tree; systemd owns each writable runtime directory.
         # GPU access requires video/render groups for Vulkan/ROCm/CUDA
         extraGroups = lib.optionals (resolvedAccel == "vulkan" || resolvedAccel == "rocm" || resolvedAccel == "cuda") [
           "video"
@@ -1112,8 +1185,8 @@ in {
       users.users.${cfg.primaryUser}.extraGroups = lib.mkAfter ["llama" "ai-stack"];
 
       systemd.tmpfiles.rules = [
-        "d /var/lib/llama-cpp 0750 llama llama -"
-        "d /var/lib/llama-cpp/models 0750 llama llama -"
+        "d /var/lib/llama-cpp 0750 root llama -"
+        "d /var/lib/llama-cpp/models 0750 root llama -"
         # Log directory writable by llama service
         "d /var/log/llama-cpp 0750 llama llama -"
         # Phase B: Persistent worktrees for multi-agent isolation
@@ -1156,7 +1229,7 @@ in {
               ${pkgs.coreutils}/bin/sleep 2
             done
           '';
-          StateDirectory = "llama-cpp";
+          StateDirectory = "llama-cpp/runtime";
           RuntimeDirectory = "llama-cpp";
           # Phase 5.2.2: allow model weights to be locked in RAM (mlockall).
           # Prevents OS from paging out model pages during inference under pressure.
@@ -1254,10 +1327,13 @@ in {
           Type = "oneshot";
           RemainAfterExit = false;
           User = "root";
+          StateDirectory = "aq-model-provenance-main";
+          StateDirectoryMode = "0700";
           ExecStart = pkgs.writeShellScript "llama-model-fetch" (''
               set -euo pipefail
-              model="${llama.model}"
-              model_dir="$(dirname "$model")"
+              ${trustedModelPaths}
+              model=${lib.escapeShellArg llama.model}
+              model_dir="$(dirname -- "$model")"
               if [ "$(basename "$model")" = "active.gguf" ] && [ -n "${hfFile}" ]; then
                 # The runtime server may load through the stable active.gguf
                 # symlink, but fetch/metadata must validate the concrete
@@ -1266,10 +1342,8 @@ in {
                 # and starts a multi-GB replacement download on every deploy.
                 model="$model_dir/${hfFile}"
               fi
-              model_meta="${llama.model}.source-meta"
-              if [ "$(basename "$model")" != "active.gguf" ]; then
-                model_meta="''${model}.source-meta"
-              fi
+              model_dir="$(dirname -- "$model")"
+              model_meta="$model.source-meta"
               # s1c (END-TO-END-BARE-METAL-PLAN.md) finding: this preamble runs
               # unconditionally (even when hasAutoDownload=false — huggingFaceRepo
               # unset, a manually-placed model, per that option's own documented
@@ -1280,11 +1354,10 @@ in {
               # aiStack host that doesn't set huggingFaceRepo.
               desired_ref="${if hfRepo != null then hfRepo else ""}:${hfFile}:${hfSha256}"
 
-              # Ensure model directory exists with correct ownership.
-              install -d -m 0750 -o llama -g llama "$model_dir"
+              check_model_directory "$model_dir" yes
 
               if [ -f "$model" ]; then
-                if [ -f "$model_meta" ]; then
+                if [ -f "$model_meta" ] && [ ! -L "$model_meta" ]; then
                   current_ref="$(cat "$model_meta" 2>/dev/null || true)"
                 else
                   current_ref=""
@@ -1304,9 +1377,7 @@ in {
                   if [ -z "$current_ref" ]; then
                     existing_sha="$(${pkgs.coreutils}/bin/sha256sum "$model" | ${pkgs.gawk}/bin/awk '{print $1}')"
                     if [ "$existing_sha" = "${hfSha256}" ]; then
-                      echo "$desired_ref" > "$model_meta"
-                      chown llama:llama "$model_meta"
-                      chmod 0640 "$model_meta"
+                      write_model_source_meta "$model_meta" "$desired_ref"
                       echo "llama-cpp: model hash matches requested source; metadata recorded"
                       exit 0
                     fi
@@ -1318,15 +1389,12 @@ in {
                 # If sha is not pinned, retain an existing manually placed
                 # concrete catalog file and stamp metadata by repo/file ref.
                 if [ -z "$current_ref" ] && [ -z "${hfSha256}" ] && [ "$(basename "$model")" = "${hfFile}" ]; then
-                  echo "$desired_ref" > "$model_meta"
-                  chown llama:llama "$model_meta"
-                  chmod 0640 "$model_meta"
+                  write_model_source_meta "$model_meta" "$desired_ref"
                   echo "llama-cpp: model filename matches requested source; metadata recorded"
                   exit 0
                 fi
 
                 echo "llama-cpp: existing model differs from requested source; downloading verified replacement before swap"
-                rm -f "$model_meta"
               fi
 
             ''
@@ -1393,17 +1461,8 @@ in {
                 # Phase 11.3 — Model Weight Integrity: Run safety verification
                 # This checks for pickle magic bytes and records provenance metadata.
                 echo "llama-cpp: running Phase 11.3 model safety verification..."
-                ${pkgs.bash}/bin/bash ${cfg.mcpServers.repoPath}/scripts/testing/verify-model-safety.sh \
-                  --hf-repo "${hfRepo}" \
-                  --provenance-dir "${dataDir}/models" \
-                  "$tmp"
-
-                mv "$tmp" "$model"
-                chown llama:llama "$model"
-                chmod 0640 "$model"
-                echo "$desired_ref" > "$model_meta"
-                chown llama:llama "$model_meta"
-                chmod 0640 "$model_meta"
+                publish_verified_model "$tmp" "$model" ${lib.escapeShellArg hfRepo}
+                write_model_source_meta "$model_meta" "$desired_ref"
                 trap - EXIT
                 echo "llama-cpp: model ready ($sz bytes) at $model"
               ''
@@ -1510,16 +1569,19 @@ in {
           Type = "oneshot";
           RemainAfterExit = false;
           User = "root";
+          StateDirectory = "aq-model-provenance-embed";
+          StateDirectoryMode = "0700";
           ExecStart = pkgs.writeShellScript "llama-embed-model-fetch" (''
               set -euo pipefail
-              model="${embed.model}"
-              model_dir="$(dirname "$model")"
-              model_meta="${embed.model}.source-meta"
+              ${trustedModelPaths}
+              model=${lib.escapeShellArg embed.model}
+              model_dir="$(dirname -- "$model")"
+              model_meta="$model.source-meta"
               desired_ref="${embedHfRepo}:${embedHfFile}:${embedHfSha256}"
-              install -d -m 0750 -o llama -g llama "$model_dir"
+              check_model_directory "$model_dir" yes
 
               if [ -f "$model" ]; then
-                if [ -f "$model_meta" ]; then
+                if [ -f "$model_meta" ] && [ ! -L "$model_meta" ]; then
                   current_ref="$(cat "$model_meta" 2>/dev/null || true)"
                 else
                   current_ref=""
@@ -1534,9 +1596,7 @@ in {
                 if [ -z "$current_ref" ] && [ -n "${embedHfSha256}" ]; then
                   existing_sha="$(${pkgs.coreutils}/bin/sha256sum "$model" | ${pkgs.gawk}/bin/awk '{print $1}')"
                   if [ "$existing_sha" = "${embedHfSha256}" ]; then
-                    echo "$desired_ref" > "$model_meta"
-                    chown llama:llama "$model_meta"
-                    chmod 0640 "$model_meta"
+                    write_model_source_meta "$model_meta" "$desired_ref"
                     echo "llama-cpp-embed: model hash matches requested source; metadata recorded"
                     exit 0
                   fi
@@ -1544,15 +1604,12 @@ in {
 
                 # If sha is not pinned, fallback to filename/source check.
                 if [ -z "$current_ref" ] && [ -z "${embedHfSha256}" ] && [ "$(basename "$model")" = "${embedHfFile}" ]; then
-                  echo "$desired_ref" > "$model_meta"
-                  chown llama:llama "$model_meta"
-                  chmod 0640 "$model_meta"
+                  write_model_source_meta "$model_meta" "$desired_ref"
                   echo "llama-cpp-embed: model filename matches requested source; metadata recorded"
                   exit 0
                 fi
 
                 echo "llama-cpp-embed: existing model differs from requested source; downloading verified replacement before swap"
-                rm -f "$model_meta"
               fi
 
             ''
@@ -1619,17 +1676,8 @@ in {
                 # Phase 11.3 — Model Weight Integrity: Run safety verification
                 # This checks for pickle magic bytes and records provenance metadata.
                 echo "llama-cpp-embed: running Phase 11.3 model safety verification..."
-                ${pkgs.bash}/bin/bash ${cfg.mcpServers.repoPath}/scripts/testing/verify-model-safety.sh \
-                  --hf-repo "${embedHfRepo}" \
-                  --provenance-dir "${dataDir}/models" \
-                  "$tmp"
-
-                mv "$tmp" "$model"
-                chown llama:llama "$model"
-                chmod 0640 "$model"
-                echo "$desired_ref" > "$model_meta"
-                chown llama:llama "$model_meta"
-                chmod 0640 "$model_meta"
+                publish_verified_model "$tmp" "$model" ${lib.escapeShellArg embedHfRepo}
+                write_model_source_meta "$model_meta" "$desired_ref"
                 trap - EXIT
                 echo "llama-cpp-embed: model ready ($sz bytes) at $model"
               ''
@@ -1656,9 +1704,11 @@ in {
           Group = "llama";
           Restart = "on-failure";
           RestartSec = "5s";
-          StateDirectory = "llama-cpp";
+          StateDirectory = "llama-cpp/runtime";
           RuntimeDirectory = "llama-cpp-embed";
           LimitMEMLOCK = "infinity";
+          # Measured MemoryPeak 825 MB (bge-m3 Q8, parallel 4, 2026-12-03); 1536M is ~1.9x headroom.
+          MemoryMax = "1536M";
           # Phase 13.1.3 — embedding server needs no internet access.
           IPAddressAllow = ["127.0.0.1/8" "::1/128"];
           IPAddressDeny = ["any"];
@@ -1699,6 +1749,130 @@ in {
       ];
     })
 
+    # ── SMALL_RESIDENT tier — CPU-only llama.cpp instance (model_tier.py) ─────
+    # Consumer: scripts/ai/lib/dispatch.py DirectRunner routes SMALL_RESIDENT task classes here
+    # via LLAMA_SMALL_RESIDENT_URL (fail-open to the main model). Sizing: scripts/ai/lib/model_budget.py.
+    # Start order: timer -> fetch (hash-verified) -> service starts.
+    (lib.mkIf (roleEnabled && sr.enable) {
+      environment.variables = {
+        LLAMA_SMALL_RESIDENT_URL = "http://127.0.0.1:${toString sr.port}";
+        LLAMA_SMALL_RESIDENT_MAX_TOKENS = toString sr.maxRoutedTokens;
+        LLAMA_SMALL_RESIDENT_SLOT_TOKENS = toString (sr.ctxSize / sr.parallel);
+      };
+
+      systemd.services.llama-cpp-small-resident-model-fetch = {
+        description = "SMALL_RESIDENT GGUF download (sha256-pinned, scheduled, not blocking boot)";
+        after = ["network-online.target" "local-fs.target"];
+        wants = ["network-online.target"];
+        serviceConfig = {
+          Type = "oneshot";
+          User = "root";
+          StateDirectory = "aq-model-provenance-small-resident";
+          StateDirectoryMode = "0700";
+          # A failed download (retries exhausted) is retried instead of waiting for a manual start.
+          Restart = "on-failure";
+          RestartSec = "10min";
+          # Start the server only after this unit verified the pinned hash (also covers a replaced file).
+          ExecStartPost = "+${pkgs.systemd}/bin/systemctl start --no-block llama-cpp-small-resident.service";
+          ExecStart = pkgs.writeShellScript "llama-small-resident-model-fetch" ''
+            set -euo pipefail
+            ${trustedModelPaths}
+            model=${lib.escapeShellArg sr.model}
+            want=${lib.toLower sr.sha256}
+            model_dir="$(dirname -- "$model")"
+            check_model_directory "$model_dir" yes
+            model_sha256() {
+              ${pkgs.coreutils}/bin/sha256sum -- "$1" | ${pkgs.gawk}/bin/awk '{print $1}'
+            }
+            if trusted_model_file "$model" && [ "$(model_sha256 "$model")" = "$want" ] &&
+               ${pkgs.jq}/bin/jq -e --arg path "$model" --arg sha "$want" \
+                 '.model_path == $path and .sha256 == $sha' "$STATE_DIRECTORY/provenance.json" >/dev/null 2>&1; then
+              echo "small-resident: model present and hash matches"
+              exit 0
+            fi
+            tmp="$(mktemp "$model_dir/.fetch-small-XXXXXX")"
+            trap 'rm -f -- "$tmp"' EXIT
+            # A legacy inode may still be writable by an existing open handle.
+            # Verify a private copy and publish that inode instead.
+            if ! { [ -f "$model" ] && [ ! -L "$model" ] &&
+                   cp --reflink=auto -- "$model" "$tmp" && [ "$(model_sha256 "$tmp")" = "$want" ]; }; then
+              ${pkgs.curl}/bin/curl --location --retry 5 --retry-delay 10 --retry-connrefused \
+                --connect-timeout 30 --max-time 3600 --output "$tmp" \
+                "https://huggingface.co/${sr.huggingFaceRepo}/resolve/main/${sr.huggingFaceFile}"
+              actual="$(model_sha256 "$tmp")"
+              if [ "$actual" != "$want" ]; then
+                echo "small-resident: SHA256 mismatch (expected $want, got $actual)" >&2
+                exit 1
+              fi
+            fi
+            publish_verified_model "$tmp" "$model" ${lib.escapeShellArg sr.huggingFaceRepo}
+            trap - EXIT
+            echo "small-resident: model ready at $model"
+          '';
+        };
+      };
+
+      systemd.timers.llama-cpp-small-resident-model-fetch = {
+        wantedBy = ["timers.target"];
+        timerConfig = {
+          OnActiveSec = "2min";
+          Unit = "llama-cpp-small-resident-model-fetch.service";
+        };
+      };
+
+      # AQ_SUSPEND_CONTRACT: llama-cpp-small-resident
+      systemd.services.llama-cpp-small-resident = {
+        description = "llama.cpp SMALL_RESIDENT tier server (:${toString sr.port}, CPU-only)";
+        after = ["network.target"];
+        partOf = ["ai-stack.target"];
+        serviceConfig = {
+          Type = "simple";
+          User = "llama";
+          Group = "llama";
+          Restart = "on-failure";
+          RestartSec = "5s";
+          # Never serve a GGUF that does not match the current pin; a mismatch skips the start (not a failure loop).
+          ExecCondition = pkgs.writeShellScript "llama-small-resident-verify" ''
+            set -euo pipefail
+            ${trustedModelPaths}
+            model=${lib.escapeShellArg sr.model}
+            check_model_directory "$(dirname -- "$model")" no
+            trusted_model_file "$model"
+            [ "$(${pkgs.coreutils}/bin/sha256sum -- "$model" | ${pkgs.gawk}/bin/awk '{print $1}')" = "${lib.toLower sr.sha256}" ]
+          '';
+          TimeoutStartSec = "300";
+          StateDirectory = "llama-cpp/runtime";
+          RuntimeDirectory = "llama-cpp-small-resident";
+          LimitMEMLOCK = "infinity";
+          MemoryMax = sr.memoryMax;
+          IPAddressAllow = ["127.0.0.1/8" "::1/128"];
+          IPAddressDeny = ["any"];
+          Environment = gpuEnvList;
+          PrivateTmp = true;
+          NoNewPrivileges = true;
+          ProtectSystem = "strict";
+          ProtectHome = "read-only";
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictNamespaces = true;
+          RestrictSUIDSGID = true;
+          PrivateDevices = false;
+          ExecStart = lib.concatStringsSep " " [
+            "${pkgs.llama-cpp}/bin/llama-server"
+            "--host 127.0.0.1"
+            "--port ${toString sr.port}"
+            "--model ${lib.escapeShellArg sr.model}"
+            "--ctx-size ${toString sr.ctxSize}"
+            "--parallel ${toString sr.parallel}"
+            "--threads ${toString sr.threads}"
+            "--n-gpu-layers ${toString sr.gpuLayers}"
+            "--metrics"
+          ];
+        };
+      };
+    })
+
     # ── DEC-S2: aq-decide System 1 Decision Engine Infrastructure ──────────
     (lib.mkIf (roleEnabled && ai.aqDecide.enable) {
       systemd.tmpfiles.rules = [
@@ -1719,7 +1893,7 @@ in {
           Group = "llama";
           Restart = "on-failure";
           RestartSec = "5s";
-          StateDirectory = "llama-cpp";
+          StateDirectory = "llama-cpp/runtime";
           RuntimeDirectory = "llama-cpp-aqdecide";
           LimitMEMLOCK = "infinity";
           IPAddressAllow = ["127.0.0.1/8" "::1/128"];
@@ -2248,6 +2422,51 @@ in {
           RandomizedDelaySec = "2min";
           Persistent = true;
           Unit = "aq-main-sync.service";
+        };
+      };
+    })
+
+    # Daily ledger sync: the tracked append-only ledgers agents write in the main checkout are landed as one
+    # PR (aq-land, local review lane) so the checkout never accumulates uncommitted changes. Kill switch:
+    # AQ_LEDGER_SYNC=0. Without forge credentials the unit stops after the local commit and logs the pending land.
+    (lib.mkIf (roleEnabled && cfg.deployment.ledgerSync.enable) {
+      systemd.services.aq-ledger-sync = {
+        description = "Land main-checkout ledger appends as one PR and restore the checkout";
+        after = ["network-online.target"];
+        wants = ["network-online.target"];
+        path = [pkgs.git pkgs.coreutils pkgs.python3 pkgs.bash pkgs.util-linux];
+        serviceConfig = {
+          Type = "oneshot";
+          User = cfg.primaryUser;
+          WorkingDirectory = cfg.mcpServers.repoPath;
+          Environment = [
+            "HOME=${config.users.users.${cfg.primaryUser}.home}"
+            "GIT_TERMINAL_PROMPT=0"
+            "PATH=${cfg.mcpServers.repoPath}/scripts/ai:/run/current-system/sw/bin"
+          ];
+          ExecStart = "${pkgs.python3}/bin/python3 ${cfg.mcpServers.repoPath}/scripts/ai/aq-ledger-sync --repo ${cfg.mcpServers.repoPath}";
+          StandardOutput = "journal";
+          StandardError = "journal";
+          NoNewPrivileges = true;
+          ProtectSystem = "strict";
+          ProtectHome = "read-only";
+          ReadWritePaths = [cfg.mcpServers.repoPath];
+          PrivateTmp = true;
+          Nice = 19;
+          CPUWeight = 20;
+          TimeoutStartSec = "1h";
+          MemoryMax = "1G";
+        };
+      };
+
+      systemd.timers.aq-ledger-sync = {
+        description = "Daily main-checkout ledger sync";
+        wantedBy = ["timers.target"];
+        timerConfig = {
+          OnCalendar = "daily";
+          RandomizedDelaySec = "30min";
+          Persistent = true;
+          Unit = "aq-ledger-sync.service";
         };
       };
     })
