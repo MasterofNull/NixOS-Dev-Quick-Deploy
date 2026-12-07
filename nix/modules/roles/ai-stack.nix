@@ -151,6 +151,7 @@ let
       printf '%s\n' "$2" > "$meta_tmp" && mv -fT -- "$meta_tmp" "$1"
     )
   '';
+  llamaHasCacheReuse = lib.versionAtLeast pkgs.llama-cpp.version "12503";
   mutableOptimizerDir = cfg.deployment.mutableSpaces.aiStackOptimizerDir;
   mutableLogDir = cfg.deployment.mutableSpaces.aiStackLogDir;
   mutableRsiDir = cfg.deployment.mutableSpaces.aiStackRsiDir;
@@ -1336,6 +1337,10 @@ in {
               "--cache-type-v"
               llama.kvCacheType
             ])
+            ++ (lib.optionals (llamaHasCacheReuse && llama.cacheReuse > 0) [
+              "--cache-reuse"
+              (toString llama.cacheReuse)
+            ])
             # b12503+ replaced --mmap/--mlock with --load-mode, and its "auto" mode drops
             # mmap when a device reports no mmap support (RADV Renoir iGPU does). The CPU
             # layers then land in a pinned Vulkan_Host buffer larger than GTT, and the
@@ -2317,7 +2322,7 @@ in {
       };
     })
 
-    # Scheduled AI stack health monitor — runs aq-qa 0 every 15 min and pushes
+    # Scheduled AI stack health monitor — runs aq-qa 0 every hour and pushes
     # failures to the attention queue so they surface on the next shell prompt.
     (lib.mkIf roleEnabled {
       systemd.services.ai-stack-health-monitor = {
@@ -2358,7 +2363,7 @@ in {
           ];
           PrivateTmp = true;
           # TimeoutStartSec: must exceed harness subprocess timeout + margin for cleanup.
-          # Subprocess timeout is 705s; add 60s margin = 765s (< 15min timer period).
+          # The subprocess timeout is 705s. Allow another 60s for cleanup within the hourly period.
           TimeoutStartSec = "765";
           # MemoryMax: measured MemoryPeak 1.2G with all checks running (2026-11-26); 2048M ~1.7x headroom, a kill would silence the alert pipeline.
           MemoryMax = "2048M";
@@ -2366,11 +2371,11 @@ in {
       };
 
       systemd.timers.ai-stack-health-monitor = {
-        description = "AI stack health monitor timer (every 15 min)";
+        description = "AI stack health monitor timer (hourly)";
         wantedBy = ["timers.target"];
         timerConfig = {
           OnBootSec = "5min";
-          OnUnitActiveSec = "15min";
+          OnUnitActiveSec = "60min";
           Persistent = false;
         };
       };
@@ -2643,30 +2648,43 @@ in {
     # Runs aq-gap-import which: reads query-gaps.jsonl → gemini generates docs
     # → AIDB import → rebuild-qdrant-collections (closes gap→knowledge→Qdrant loop).
     (lib.mkIf roleEnabled {
-      systemd.services.ai-gap-import = {
+      systemd.services.ai-gap-import = let
+        stateName = "ai-gap-import";
+        stateDir = "/var/lib/${stateName}";
+      in {
         description = "AI gap knowledge auto-import (PRSI gap closure)";
         after = ["network-online.target" "ai-aidb.service"];
         wants = ["network-online.target"];
-        # PATH must include bash and common tools for the script's shebang
-        path = [pkgs.bash pkgs.coreutils pkgs.gnugrep pkgs.python3 pkgs.curl pkgs.jq];
+        path = [pkgs.bash pkgs.coreutils pkgs.git pkgs.gnugrep pkgs.gnused pkgs.python3 pkgs.curl pkgs.jq pkgs.postgresql];
         serviceConfig = {
           Type = "oneshot";
           User = cfg.primaryUser;
-          WorkingDirectory = cfg.mcpServers.repoPath;
+          WorkingDirectory = stateDir;
           ExecStart = "${pkgs.bash}/bin/bash ${cfg.mcpServers.repoPath}/scripts/ai/aq-gap-import";
           StandardOutput = "journal";
           StandardError = "journal";
           NoNewPrivileges = true;
           ProtectSystem = "strict";
           ProtectHome = "read-only";
+          StateDirectory = stateName;
+          StateDirectoryMode = "0700";
+          ReadWritePaths = [stateDir];
           PrivateTmp = true;
           # Needs network for Gemini API and Qdrant rebuild
           PrivateNetwork = false;
           MemoryMax = "512M";
           Environment = [
             "GAPS_JSONL=${mutableLogDir}/query-gaps.jsonl"
+            "AQ_DELEGATION_DIR=${stateDir}/.agents/delegation"
+            "GAP_IMPORT_LANE=local"
+            "AIDB_PORT=${toString cfg.mcpServers.aidbPort}"
+            "AIDB_URL=http://127.0.0.1:${toString cfg.mcpServers.aidbPort}"
+            "LLAMA_PORT=${toString llama.port}"
             "MIN_OCCURRENCES=3"
             "MAX_GAPS=5"
+          ] ++ lib.optionals cfg.secrets.enable [
+            "AIDB_API_KEY_FILE=/run/secrets/${cfg.secrets.names.aidbApiKey}"
+            "POSTGRES_PASSWORD_FILE=/run/secrets/${cfg.secrets.names.postgresPassword}"
           ];
         };
       };

@@ -82,7 +82,6 @@ in {
     shortPeriodNames = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [
-        "ai-stack-health-monitor"
         "ai-rsi-sweep"
         "ai-prsi-rsi-dispatch"
         "ai-auto-remediate"
