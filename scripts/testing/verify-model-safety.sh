@@ -120,14 +120,14 @@ echo -e "✓ GGUF magic bytes verified"
 first_4kb=" $(od -An -tx1 -N4096 "${MODEL_PATH}" 2>/dev/null | tr -s ' \n' '  ' || echo "") "
 
 # Check for pickle protocol 4 (\\x80\\x04 = 8004 in hex)
-if echo "${first_4kb}" | grep -q " 80 04 "; then
+if [[ "${first_4kb}" == *" 80 04 "* ]]; then
   printf '%s\n' "ERROR: Pickle protocol 4 magic bytes (\\x80\\x04) detected in first 4KB" >&2
   echo "GGUF files should NOT contain pickle data. This model may be malicious." >&2
   exit 1
 fi
 
 # Check for pickle protocol 5 (\\x80\\x05 = 8005 in hex)
-if echo "${first_4kb}" | grep -q " 80 05 "; then
+if [[ "${first_4kb}" == *" 80 05 "* ]]; then
   printf '%s\n' "ERROR: Pickle protocol 5 magic bytes (\\x80\\x05) detected in first 4KB" >&2
   echo "GGUF files should NOT contain pickle data. This model may be malicious." >&2
   exit 1
@@ -164,8 +164,7 @@ elif [[ -n "${HF_REPO}" ]]; then
   hf_api_json="$(curl -sf --connect-timeout 10 --max-time 30 "${HF_API_BASE}/models/${HF_REPO}/revision/main" 2>/dev/null || echo "")"
   hf_commit_to_record="$(
     printf '%s' "${hf_api_json}" \
-      | sed -n 's/.*"oid"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-      | head -n 1
+      | sed -n 's/.*"oid"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p; T; q'
   )"
   if [[ -z "${hf_commit_to_record}" ]]; then
     echo -e "Warning: Could not fetch commit hash from HuggingFace API for ${HF_REPO}" >&2
