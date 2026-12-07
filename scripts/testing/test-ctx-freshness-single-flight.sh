@@ -20,7 +20,7 @@ n() { [[ -f "$T/calls.log" ]] && wc -l <"$T/calls.log" || echo 0; }
 ens "$T/repo" 900 >/dev/null; sleep 0.3
 ens "$T/repo" 900 >/dev/null; sleep 0.3
 [[ "$(n)" == 1 ]] || { echo "FAIL: debounce let $(n) builds start"; exit 1; }
-rg -q 'nice=19' "$T/calls.log" || { echo "FAIL: build not niced: $(cat "$T/calls.log")"; exit 1; }
+grep -q 'nice=19' "$T/calls.log" || { echo "FAIL: build not niced: $(cat "$T/calls.log")"; exit 1; }
 
 # debounce off, build still running, other worktree: single-flight lock must stop a second build
 ens "$T/wt2" 0 >/dev/null; sleep 0.3
@@ -32,7 +32,8 @@ ens "$T/wt2" 0 >/dev/null; sleep 0.3
 # Delay the second launcher until the first has released the real repo-wide lock. Both foreground callers see
 # an expired stamp; the second launcher must re-check it after acquiring the lock rather than start another build.
 sleep 1.5
-export AQ_TEST_TMP="$T" AQ_TEST_REAL_FLOCK="$(command -v flock)"
+AQ_TEST_REAL_FLOCK="$(command -v flock)"
+export AQ_TEST_TMP="$T" AQ_TEST_REAL_FLOCK
 cat >"$T/bin/flock" <<'STUB'
 #!/usr/bin/env bash
 counter="$AQ_TEST_TMP/flock-count"
