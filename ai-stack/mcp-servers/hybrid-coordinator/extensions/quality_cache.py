@@ -269,7 +269,7 @@ def get_cached_response(
 def cache_response(
     query: str,
     response: str,
-    quality_score: float,
+    quality_score: Optional[float],
     confidence: float,
     context: Optional[Dict[str, Any]] = None,
     ttl_seconds: int = CACHE_TTL_SECONDS,
@@ -280,7 +280,7 @@ def cache_response(
     Args:
         query: The user query
         response: The response to cache
-        quality_score: Critic quality score (0-100)
+        quality_score: Critic score (0-100), or None to use text coverage
         confidence: Reflection confidence (0.0-1.0)
         context: Optional context
         ttl_seconds: Time-to-live in seconds
@@ -290,10 +290,22 @@ def cache_response(
     """
     global _cache_metrics, _response_cache
 
-    # Only cache high-quality responses
-    if quality_score < CACHE_QUALITY_THRESHOLD:
+    if not isinstance(response, str) or not response.strip():
+        return False
+
+    if quality_score is None:
+        # Completed synthesis has no critic score on the normal search path.
+        # Use bounded text coverage as a cache heuristic.
+        word_count = len(response.split(maxsplit=29))
+        quality_score = CACHE_QUALITY_THRESHOLD + (100.0 - CACHE_QUALITY_THRESHOLD) * word_count / 30
+
+    if (
+        isinstance(quality_score, bool)
+        or not isinstance(quality_score, (float, int))
+        or not CACHE_QUALITY_THRESHOLD <= quality_score <= 100.0
+    ):
         logger.debug(
-            f"Skipping cache: low quality {quality_score:.1f} < {CACHE_QUALITY_THRESHOLD}"
+            "Skipping cache: score %r outside the accepted range", quality_score
         )
         return False
 

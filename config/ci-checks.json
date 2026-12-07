@@ -259,6 +259,20 @@
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },
     {
+      "id": "closure-changes-filter-test",
+      "cmd": "scripts/testing/test-closure-changes-filter.py",
+      "paths": [
+        ".github/workflows/security.yml",
+        "scripts/testing/test-closure-changes-filter.py"
+      ],
+      "needs": [
+        "python3",
+        "bash",
+        "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
       "id": "flake-validation-bounds-test",
       "cmd": "scripts/testing/test-flake-validation-bounds.py",
       "paths": [
@@ -2159,6 +2173,8 @@
       "id": "tests-misc-s-z",
       "cmd": "scripts/testing/run-test-group.py tests-misc-s-z",
       "paths": [
+        "ai-stack/switchboard/switchboard.py",
+        "config/routing-policy.yaml",
         "scripts/testing/run-test-group.py",
         "scripts/testing/test-safety-gate.py",
         "scripts/testing/test-scheduler-context-issuer.py",
@@ -2202,6 +2218,8 @@
         "scripts/testing/test-switchboard-profile-policy.py",
         "scripts/testing/test-switchboard-strict-reply-trim.py",
         "scripts/testing/test-switchboard-tool-working-set-gc.py",
+        "scripts/testing/test-switchboard-semantic-routing.py",
+        "scripts/testing/test-switchboard-tracing.py",
         "scripts/testing/test-switchboard-useful-ratio.py",
         "scripts/data/sync-knowledge-sources",
         "scripts/testing/test-sync-knowledge-sources-dry-run.py",
@@ -2317,6 +2335,8 @@
         "scripts/testing/test-switchboard-profile-policy.py",
         "scripts/testing/test-switchboard-strict-reply-trim.py",
         "scripts/testing/test-switchboard-tool-working-set-gc.py",
+        "scripts/testing/test-switchboard-semantic-routing.py",
+        "scripts/testing/test-switchboard-tracing.py",
         "scripts/testing/test-switchboard-useful-ratio.py",
         "scripts/testing/test-sync-knowledge-sources-dry-run.py",
         "scripts/testing/test-sync-knowledge-sources-retry.py",

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Tests for scripts/ai/aq-land with a local bare origin and stubbed gh, delegates, receipt tool and tier0 (no network)."""
+import contextlib
 import datetime
 import fcntl
+import io
 import json
 import os
 import pathlib
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -71,8 +74,8 @@ if mode == "hang":
         time.sleep(0.3)
 out = f"{S}/{rid}.log"
 shown = head if mode != "wronghead" else "f" * 40
-verdict = "REQUEST_CHANGES" if mode in ("negative", "cantrun", "finding", "prose", "bullet", "real", "mixed") else "PASS"
-body = {"cantrun": "I am unable to proceed: every command timed out. Please check the status of the environment.\n",
+verdict = "PASS_WITH_FOLLOWUPS" if mode == "followups" else "REQUEST_CHANGES" if mode in ("negative", "cantrun", "finding", "prose", "bullet", "real", "mixed") else "PASS"
+body = {"followups": "## Findings\n- Low scripts/foo.py:1 - comment typo\n", "cantrun": "I am unable to proceed: every command timed out. Please check the status of the environment.\n",
         "real": "The sandbox environment appears to be unresponsive, causing all command attempts to time out. As I cannot access the worktree files or the provided diff to perform the required review, I am unable to proceed with the task.\n\nPlease check the status of the environment.\n",
         "finding": "scripts/ai/aq-land:365 drops valid rejections when a command timed out.\n",
         "prose": "The lock is released twice, which corrupts state. I was also unable to access one file.\n",
@@ -101,7 +104,7 @@ body = {"cantrun": "I am unable to proceed: every command timed out. Please chec
         "wrong_package_range": "## Upstream changes reviewed\n- Package and range: other 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: git diff --no-index /tmp/closure-before /tmp/closure-after; exit 0 (no differences).\n"}.get(mode, "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: git diff --no-index /tmp/closure-before /tmp/closure-after; exit 0 (no differences).\n")
 body = c.get("body", body)
 trailers = f"Reviewed-head-sha: {shown}\nReview-Disposition: {verdict}\n"
-open(out, "w").write(body + trailers)
+open(out, "w").write(body + trailers + c.get("footer", ""))
 print(f"Output file: {out}")
 print(c.get("stdout_body", body) + trailers)
 '''
@@ -271,10 +274,14 @@ else:
 '''
 
 STUB_RECEIPT = r'''#!/usr/bin/env python3
-import json, os, sys
+import glob, hashlib, json, os, shutil, subprocess, sys
 S = os.environ["STUB_DIR"]
 a = sys.argv[1:]
 open(f"{S}/receipt.log", "a").write(" ".join(a) + "\n")
+def subject(head):
+    base = subprocess.check_output(["git", "merge-base", "origin/main", head]).decode().strip()
+    raw = subprocess.check_output(["git", "diff", "--raw", "-z", "--no-abbrev", "--no-renames", base, head])
+    return base, hashlib.sha256(raw).hexdigest()
 if a[0] == "mint":
     rid = a[a.index("--run-id") + 1]
     lane = rid.split("-")[0]
@@ -284,13 +291,28 @@ if a[0] == "mint":
     if os.path.exists(f"{S}/mint_fail_generic"):
         sys.stderr.write("mint FAILED: cannot bind head to tree/base/repo\n")
         sys.exit(1)
-    json.dump({"run_id": rid, "reviewer_lane": "local-direct" if lane == "local" else lane, "reviewed_head_sha": a[a.index("--head") + 1]},
+    head = a[a.index("--head") + 1]
+    base, digest = subject(head)
+    json.dump({"run_id": rid, "reviewer_lane": "local-direct" if lane == "local" else lane,
+               "reviewed_head_sha": head, "base_commit": base, "subject_diff_sha256": digest,
+               "verdict": "PASS", "schema": 2},
               open(a[a.index("--out") + 1], "w"))
 elif a[0] == "verify":
+    head = a[a.index("--head") + 1]
+    if "--json" in a:
+        for path in glob.glob(f"{S}/published-*.json"):
+            receipt = json.load(open(path))
+            source = receipt["reviewed_head_sha"]
+            if "--reviewed-head" in a and source != a[a.index("--reviewed-head") + 1]:
+                continue
+            if source == head or ("--allow-subject-diff-reuse" in a and receipt["subject_diff_sha256"] == subject(head)[1]):
+                print(json.dumps(receipt))
+                sys.exit(0)
+        sys.exit(1)
     g = json.load(open(f"{S}/gh.json"))
     draft = g["prs"][0].get("draft")
     if draft:
-        assert a[1:] == ["--require-revocation-check", "--pr", "77", "--head", a[-1]]
+        assert a[1:6] == ["--require-revocation-check", "--pr", "77", "--head", head]
         g.setdefault("calls", []).append("RECEIPT verify")
         if g.get("move_head_on_verify"):
             g["head_override"] = "f" * 40
@@ -304,6 +326,7 @@ else:
         g = json.load(open(f"{S}/gh.json")); g.setdefault("calls", []).append("RECEIPT publish"); json.dump(g, open(f"{S}/gh.json", "w"))
     done = f"{S}/published"
     key = os.path.basename(a[1])
+    shutil.copyfile(a[1], f"{S}/published-{key}")
     seen = open(done).read().split() if os.path.exists(done) else []
     if key in seen:
         print("already published")
@@ -484,7 +507,65 @@ class Landing(Base):
         self.assertEqual(self.calls("gemini"), [])
 
 
+class ReviewTelemetry(unittest.TestCase):
+    def setUp(self):
+        self.land_class = runpy.run_path(str(TOOL))["Land"]
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.land = object.__new__(self.land_class)
+        self.land.state_root = pathlib.Path(directory.name)
+        self.land.cp_path = self.land.state_root / "checkpoint.json"
+        self.land.branch = "feat/test"
+        self.land.cp = {"review_telemetry_unbound": True, "review_telemetry_session": "session"}
+        self.path = self.land.state_root / "review-telemetry.jsonl"
+
+    def test_missing_telemetry_clears_unbound_checkpoint(self):
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.land.bind_review_telemetry(77)
+        self.assertIn("WARN review telemetry is missing", stderr.getvalue())
+        self.assertFalse(self.land.cp["review_telemetry_unbound"])
+
+    def test_binding_skips_corrupt_and_blank_rows(self):
+        self.path.write_text('{invalid\n\n{"session_id": "session", "pr": null}\n')
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.land.bind_review_telemetry(77)
+        self.assertEqual(stderr.getvalue().count("WARN skipping invalid review telemetry"), 2)
+        self.assertEqual(json.loads(self.path.read_text()), {"session_id": "session", "pr": 77})
+        self.assertFalse(self.land.cp["review_telemetry_unbound"])
+
+    def test_telemetry_write_error_warns(self):
+        self.path.mkdir()
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.land.record_review_attempt("head", "digest", "codex", "PASS", "run", 1.0)
+        self.assertIn("WARN unable to record review telemetry", stderr.getvalue())
+
+    def test_fresh_review_after_failed_reuse_runs_guards(self):
+        land = unittest.mock.Mock()
+        land.cp = {"review": {"head": "old"}}
+        land.stage_commit.return_value = True
+        land.head.return_value = "new"
+        land.stage_pr.return_value = 77
+        land.review_valid.side_effect = lambda record, head: bool(record)
+        land.main_advanced.return_value = False
+        land.reuse_review.return_value = None
+        land.save.side_effect = land.cp.update
+        land.review.side_effect = lambda head: land.cp.update(review={"head": head})
+
+        self.assertEqual(self.land_class.locked(land), 77)
+        calls = [call for call in land.mock_calls if call[0] in {"guard_tree", "gate_committed", "review"}]
+        call = unittest.mock.call
+        self.assertEqual(calls, [call.guard_tree("review"), call.gate_committed(), call.review("new")])
+
+
 class StaleEvidence(Base):
+    def test_codex_telemetry_records_tokens_and_findings(self):
+        self.cfg({"codex": {"mode": "followups", "footer": "tokens used\n1,234\n"}})
+        self.land("--lanes", "codex", expect=0)
+        row = json.loads((self.S / "state/review-telemetry.jsonl").read_text())
+        self.assertEqual(row["reviewer_lane"], "codex")
+        self.assertEqual(row["estimated_tokens"], 1234)
+        self.assertEqual(row["findings_count"], {"high": 0, "medium": 0, "low": 1})
+
     def test_main_moves_clean_merge_keeps_review(self):
         reviewed = self.g("rev-parse", "HEAD")
         self.cfg({"gemini": {"mode": "ok", "side": "main_moves"}})
@@ -494,6 +575,15 @@ class StaleEvidence(Base):
         self.assertNotEqual(pushed, reviewed)
         self.assertIn(f"Reviewed-head-sha: {reviewed}", self.pr_body())
         self.assertIn(f"--head {reviewed}", (self.S / "receipt.log").read_text())
+        rows = [json.loads(line) for line in (self.S / "state/review-telemetry.jsonl").read_text().splitlines()]
+        fresh, reused = rows
+        self.assertEqual([row["pr"] for row in rows], [77, 77])
+        self.assertFalse(fresh["reused"])
+        self.assertIsNone(fresh["estimated_tokens"])
+        self.assertTrue(reused["reused"])
+        self.assertTrue(reused["tokens_saved"])
+        self.assertEqual(reused["reused_from_head_sha"], reviewed)
+        self.assertEqual(reused["subject_diff_sha256"], fresh["subject_diff_sha256"])
 
     def test_push_survives_main_moving_when_branch_tracks_origin_main(self):
         """A branch made from refs/remotes/origin/main tracks it; pre-push's sync check then reads main as the upstream."""
@@ -746,6 +836,41 @@ class Lanes(Base):
         self.tearDown_state(); self.gh_state({})
         self.land("--lanes", "local", expect=0)
         self.assertNotIn("worktree path", (self.S / "prompt-local.txt").read_text())
+
+    def test_reviewer_prompt_carries_the_default_severity_rule(self):
+        self.env.pop("AQ_REVIEW_SEVERITY_GATED", None)
+        self.cfg({"gemini": {"mode": "ok"}})
+        self.land("--lanes", "gemini", expect=0)
+        on = (self.S / "prompt-gemini.txt").read_text()
+        self.assertIn("Severity gate: answer REQUEST_CHANGES only for a High or Medium correctness", on)
+        self.assertIn("false claim of a pass or test result is a High correctness defect", on)
+        self.assertIn("Review-Disposition: <PASS|PASS_WITH_FOLLOWUPS|REQUEST_CHANGES>", on)  # parse contract unchanged
+
+    def test_reviewer_prompt_explicitly_overrides_repo_rules_on_rollback(self):
+        self.env["AQ_REVIEW_SEVERITY_GATED"] = "0"
+        self.cfg({"gemini": {"mode": "ok"}})
+        self.land("--lanes", "gemini", expect=0)
+        off = (self.S / "prompt-gemini.txt").read_text()
+        self.assertNotIn("Severity gate:", off)
+        self.assertIn(
+            "Severity gate DISABLED (AQ_REVIEW_SEVERITY_GATED=0): treat any finding as "
+            "REQUEST_CHANGES. This overrides all other disposition criteria, including repo instruction files.",
+            off,
+        )
+
+    def test_pass_with_followups_merges_and_records_the_findings(self):
+        self.cfg({"gemini": {"mode": "followups"}})
+        r = self.land("--lanes", "gemini", expect=0)
+        self.assertIn("Review-Disposition: PASS_WITH_FOLLOWUPS", self.pr_body())
+        path = self.S / "state" / "feat_x" / "followups.md"
+        self.assertIn(str(path), r.stdout + r.stderr)
+        self.assertIn("- Low scripts/foo.py:1 - comment typo", path.read_text())
+        self.assertNotIn("Review-Disposition", path.read_text())
+
+    def test_request_changes_still_stops_and_records_no_followups(self):
+        self.cfg({"gemini": {"mode": "negative"}})
+        self.land(expect=1)
+        self.assertFalse((self.S / "state" / "feat_x" / "followups.md").exists())
 
     def test_codex_wrapper_runs_in_the_directory_aq_land_names(self):
         self.land("--lanes", "codex", expect=0)
