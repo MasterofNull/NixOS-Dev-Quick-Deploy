@@ -415,6 +415,11 @@ class OffBranch(unittest.TestCase):
         self.publish(self.rec())
         self.assertTrue(any("cannot reuse receipt" in e for e in self.evaluate()))
         self.publish(self.rec(subject_diff_sha256=digest))
+        self.publish({}, name=f"revocations/pr1-{new[:12]}.json", raw='{"reason":"revoked"}')
+        errors = self.evaluate()
+        self.assertTrue(any("REVOKED" in error for error in errors), errors)
+        self.setUp_branch_reset()
+        self.publish(self.rec(subject_diff_sha256=digest))
         self.publish({}, name=f"revocations/pr1-{self.head[:12]}.json", raw='{"reason":"revoked"}')
         self.assertTrue(any("REVOKED" in e for e in self.evaluate()))
 

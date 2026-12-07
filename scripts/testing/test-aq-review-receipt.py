@@ -471,9 +471,17 @@ class T(unittest.TestCase):
         changed = self.g("rev-parse", "HEAD")
         self.assertNotEqual(self._checkout_tool(self.work, "verify", "--pr", "7", "--head", changed, *opts).returncode, 0)
 
+        revoked = self._checkout_tool(self.work, "revoke", "--pr", "7", "--head", merged, "--reason", "test", "--no-rerun")
+        self.assertEqual(revoked.returncode, 0, revoked.stderr)
+        rejected = self._checkout_tool(self.work, *args, *opts)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("target head receipt REVOKED", rejected.stderr)
+
         revoked = self._checkout_tool(self.work, "revoke", "--pr", "7", "--head", head, "--reason", "test", "--no-rerun")
         self.assertEqual(revoked.returncode, 0, revoked.stderr)
-        self.assertNotEqual(self._checkout_tool(self.work, *args, *opts).returncode, 0)
+        rejected = self._checkout_tool(self.work, "verify", "--pr", "7", "--head", head, *opts)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("REVOKED", rejected.stderr)
 
     def _shared_review(self, delegation_dir, output_file):
         review = self.log.read_text()

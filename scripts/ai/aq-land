@@ -811,27 +811,46 @@ class Land:
                "reused": reused_from is not None, "reused_from_head_sha": reused_from, "tokens_saved": reused_from is not None,
                "findings_count": counts, "duration_s": round(duration, 3), "estimated_tokens": estimated_tokens}
         path = self.state_root / "review-telemetry.jsonl"
-        with path.with_suffix(".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            with path.open("a") as stream:
-                stream.write(json.dumps(row) + "\n")
-        self.save(review_round=round_number, review_telemetry_session=session,
-                  review_telemetry_unbound=self.cp.get("review_telemetry_unbound") or row["pr"] is None)
+        try:
+            with path.with_suffix(".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with path.open("a") as stream:
+                    stream.write(json.dumps(row) + "\n")
+            self.save(review_round=round_number, review_telemetry_session=session,
+                      review_telemetry_unbound=self.cp.get("review_telemetry_unbound") or row["pr"] is None)
+        except OSError as exc:
+            print(f"aq-land: WARN unable to record review telemetry: {exc}", file=sys.stderr)
 
     def bind_review_telemetry(self, pr):
         if not self.cp.get("review_telemetry_unbound"):
             return
         path = self.state_root / "review-telemetry.jsonl"
-        with path.with_suffix(".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            rows = [json.loads(line) for line in path.read_text().splitlines()]
-            for row in rows:
-                if row.get("session_id") == self.cp["review_telemetry_session"] and row.get("pr") is None:
-                    row["pr"] = pr
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text("".join(json.dumps(row) + "\n" for row in rows))
-            tmp.replace(path)
-        self.save(review_telemetry_unbound=False)
+        try:
+            with path.with_suffix(".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                try:
+                    lines = path.read_bytes().splitlines()
+                except FileNotFoundError:
+                    print(f"aq-land: WARN review telemetry is missing: {path}", file=sys.stderr)
+                else:
+                    rows = []
+                    for number, line in enumerate(lines, 1):
+                        try:
+                            row = json.loads(line)
+                        except (json.JSONDecodeError, UnicodeDecodeError):
+                            row = None
+                        if not isinstance(row, dict):
+                            print(f"aq-land: WARN skipping invalid review telemetry at {path}:{number}", file=sys.stderr)
+                            continue
+                        if row.get("session_id") == self.cp.get("review_telemetry_session") and row.get("pr") is None:
+                            row["pr"] = pr
+                        rows.append(row)
+                    tmp = path.with_suffix(".tmp")
+                    tmp.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                    tmp.replace(path)
+            self.save(review_telemetry_unbound=False)
+        except OSError as exc:
+            print(f"aq-land: WARN unable to bind review telemetry: {exc}", file=sys.stderr)
 
     def _run_once(self, lane, head, pfile, model=""):
         agent, hard, stall = LANES[lane]
@@ -1814,7 +1833,7 @@ class Land:
                 rec = self.reuse_review(n, head)
                 if rec is None:
                     self.save(review={})
-                    self.review(head)
+                    gated = False
                     continue
             break
         self.stage_ready(n, rec, head)

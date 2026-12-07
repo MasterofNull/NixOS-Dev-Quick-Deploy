@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Tests for scripts/ai/aq-land with a local bare origin and stubbed gh, delegates, receipt tool and tier0 (no network)."""
+import contextlib
 import datetime
 import fcntl
+import io
 import json
 import os
 import pathlib
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -101,7 +104,7 @@ body = {"followups": "## Findings\n- Low scripts/foo.py:1 - comment typo\n", "ca
         "wrong_package_range": "## Upstream changes reviewed\n- Package and range: other 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: git diff --no-index /tmp/closure-before /tmp/closure-after; exit 0 (no differences).\n"}.get(mode, "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: git diff --no-index /tmp/closure-before /tmp/closure-after; exit 0 (no differences).\n")
 body = c.get("body", body)
 trailers = f"Reviewed-head-sha: {shown}\nReview-Disposition: {verdict}\n"
-open(out, "w").write(body + trailers)
+open(out, "w").write(body + trailers + c.get("footer", ""))
 print(f"Output file: {out}")
 print(c.get("stdout_body", body) + trailers)
 '''
@@ -504,7 +507,65 @@ class Landing(Base):
         self.assertEqual(self.calls("gemini"), [])
 
 
+class ReviewTelemetry(unittest.TestCase):
+    def setUp(self):
+        self.land_class = runpy.run_path(str(TOOL))["Land"]
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.land = object.__new__(self.land_class)
+        self.land.state_root = pathlib.Path(directory.name)
+        self.land.cp_path = self.land.state_root / "checkpoint.json"
+        self.land.branch = "feat/test"
+        self.land.cp = {"review_telemetry_unbound": True, "review_telemetry_session": "session"}
+        self.path = self.land.state_root / "review-telemetry.jsonl"
+
+    def test_missing_telemetry_clears_unbound_checkpoint(self):
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.land.bind_review_telemetry(77)
+        self.assertIn("WARN review telemetry is missing", stderr.getvalue())
+        self.assertFalse(self.land.cp["review_telemetry_unbound"])
+
+    def test_binding_skips_corrupt_and_blank_rows(self):
+        self.path.write_text('{invalid\n\n{"session_id": "session", "pr": null}\n')
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.land.bind_review_telemetry(77)
+        self.assertEqual(stderr.getvalue().count("WARN skipping invalid review telemetry"), 2)
+        self.assertEqual(json.loads(self.path.read_text()), {"session_id": "session", "pr": 77})
+        self.assertFalse(self.land.cp["review_telemetry_unbound"])
+
+    def test_telemetry_write_error_warns(self):
+        self.path.mkdir()
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.land.record_review_attempt("head", "digest", "codex", "PASS", "run", 1.0)
+        self.assertIn("WARN unable to record review telemetry", stderr.getvalue())
+
+    def test_fresh_review_after_failed_reuse_runs_guards(self):
+        land = unittest.mock.Mock()
+        land.cp = {"review": {"head": "old"}}
+        land.stage_commit.return_value = True
+        land.head.return_value = "new"
+        land.stage_pr.return_value = 77
+        land.review_valid.side_effect = lambda record, head: bool(record)
+        land.main_advanced.return_value = False
+        land.reuse_review.return_value = None
+        land.save.side_effect = land.cp.update
+        land.review.side_effect = lambda head: land.cp.update(review={"head": head})
+
+        self.assertEqual(self.land_class.locked(land), 77)
+        calls = [call for call in land.mock_calls if call[0] in {"guard_tree", "gate_committed", "review"}]
+        call = unittest.mock.call
+        self.assertEqual(calls, [call.guard_tree("review"), call.gate_committed(), call.review("new")])
+
+
 class StaleEvidence(Base):
+    def test_codex_telemetry_records_tokens_and_findings(self):
+        self.cfg({"codex": {"mode": "followups", "footer": "tokens used\n1,234\n"}})
+        self.land("--lanes", "codex", expect=0)
+        row = json.loads((self.S / "state/review-telemetry.jsonl").read_text())
+        self.assertEqual(row["reviewer_lane"], "codex")
+        self.assertEqual(row["estimated_tokens"], 1234)
+        self.assertEqual(row["findings_count"], {"high": 0, "medium": 0, "low": 1})
+
     def test_main_moves_clean_merge_keeps_review(self):
         reviewed = self.g("rev-parse", "HEAD")
         self.cfg({"gemini": {"mode": "ok", "side": "main_moves"}})

@@ -28,8 +28,34 @@ git diff --check
 
 ## Validation Evidence
 
-- The landing, receipt, and CI disposition suites passed 178, 46, and 53 tests respectively. The CI suite emitted a socket `ResourceWarning` from a test fixture.
-- Python compilation and the diff whitespace check passed. Ruff reported the same 10 B904 diagnostics as the baseline.
+The following output excerpts are from the review-fix validation run.
+
+```text
+$ python3 scripts/testing/test-aq-land.py
+----------------------------------------------------------------------
+Ran 183 tests in 112.859s
+
+OK
+```
+
+```text
+$ python3 scripts/testing/test-aq-review-receipt.py
+----------------------------------------------------------------------
+Ran 46 tests in 59.126s
+
+OK
+```
+
+```text
+$ python3 scripts/testing/test-review-disposition-check.py
+----------------------------------------------------------------------
+Ran 53 tests in 17.419s
+
+OK
+```
+
+The disposition suite emitted a socket `ResourceWarning` from a test fixture. Python compilation and the diff whitespace check exited successfully without output. The original slice's Ruff run reported the same 10 B904 diagnostics as its baseline.
+
 - Fixture coverage exercises reuse after a clean upstream merge, reviewer skipping, edits and conflict resolutions that change the diff digest, revocation, legacy exact-head verification, and telemetry for fresh and reused reviews.
 - The CI disposition check retains its clean upstream merge proof and verifies the receipt hash, receipt revocation, and the original and current PR diffs.
 

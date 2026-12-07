@@ -18,6 +18,7 @@ except Exception:
     pass
 
 import argparse
+from functools import cache
 import hashlib
 import importlib.util
 import json
@@ -651,7 +652,7 @@ def cmd_revoke(a) -> int:
     return result
 
 
-def verify_target(data, root, reg, revoked, a):
+def verify_target(data, root, reg, revoked, a, pinned_main):
     if not isinstance(data, dict) or data.get("_unreadable"):
         return ["no readable receipt"]
     reviewed = data.get("reviewed_head_sha")
@@ -671,8 +672,8 @@ def verify_target(data, root, reg, revoked, a):
     if _rkey(a.pr, a.head) in revoked:
         return ["target head receipt REVOKED"]
     try:
-        base = _fetch_pinned(root, a.remote, "refs/heads/main")
-        if (data.get("repo") == _repo_slug(root)
+        base = pinned_main()
+        if (base and data.get("repo") == _repo_slug(root)
                 and data.get("tree") == _git(root, "rev-parse", f"{reviewed}^{{tree}}")
                 and crd.subject_reuse(data, a.head, base, root)):
             return []
@@ -700,15 +701,17 @@ def cmd_verify(a) -> int:
             key = _rkey(a.pr, a.reviewed_head or a.head)
             receipts = _branch_json(root, tip, "receipts", prefix if a.allow_subject_diff_reuse and not a.reviewed_head else key) if tip else {}
             candidates = []
-            for k in [key, *sorted(receipts.keys() - {key}, reverse=True)]:
-                if k not in receipts:
-                    continue
-                data = receipts[k]
+            for k, data in receipts.items():
                 if (not isinstance(data, dict) or data.get("pr") != a.pr
                         or _rkey(a.pr, data.get("reviewed_head_sha")) != k
                         or (k == key and (a.reviewed_head or a.head) != data.get("reviewed_head_sha"))):
                     raise ValueError("published receipt pr/head does not match its path")
                 candidates.append(data)
+            candidates.sort(key=lambda data: (
+                data["reviewed_head_sha"] == (a.reviewed_head or a.head),
+                _ts(data.get("created_at")) or float("-inf"),
+                data["reviewed_head_sha"],
+            ), reverse=True)
     except (subprocess.SubprocessError, OSError, ValueError) as exc:
         print(f"verify FAILED: cannot read receipt ({exc.__class__.__name__}); failing closed", file=sys.stderr)
         return 1
@@ -717,9 +720,16 @@ def cmd_verify(a) -> int:
             print(f"verify FAILED: {rerr}; failing closed", file=sys.stderr)
             return 1
         print(f"verify WARN: {rerr}", file=sys.stderr)
+    @cache
+    def pinned_main():
+        try:
+            return _fetch_pinned(root, a.remote, "refs/heads/main")
+        except (subprocess.SubprocessError, OSError, ValueError):
+            return None
+
     errs = [f"no readable published receipt for PR {a.pr} on {RECEIPT_BRANCH}"]
     for data in candidates:
-        errs = verify_target(data, root, reg, revoked, a)
+        errs = verify_target(data, root, reg, revoked, a, pinned_main)
         if not errs:
             print(json.dumps(data) if a.json else "receipt OK")
             return 0
