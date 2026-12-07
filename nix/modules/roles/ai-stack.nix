@@ -45,8 +45,7 @@ let
   llama = ai.llamaCpp;
   swb = ai.switchboard;
   dataDir = "/var/lib/llama-cpp";
-  llamaSlotsDir = "${dataDir}/slots";
-  llamaHasSlotCache = lib.versionAtLeast pkgs.llama-cpp.version "12503";
+  llamaHasCacheReuse = lib.versionAtLeast pkgs.llama-cpp.version "12503";
   mutableOptimizerDir = cfg.deployment.mutableSpaces.aiStackOptimizerDir;
   mutableLogDir = cfg.deployment.mutableSpaces.aiStackLogDir;
   mutableRsiDir = cfg.deployment.mutableSpaces.aiStackRsiDir;
@@ -1123,7 +1122,6 @@ in {
       systemd.tmpfiles.rules = [
         "d /var/lib/llama-cpp 0750 llama llama -"
         "d /var/lib/llama-cpp/models 0750 llama llama -"
-        "d ${llamaSlotsDir} 0700 llama llama -"
         # Log directory writable by llama service
         "d /var/log/llama-cpp 0750 llama llama -"
         # Phase B: Persistent worktrees for multi-agent isolation
@@ -1228,13 +1226,9 @@ in {
               "--cache-type-v"
               llama.kvCacheType
             ])
-            ++ (lib.optionals (llamaHasSlotCache && llama.cacheReuse > 0) [
+            ++ (lib.optionals (llamaHasCacheReuse && llama.cacheReuse > 0) [
               "--cache-reuse"
               (toString llama.cacheReuse)
-            ])
-            ++ (lib.optionals llamaHasSlotCache [
-              "--slot-save-path"
-              "${llamaSlotsDir}/"
             ])
             # b12503+ replaced --mmap/--mlock with --load-mode, and its "auto" mode drops
             # mmap when a device reports no mmap support (RADV Renoir iGPU does). The CPU
@@ -2209,7 +2203,7 @@ in {
           ];
           PrivateTmp = true;
           # TimeoutStartSec: must exceed harness subprocess timeout + margin for cleanup.
-          # Subprocess timeout is 705s; add 60s margin = 765s (< 15min timer period).
+          # The subprocess timeout is 705s. Allow another 60s for cleanup within the hourly period.
           TimeoutStartSec = "765";
           # MemoryMax: measured MemoryPeak 1.2G with all checks running (2026-11-26); 2048M ~1.7x headroom, a kill would silence the alert pipeline.
           MemoryMax = "2048M";

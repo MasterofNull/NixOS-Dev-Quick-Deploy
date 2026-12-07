@@ -47,6 +47,21 @@ git diff --check
 - The catalog journal recorded curl exit 6 during DNS resolution. The rendered template passed user-unit verification with a 30-second restart delay and at most three starts within 300 seconds.
 - All 17 tests in the existing gap-import regression suite passed. Python, shell, JSON, and whitespace checks passed.
 
+## Security and timer follow-up
+
+Delegation `codex-20261206-233648-awt9ul` removed `--slot-save-path` and its tmpfiles directory rule. The confinement design requires the flag to stay unset on the unauthenticated llama-server. In-memory `--cache-reuse` and `q8_0` KV cache settings remain in place. The host evaluation above predates this follow-up.
+
+The timer stagger module now treats the hourly health monitor as a regular timer by removing it from `shortPeriodNames`. Its configured interval remains 60 minutes.
+
+Validation passed for all three Nix files and all 18 Python tests, including a regression check for cache reuse and the absence of slot persistence.
+
+```bash
+nix-instantiate --parse nix/modules/core/options.nix nix/modules/roles/ai-stack.nix nix/modules/core/timer-stagger.nix
+python3 -m py_compile scripts/testing/test-aq-gap-import.py
+python3 scripts/testing/test-aq-gap-import.py
+git diff --check
+```
+
 ## Rollback Plan
 
 Use the normal deployment process to restore the prior Nix generation and prior rendered catalog user unit if activation regresses. The Nix `cacheReuse` setting also accepts `0` to disable chunk reuse independently. Preserve service state directories during rollback.

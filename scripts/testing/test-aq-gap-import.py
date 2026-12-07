@@ -319,6 +319,7 @@ class RuntimeUnitTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         root = SOURCE.parents[1]
         cls.role = (root / "nix/modules/roles/ai-stack.nix").read_text()
+        cls.options = (root / "nix/modules/core/options.nix").read_text()
         cls.catalog = (root / "systemd/aidb-library-catalog-sync.service").read_text()
 
     def test_coordinator_reports_configured_model(self) -> None:
@@ -327,6 +328,19 @@ class RuntimeUnitTests(unittest.TestCase):
             r"systemd\.services\.ai-hybrid-coordinator\.environment\.LLAMA_MODEL_NAME"
             r"\s*=\s*lib\.mkIf\b[^;]+then llama\.activeModel",
         )
+
+    def test_llama_reuses_prompt_cache_without_slot_persistence(self) -> None:
+        self.assertRegex(
+            self.options,
+            r"cacheReuse\s*=\s*lib\.mkOption\s*\{\s*"
+            r"type = lib\.types\.ints\.unsigned;\s*default = 256;",
+        )
+        self.assertRegex(
+            self.role,
+            r'lib\.optionals \(llamaHasCacheReuse && llama\.cacheReuse > 0\) \[\s*'
+            r'"--cache-reuse"\s*\(toString llama\.cacheReuse\)',
+        )
+        self.assertNotIn("--slot-save-path", self.role)
 
     def test_health_monitor_runs_hourly(self) -> None:
         timer = self.role.split("systemd.timers.ai-stack-health-monitor = {", 1)[1]
