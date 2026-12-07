@@ -73,3 +73,6 @@ The running catalog unit is loaded directly from `~/.config/systemd/user/aidb-li
 ## Hint Feedback
 
 Inspecting the binary named by the running unit established the supported flags. Listing `nixosConfigurations` established the flake key `hyperd-ai-dev` for workstation evaluation. The user unit's fragment path identified the separate activation step.
+
+### Review Follow-up
+- Set `ai-gap-import.service` `WorkingDirectory = stateDir;` (avoiding `EROFS` when delegates create `.agents/sessions` relative to `$PWD`) and exported `AIDB_URL=http://127.0.0.1:${aidbPort}` for `rebuild-qdrant-collections.sh`.

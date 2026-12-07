@@ -2448,7 +2448,7 @@ in {
         serviceConfig = {
           Type = "oneshot";
           User = cfg.primaryUser;
-          WorkingDirectory = cfg.mcpServers.repoPath;
+          WorkingDirectory = stateDir;
           ExecStart = "${pkgs.bash}/bin/bash ${cfg.mcpServers.repoPath}/scripts/ai/aq-gap-import";
           StandardOutput = "journal";
           StandardError = "journal";
@@ -2466,6 +2466,7 @@ in {
             "GAPS_JSONL=${mutableLogDir}/query-gaps.jsonl"
             "AQ_DELEGATION_DIR=${stateDir}/delegation"
             "AIDB_PORT=${toString cfg.mcpServers.aidbPort}"
+            "AIDB_URL=http://127.0.0.1:${toString cfg.mcpServers.aidbPort}"
             "LLAMA_PORT=${toString llama.port}"
             "MIN_OCCURRENCES=3"
             "MAX_GAPS=5"
