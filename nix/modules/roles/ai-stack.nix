@@ -45,6 +45,8 @@ let
   llama = ai.llamaCpp;
   swb = ai.switchboard;
   dataDir = "/var/lib/llama-cpp";
+  llamaSlotsDir = "${dataDir}/slots";
+  llamaHasSlotCache = lib.versionAtLeast pkgs.llama-cpp.version "12503";
   mutableOptimizerDir = cfg.deployment.mutableSpaces.aiStackOptimizerDir;
   mutableLogDir = cfg.deployment.mutableSpaces.aiStackLogDir;
   mutableRsiDir = cfg.deployment.mutableSpaces.aiStackRsiDir;
@@ -1096,6 +1098,13 @@ in {
     # Model path is controlled by mySystem.aiStack.llamaCpp.model; the unit
     # starts automatically once a GGUF file exists at that path.
     (lib.mkIf (roleEnabled && llama.enable) {
+      systemd.services.ai-hybrid-coordinator.environment.LLAMA_MODEL_NAME =
+        lib.mkIf (cfg.mcpServers.enable && ai.backend == "llamacpp") (
+          if llama.activeModel != null
+          then llama.activeModel
+          else lib.removeSuffix ".gguf" hfFile
+        );
+
       users.groups.llama = {};
       users.users.llama = {
         isSystemUser = true;
@@ -1114,6 +1123,7 @@ in {
       systemd.tmpfiles.rules = [
         "d /var/lib/llama-cpp 0750 llama llama -"
         "d /var/lib/llama-cpp/models 0750 llama llama -"
+        "d ${llamaSlotsDir} 0700 llama llama -"
         # Log directory writable by llama service
         "d /var/log/llama-cpp 0750 llama llama -"
         # Phase B: Persistent worktrees for multi-agent isolation
@@ -1217,6 +1227,14 @@ in {
               llama.kvCacheType
               "--cache-type-v"
               llama.kvCacheType
+            ])
+            ++ (lib.optionals (llamaHasSlotCache && llama.cacheReuse > 0) [
+              "--cache-reuse"
+              (toString llama.cacheReuse)
+            ])
+            ++ (lib.optionals llamaHasSlotCache [
+              "--slot-save-path"
+              "${llamaSlotsDir}/"
             ])
             # b12503+ replaced --mmap/--mlock with --load-mode, and its "auto" mode drops
             # mmap when a device reports no mmap support (RADV Renoir iGPU does). The CPU
@@ -2150,7 +2168,7 @@ in {
       };
     })
 
-    # Scheduled AI stack health monitor — runs aq-qa 0 every 15 min and pushes
+    # Scheduled AI stack health monitor — runs aq-qa 0 every hour and pushes
     # failures to the attention queue so they surface on the next shell prompt.
     (lib.mkIf roleEnabled {
       systemd.services.ai-stack-health-monitor = {
@@ -2199,11 +2217,11 @@ in {
       };
 
       systemd.timers.ai-stack-health-monitor = {
-        description = "AI stack health monitor timer (every 15 min)";
+        description = "AI stack health monitor timer (hourly)";
         wantedBy = ["timers.target"];
         timerConfig = {
           OnBootSec = "5min";
-          OnUnitActiveSec = "15min";
+          OnUnitActiveSec = "60min";
           Persistent = false;
         };
       };
@@ -2425,12 +2443,14 @@ in {
     # Runs aq-gap-import which: reads query-gaps.jsonl → gemini generates docs
     # → AIDB import → rebuild-qdrant-collections (closes gap→knowledge→Qdrant loop).
     (lib.mkIf roleEnabled {
-      systemd.services.ai-gap-import = {
+      systemd.services.ai-gap-import = let
+        stateName = "ai-gap-import";
+        stateDir = "/var/lib/${stateName}";
+      in {
         description = "AI gap knowledge auto-import (PRSI gap closure)";
         after = ["network-online.target" "ai-aidb.service"];
         wants = ["network-online.target"];
-        # PATH must include bash and common tools for the script's shebang
-        path = [pkgs.bash pkgs.coreutils pkgs.gnugrep pkgs.python3 pkgs.curl pkgs.jq];
+        path = [pkgs.bash pkgs.coreutils pkgs.git pkgs.gnugrep pkgs.gnused pkgs.python3 pkgs.curl pkgs.jq pkgs.postgresql];
         serviceConfig = {
           Type = "oneshot";
           User = cfg.primaryUser;
@@ -2441,14 +2461,23 @@ in {
           NoNewPrivileges = true;
           ProtectSystem = "strict";
           ProtectHome = "read-only";
+          StateDirectory = stateName;
+          StateDirectoryMode = "0700";
+          ReadWritePaths = [stateDir];
           PrivateTmp = true;
           # Needs network for Gemini API and Qdrant rebuild
           PrivateNetwork = false;
           MemoryMax = "512M";
           Environment = [
             "GAPS_JSONL=${mutableLogDir}/query-gaps.jsonl"
+            "AQ_DELEGATION_DIR=${stateDir}/delegation"
+            "AIDB_PORT=${toString cfg.mcpServers.aidbPort}"
+            "LLAMA_PORT=${toString llama.port}"
             "MIN_OCCURRENCES=3"
             "MAX_GAPS=5"
+          ] ++ lib.optionals cfg.secrets.enable [
+            "AIDB_API_KEY_FILE=/run/secrets/${cfg.secrets.names.aidbApiKey}"
+            "POSTGRES_PASSWORD_FILE=/run/secrets/${cfg.secrets.names.postgresPassword}"
           ];
         };
       };
