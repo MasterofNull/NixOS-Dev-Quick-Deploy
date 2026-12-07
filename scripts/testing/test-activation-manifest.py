@@ -299,6 +299,25 @@ class Case(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("services.aiNew.enable", out)
 
+    def test_escaped_interpolation_preserves_following_option_code(self):
+        prefix = "{ example = ''\n  echo ''${value}\n'';\n"
+        suffix = "  another = ''another string'';\n}\n"
+        declaration_path = "nix/modules/new.nix"
+        config_path = "nix/profiles/p.nix"
+        repo = self.make_repo([entry()], new_files={
+            declaration_path: prefix + '  options.services.aiNew.enable = lib.mkEnableOption "new";\n' + suffix,
+        })
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("services.aiNew.enable", out)
+
+        (repo / config_path).write_text(
+            prefix + "  services.aiNew.enable = true;\n" + suffix
+        )
+        sh(repo, "add", config_path)
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 0, out)
+
     def test_new_option_requires_literal_true_at_exact_path(self):
         for config in (
             "{ services.aiNew.enable = true && false; }",

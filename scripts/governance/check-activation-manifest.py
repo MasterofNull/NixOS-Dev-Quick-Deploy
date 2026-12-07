@@ -93,7 +93,7 @@ def valid_deferral(d):
     return when
 
 
-_STRIP_RE = re.compile(r"""/\*.*?\*/|"(?:\\.|[^"\\])*"|''.*?''|#[^\n]*""", re.S)
+_STRIP_RE = re.compile(r"""/\*.*?\*/|"(?:\\.|[^"\\])*"|''(?:'''|''\$|''\\.|'(?!')|[^'])*''|#[^\n]*""", re.S)
 
 
 def strip_nix(text):

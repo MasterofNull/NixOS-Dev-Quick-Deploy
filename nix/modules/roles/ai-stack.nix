@@ -1819,7 +1819,6 @@ in {
         timerConfig = {
           OnActiveSec = "2min";
           OnUnitActiveSec = "1h";
-          OnUnitInactiveSec = "10min";
           Unit = "llama-cpp-small-resident-model-fetch.service";
         };
       };
