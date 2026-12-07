@@ -1403,7 +1403,7 @@ in {
 
               if retain_existing_model "$model" "$model_meta" "$desired_ref" \
                   ${lib.escapeShellArg hfFile} ${lib.escapeShellArg (lib.toLower hfSha256)} ${lib.escapeShellArg (if hfRepo != null then hfRepo else "")}; then
-                echo "llama-cpp: verified model and provenance available at $model"
+                echo "llama-cpp: model filename matches requested source; metadata recorded ($model)"
                 exit 0
               fi
               if [ -f "$model" ]; then
@@ -2427,10 +2427,10 @@ in {
         description = "Land main-checkout ledger appends as one PR";
         after = ["network-online.target"];
         wants = ["network-online.target"];
-        path = [pkgs.git pkgs.coreutils pkgs.python3 pkgs.bash pkgs.util-linux pkgs.nodejs "/run/current-system/sw"];
+        path = [pkgs.git pkgs.coreutils pkgs.bash pkgs.util-linux pkgs.nodejs "/run/current-system/sw"];
         script = ''
           export PATH=${lib.escapeShellArg "${cfg.mcpServers.repoPath}/scripts/ai"}:"$PATH"
-          exec ${pkgs.python3}/bin/python3 ${lib.escapeShellArg "${cfg.mcpServers.repoPath}/scripts/ai/aq-ledger-sync"} --repo ${lib.escapeShellArg cfg.mcpServers.repoPath}
+          exec /run/current-system/sw/bin/python3 ${lib.escapeShellArg "${cfg.mcpServers.repoPath}/scripts/ai/aq-ledger-sync"} --repo ${lib.escapeShellArg cfg.mcpServers.repoPath}
         '';
         serviceConfig = {
           Type = "oneshot";
@@ -2445,7 +2445,11 @@ in {
           NoNewPrivileges = true;
           ProtectSystem = "strict";
           ProtectHome = "read-only";
-          ReadWritePaths = [cfg.mcpServers.repoPath "${config.users.users.${cfg.primaryUser}.home}/.codex"];
+          ReadWritePaths = [
+            cfg.mcpServers.repoPath
+            "${cfg.mcpServers.dataDir}/hybrid/telemetry"
+            "-${config.users.users.${cfg.primaryUser}.home}/.codex"
+          ];
           PrivateTmp = true;
           Nice = 19;
           CPUWeight = 20;

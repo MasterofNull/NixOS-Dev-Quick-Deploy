@@ -50,3 +50,6 @@ The owner rebuild, scheduled execution, GitHub landing with real credentials, an
 ## Hint Feedback
 
 Include a scratch-repository squash merge and a failed landing that retains the prepared worktree when validating ledger recovery.
+
+### Review Follow-up
+- Updated `aq-ledger-sync.service` to use system `cliPython` (`/run/current-system/sw/bin/python3`), grant `ReadWritePaths` to `${dataDir}/hybrid/telemetry`, and mark `~/.codex` optional (`-` prefix) to avoid `226/NAMESPACE` on fresh hosts.
