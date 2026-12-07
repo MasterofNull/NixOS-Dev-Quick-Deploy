@@ -288,6 +288,53 @@ def _assert_safe_outbound_url(url: str, *, purpose: str = "outbound_request") ->
         raise PermissionError(f"{purpose}: host '{host}' resolves to private/local network space")
 
 
+async def _fetch_skill_import(url: str) -> httpx.Response:
+    target = httpx.URL(url)
+    policy = _ssrf_policy_config()
+    host = target.raw_host.decode("ascii")
+    if (
+        target.scheme not in {"http", "https"}
+        or (target.scheme == "http" and not policy["allow_http"])
+        or not host
+        or host not in policy["allowlist"]
+        or target.userinfo
+        or target.port == 0
+        or any(char.isspace() or ord(char) < 32 or char == "\\" for char in url)
+    ):
+        raise PermissionError("Skill import requires an approved HTTP(S) destination")
+
+    try:
+        records = await asyncio.get_running_loop().getaddrinfo(
+            host, target.port, type=socket.SOCK_STREAM
+        )
+    except socket.gaierror as exc:
+        raise PermissionError("Skill import destination could not be resolved") from exc
+    addresses = [ipaddress.ip_address(record[4][0]) for record in records]
+    for address in addresses:
+        if address.version == 6 and address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        if (
+            not address.is_global
+            or address.is_multicast
+            or address.is_reserved
+            or (address.version == 6 and (address.is_site_local or address.scope_id is not None))
+        ):
+            raise PermissionError("Skill import destination must resolve to public addresses")
+    if not addresses:
+        raise PermissionError("Skill import destination has no addresses")
+
+    # Connect to the checked IP while preserving the HTTP authority and TLS name.
+    pinned_url = target.copy_with(host=str(addresses[0]))
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=False, trust_env=False) as client:
+        response = await client.get(
+            pinned_url,
+            headers={"Host": target.netloc.decode("ascii")},
+            extensions={"sni_hostname": host},
+        )
+        response.raise_for_status()
+        return response
+
+
 def _guardrail_precheck(tool_name: str, parameters: Dict[str, Any]) -> None:
     payload = json.dumps(parameters or {}, default=str).lower()
     exfiltration_signals = (
@@ -3717,9 +3764,7 @@ class MCPServer:
         return await self._persist_skill(skill)
 
     async def import_skill_from_url(self, url: str, slug: Optional[str] = None, managed_by: str = "agent") -> SkillRecord:
-        _assert_safe_outbound_url(url, purpose="import_skill_from_url")
-        response = await self._external_http.get(url)
-        response.raise_for_status()
+        response = await _fetch_skill_import(url)
         parsed = urlparse(url)
         path = Path(parsed.path)
         guess_slug = slug or slugify(path.parent.name or path.stem or "skill")
