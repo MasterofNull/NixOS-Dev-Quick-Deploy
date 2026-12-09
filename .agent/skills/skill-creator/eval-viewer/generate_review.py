@@ -337,6 +337,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
         super().__init__(*args, **kwargs)
 
     def do_GET(self) -> None:
+        # DNS-rebinding guard: only answer requests addressed to our own loopback host:port.
+        if not _is_local_origin(self.headers.get("Host", ""), cast(HTTPServer, self.server).server_port):
+            self._send_json(403, {"error": "bad Host header"})
+            return
         if self.path == "/" or self.path == "/index.html":
             # Regenerate HTML on each request (re-scans workspace for new outputs)
             runs = find_runs(self.workspace)
@@ -468,8 +472,8 @@ def main() -> None:
     except OSError:
         # Port in use: leave its owner alone and take a free one
         server = HTTPServer(("127.0.0.1", 0), handler)
-        port = server.server_address[1]
 
+    port = server.server_port  # actual bound port (also covers --port 0)
     url = f"http://localhost:{port}"
     print("\n  Eval Viewer")
     print("  ─────────────────────────────────")

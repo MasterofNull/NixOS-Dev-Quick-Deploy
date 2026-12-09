@@ -105,16 +105,20 @@ def run_loop(
         test_result_list = [r for r in all_results["results"] if r["query"] not in train_queries_set]
 
         train_passed = sum(1 for r in train_result_list if r["pass"])
-        train_total = len(train_result_list)
+        # Denominators are the planned sample sizes: an errored query is neither pass nor fail,
+        # but it never shrinks the total (1 pass + 9 timeouts is 1/10, not 1/1).
+        train_total = len(train_set)
         train_incomplete = [r for r in all_results.get("incomplete", []) if r["query"] in train_queries_set]
-        train_summary = {"passed": train_passed, "failed": train_total - train_passed, "total": train_total,
-                         "incomplete": len(train_incomplete)}
+        train_summary = {"passed": train_passed, "failed": train_total - train_passed - len(train_incomplete),
+                         "total": train_total, "incomplete": len(train_incomplete)}
         train_results = {"results": train_result_list, "summary": train_summary}
 
         if test_set:
             test_passed = sum(1 for r in test_result_list if r["pass"])
-            test_total = len(test_result_list)
-            test_summary = {"passed": test_passed, "failed": test_total - test_passed, "total": test_total}
+            test_total = len(test_set)
+            test_incomplete = [r for r in all_results.get("incomplete", []) if r["query"] not in train_queries_set]
+            test_summary = {"passed": test_passed, "failed": test_total - test_passed - len(test_incomplete),
+                            "total": test_total, "incomplete": len(test_incomplete)}
             test_results = {"results": test_result_list, "summary": test_summary}
         else:
             test_results = None
@@ -126,10 +130,12 @@ def run_loop(
             "train_passed": train_summary["passed"],
             "train_failed": train_summary["failed"],
             "train_total": train_summary["total"],
+            "train_incomplete": train_summary["incomplete"],
             "train_results": train_results["results"],
             "test_passed": test_summary["passed"] if test_summary else None,
             "test_failed": test_summary["failed"] if test_summary else None,
             "test_total": test_summary["total"] if test_summary else None,
+            "test_incomplete": test_summary["incomplete"] if test_summary else None,
             "test_results": test_results["results"] if test_results else None,
             # For backward compat with report generator
             "passed": train_summary["passed"],
@@ -219,12 +225,15 @@ def run_loop(
         current_description = new_description
 
     # Find the best iteration by TEST score (or train if no test set)
-    if test_set:
-        best = max(history, key=lambda h: h["test_passed"] or 0)
-        best_score = f"{best['test_passed']}/{best['test_total']}"
-    else:
-        best = max(history, key=lambda h: h["train_passed"])
-        best_score = f"{best['train_passed']}/{best['train_total']}"
+    # An iteration with any incomplete query in the scored set is not comparable: it can only be
+    # chosen when every iteration is incomplete, and is then reported as x/N (k incomplete).
+    score_key, inc_key, total_key = ("test_passed", "test_incomplete", "test_total") if test_set else (
+        "train_passed", "train_incomplete", "train_total")
+    complete = [h for h in history if not h[inc_key]]
+    best = max(complete or history, key=lambda h: h[score_key] or 0)
+    best_score = f"{best[score_key]}/{best[total_key]}"
+    if best[inc_key]:
+        best_score += f" ({best[inc_key]} incomplete)"
 
     if verbose:
         print(f"\nExit reason: {exit_reason}", file=sys.stderr)
@@ -235,8 +244,11 @@ def run_loop(
         "original_description": original_description,
         "best_description": best["description"],
         "best_score": best_score,
-        "best_train_score": f"{best['train_passed']}/{best['train_total']}",
-        "best_test_score": f"{best['test_passed']}/{best['test_total']}" if test_set else None,
+        "best_train_score": f"{best['train_passed']}/{best['train_total']}"
+        + (f" ({best['train_incomplete']} incomplete)" if best["train_incomplete"] else ""),
+        "best_test_score": (f"{best['test_passed']}/{best['test_total']}"
+                            + (f" ({best['test_incomplete']} incomplete)" if best["test_incomplete"] else ""))
+        if test_set else None,
         "final_description": current_description,
         "iterations_run": len(history),
         "holdout": holdout,

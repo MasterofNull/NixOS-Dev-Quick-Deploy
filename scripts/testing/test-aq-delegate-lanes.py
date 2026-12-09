@@ -180,6 +180,11 @@ def main() -> int:
         check("aq-trading rejects key with line break", r.returncode == 1 and "line break" in r.stderr, r.stderr)
         r = run([str(AQ_TRADING), "AAPL", "--history"], kenv)
         check("aq-trading valid ticker queries encoded path", any(x.startswith("/trading/history?ticker=AAPL&limit=10") for x in paths), str(paths))
+        paths.clear()
+        r = run([str(AQ_TRADING), "^GSPC", "--history"], kenv)
+        check("aq-trading accepts a leading ^ index ticker (encoded)", any(x.startswith("/trading/history?ticker=%5EGSPC&") for x in paths), r.stderr + str(paths))
+        r = run([str(AQ_TRADING), "^^GSPC", "--history"], kenv)
+        check("aq-trading rejects a double leading ^", r.returncode == 1 and "invalid" in r.stderr, r.stderr)
         srv.shutdown()
 
 
