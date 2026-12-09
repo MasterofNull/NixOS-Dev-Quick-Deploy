@@ -1994,7 +1994,10 @@ class SelfHealing(Base):
         subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "newer main"], cwd=self.S / "c3", check=True,
                        env={**os.environ, "GIT_COMMITTER_DATE": future, "GIT_AUTHOR_DATE": future})
         sh(self.S / "c3", "git", "push", "-q", "origin", "HEAD:main")
-        r = self.land_checks([[self.red_at(60)], [self.red_at(60)], [self.OK]], annotations={"3": []}, expect=0)
+        # Must land between aq-land's t_start and main's tip (+2h). +60 s let a loaded host (setup plus
+        # process start > 60 s) push t_start past it, flipping the stale reason to "before this invocation".
+        red = self.red_at(3600)
+        r = self.land_checks([[red], [red], [self.OK]], annotations={"3": []}, expect=0)
         self.assertEqual(self.ghs()["reruns"], ["12"])
         self.assertIn("before main tip", r.stdout)
 
