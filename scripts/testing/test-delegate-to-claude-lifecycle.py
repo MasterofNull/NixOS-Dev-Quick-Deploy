@@ -210,43 +210,108 @@ class DelegateClaudeLifecycleTest(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertTrue(self.wait_for(lambda: len(self.registry()) == 2 and self.registry()[-1]["status"] != "running", timeout=30))
 
-    def assert_group_gone(self, provider: int, childfile: Path) -> None:
+    def assert_group_gone(self, pgid: int, provider: int, childfile: Path) -> None:
+        """pgid is the group leader the wrapper registered; the fake provider and its late child are checked separately."""
         self.assertTrue(self.wait_for(childfile.exists), "provider TERM handler never spawned its child")
         child = int(childfile.read_text())
-        with self.assertRaises(ProcessLookupError):
-            os.killpg(provider, 0)  # provider leads its own group (pgid == pid)
-        with self.assertRaises(ProcessLookupError):
-            os.kill(child, 0)
+        for label, call in (("group", lambda: os.killpg(pgid, 0)), ("provider", lambda: os.kill(provider, 0)),
+                            ("child", lambda: os.kill(child, 0))):
+            with self.subTest(label), self.assertRaises(ProcessLookupError):
+                call()
+
+    def fake_env(self) -> dict[str, str]:
+        t = Path(self.temp.name)
+        return {"FAKE_GATE": str(t / "gate"), "FAKE_PIDFILE": str(t / "provider.pid"), "FAKE_CHILDFILE": str(t / "child.pid")}
 
     def test_worker_term_stops_provider_group_before_slot_is_free(self) -> None:
         # The provider spawns a child from its TERM handler: a PID snapshot taken before TERM misses it.
-        t = Path(self.temp.name)
-        gate, pidfile, childfile = t / "gate", t / "provider.pid", t / "child.pid"
-        env = {"FAKE_GATE": str(gate), "FAKE_PIDFILE": str(pidfile), "FAKE_CHILDFILE": str(childfile)}
+        env = self.fake_env()
+        pidfile, childfile = Path(env["FAKE_PIDFILE"]), Path(env["FAKE_CHILDFILE"])
         self.assertEqual(self.run_wrapper("--prompt", "victim", **env).returncode, 0)
         self.assertTrue(self.wait_for(pidfile.exists))
         provider = int(pidfile.read_text())
+        # background mode: the group leader is the internal ledger wrapper, not the fake provider
+        self.assertTrue(self.wait_for(lambda: self.registry()[-1].get("provider_pid")))
+        pgid = self.registry()[-1]["provider_pid"]
         os.kill(self.registry()[-1]["pid"], signal.SIGTERM)
         self.assertTrue(self.wait_for(lambda: self.registry()[-1]["status"] != "running", timeout=30))
         # Terminal row visible => whole group already gone and slot already free.
-        self.assert_group_gone(provider, childfile)
+        self.assert_group_gone(pgid, provider, childfile)
         again = self.run_wrapper("--prompt", "next")
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertTrue(self.wait_for(lambda: len(self.registry()) == 2 and self.registry()[-1]["status"] != "running", timeout=30))
 
     def test_interrupted_wait_run_stops_provider_group_before_slot_is_free(self) -> None:
-        t = Path(self.temp.name)
-        gate, pidfile, childfile = t / "gate", t / "provider.pid", t / "child.pid"
-        env = {"FAKE_GATE": str(gate), "FAKE_PIDFILE": str(pidfile), "FAKE_CHILDFILE": str(childfile)}
+        env = self.fake_env()
+        pidfile, childfile = Path(env["FAKE_PIDFILE"]), Path(env["FAKE_CHILDFILE"])
         p = self.spawn("--wait", "--prompt", "victim", **env)
         self.assertTrue(self.wait_for(pidfile.exists))
         provider = int(pidfile.read_text())
         p.send_signal(signal.SIGTERM)
         p.communicate(timeout=30)
         # The wrapper has exited: its provider group must already be gone and the slot free.
-        self.assert_group_gone(provider, childfile)
+        self.assert_group_gone(provider, provider, childfile)
         again = self.run_wrapper("--wait", "--prompt", "next")
         self.assertEqual(again.returncode, 0, again.stderr)
+
+    def slow_setsid_path(self) -> str:
+        """PATH with a setsid shim that sleeps before exec for provider launches (not for `nohup` worker launches)."""
+        shim_dir = Path(self.temp.name) / "shim"
+        shim_dir.mkdir(exist_ok=True)
+        real = shutil.which("setsid")
+        shim = shim_dir / "setsid"
+        shim.write_text(f'#!/bin/sh\ncase "$1" in nohup) exec {real} "$@" ;; esac\nsleep 2\nexec {real} "$@"\n')
+        shim.chmod(0o755)
+        return f"{shim_dir}:{os.environ['PATH']}"
+
+    def test_term_before_setsid_completes_never_starts_a_provider_background(self) -> None:
+        # TERM lands after $child is recorded but before setsid() made the group: no group exists to signal.
+        env = {**self.fake_env(), "PATH": self.slow_setsid_path()}
+        pidfile = Path(env["FAKE_PIDFILE"])
+        self.assertEqual(self.run_wrapper("--prompt", "early", **env).returncode, 0)
+        self.assertTrue(self.wait_for(lambda: self.registry() and self.registry()[-1].get("provider_pid")))
+        os.kill(self.registry()[-1]["pid"], signal.SIGTERM)
+        self.assertTrue(self.wait_for(lambda: self.registry()[-1]["status"] != "running", timeout=30))
+        time.sleep(4)  # longer than the shim delay plus provider start
+        self.assertFalse(pidfile.exists(), "provider started after the cancelled worker reported terminal")
+        self.assertEqual(self.run_wrapper("--prompt", "next").returncode, 0)
+
+    def test_term_before_setsid_completes_never_starts_a_provider_wait(self) -> None:
+        env = {**self.fake_env(), "PATH": self.slow_setsid_path()}
+        pidfile = Path(env["FAKE_PIDFILE"])
+        p = self.spawn("--wait", "--prompt", "early", **env)
+        self.assertTrue(self.wait_for(lambda: self.registry()))
+        time.sleep(0.5)  # inside the shim's sleep
+        p.send_signal(signal.SIGTERM)
+        p.communicate(timeout=30)
+        time.sleep(4)
+        self.assertFalse(pidfile.exists(), "provider started after the cancelled wrapper exited")
+        self.assertEqual(self.run_wrapper("--wait", "--prompt", "next").returncode, 0)
+
+    def test_unresolved_group_cleanup_keeps_slot_and_fails_the_row(self) -> None:
+        # kill -s TERM/KILL are made no-ops for the worker (BASH_ENV), so the group cannot be stopped.
+        nokill = Path(self.temp.name) / "nokill.sh"
+        nokill.write_text('kill() { if [[ "$1" == -s && ( "$2" == TERM || "$2" == KILL ) ]]; then return 0; fi; builtin kill "$@"; }\n')
+        env = {**self.fake_env(), "BASH_ENV": str(nokill)}
+        pidfile = Path(env["FAKE_PIDFILE"])
+        self.assertEqual(self.run_wrapper("--prompt", "stuck", **env).returncode, 0)
+        self.assertTrue(self.wait_for(pidfile.exists))
+        self.assertTrue(self.wait_for(lambda: self.registry()[-1].get("provider_pid")))
+        pgid = self.registry()[-1]["provider_pid"]
+        os.kill(self.registry()[-1]["pid"], signal.SIGTERM)
+        try:
+            self.assertTrue(self.wait_for(lambda: self.registry()[-1]["status"] != "running", timeout=40))
+            row = self.registry()[-1]
+            self.assertEqual((row["status"], row["terminal_reason"]), ("failed", "cleanup_unresolved"))
+            self.assertEqual(row.get("cleanup_unresolved_pgid"), pgid)
+            busy = self.run_wrapper("--prompt", "second")
+            self.assertEqual(busy.returncode, 3, busy.stderr)  # slot still held by the surviving group
+        finally:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self.assertTrue(self.wait_for(lambda: self.run_wrapper("--prompt", "third").returncode == 0, timeout=20))
 
 
 if __name__ == "__main__":
