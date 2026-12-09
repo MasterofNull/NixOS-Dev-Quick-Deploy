@@ -61,15 +61,15 @@ release_slot_fd() {
 
 # Worker death (signal) must empty the provider's process group BEFORE the slot is released and
 # the terminal row is written, otherwise a second dispatch can run beside a live provider.
-# shellcheck source=stop-process-group.sh
+# shellcheck source=pgroup.sh
 SCRIPT_DIR="${BASH_SOURCE[0]%/*}"
-source "${SCRIPT_DIR}/stop-process-group.sh"
+source "${SCRIPT_DIR}/pgroup.sh"
 terminal_done=false
 on_term() {
     if [[ "$terminal_done" != "true" ]]; then
         terminal_done=true
         [[ -z "${hb:-}" ]] || kill "$hb" 2>/dev/null || true
-        stop_process_group "${child:-}" "${child:-}" || true
+        pgroup_stop_verified "${child:-}" || true
         release_slot_fd
         ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         reg_update status=failed exit_code=143 "finished_at=$ts" terminal_reason=worker_terminated || true
@@ -96,7 +96,7 @@ hb=$!
 wait "$child"
 exit_code=$?
 kill "$hb" 2>/dev/null || true
-stop_process_group "$child" "$child" || true  # lingering group members hold no slot past the row
+pgroup_stop_verified "$child" || true  # lingering group members hold no slot past the row
 release_slot_fd
 end_ms="$(date +%s%3N 2>/dev/null || echo 0)"
 latency_ms=$(( end_ms - start_ms ))

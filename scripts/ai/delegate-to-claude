@@ -67,8 +67,8 @@ CLAUDE_BIN="${CLAUDE_BIN:-$HOME/.local/bin/claude}"
 MODEL_COORDINATOR="$REPO_ROOT/config/model-coordinator.json"
 
 # Phase 56.1/56.7 — delegation audit bridge
-# shellcheck source=lib/stop-process-group.sh
-source "${SCRIPT_DIR}/lib/stop-process-group.sh"
+# shellcheck source=lib/pgroup.sh
+source "${SCRIPT_DIR}/lib/pgroup.sh"
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/lib/audit-write.sh" 2>/dev/null || true
 # shellcheck disable=SC1091
@@ -257,7 +257,7 @@ on_exit_reconcile() {
         [[ -n "$p" ]] && kill "$p" 2>/dev/null || true
     done
     # provider leads its own group (setsid): stop the whole group, verified empty, before the slot frees
-    [[ -z "$PROVIDER_PID" ]] || stop_process_group "$PROVIDER_PID" "$PROVIDER_PID" || true
+    [[ -z "$PROVIDER_PID" ]] || pgroup_stop_verified "$PROVIDER_PID" || true
     unlock_slot  # before the terminal row; no-op once the background parent handed the slot off
     if [[ -n "$CURRENT_TASK_ID" && "$TERMINAL_RECORDED" != "true" ]]; then
         record_terminal failed "$rc" "wrapper_aborted_exit_$rc"
@@ -531,7 +531,7 @@ ${findings_block}${prompt}"
         wait "$tail_pid" 2>/dev/null || true
         kill "$HEARTBEAT_PID" 2>/dev/null || true
         wait "$HEARTBEAT_PID" 2>/dev/null || true
-        stop_process_group "$provider_pid" "$provider_pid" || true
+        pgroup_stop_verified "$provider_pid" || true
         HEARTBEAT_PID=""; PROVIDER_PID=""; TAIL_PID=""
         # Free the slot before the terminal row is visible (see worker); a slot-less
         # --force-budget run has SLOT_FD empty and release is a no-op.

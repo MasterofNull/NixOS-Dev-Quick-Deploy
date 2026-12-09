@@ -130,3 +130,26 @@ pgroup_release() {
     trap - TERM INT HUP EXIT
     _PGROUP_PID=""
 }
+
+# pgroup_stop_verified <pgid> [grace_s=5]: for a provider started with `setsid` (pgid == pid). TERM the
+# group, poll until empty, KILL, poll again; returns 0 only when the group is verified empty, so a caller
+# can release a slot / write a terminal row afterwards. An unreaped zombie leader (our child) would keep
+# `kill -0 -- -pgid` true, so it is reaped while polling. Unlike pgroup_kill this does not rely on the
+# tracked _PGROUP_PID, and it follows children spawned during shutdown because they inherit the group.
+pgroup_stop_verified() {
+    local pg="${1:-}" grace="${2:-5}" i n
+    [[ "$pg" =~ ^[0-9]+$ && "$pg" -gt 1 ]] || return 0
+    n=$(( grace * 10 ))
+    _pgroup_empty() {
+        local st
+        st="$(sed -n 's/^[0-9]* (.*) \(.\) .*/\1/p' "/proc/$pg/stat" 2>/dev/null || true)"
+        [[ "$st" != Z ]] || wait "$pg" 2>/dev/null || true
+        ! kill -0 -- "-$pg" 2>/dev/null
+    }
+    _pgroup_empty && return 0
+    kill -TERM -- "-$pg" 2>/dev/null || true
+    for ((i = 0; i < n; i++)); do _pgroup_empty && return 0; sleep 0.1; done
+    kill -KILL -- "-$pg" 2>/dev/null || true
+    for ((i = 0; i < n; i++)); do _pgroup_empty && return 0; sleep 0.1; done
+    return 1
+}

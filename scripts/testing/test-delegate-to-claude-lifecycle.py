@@ -28,7 +28,7 @@ class DelegateClaudeLifecycleTest(unittest.TestCase):
         self.wrapper = self.repo / "scripts/ai/delegate-to-claude"
         shutil.copy2(ROOT / "scripts/ai/delegate-to-claude", self.wrapper)
         shutil.copy2(ROOT / "scripts/ai/lib/claude-background-worker.sh", lib)
-        for name in ("registry-update.py", "task_registry.py", "dispatch_evidence.py", "stop-process-group.sh"):
+        for name in ("registry-update.py", "task_registry.py", "dispatch_evidence.py", "pgroup.sh"):
             shutil.copy2(ROOT / "scripts/ai/lib" / name, lib)
         shutil.copy2(ROOT / "config/model-coordinator.json", self.repo / "config")
         # Egress gate fails closed without its tool and config.
