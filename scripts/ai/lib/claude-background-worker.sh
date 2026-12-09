@@ -59,39 +59,17 @@ release_slot_fd() {
     slot_fd=""
 }
 
-# Worker death (signal) must stop the provider tree BEFORE the slot is released and the terminal
-# row is written, otherwise a second dispatch can run beside a still-live provider. The provider
-# sits under the --internal-ledger-run bash, which defers its own TERM trap until its foreground
-# child exits, so the whole descendant tree is signalled, not just $child.
-descendants() {
-    local p
-    for p in $(pgrep -P "$1" 2>/dev/null || true); do
-        descendants "$p"
-        echo "$p"
-    done
-}
-stop_provider() {
-    [[ -n "${child:-}" ]] || return 0
-    local pids i p alive
-    pids="$(descendants "$child") $child"
-    # shellcheck disable=SC2086
-    kill -TERM $pids 2>/dev/null || true
-    for i in $(seq 1 50); do
-        alive=""
-        for p in $pids; do kill -0 "$p" 2>/dev/null && alive=1; done
-        [[ -n "$alive" ]] || break
-        sleep 0.1
-    done
-    # shellcheck disable=SC2086
-    [[ -z "$alive" ]] || kill -KILL $pids 2>/dev/null || true
-    wait "$child" 2>/dev/null || true
-}
+# Worker death (signal) must empty the provider's process group BEFORE the slot is released and
+# the terminal row is written, otherwise a second dispatch can run beside a live provider.
+# shellcheck source=stop-process-group.sh
+SCRIPT_DIR="${BASH_SOURCE[0]%/*}"
+source "${SCRIPT_DIR}/stop-process-group.sh"
 terminal_done=false
 on_term() {
     if [[ "$terminal_done" != "true" ]]; then
         terminal_done=true
         [[ -z "${hb:-}" ]] || kill "$hb" 2>/dev/null || true
-        stop_provider
+        stop_process_group "${child:-}" "${child:-}" || true
         release_slot_fd
         ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         reg_update status=failed exit_code=143 "finished_at=$ts" terminal_reason=worker_terminated || true
@@ -100,7 +78,8 @@ on_term() {
 }
 trap on_term TERM INT HUP
 
-"$@" >> "$output_file" 2>&1 &
+# own session/group (pgid == $child) so the whole tree can be stopped as a unit
+setsid "$@" >> "$output_file" 2>&1 </dev/null &
 child=$!
 reg_update "provider_pid=$child" "heartbeat_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" || true
 (
@@ -117,6 +96,7 @@ hb=$!
 wait "$child"
 exit_code=$?
 kill "$hb" 2>/dev/null || true
+stop_process_group "$child" "$child" || true  # lingering group members hold no slot past the row
 release_slot_fd
 end_ms="$(date +%s%3N 2>/dev/null || echo 0)"
 latency_ms=$(( end_ms - start_ms ))

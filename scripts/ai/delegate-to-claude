@@ -67,6 +67,8 @@ CLAUDE_BIN="${CLAUDE_BIN:-$HOME/.local/bin/claude}"
 MODEL_COORDINATOR="$REPO_ROOT/config/model-coordinator.json"
 
 # Phase 56.1/56.7 — delegation audit bridge
+# shellcheck source=lib/stop-process-group.sh
+source "${SCRIPT_DIR}/lib/stop-process-group.sh"
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/lib/audit-write.sh" 2>/dev/null || true
 # shellcheck disable=SC1091
@@ -251,9 +253,11 @@ on_exit_reconcile() {
     local rc=$?
     # Aborted mid-run: do not leave the provider/tail/heartbeat orphaned.
     local p
-    for p in "$HEARTBEAT_PID" "$PROVIDER_PID" "$TAIL_PID"; do
+    for p in "$HEARTBEAT_PID" "$TAIL_PID"; do
         [[ -n "$p" ]] && kill "$p" 2>/dev/null || true
     done
+    # provider leads its own group (setsid): stop the whole group, verified empty, before the slot frees
+    [[ -z "$PROVIDER_PID" ]] || stop_process_group "$PROVIDER_PID" "$PROVIDER_PID" || true
     unlock_slot  # before the terminal row; no-op once the background parent handed the slot off
     if [[ -n "$CURRENT_TASK_ID" && "$TERMINAL_RECORDED" != "true" ]]; then
         record_terminal failed "$rc" "wrapper_aborted_exit_$rc"
@@ -511,7 +515,7 @@ ${findings_block}${prompt}"
         local exit_code=0 provider_pid tail_pid=""
         : > "$output_file"
         if source "$SCRIPT_DIR/lib/sleep-inhibit.sh" 2>/dev/null; then aq_sleep_inhibit_prefix "$id"; else AQ_INHIBIT_PREFIX=(); echo "WARN: sleep-inhibit.sh not sourceable; task runs without an idle inhibitor" >&2; fi
-        "${AQ_INHIBIT_PREFIX[@]}" "${cmd[@]}" > "$output_file" 2>&1 </dev/null &
+        setsid "${AQ_INHIBIT_PREFIX[@]}" "${cmd[@]}" > "$output_file" 2>&1 </dev/null &
         provider_pid=$!; PROVIDER_PID=$provider_pid
         reg_update "$id" "pid=$provider_pid" "wrapper_pid=$$" \
             "heartbeat_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" || true
@@ -527,6 +531,7 @@ ${findings_block}${prompt}"
         wait "$tail_pid" 2>/dev/null || true
         kill "$HEARTBEAT_PID" 2>/dev/null || true
         wait "$HEARTBEAT_PID" 2>/dev/null || true
+        stop_process_group "$provider_pid" "$provider_pid" || true
         HEARTBEAT_PID=""; PROVIDER_PID=""; TAIL_PID=""
         # Free the slot before the terminal row is visible (see worker); a slot-less
         # --force-budget run has SLOT_FD empty and release is a no-op.

@@ -4,7 +4,7 @@
   "test_timeouts": {
     "scripts/testing/test-aq-update.py": {
       "timeout_s": 360,
-      "reason": "41 tests that each build a scratch repo plus stub tree and run the real aq-update and pre-push scripts: 81 s wall (33 s user + 36 s sys, no sleeps or network) at load 13-20 on 16 cores, so the 120 s default fails under the 4-worker tests-aq group. Allow roughly 4x the measured wall; follow-up: share one fixture repo across tests."
+      "reason": "41 tests that each build a scratch repo plus stub tree and run the real aq-update and pre-push scripts: measured 81 s wall standalone (33 s user + 36 s sys, no sleeps or network) at load 13-20 on 16 cores; the 120 s default leaves too little headroom under load. Allow roughly 4x the measured wall; follow-up: share one fixture repo across tests."
     },
     "scripts/testing/test-work-ledger.py": {
       "timeout_s": 360,

@@ -28,7 +28,7 @@ class DelegateClaudeLifecycleTest(unittest.TestCase):
         self.wrapper = self.repo / "scripts/ai/delegate-to-claude"
         shutil.copy2(ROOT / "scripts/ai/delegate-to-claude", self.wrapper)
         shutil.copy2(ROOT / "scripts/ai/lib/claude-background-worker.sh", lib)
-        for name in ("registry-update.py", "task_registry.py", "dispatch_evidence.py"):
+        for name in ("registry-update.py", "task_registry.py", "dispatch_evidence.py", "stop-process-group.sh"):
             shutil.copy2(ROOT / "scripts/ai/lib" / name, lib)
         shutil.copy2(ROOT / "config/model-coordinator.json", self.repo / "config")
         # Egress gate fails closed without its tool and config.
@@ -43,8 +43,18 @@ class DelegateClaudeLifecycleTest(unittest.TestCase):
             "#!/usr/bin/env python3\n"
             "import os, sys, time\n"
             "time.sleep(float(os.environ.get('FAKE_SLEEP', '0')))\n"
+            "def publish(path, text):\n"
+            "    open(path + '.tmp', 'w').write(text)\n"
+            "    os.replace(path + '.tmp', path)\n"
+            "if os.environ.get('FAKE_CHILDFILE'):\n"
+            "    import signal, subprocess\n"
+            "    def on_term(*_):\n"
+            "        c = subprocess.Popen(['sleep', '60'])\n"
+            "        publish(os.environ['FAKE_CHILDFILE'], str(c.pid))\n"
+            "        sys.exit(0)\n"
+            "    signal.signal(signal.SIGTERM, on_term)\n"
             "if os.environ.get('FAKE_PIDFILE'):\n"
-            "    open(os.environ['FAKE_PIDFILE'], 'w').write(str(os.getpid()))\n"
+            "    publish(os.environ['FAKE_PIDFILE'], str(os.getpid()))\n"
             "end = time.time() + 60\n"
             "while os.environ.get('FAKE_GATE') and not os.path.exists(os.environ['FAKE_GATE']) and time.time() < end:\n"
             "    time.sleep(0.05)\n"
@@ -200,21 +210,43 @@ class DelegateClaudeLifecycleTest(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertTrue(self.wait_for(lambda: len(self.registry()) == 2 and self.registry()[-1]["status"] != "running", timeout=30))
 
-    def test_worker_term_stops_provider_before_slot_is_free(self) -> None:
-        gate, pidfile = Path(self.temp.name) / "gate", Path(self.temp.name) / "provider.pid"
-        env = {"FAKE_GATE": str(gate), "FAKE_PIDFILE": str(pidfile)}
+    def assert_group_gone(self, provider: int, childfile: Path) -> None:
+        self.assertTrue(self.wait_for(childfile.exists), "provider TERM handler never spawned its child")
+        child = int(childfile.read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(provider, 0)  # provider leads its own group (pgid == pid)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+
+    def test_worker_term_stops_provider_group_before_slot_is_free(self) -> None:
+        # The provider spawns a child from its TERM handler: a PID snapshot taken before TERM misses it.
+        t = Path(self.temp.name)
+        gate, pidfile, childfile = t / "gate", t / "provider.pid", t / "child.pid"
+        env = {"FAKE_GATE": str(gate), "FAKE_PIDFILE": str(pidfile), "FAKE_CHILDFILE": str(childfile)}
         self.assertEqual(self.run_wrapper("--prompt", "victim", **env).returncode, 0)
         self.assertTrue(self.wait_for(pidfile.exists))
         provider = int(pidfile.read_text())
-        worker = self.registry()[-1]["pid"]
-        os.kill(worker, signal.SIGTERM)
+        os.kill(self.registry()[-1]["pid"], signal.SIGTERM)
         self.assertTrue(self.wait_for(lambda: self.registry()[-1]["status"] != "running", timeout=30))
-        # Terminal row visible => provider already gone and slot already free.
-        with self.assertRaises(ProcessLookupError):
-            os.kill(provider, 0)
+        # Terminal row visible => whole group already gone and slot already free.
+        self.assert_group_gone(provider, childfile)
         again = self.run_wrapper("--prompt", "next")
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertTrue(self.wait_for(lambda: len(self.registry()) == 2 and self.registry()[-1]["status"] != "running", timeout=30))
+
+    def test_interrupted_wait_run_stops_provider_group_before_slot_is_free(self) -> None:
+        t = Path(self.temp.name)
+        gate, pidfile, childfile = t / "gate", t / "provider.pid", t / "child.pid"
+        env = {"FAKE_GATE": str(gate), "FAKE_PIDFILE": str(pidfile), "FAKE_CHILDFILE": str(childfile)}
+        p = self.spawn("--wait", "--prompt", "victim", **env)
+        self.assertTrue(self.wait_for(pidfile.exists))
+        provider = int(pidfile.read_text())
+        p.send_signal(signal.SIGTERM)
+        p.communicate(timeout=30)
+        # The wrapper has exited: its provider group must already be gone and the slot free.
+        self.assert_group_gone(provider, childfile)
+        again = self.run_wrapper("--wait", "--prompt", "next")
+        self.assertEqual(again.returncode, 0, again.stderr)
 
 
 if __name__ == "__main__":
