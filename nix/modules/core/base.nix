@@ -66,6 +66,7 @@
   # bare one below.
   cliPython = pkgs.python3.withPackages (ps: with ps; [
     httpx
+    psycopg # aq-triage advisory catalog
     pyyaml
     redis
     # Governance/QA gate + Foundation-C crypto dep set. Without these, tier0

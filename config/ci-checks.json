@@ -1419,6 +1419,23 @@
       ]
     },
     {
+      "id": "tests-advisory-catalog",
+      "cmd": "scripts/testing/run-test-group.py tests-advisory-catalog",
+      "paths": [
+        "scripts/testing/run-test-group.py",
+        "scripts/testing/test-advisory-records.py",
+        "scripts/ai/lib/advisory_*.py",
+        "scripts/governance/tier0.d/check-advisory-catalog.sh",
+        "ai-stack/migrations/versions/20261209_01_advisory_catalog.py",
+        "config/advisory-origins.json",
+        "config/ci-test-requirements.txt"
+      ],
+      "tests": [
+        "scripts/testing/test-advisory-records.py"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
       "id": "tests-misc-a-c",
       "cmd": "scripts/testing/run-test-group.py tests-misc-a-c",
       "paths": [

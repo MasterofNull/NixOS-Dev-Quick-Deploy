@@ -1,0 +1,426 @@
+"""Transactional security advisory catalog backed by the existing AIDB Postgres."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, cast
+
+from psycopg import connect as pg_connect
+from psycopg.types.json import Jsonb
+
+from advisory_origins import load_origins
+
+if TYPE_CHECKING:
+    from psycopg import Connection
+    from psycopg.rows import TupleRow
+
+JsonObject = dict[str, object]
+KINDS = frozenset({"upstream-fact", "local-observation", "agent-hypothesis"})
+STATES = frozenset({"reported", "unresolved", "disputed", "mitigated", "false-positive", "fixed"})
+CLOSED = frozenset({"mitigated", "false-positive", "fixed"})
+
+
+def connect() -> Connection[TupleRow]:
+    dsn = os.environ.get("POSTGRES_URL")
+    if not dsn:
+        raise ValueError("Set POSTGRES_URL to the AIDB Postgres connection URL")
+    return pg_connect(dsn)
+
+
+def _mapping(value: object, label: str) -> JsonObject:
+    if not isinstance(value, dict) or not value:
+        raise ValueError(f"{label} must be a nonempty object")
+    return cast("JsonObject", value)
+
+
+def _text(value: object, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must be a nonempty string")
+    return value
+
+
+def _timestamp(value: object, label: str) -> datetime:
+    stamp = datetime.fromisoformat(_text(value, label))
+    if stamp.tzinfo is None:
+        raise ValueError(f"{label} requires a UTC offset")
+    return stamp.astimezone(UTC)
+
+
+def _objects(value: object, label: str) -> list[JsonObject]:
+    if not isinstance(value, list):
+        raise ValueError(f"{label} must be a list")
+    return [_mapping(item, label) for item in cast("list[object]", value)]
+
+
+def _fingerprint(origin: JsonObject, statement: JsonObject) -> str:
+    content = json.dumps([origin, statement], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(content.encode()).hexdigest()
+
+
+def _subject_key(subject: JsonObject) -> JsonObject:
+    # Evidence about a range or patch changes over time within the same assessed scope.
+    return {key: subject[key] for key in ("ecosystem", "package", "scope", "closure", "repository") if key in subject}
+
+
+class AdvisoryStore:
+    def __init__(self, connection: Connection[TupleRow], origins: dict[str, bool] | None = None) -> None:
+        self._db = connection
+        self._origins = load_origins() if origins is None else origins.copy()
+
+    def _lock(self) -> None:
+        # Serialize writers across identity, alias and redirect decisions.
+        self._db.execute("LOCK TABLE advisory_records IN SHARE ROW EXCLUSIVE MODE")
+
+    def _origin(self, value: object) -> JsonObject:
+        origin = _mapping(value, "origin")
+        source = _text(origin.get("source"), "origin.source")
+        if source not in self._origins:
+            raise ValueError(f"Unknown advisory origin {source}")
+        kind = _text(origin.get("kind"), "origin.kind")
+        if kind not in KINDS:
+            raise ValueError(f"Unknown advisory origin kind {kind}")
+        digest = _text(origin.get("digest"), "origin.digest").removeprefix("sha256:")
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("origin.digest must be a lowercase SHA-256 digest")
+        return {
+            "source": source,
+            "native_id": _text(origin.get("native_id"), "origin.native_id"),
+            "locator": _text(origin.get("locator"), "origin.locator"),
+            "retrieved_at": _timestamp(origin.get("retrieved_at"), "origin.retrieved_at").isoformat(),
+            "kind": kind,
+            "digest": digest,
+        }
+
+    def _assertion(self, assertion: JsonObject) -> tuple[JsonObject, JsonObject]:
+        return self._origin(assertion.get("origin")), _mapping(assertion.get("statement"), "statement")
+
+    def _append(self, aq_id: str, origin: JsonObject, statement: JsonObject) -> int:
+        fingerprint = _fingerprint(origin, statement)
+        existing = self._db.execute(
+            "SELECT ordinal FROM advisory_assertions WHERE aq_id = %s AND fingerprint = %s",
+            (aq_id, fingerprint),
+        ).fetchone()
+        if existing is not None:
+            return cast("int", existing[0])
+        row = self._db.execute(
+            """
+            INSERT INTO advisory_assertions (aq_id, fingerprint, origin, statement)
+            VALUES (%s, %s, %s, %s)
+            RETURNING ordinal
+            """,
+            (aq_id, fingerprint, Jsonb(origin), Jsonb(statement)),
+        ).fetchone()
+        assert row is not None
+        return cast("int", row[0])
+
+    def _accept(self, origin: JsonObject, statement: JsonObject) -> str:
+        key = (origin["source"], origin["native_id"])
+        row = self._db.execute(
+            "SELECT aq_id FROM advisory_acceptance_keys WHERE source = %s AND native_id = %s", key
+        ).fetchone()
+        if row is None:
+            year = datetime.now(UTC).year
+            counter = self._db.execute(
+                """
+                INSERT INTO advisory_year_counters (year, last_number) VALUES (%s, 1)
+                ON CONFLICT (year) DO UPDATE SET last_number = advisory_year_counters.last_number + 1
+                RETURNING last_number
+                """,
+                (year,),
+            ).fetchone()
+            assert counter is not None
+            aq_id = f"AQ-{year:04d}-{cast('int', counter[0]):04d}"
+            self._db.execute("INSERT INTO advisory_records (aq_id) VALUES (%s)", (aq_id,))
+            self._db.execute(
+                "INSERT INTO advisory_acceptance_keys (source, native_id, aq_id) VALUES (%s, %s, %s)",
+                (*key, aq_id),
+            )
+        else:
+            aq_id = cast("str", row[0])
+        self._append(aq_id, origin, statement)
+        return aq_id
+
+    def accept(self, assertion: JsonObject) -> str:
+        origin, statement = self._assertion(assertion)
+        with self._db.transaction():
+            self._lock()
+            return self._accept(origin, statement)
+
+    def add_assertion(self, aq_id: str, assertion: JsonObject) -> None:
+        origin, statement = self._assertion(assertion)
+        with self._db.transaction():
+            self._lock()
+            self._resolve(aq_id)
+            self._append(aq_id, origin, statement)
+
+    def _resolve(self, aq_id: str) -> str:
+        while True:
+            row = self._db.execute(
+                "SELECT redirect_to FROM advisory_records WHERE aq_id = %s", (aq_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"Unknown advisory record {aq_id}")
+            redirect = cast("str | None", row[0])
+            if redirect is None:
+                return aq_id
+            aq_id = redirect
+
+    def _is_publisher_fact(self, origin: JsonObject) -> bool:
+        source = _text(origin["source"], "origin.source")
+        return origin["kind"] == "upstream-fact" and not self._origins[source] and not source.startswith("internal-")
+
+    def _alias_event(
+        self, aq_id: str, alias: str, origin: JsonObject, outcome: str, reviewer: str | None = None
+    ) -> str:
+        statement: JsonObject = {"alias": alias, "outcome": outcome}
+        if reviewer is not None:
+            statement["reviewer"] = reviewer
+        assertion = self._append(aq_id, origin, statement)
+        self._db.execute(
+            """
+            INSERT INTO advisory_aliases (aq_id, assertion, alias, outcome)
+            VALUES (%s, %s, %s, %s) ON CONFLICT (aq_id, assertion) DO NOTHING
+            """,
+            (aq_id, assertion, alias, outcome),
+        )
+        return outcome
+
+    def link_alias(self, aq_id: str, alias: str, origin: JsonObject) -> str:
+        """Record a publisher's alias assertion, quarantining ambiguous links."""
+        provenance = self._origin(origin)
+        alias = _text(alias, "alias").strip()
+        if alias.upper().startswith(("CVE-", "GHSA-")):
+            alias = alias.upper()
+        with self._db.transaction():
+            root = self._resolve_locked(aq_id)
+            row = self._db.execute(
+                "SELECT aq_id FROM advisory_aliases WHERE alias = %s AND outcome = 'linked'", (alias,)
+            ).fetchone()
+            if not self._is_publisher_fact(provenance) or (row and self._resolve(cast("str", row[0])) != root):
+                return self._alias_event(aq_id, alias, provenance, "quarantined")
+            if row:
+                self._append(aq_id, provenance, {"alias": alias, "outcome": "linked"})
+                return "linked"
+            return self._alias_event(aq_id, alias, provenance, "linked")
+
+    def _resolve_locked(self, aq_id: str) -> str:
+        self._lock()
+        return self._resolve(aq_id)
+
+    def merge(self, aq_id: str, into_id: str, origin: JsonObject, *, reviewer: str | None = None) -> str:
+        """Record an identity decision based on a pinned publisher assertion."""
+        provenance = self._origin(origin)
+        if reviewer is not None:
+            _text(reviewer, "reviewer")
+        with self._db.transaction():
+            source = self._resolve_locked(aq_id)
+            target = self._resolve(into_id)
+            if not self._is_publisher_fact(provenance):
+                return self._alias_event(aq_id, into_id, provenance, "quarantined")
+            members = self._members(source)
+            target_members = self._members(target)
+            identity = Jsonb({key: provenance[key] for key in ("source", "native_id", "locator", "kind", "digest")})
+            shared_alias = self._db.execute(
+                """
+                SELECT left_alias.alias
+                FROM advisory_aliases left_alias
+                JOIN advisory_aliases right_alias ON right_alias.alias = left_alias.alias
+                    AND right_alias.aq_id <> left_alias.aq_id
+                JOIN advisory_assertions left_evidence
+                    ON (left_alias.aq_id, left_alias.assertion) = (left_evidence.aq_id, left_evidence.ordinal)
+                JOIN advisory_assertions right_evidence
+                    ON (right_alias.aq_id, right_alias.assertion) = (right_evidence.aq_id, right_evidence.ordinal)
+                WHERE left_alias.aq_id = ANY(%s) AND right_alias.aq_id = ANY(%s)
+                    AND left_alias.outcome <> 'merged' AND right_alias.outcome <> 'merged'
+                    AND left_evidence.origin @> %s AND right_evidence.origin @> %s
+                ORDER BY left_alias.alias
+                LIMIT 1
+                """,
+                (members, target_members, identity, identity),
+            ).fetchone()
+            if shared_alias is None:
+                return self._alias_event(aq_id, into_id, provenance, "quarantined")
+            hypothesis = self._db.execute(
+                """
+                SELECT 1 FROM advisory_aliases a JOIN advisory_assertions s
+                    ON (a.aq_id, a.assertion) = (s.aq_id, s.ordinal)
+                WHERE a.outcome = 'quarantined' AND s.origin->>'kind' = 'agent-hypothesis'
+                    AND ((a.aq_id = ANY(%s) AND a.alias = ANY(%s))
+                      OR (a.aq_id = ANY(%s) AND a.alias = ANY(%s))
+                      OR (a.aq_id = ANY(%s) AND a.alias = %s))
+                LIMIT 1
+                """,
+                (members, target_members, target_members, members, members + target_members, shared_alias[0]),
+            ).fetchone()
+            if hypothesis is not None and reviewer is None:
+                return self._alias_event(aq_id, into_id, provenance, "quarantined")
+            if source != target:
+                self._db.execute("UPDATE advisory_records SET redirect_to = %s WHERE aq_id = %s", (target, source))
+            return self._alias_event(aq_id, into_id, provenance, "merged", reviewer)
+
+    def _members(self, root: str) -> list[str]:
+        rows = self._db.execute(
+            """
+            WITH RECURSIVE members(aq_id) AS (
+                SELECT aq_id FROM advisory_records WHERE aq_id = %s
+                UNION ALL
+                SELECT r.aq_id FROM advisory_records r JOIN members m ON r.redirect_to = m.aq_id
+            )
+            SELECT aq_id FROM members
+            """,
+            (root,),
+        ).fetchall()
+        return [cast("str", row[0]) for row in rows]
+
+    def _exposures(self, root: str) -> list[JsonObject]:
+        rows = self._db.execute(
+            """
+            SELECT to_jsonb(e) || jsonb_build_object('origin', a.origin)
+            FROM advisory_exposures e JOIN advisory_assertions a
+                ON (e.aq_id, e.assertion) = (a.aq_id, a.ordinal)
+            WHERE e.aq_id = ANY(%s)
+            ORDER BY e.assertion
+            """,
+            (self._members(root),),
+        ).fetchall()
+        return [cast("JsonObject", row[0]) for row in rows]
+
+    def _set_exposure(self, aq_id: str, exposure: JsonObject) -> None:
+        origin = self._origin(exposure.get("origin"))
+        subject = _mapping(exposure.get("subject"), "subject")
+        _text(subject.get("ecosystem"), "subject.ecosystem")
+        _text(subject.get("package"), "subject.package")
+        affected = _text(exposure.get("affected"), "affected")
+        state = _text(exposure.get("state"), "state")
+        if state not in STATES or affected not in {"affected", "unaffected", "unknown"}:
+            raise ValueError("Unknown exposure state or assessment")
+        author = _text(exposure.get("author"), "author")
+        evidence = _mapping(exposure.get("evidence"), "decision evidence")
+        expires_at = exposure.get("expires_at")
+        expiry = None if expires_at is None else _timestamp(expires_at, "expires_at")
+        if state in CLOSED and origin["kind"] == "agent-hypothesis":
+            raise ValueError("Closing an exposure requires verified evidence")
+        required = {
+            "mitigated": ("verified_control",),
+            "false-positive": ("mismatch",),
+            "fixed": (
+                ("corrective_revision", "passing_guard")
+                if subject["ecosystem"] == "internal"
+                else ("upstream_fix", "closure_proof")
+            ),
+        }.get(state, ())
+        for field in required:
+            _text(evidence.get(field), f"decision evidence.{field}")
+        statement: JsonObject = {
+            "subject": subject, "affected": affected, "state": state, "author": author, "evidence": evidence,
+            "expires_at": None if expiry is None else expiry.isoformat(),
+        }
+        fingerprint = _fingerprint(origin, statement)
+        replay = self._db.execute(
+            """
+            SELECT 1 FROM advisory_exposures e JOIN advisory_assertions a
+                ON (e.aq_id, e.assertion) = (a.aq_id, a.ordinal)
+            WHERE e.aq_id = %s AND a.fingerprint = %s
+            """,
+            (aq_id, fingerprint),
+        ).fetchone()
+        if replay is not None:
+            return
+        key = _subject_key(subject)
+        previous = next(
+            (event for event in reversed(self._exposures(self._resolve(aq_id)))
+             if _subject_key(_mapping(event["subject"], "subject")) == key),
+            None,
+        )
+        if (
+            previous and previous["state"] in CLOSED and state not in CLOSED
+            and previous["evidence"] == evidence and previous["affected"] == affected
+            and previous["subject"] == subject
+        ):
+            raise ValueError("Reopening requires materially changed evidence")
+        assertion = self._append(aq_id, origin, statement)
+        self._db.execute(
+            """
+            INSERT INTO advisory_exposures (aq_id, assertion, subject, affected, state, author, evidence, expires_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (aq_id, assertion, Jsonb(subject), affected, state, author, Jsonb(evidence), expiry),
+        )
+
+    def set_exposure(self, aq_id: str, exposure: JsonObject) -> None:
+        with self._db.transaction():
+            self._lock()
+            self._set_exposure(aq_id, exposure)
+
+    def current_exposures(self, aq_id: str, as_of: datetime | None = None) -> list[JsonObject]:
+        if as_of is not None and as_of.tzinfo is None:
+            raise ValueError("as_of requires a UTC offset")
+        with self._db.transaction():
+            self._db.execute("LOCK TABLE advisory_records IN SHARE MODE")
+            now = datetime.now(UTC) if as_of is None else as_of
+            current: dict[str, JsonObject] = {}
+            for exposure in self._exposures(self._resolve(aq_id)):
+                if _timestamp(exposure["decided_at"], "decided_at") > now:
+                    continue
+                key = _subject_key(_mapping(exposure["subject"], "subject"))
+                expiry = exposure["expires_at"]
+                exposure["expired"] = expiry is not None and _timestamp(expiry, "expires_at") <= now
+                current[json.dumps(key, sort_keys=True)] = exposure
+            return [current[key] for key in sorted(current)]
+
+    def import_triage(self, entries: list[JsonObject]) -> list[str]:
+        ids: list[str] = []
+        with self._db.transaction():
+            self._lock()
+            for entry in entries:
+                assertions = _objects(entry.get("assertions"), "assertions")
+                if not assertions:
+                    raise ValueError("Each triage entry needs at least one assertion")
+                origin, statement = self._assertion(assertions[0])
+                aq_id = self._accept(origin, statement)
+                for assertion in assertions[1:]:
+                    self._append(aq_id, *self._assertion(assertion))
+                for exposure in _objects(entry.get("exposures", []), "exposures"):
+                    self._set_exposure(aq_id, exposure)
+                ids.append(aq_id)
+        return ids
+
+    def export(self) -> JsonObject:
+        """Return a consistent, ordered snapshot, including superseded evidence."""
+        with self._db.transaction():
+            self._db.execute("LOCK TABLE advisory_records IN SHARE MODE")
+            self._db.execute("SET LOCAL TIME ZONE 'UTC'")
+            rows = self._db.execute(
+                """
+                SELECT jsonb_build_object(
+                    'aq_id', r.aq_id,
+                    'redirect_to', r.redirect_to,
+                    'origins', COALESCE((
+                        SELECT jsonb_agg(DISTINCT s.origin ORDER BY s.origin)
+                        FROM advisory_assertions s WHERE s.aq_id = r.aq_id
+                    ), '[]'::jsonb),
+                    'assertions', COALESCE((
+                        SELECT jsonb_agg(to_jsonb(s) ORDER BY s.ordinal)
+                        FROM advisory_assertions s WHERE s.aq_id = r.aq_id
+                    ), '[]'::jsonb),
+                    'aliases', COALESCE((
+                        SELECT jsonb_agg(to_jsonb(a) || jsonb_build_object('origin', s.origin) ORDER BY a.assertion)
+                        FROM advisory_aliases a JOIN advisory_assertions s
+                            ON (a.aq_id, a.assertion) = (s.aq_id, s.ordinal)
+                        WHERE a.aq_id = r.aq_id
+                    ), '[]'::jsonb),
+                    'exposures', COALESCE((
+                        SELECT jsonb_agg(to_jsonb(e) || jsonb_build_object('origin', s.origin) ORDER BY e.assertion)
+                        FROM advisory_exposures e JOIN advisory_assertions s
+                            ON (e.aq_id, e.assertion) = (s.aq_id, s.ordinal)
+                        WHERE e.aq_id = r.aq_id
+                    ), '[]'::jsonb)
+                )
+                FROM advisory_records r ORDER BY r.aq_id
+                """
+            ).fetchall()
+        return {"schema_version": 1, "records": [cast("JsonObject", row[0]) for row in rows]}
