@@ -19,6 +19,10 @@ from pathlib import Path
 from .utils import parse_skill_md
 
 
+class EvalExecutionError(RuntimeError):
+    """The worker could not produce a verdict (crash, non-zero exit, timeout)."""
+
+
 def find_project_root() -> Path:
     """Find the project root by walking up from cwd looking for .claude/.
 
@@ -99,13 +103,88 @@ def run_single_query(
         pending_tool_name = None
         accumulated_json = ""
 
+        def decide(line: str) -> bool | None:
+            """Feed one stream-json line; return a verdict, or None to keep scanning."""
+            nonlocal triggered, pending_tool_name, accumulated_json
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                return None
+
+            # Early detection via stream events
+            if event.get("type") == "stream_event":
+                se = event.get("event", {})
+                se_type = se.get("type", "")
+
+                if se_type == "content_block_start":
+                    cb = se.get("content_block", {})
+                    if cb.get("type") == "tool_use":
+                        tool_name = cb.get("name", "")
+                        if tool_name in ("Skill", "Read"):
+                            pending_tool_name = tool_name
+                            accumulated_json = ""
+                        else:
+                            return False
+
+                elif se_type == "content_block_delta" and pending_tool_name:
+                    delta = se.get("delta", {})
+                    if delta.get("type") == "input_json_delta":
+                        accumulated_json += delta.get("partial_json", "")
+                        if clean_name in accumulated_json:
+                            return True
+
+                elif se_type in ("content_block_stop", "message_stop"):
+                    if pending_tool_name:
+                        return clean_name in accumulated_json
+                    if se_type == "message_stop":
+                        return False
+
+            # Fallback: full assistant message. Keep scanning every tool call
+            # until a target-skill match or the terminal result.
+            elif event.get("type") == "assistant":
+                message = event.get("message", {})
+                for content_item in message.get("content", []):
+                    if content_item.get("type") != "tool_use":
+                        continue
+                    tool_name = content_item.get("name", "")
+                    tool_input = content_item.get("input", {})
+                    if tool_name == "Skill" and clean_name in tool_input.get("skill", ""):
+                        triggered = True
+                    elif tool_name == "Read" and clean_name in tool_input.get("file_path", ""):
+                        triggered = True
+                if triggered:
+                    return True
+
+            elif event.get("type") == "result":
+                return triggered
+            return None
+
+        def drain_lines() -> bool | None:
+            nonlocal buffer
+            while "\n" in buffer:
+                line, buffer = buffer.split("\n", 1)
+                line = line.strip()
+                if line:
+                    verdict = decide(line)
+                    if verdict is not None:
+                        return verdict
+            return None
+
         try:
             while time.time() - start_time < timeout:
                 if process.poll() is not None:
+                    # Child already exited: parse whatever it left in the pipe before giving up.
                     remaining = stdout.read()
                     if remaining:
                         buffer += remaining.decode("utf-8", errors="replace")
-                    break
+                    if buffer.strip() and not buffer.endswith("\n"):
+                        buffer += "\n"
+                    verdict = drain_lines()
+                    if verdict is not None:
+                        return verdict
+                    if process.returncode != 0:
+                        raise EvalExecutionError(f"claude -p exited {process.returncode} without a result")
+                    return triggered
 
                 ready, _, _ = select.select([stdout], [], [], 1.0)
                 if not ready:
@@ -113,71 +192,20 @@ def run_single_query(
 
                 chunk = os.read(stdout.fileno(), 8192)
                 if not chunk:
-                    break
+                    # EOF: wait for exit so the exit-path drain handles the buffer and status.
+                    process.wait()
+                    continue
                 buffer += chunk.decode("utf-8", errors="replace")
 
-                while "\n" in buffer:
-                    line, buffer = buffer.split("\n", 1)
-                    line = line.strip()
-                    if not line:
-                        continue
-
-                    try:
-                        event = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-
-                    # Early detection via stream events
-                    if event.get("type") == "stream_event":
-                        se = event.get("event", {})
-                        se_type = se.get("type", "")
-
-                        if se_type == "content_block_start":
-                            cb = se.get("content_block", {})
-                            if cb.get("type") == "tool_use":
-                                tool_name = cb.get("name", "")
-                                if tool_name in ("Skill", "Read"):
-                                    pending_tool_name = tool_name
-                                    accumulated_json = ""
-                                else:
-                                    return False
-
-                        elif se_type == "content_block_delta" and pending_tool_name:
-                            delta = se.get("delta", {})
-                            if delta.get("type") == "input_json_delta":
-                                accumulated_json += delta.get("partial_json", "")
-                                if clean_name in accumulated_json:
-                                    return True
-
-                        elif se_type in ("content_block_stop", "message_stop"):
-                            if pending_tool_name:
-                                return clean_name in accumulated_json
-                            if se_type == "message_stop":
-                                return False
-
-                    # Fallback: full assistant message
-                    elif event.get("type") == "assistant":
-                        message = event.get("message", {})
-                        for content_item in message.get("content", []):
-                            if content_item.get("type") != "tool_use":
-                                continue
-                            tool_name = content_item.get("name", "")
-                            tool_input = content_item.get("input", {})
-                            if tool_name == "Skill" and clean_name in tool_input.get("skill", ""):
-                                triggered = True
-                            elif tool_name == "Read" and clean_name in tool_input.get("file_path", ""):
-                                triggered = True
-                            return triggered
-
-                    elif event.get("type") == "result":
-                        return triggered
+                verdict = drain_lines()
+                if verdict is not None:
+                    return verdict
+            raise EvalExecutionError(f"timed out after {timeout}s without a result")
         finally:
             # Clean up process on any exit path (return, exception, timeout)
             if process.poll() is None:
                 process.kill()
                 process.wait()
-
-        return triggered
     finally:
         if command_file.exists():
             command_file.unlink()
@@ -213,21 +241,33 @@ def run_eval(
                 future_to_info[future] = (item, run_idx)
 
         query_triggers: dict[str, list[bool]] = {}
+        query_errors: dict[str, int] = {}
         query_items: dict[str, dict] = {}
         for future in as_completed(future_to_info):
             item, _ = future_to_info[future]
             query = item["query"]
             query_items[query] = item
-            if query not in query_triggers:
-                query_triggers[query] = []
+            query_triggers.setdefault(query, [])
+            query_errors.setdefault(query, 0)
             try:
                 query_triggers[query].append(future.result())
             except Exception as e:
+                # An execution failure is not evidence of a non-trigger.
                 print(f"Warning: query failed: {e}", file=sys.stderr)
-                query_triggers[query].append(False)
+                query_errors[query] += 1
 
+    incomplete = []
     for query, triggers in query_triggers.items():
         item = query_items[query]
+        if query_errors[query]:
+            incomplete.append({
+                "query": query,
+                "should_trigger": item["should_trigger"],
+                "status": "error" if not triggers else "incomplete",
+                "errors": query_errors[query],
+                "runs": len(triggers) + query_errors[query],
+            })
+            continue
         trigger_rate = sum(triggers) / len(triggers)
         should_trigger = item["should_trigger"]
         if should_trigger:
@@ -250,10 +290,12 @@ def run_eval(
         "skill_name": skill_name,
         "description": description,
         "results": results,
+        "incomplete": incomplete,
         "summary": {
             "total": total,
             "passed": passed,
             "failed": total - passed,
+            "incomplete": len(incomplete),
         },
     }
 

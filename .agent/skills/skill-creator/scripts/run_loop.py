@@ -106,7 +106,9 @@ def run_loop(
 
         train_passed = sum(1 for r in train_result_list if r["pass"])
         train_total = len(train_result_list)
-        train_summary = {"passed": train_passed, "failed": train_total - train_passed, "total": train_total}
+        train_incomplete = [r for r in all_results.get("incomplete", []) if r["query"] in train_queries_set]
+        train_summary = {"passed": train_passed, "failed": train_total - train_passed, "total": train_total,
+                         "incomplete": len(train_incomplete)}
         train_results = {"results": train_result_list, "summary": train_summary}
 
         if test_set:
@@ -174,7 +176,10 @@ def run_loop(
             if test_results:
                 print_eval_stats("Test ", test_results["results"], 0)
 
-        if train_summary["failed"] == 0:
+        if train_summary["incomplete"]:
+            print(f"Warning: {train_summary['incomplete']} train eval(s) errored and are not counted as pass or fail; "
+                  "not declaring convergence", file=sys.stderr)
+        if train_summary["failed"] == 0 and not train_summary["incomplete"]:
             exit_reason = f"all_passed (iteration {iteration})"
             if verbose:
                 print(f"\nAll train queries passed on iteration {iteration}!", file=sys.stderr)

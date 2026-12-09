@@ -876,13 +876,14 @@
       let html = '<div style="padding: 1rem;">';
 
       // Summary line
-      const passRate = summary.pass_rate != null
-        ? Math.round(summary.pass_rate * 100) + "%"
-        : "?";
-      const badgeClass = summary.pass_rate >= 0.8 ? "grade-pass" : summary.pass_rate >= 0.5 ? "" : "grade-fail";
+      // Grading JSON is untrusted: only finite numbers/integers reach innerHTML.
+      const rateNum = typeof summary.pass_rate === "number" && Number.isFinite(summary.pass_rate) ? summary.pass_rate : null;
+      const passRate = rateNum != null ? Math.round(rateNum * 100) + "%" : "?";
+      const badgeClass = rateNum >= 0.8 ? "grade-pass" : rateNum >= 0.5 ? "" : "grade-fail";
+      const countOf = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
       html += '<div class="grades-summary">';
       html += '<span class="grade-badge ' + badgeClass + '">' + passRate + '</span>';
-      html += '<span>' + (summary.passed || 0) + ' passed, ' + (summary.failed || 0) + ' failed of ' + (summary.total || 0) + '</span>';
+      html += '<span>' + countOf(summary.passed) + ' passed, ' + countOf(summary.failed) + ' failed of ' + countOf(summary.total) + '</span>';
       html += '</div>';
 
       // Assertions list

@@ -16,16 +16,13 @@ import argparse
 import base64
 import json
 import mimetypes
-import os
 import re
-import signal
-import subprocess
 import sys
-import time
 import webbrowser
 from functools import partial
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
+from typing import cast
 
 # Files to exclude from output listings
 METADATA_FILES = {"transcript.md", "user_notes.md", "metrics.json"}
@@ -122,8 +119,15 @@ def build_run(root: Path, run_dir: Path) -> dict | None:
     outputs_dir = run_dir / "outputs"
     output_files: list[dict] = []
     if outputs_dir.is_dir():
+        outputs_root = outputs_dir.resolve()
         for f in sorted(outputs_dir.iterdir()):
-            if f.is_file() and f.name not in METADATA_FILES:
+            if f.name in METADATA_FILES:
+                continue
+            real = f.resolve()
+            if not real.is_relative_to(outputs_root):
+                print(f"Warning: skipping {f}: resolves outside {outputs_root}", file=sys.stderr)
+                continue
+            if real.is_file():
                 output_files.append(embed_file(f))
 
     # Load grading if present
@@ -144,6 +148,18 @@ def build_run(root: Path, run_dir: Path) -> dict | None:
         "outputs": output_files,
         "grading": grading,
     }
+
+
+def script_safe_json(obj: object) -> str:
+    """Serialize for an inline <script>: no </script>, <!--, or JS line terminators."""
+    return (
+        json.dumps(obj)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace(" ", "\\u2028")
+        .replace(" ", "\\u2029")
+    )
 
 
 def embed_file(path: Path) -> dict:
@@ -276,7 +292,7 @@ def generate_html(
     if benchmark:
         embedded["benchmark"] = benchmark
 
-    data_json = json.dumps(embedded)
+    data_json = script_safe_json(embedded)
 
     return template.replace("/*__EMBEDDED_DATA__*/", f"const EMBEDDED_DATA = {data_json};")
 
@@ -285,25 +301,16 @@ def generate_html(
 # HTTP server (stdlib only, zero dependencies)
 # ---------------------------------------------------------------------------
 
-def _kill_port(port: int) -> None:
-    """Kill any process listening on the given port."""
-    try:
-        result = subprocess.run(
-            ["lsof", "-ti", f":{port}"],
-            capture_output=True, text=True, timeout=5,
-        )
-        for pid_str in result.stdout.strip().split("\n"):
-            if pid_str.strip():
-                try:
-                    os.kill(int(pid_str.strip()), signal.SIGTERM)
-                except (ProcessLookupError, ValueError):
-                    pass
-        if result.stdout.strip():
-            time.sleep(0.5)
-    except subprocess.TimeoutExpired:
-        pass
-    except FileNotFoundError:
-        print("Note: lsof not found, cannot check if port is in use", file=sys.stderr)
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
+
+
+def _is_local_origin(value: str, port: int) -> bool:
+    """True if value (an Origin or Host header) names this server: loopback host and our port."""
+    value = value.strip()
+    if value.startswith("http://"):
+        value = value[len("http://"):]
+    return any(value == f"{h}:{port}" for h in LOOPBACK_HOSTS)
+
 
 class ReviewHandler(BaseHTTPRequestHandler):
     """Serves the review HTML and handles feedback saves.
@@ -360,6 +367,16 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         if self.path == "/api/feedback":
+            port = cast(HTTPServer, self.server).server_port
+            origin = self.headers.get("Origin")
+            if (origin is not None and not _is_local_origin(origin, port)) or not _is_local_origin(
+                self.headers.get("Host", ""), port
+            ):
+                self._send_json(403, {"error": "cross-origin request rejected"})
+                return
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                self._send_json(415, {"error": "Content-Type must be application/json"})
+                return
             length = int(self.headers.get("Content-Length", 0))
             body = self.rfile.read(length)
             try:
@@ -378,6 +395,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self.wfile.write(resp)
         else:
             self.send_error(404)
+
+    def _send_json(self, status: int, payload: dict) -> None:
+        resp = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(resp)))
+        self.end_headers()
+        self.wfile.write(resp)
 
     def log_message(self, format: str, *args: object) -> None:
         # Suppress request logging to keep terminal clean
@@ -435,14 +460,13 @@ def main() -> None:
         print(f"\n  Static viewer written to: {args.static}\n")
         sys.exit(0)
 
-    # Kill any existing process on the target port
+    # Never signal the port's owner: try to bind, else fall back to a free port.
     port = args.port
-    _kill_port(port)
     handler = partial(ReviewHandler, workspace, skill_name, feedback_path, previous, benchmark_path)
     try:
         server = HTTPServer(("127.0.0.1", port), handler)
     except OSError:
-        # Port still in use after kill attempt — find a free one
+        # Port in use: leave its owner alone and take a free one
         server = HTTPServer(("127.0.0.1", 0), handler)
         port = server.server_address[1]
 

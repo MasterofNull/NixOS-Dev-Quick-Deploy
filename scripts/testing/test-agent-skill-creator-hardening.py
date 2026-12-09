@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Regression tests for the skill-creator eval viewer and trigger evaluator hardening.
+
+Covers: no port-owner SIGTERM, symlink containment, script-safe embedded JSON,
+viewer.html numeric coercion, same-origin/JSON-only feedback POST, run_eval
+execution-failure accounting, drained-buffer parsing and full fallback scanning.
+"""
+
+import http.client
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import threading
+from functools import partial
+from http.server import HTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SKILL = ROOT / ".agent" / "skills" / "skill-creator"
+FAILS: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" -- {detail}" if detail and not ok else ""))
+    if not ok:
+        FAILS.append(name)
+
+
+def load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_viewer(tmp: Path) -> None:
+    gr = load("sc_generate_review", SKILL / "eval-viewer" / "generate_review.py")
+    src = (SKILL / "eval-viewer" / "generate_review.py").read_text()
+
+    # H1: never signal the port owner
+    check("no port-kill helper", not hasattr(gr, "_kill_port") and "lsof" not in src and "SIGTERM" not in src)
+
+    # H3: script-safe JSON
+    payload = {"x": "</script><script>alert(1)</script><!-- &   "}
+    out = gr.script_safe_json(payload)
+    check("embedded JSON has no <, >, &, U+2028/9",
+          not any(c in out for c in ("<", ">", "&", " ", " ")), out)
+    check("embedded JSON round-trips", json.loads(out) == payload)
+    html = gr.generate_html([{"id": "r", "prompt": "</script>", "eval_id": 1, "outputs": [], "grading": None}], "s", {}, None)
+    data_line = next((ln for ln in html.splitlines() if "const EMBEDDED_DATA" in ln), "")
+    check("generated page data line has no raw </script>", bool(data_line) and "</" not in data_line, data_line[:120])
+
+    # H2: symlink containment
+    outside = tmp / "secret.txt"
+    outside.write_text("TOP-SECRET")
+    run = tmp / "ws" / "run-1"
+    (run / "outputs").mkdir(parents=True)
+    (run / "outputs" / "ok.txt").write_text("fine")
+    (run / "outputs" / "leak.txt").symlink_to(outside)
+    (run / "eval_metadata.json").write_text(json.dumps({"prompt": "p", "eval_id": 1}))
+    built = gr.build_run(tmp / "ws", run)
+    names = [o["name"] for o in built["outputs"]]
+    check("in-workspace output embedded", "ok.txt" in names, str(names))
+    check("symlink escaping outputs/ skipped", "leak.txt" not in names and "TOP-SECRET" not in json.dumps(built), str(names))
+
+    # M4: viewer.html coerces numbers
+    vh = (SKILL / "eval-viewer" / "viewer.html").read_text()
+    check("viewer.html coerces grading counts", "countOf(summary.passed)" in vh and "(summary.passed || 0)" not in vh)
+
+    # M5: feedback POST same-origin + JSON only
+    fb = tmp / "feedback.json"
+    handler = partial(gr.ReviewHandler, tmp / "ws", "s", fb, {}, None)
+    srv = HTTPServer(("127.0.0.1", 0), handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    body = json.dumps({"reviews": []})
+
+    def post(headers: dict) -> int:
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c.request("POST", "/api/feedback", body=body, headers=headers)
+        code = c.getresponse().status
+        c.close()
+        return code
+
+    jh = {"Content-Type": "application/json"}
+    check("feedback POST same-origin JSON accepted", post({**jh, "Origin": f"http://127.0.0.1:{port}"}) == 200)
+    check("feedback POST without Origin (non-browser) accepted", post(jh) == 200)
+    check("feedback POST cross-origin rejected", post({**jh, "Origin": "http://evil.example"}) == 403)
+    check("feedback POST other-port origin rejected", post({**jh, "Origin": f"http://127.0.0.1:{port + 1}"}) == 403)
+    check("feedback POST non-JSON content type rejected", post({"Content-Type": "text/plain"}) == 415)
+    check("feedback POST bad Host rejected", post({**jh, "Host": "evil.example"}) == 403)
+    srv.shutdown()
+
+
+def test_run_eval(tmp: Path) -> None:
+    sys.path.insert(0, str(SKILL))
+    re_mod = importlib.import_module("scripts.run_eval")
+
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    stub = bindir / "claude"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'name="$(basename "$(printf %s .claude/commands/*.md)" .md)"\n'
+        'case "$STUB_MODE" in\n'
+        "  fail) exit 3 ;;\n"
+        "  drain) printf '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"/x/%s\"}}]}}' \"$name\"; exit 0 ;;\n"
+        "  scan) printf '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{}}]}}\\n'\n"
+        "        printf '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Skill\",\"input\":{\"skill\":\"%s\"}}]}}\\n' \"$name\"\n"
+        "        printf '{\"type\":\"result\"}\\n' ;;\n"
+        "  none) printf '{\"type\":\"result\"}\\n' ;;\n"
+        "esac\n"
+    )
+    stub.chmod(0o755)
+    os.environ["PATH"] = f"{bindir}:{os.environ['PATH']}"
+    proj = tmp / "proj"
+    proj.mkdir()
+
+    def single(mode: str):
+        os.environ["STUB_MODE"] = mode
+        return re_mod.run_single_query("q", "demo", "desc", 10, str(proj))
+
+    try:
+        single("fail")
+        check("failed worker raises, not a non-trigger", False, "returned a verdict")
+    except re_mod.EvalExecutionError:
+        check("failed worker raises, not a non-trigger", True)
+    check("output left in pipe after child exit is parsed", single("drain") is True)
+    check("fallback keeps scanning past a non-target tool call", single("scan") is True)
+    check("clean run without trigger is a real non-trigger", single("none") is False)
+
+    os.environ["STUB_MODE"] = "fail"
+    res = re_mod.run_eval([{"query": "q", "should_trigger": True}], "demo", "desc", 1, 10, proj)
+    check("failed worker reported as incomplete, never pass/fail",
+          res["results"] == [] and res["summary"]["passed"] == 0 and res["summary"]["failed"] == 0
+          and res["summary"]["incomplete"] == 1 and res["incomplete"][0]["status"] == "error", json.dumps(res["summary"]))
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        test_viewer(tmp)
+        test_run_eval(tmp)
+    if FAILS:
+        print(f"FAILED: {len(FAILS)}: {FAILS}")
+        return 1
+    print("ALL PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
