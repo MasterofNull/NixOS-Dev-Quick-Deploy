@@ -28,6 +28,57 @@ set -euo pipefail
 COORDINATOR_URL="${HYBRID_COORDINATOR_URL:-http://127.0.0.1:8003}"
 
 # ---------------------------------------------------------------------------
+# Authenticated GET. The coordinator requires X-API-Key (same lookup as aq-hints:
+# HYBRID_API_KEY, else the file named by HYBRID_API_KEY_FILE). The key is passed to
+# curl on stdin as a config line, so it never appears in argv or output.
+# ---------------------------------------------------------------------------
+HYBRID_API_KEY_FILE="${HYBRID_API_KEY_FILE:-/run/secrets/hybrid_coordinator_api_key}"
+
+_api_key() {
+  if [[ -n "${HYBRID_API_KEY:-}" ]]; then
+    printf '%s' "$HYBRID_API_KEY"
+  elif [[ -r "$HYBRID_API_KEY_FILE" ]]; then
+    tr -d '\r\n' < "$HYBRID_API_KEY_FILE"
+  fi
+}
+
+# api_get <path> [name=value ...]: GET COORDINATOR_URL+path. The URL is a separate curl argument
+# (base + fixed path), query values go through --get --data-urlencode, and stdin carries only the
+# key header (--header @-), so no CLI input can reach the URL or the config stream.
+api_get() {
+  local path="$1" key out code body url
+  shift
+  local -a q=()
+  local kv
+  for kv in "$@"; do q+=(--data-urlencode "$kv"); done
+  url="${COORDINATOR_URL}${path}"
+  key="$(_api_key)"
+  if [[ "$key" == *$'\n'* || "$key" == *$'\r'* ]]; then
+    printf 'aq-trading: API key contains a line break; refusing to send it.\n' >&2
+    return 1
+  fi
+  out="$(
+    { [[ -n "$key" ]] && printf 'X-API-Key: %s\n' "$key"; true; } |
+      curl -s --get --header @- "${q[@]}" -w '\n%{http_code}' -- "$url" 2>/dev/null
+  )" || out=$'\n000'
+  code="${out##*$'\n'}"
+  body="${out%$'\n'*}"
+  case "$code" in
+    2??) printf '%s' "$body" ;;
+    401|403)
+      if [[ -z "$key" ]]; then
+        printf 'aq-trading: HTTP %s from %s: no API key found. Set HYBRID_API_KEY or HYBRID_API_KEY_FILE (default %s).\n' "$code" "$url" "$HYBRID_API_KEY_FILE" >&2
+      else
+        printf 'aq-trading: HTTP %s from %s: the API key was rejected. Check HYBRID_API_KEY / HYBRID_API_KEY_FILE.\n' "$code" "$url" >&2
+      fi
+      return 1
+      ;;
+    000) printf 'aq-trading: coordinator not reachable at %s (check: aq-qa 0)\n' "$url" >&2; return 1 ;;
+    *)   printf 'aq-trading: HTTP %s from %s\n' "$code" "$url" >&2; return 1 ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
 # Argument parsing
 # ---------------------------------------------------------------------------
 TICKER=""
@@ -65,7 +116,8 @@ done
 # ---------------------------------------------------------------------------
 if [[ "$SHOW_TOOLS" -eq 1 ]]; then
   printf 'Fetching trading tool catalog from %s...\n\n' "$COORDINATOR_URL"
-  curl -sf "${COORDINATOR_URL}/trading/tools" | python3 -c "
+  BODY="$(api_get "/trading/tools")" || exit 1
+  printf '%s' "$BODY" | python3 -c "
 import json, sys
 data = json.load(sys.stdin)
 tools = data.get('tools', [])
@@ -76,6 +128,11 @@ for t in tools:
 "
   exit 0
 fi
+
+[[ -z "$TICKER" || "$TICKER" =~ ^[A-Z0-9][A-Z0-9.^=-]{0,14}$ ]] || { printf 'aq-trading: invalid ticker\n' >&2; exit 1; }
+[[ "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { printf 'aq-trading: invalid date\n' >&2; exit 1; }
+[[ "$ANALYSTS" =~ ^[a-z]+(,[a-z]+)*$ ]] || { printf 'aq-trading: invalid --analysts\n' >&2; exit 1; }
+[[ "$ROUNDS" =~ ^[0-9]{1,2}$ ]] || { printf 'aq-trading: invalid --rounds\n' >&2; exit 1; }
 
 if [[ -z "$TICKER" ]]; then
   cat >&2 <<'EOF'
@@ -100,18 +157,15 @@ fi
 # ---------------------------------------------------------------------------
 # Check coordinator is reachable
 # ---------------------------------------------------------------------------
-if ! curl -sf "${COORDINATOR_URL}/health" >/dev/null 2>&1; then
-  printf 'ERROR: Hybrid coordinator not reachable at %s\n' "$COORDINATOR_URL" >&2
-  printf 'Check: aq-qa 0\n' >&2
-  exit 1
-fi
+api_get "/health" >/dev/null || exit 1
 
 # ---------------------------------------------------------------------------
 # History
 # ---------------------------------------------------------------------------
 if [[ "$SHOW_HISTORY" -eq 1 ]]; then
   printf 'Past decisions for %s:\n\n' "$TICKER"
-  curl -sf "${COORDINATOR_URL}/trading/history?ticker=${TICKER}&limit=10" | python3 -c "
+  BODY="$(api_get "/trading/history" "ticker=${TICKER}" "limit=10")" || exit 1
+  printf '%s' "$BODY" | python3 -c "
 import json, sys
 data = json.load(sys.stdin)
 decisions = data.get('decisions', [])
@@ -131,7 +185,9 @@ if [[ "$QUICK" -eq 1 ]]; then
   printf 'Running quick market signal: %s @ %s\n' "$TICKER" "$DATE"
   printf 'Endpoint: GET %s/trading/forecast?ticker=%s&date=%s\n\n' "$COORDINATOR_URL" "$TICKER" "$DATE"
 
-  curl -sf "${COORDINATOR_URL}/trading/forecast?ticker=${TICKER}&date=${DATE}" | python3 -c "
+  BODY="$(api_get "/trading/forecast" "ticker=${TICKER}" "date=${DATE}")" || exit 1
+
+  printf '%s' "$BODY" | python3 -c "
 import json, sys
 data = json.load(sys.stdin)
 if data.get('status') == 'ok':
@@ -156,8 +212,9 @@ printf 'This runs the full 5-team pipeline:\n'
 printf '  analysts → researcher debate → trader → risk mgmt → portfolio manager\n'
 printf 'On local Qwen3.6-35B this may take 10-30 minutes. Patience...\n\n'
 
-curl -sf "${COORDINATOR_URL}/trading/analyze?ticker=${TICKER}&date=${DATE}&analysts=${ANALYSTS}&debate_rounds=${ROUNDS}" \
-  | python3 -c "
+BODY="$(api_get "/trading/analyze" "ticker=${TICKER}" "date=${DATE}" "analysts=${ANALYSTS}" "debate_rounds=${ROUNDS}")" || exit 1
+
+printf '%s' "$BODY" | python3 -c "
 import json, sys
 data = json.load(sys.stdin)
 

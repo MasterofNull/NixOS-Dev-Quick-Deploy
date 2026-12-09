@@ -1,6 +1,6 @@
 ---
 name: rust-ecosystem
-description: "Rust Ecosystem Skill"
+description: "Cargo/clippy/rustfmt workflow for Rust crates in this repo (root Cargo.toml workspace, crates/contract-validator): check, lint -D warnings, fmt, test, Nix packaging notes. Use for any .rs edit or Python-to-Rust port; read .agent/RUST-ENGINEERING-INSTRUCTIONS.md first."
 ---
 
 # Rust Ecosystem Skill
@@ -10,7 +10,8 @@ This skill provides agents with the procedural knowledge required to interact wi
 
 ## Prerequisites
 - The environment must have `cargo`, `rustc`, `clippy`, and `rustfmt` available (typically provided via `nix develop` or NixOS packages).
-- The agent must be operating within a Rust crate directory (a directory containing a `Cargo.toml`).
+- Run cargo at the repo root (workspace `Cargo.toml`) or inside a crate directory. Current crates: `crates/contract-validator` (workspace member `harness-contracts`); `cargo metadata --no-deps --offline` lists them.
+- Rust gates use the packaged binary (missing = FAIL); language follows role (Rust for concurrent daemons, trust gates, hot CLIs).
 
 ## Core Tooling Commands
 

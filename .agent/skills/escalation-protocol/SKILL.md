@@ -1,6 +1,6 @@
 ---
 name: escalation-protocol
-description: "Escalation Protocol Skill"
+description: "Decide whether to stop and surface instead of continuing: destructive action, out-of-slice scope, blocking ambiguity, security finding, or self-review; defines the PULSE.log/RESUME.json escalation record. Use whenever blocked or tempted to expand scope."
 ---
 
 # Escalation Protocol Skill
@@ -68,7 +68,7 @@ Slice state: partial — alerts endpoint untouched, no files modified yet.
 ```
 ESCALATION: design question — holding implementation
 Context: The slice asks for a new coordinator route but the existing route table in
-         http_server.py already has a conflicting path prefix at line ~1412.
+         http_server_impl.py already has a conflicting path prefix.
 Question: Should the new route use a different prefix or should the conflict be resolved
           first in a separate architecture slice?
 ```

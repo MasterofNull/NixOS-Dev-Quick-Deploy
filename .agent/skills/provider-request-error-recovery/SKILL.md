@@ -1,6 +1,6 @@
 ---
 name: provider-request-error-recovery
-description: "Recover from provider/LLM request errors (llama.cpp, delegation) with bounded retries and clear failure capture."
+description: "Diagnose and recover from provider/LLM request failures (empty content, 4xx/5xx, timeouts, parse errors) with one simplified retry and captured error. Use when delegate-to-* or a llama.cpp call returns empty or non-zero."
 doc_type: skill
 id: provider-request-error-recovery
 title: Provider Request Error Recovery
@@ -33,7 +33,7 @@ simplify payload, then retry once.
 Do not retry blind. Log the full response before doing anything:
 ```bash
 # For llama.cpp direct:
-curl -sf http://127.0.0.1:8080/v1/chat/completions -d "$payload" 2>&1 | python3 -c "
+curl -sf "${LLAMA_URL:?}/v1/chat/completions" -d "$payload" 2>&1 | python3 -c "
 import json, sys
 r = sys.stdin.read()
 try: d = json.loads(r); print(json.dumps(d, indent=2)[:2000])
@@ -47,11 +47,11 @@ Classify the failure:
 | Empty `content` field, HTTP 200 | Thinking tokens enabled | Add `chat_template_kwargs: {"enable_thinking": false}` |
 | HTTP 400 | Malformed payload (bad role, null field) | Inspect payload structure |
 | HTTP 413 / context error | Prompt too long | Reduce `max_tokens`, truncate prompt |
-| Timeout / 504 | Token budget too large | Cap `max_tokens` to ≤180 for local |
+| Timeout / 504 | Token budget too large | Cap `max_tokens` at or below `_LOCAL_MAX_TOKENS_HARD_CEILING` for local |
 | `json.JSONDecodeError` on 200 | Model prepended prose before JSON | Use `rfind('{"function"')` extraction |
 
 ### Step 2 — Simplify the payload
-- Reduce `max_tokens`: local hard ceiling = 180 (`_LOCAL_MAX_TOKENS_HARD_CEILING`)
+- Reduce `max_tokens`: local hard ceiling = `_LOCAL_MAX_TOKENS_HARD_CEILING` (150 at 2026-12-09)
 - Strip any thinking-mode flags
 - Shorten the prompt: remove examples, reduce context, state the task in ≤3 sentences
 - For aq-qa probes expecting simple output: use a single-sentence prompt, e.g. `"Respond with the word OK only."`
@@ -61,12 +61,11 @@ Retry exactly once with the simplified payload. If it fails again → stop, repo
 with the captured error details. Never loop on the same failure (RETRY BUDGET rule: max 3 total).
 
 ### Step 4 — Seed the fix
-If you discover a new provider-specific failure mode, seed it to `error-solutions` RAG collection
-and add a row to the `ai-stack/agent-memory/MEMORY.md` Promoted Bug Patterns section.
+If you discover a new provider-specific failure mode, seed it to the `error-solutions` RAG collection
+and add it to `.agent/PROMOTED-BUG-PATTERNS.md`.
 
 ## References
-- `ai-stack/agent-memory/MEMORY.md`: "local delegate 504 = token budget too large"
-- `ai-stack/agent-memory/MEMORY.md`: "mixed prose+JSON parse break"
-- `ai-stack/agent-memory/MEMORY.md`: `enable_thinking` must be in `chat_template_kwargs`, not top-level
-- `ai-stack/local-agents/ai_coordinator.py`: `_LOCAL_MAX_TOKENS_HARD_CEILING`
-- `scripts/ai/lib/build_llama_payload` SSOT
+- Known patterns (504 = token budget too large; mixed prose+JSON parse break; `enable_thinking` must be nested in `chat_template_kwargs`): `.agent/PROMOTED-BUG-PATTERNS.md`
+- `ai-stack/mcp-servers/hybrid-coordinator/extensions/ai_coordinator.py:430`: `_LOCAL_MAX_TOKENS_HARD_CEILING`
+- `ai-stack/mcp-servers/shared/llm_config.py:build_llama_payload` SSOT (also `scripts/ai/lib/dispatch.py:77`)
+- Companion skill: `strict-json-output-contract`

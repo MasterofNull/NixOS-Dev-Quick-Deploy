@@ -60,6 +60,27 @@
       "ci_workflow": ".github/workflows/test.yml#skill-governance-lint"
     },
     {
+      "id": "agent-surface-parity",
+      "cmd": "scripts/governance/tier0.d/check-agent-surface-parity.sh",
+      "paths": [
+        "config/agent-mcp-catalog.json",
+        ".mcp.json",
+        ".gemini/settings.json",
+        "GEMINI.md",
+        ".agent/skills/**",
+        "canon/canon.yaml",
+        "nix/home/base.nix",
+        "scripts/ai/aq-delegate",
+        "scripts/ai/aq-collab-round",
+        "scripts/governance/tier0.d/check-agent-surface-parity.sh"
+      ],
+      "needs": [
+        "python3",
+        "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#skill-governance-lint"
+    },
+    {
       "id": "skill-external-deps",
       "cmd": "scripts/governance/lint-skill-external-deps.sh",
       "paths": [
@@ -820,6 +841,7 @@
         "scripts/testing/test-agent-run-event-envelope.py",
         "scripts/testing/test-agent-safety.sh",
         "scripts/testing/test-agent-status-reporting.py",
+        "scripts/testing/test-agent-surface-parity.py",
         "scripts/testing/test-agent-unbacked-write-guard.py"
       ],
       "needs": [
@@ -854,6 +876,7 @@
         "scripts/testing/test-agent-run-event-envelope.py",
         "scripts/testing/test-agent-safety.sh",
         "scripts/testing/test-agent-status-reporting.py",
+        "scripts/testing/test-agent-surface-parity.py",
         "scripts/testing/test-agent-unbacked-write-guard.py"
       ]
     },
@@ -984,7 +1007,10 @@
         "scripts/ai/aq-archive",
         "scripts/governance/tier0.d/check-archive-size.sh",
         "scripts/testing/test-aq-archive.py",
-        "scripts/testing/test-s2-findings.py"
+        "scripts/testing/test-s2-findings.py",
+        "scripts/testing/test-aq-delegate-lanes.py",
+        "scripts/ai/aq-delegate",
+        "scripts/ai/aq-collab-round"
       ],
       "needs": [
         "python3",
@@ -1090,7 +1116,8 @@
         "scripts/testing/test-s4-reboot-ready.py",
         "scripts/testing/test-aq-greenlight.py",
         "scripts/testing/test-aq-archive.py",
-        "scripts/testing/test-s2-findings.py"
+        "scripts/testing/test-s2-findings.py",
+        "scripts/testing/test-aq-delegate-lanes.py"
       ]
     },
     {

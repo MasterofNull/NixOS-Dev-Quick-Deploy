@@ -135,3 +135,15 @@ agent_files:
     - .agent/CODEX.md
     - .agent/GEMINI.md
     - .agent/LOCAL-AGENT.md
+
+# Lane declaration (owner rule 2026-12-09: every agent, role and model config/payload is equal
+# across lanes; local Qwen is the ONLY documented reduced exception). Read by
+# tier0.d/check-agent-surface-parity.sh. `instruction` is the file the lane CLI auto-loads
+# from the repo root; `hook_source` is the repo file that declares the lane's tool hooks
+# (host files under ~ are checked only when present). Only `exception:` may skip a check.
+lanes:
+  claude:   {instruction: CLAUDE.md, hook_source: .claude/settings.json, hooks: [aq-bash-tool-policy-hook, aq-hook-session-start], mcp: true}
+  codex:    {instruction: AGENTS.md, hook_source: nix/home/base.nix, hooks: [aq-bash-tool-policy-hook, aq-hook-session-start], mcp: true}
+  gemini:   {instruction: .agent/GEMINI.md, hook_source: nix/home/base.nix, hooks: [aq-bash-tool-policy-hook], mcp: true}
+  opencode: {instruction: AGENTS.md, hook_source: null, hooks: [], mcp: true, hooks_gap: "opencode has no repo-declared hook config yet (WARN until one exists)"}
+  local:    {instruction: .agent/LOCAL-AGENT.md, hooks: [], mcp: false, exception: reduced-grounding}

@@ -1,6 +1,6 @@
 ---
 name: understand-anything
-description: Generate and use Understand-Anything codebase knowledge graphs, dashboard visualizations, diff impact overlays, and graph-backed explanations for this harness.
+description: "Build and use the Understand-Anything codebase knowledge graph: refresh .understand-anything/knowledge-graph.json, launch the dashboard, run diff impact overlays and graph-backed explanations. Use for architecture questions, blast-radius review before commits, or onboarding maps; for quick per-subsystem lookups use wiki-navigation."
 ---
 
 # Understand Anything

@@ -1,6 +1,6 @@
 ---
 name: nixos-system
-description: "NixOS System Skill — NixOS-Dev-Quick-Deploy Harness"
+description: "Author and wire NixOS service modules in this repo: commonServiceConfig hardening, ports from options.nix, ExecStart under /home noexec/DAC limits, sops secrets, rebuild targets. Use when adding or changing a Nix module, service option or port, or when a service fails after nixos-rebuild. (Running nixos-quick-deploy.sh is nixos-deployment; commit discipline is system-dev; profiles are apparmor-rules.)"
 ---
 
 # NixOS System Skill — NixOS-Dev-Quick-Deploy Harness
@@ -32,7 +32,7 @@ sudo nixos-rebuild switch --flake .#hyperd-ai-dev
 - `nix/modules/core/options.nix` → rebuild required
 - AppArmor profiles in `nix/modules/services/mcp-servers.nix` → rebuild required (not hot-reload)
 
-Claude Code cannot run `sudo nixos-rebuild` directly (setuid missing in shell). Flag to user when rebuild needed. Add `PENDING-REBUILD` entry to HANDOFF.md.
+Claude Code cannot run `sudo nixos-rebuild` directly (setuid missing in shell), and rebuild/switch is an owner act. Flag to the owner when a rebuild is needed and give the exact command (`aq-deploy-current`, or the `nrs` alias = preflight + the switch above). Record the pending rebuild in `.agent/collaboration/RESUME.json` (`resume_hint`) and `PULSE.log`.
 
 ---
 
@@ -42,14 +42,15 @@ All service ports are declared in `nix/modules/core/options.nix`.
 
 ```nix
 # Read ports like:
-cfg.ports.llamaCpp          # llama.cpp inference (8080)
-cfg.ports.llamaEmbed        # llama embedding (8081)
-cfg.ports.aidb              # AIDB vector store (8082) → check options.nix for current
-cfg.ports.hybridCoordinator # hybrid-coordinator (8003)
-cfg.ports.switchboard       # switchboard (8085)
-cfg.ports.cliBridge         # cli-bridge (8089)
-cfg.ports.dashboard         # dashboard (8889)
+cfg.ports.llamaCpp          # llama.cpp inference
+cfg.ports.embedding         # llama embedding
+cfg.ports.mcpAidb           # AIDB
+cfg.ports.mcpHybrid         # hybrid-coordinator
+cfg.ports.switchboard       # switchboard
+cfg.ports.cliBridge         # cli-bridge
+cfg.ports.commandCenterApi  # dashboard API
 ```
+Do not copy defaults into this skill or code: read the `ports` option block in `options.nix` (near line 3650 as of 2026-12) for current values. Current defaults, for orientation only: llama 8080, embedding 8081, AIDB 8002, hybrid 8003, ralph 8004, switchboard 8085, cli-bridge 8089, dashboard API 8889 (8082 is `aqDecideEmbedder`, not AIDB).
 
 **Never hardcode port numbers in Python or shell.** Always inject via env vars from the NixOS
 service config. In Python: `int(os.environ.get("HYBRID_URL", "").split(":")[-1])`.
@@ -79,7 +80,10 @@ systemd.services."ai-my-service" = lib.mkIf roleEnabled {
     commonServiceConfig          # <-- MANDATORY base: inherits all hardening
     // {
       User = hybridUser;         # or appropriate service user var (hybridUser, aidbUser, etc.)
-      ExecStart = "${python3Env}/bin/python3 path/to/service.py";
+      ExecStart = lib.escapeShellArgs [
+        "${hybridPython}/bin/python3"       # interpreter from pkgs.python3.withPackages (see §5)
+        "${toString repoSource}/path/to/service.py"   # NOT ${mcp.repoPath}: see the DAC rule below
+      ];
       Restart = "always";        # or "on-failure" or "no" for oneshot
       RestartSec = "5s";
       AppArmorProfile = "ai-my-service";  # if profile exists; see §4
@@ -171,8 +175,7 @@ toggle use case. Use `roleEnabled` pattern above.
 
 ## 4. AppArmor Integration
 
-AppArmor profiles live in `nix/modules/services/mcp-servers.nix` under
-`security.apparmor.policies."<profile-name>".profile`.
+Full profile authoring, mode reference and the denial-to-rule workflow live in the `apparmor-rules` skill; read that rather than this section. Profiles are declared under `security.apparmor.policies."<profile-name>"` with `state = "enforce"` or `"complain"` plus a `profile` string, in `nix/modules/services/mcp-servers.nix`, `nix/modules/roles/ai-stack.nix` (ai-llama-cpp), `nix/modules/services/command-center-dashboard.nix` and `nix/modules/services/oncalld.nix`. The condensed notes below are kept for quick reference only.
 
 ### Valid AppArmor modes (common mistakes)
 ```
@@ -223,15 +226,13 @@ profile ai-my-service {
 
 ### After profile change
 ```bash
-# Verify syntax BEFORE rebuilding:
-apparmor_parser -p /etc/apparmor.d/<profile>
-
-# After nixos-rebuild, verify profile loaded:
+# apparmor_parser is not on PATH here; the owner's rebuild loads the profile.
+# After the owner's rebuild, verify the profile loaded:
 journalctl -u apparmor.service -n 20 --no-pager
-sudo aa-status | grep my-service
+sudo aa-status | rg my-service     # sudo: owner act
 
 # Monitor denials:
-journalctl -k | grep -i "apparmor.*DENIED"
+journalctl -k | rg -i "apparmor.*DENIED"
 ```
 
 ---
@@ -239,11 +240,13 @@ journalctl -k | grep -i "apparmor.*DENIED"
 ## 5. Python Environment in Nix Services
 
 Services run under a specific Python environment derivation, not the system Python.
-The environment is defined in `nix/modules/roles/ai-stack.nix` as `python3Env`.
+Each service group defines its interpreter with `pkgs.python3.withPackages`:
+`aidbPython` / `hybridPython` in `nix/modules/services/mcp-servers.nix` (~lines 298/306), and
+`promptEvalPython`, `worldModelPython`, `monitorPython` in `nix/modules/roles/ai-stack.nix` (~159-169).
 
 ```nix
-# Correct — use the derivation Python:
-ExecStart = "${python3Env}/bin/python3 ${cfg.repoPath}/service.py";
+# Correct — use the derivation Python and the Nix store copy of the script (see §3 DAC rule):
+ExecStart = lib.escapeShellArgs [ "${hybridPython}/bin/python3" "${toString repoSource}/service.py" ];
 
 # WRONG — uses system Python without venv deps:
 ExecStart = "python3 service.py";
@@ -251,7 +254,7 @@ ExecStart = "python3 service.py";
 
 To check which Python a running service uses:
 ```bash
-cat /proc/$(pgrep -f service.py)/cmdline | tr '\0' ' '
+systemctl show ai-<service>.service --property=ExecStart
 ```
 
 ---
@@ -277,6 +280,6 @@ if api_key_file and os.path.exists(api_key_file):
 |---------|-------|-----|
 | `error: attribute 'X' missing` | Option typo or missing `options.nix` declaration | Check `nix/modules/core/options.nix` |
 | `infinite recursion` | Circular `config` → `options` reference | Use `lib.mkDefault` or split into separate module |
-| Service won't start after rebuild | AppArmor profile parse error | `journalctl -u apparmor.service`; `apparmor_parser -p /etc/apparmor.d/<profile>` |
-| EADDRINUSE on service start | Previous instance still running | `ss -tlnp \| grep <port>`, kill orphan |
+| Service won't start after rebuild | AppArmor profile parse error | `journalctl -u apparmor.service` (see apparmor-rules) |
+| EADDRINUSE on service start | Previous instance still running | `ss -tlnp \| rg <port>`; ask the owner to stop the orphan unit |
 | `Failed to open /run/secrets/X` | Secret not declared in `secrets.nix` | Add to `sops.secrets` in host configuration |

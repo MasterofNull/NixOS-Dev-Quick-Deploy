@@ -93,224 +93,10 @@ if [[ -z "$AGENT_BIN" && "$DRY_RUN" -eq 0 ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Skip context injection if requested
-# ---------------------------------------------------------------------------
-if [[ "$NO_CONTEXT" -eq 1 ]]; then
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '%s\n' "$TASK"
-    exit 0
-  fi
-  _invoke_agent "$AGENT_BIN" "$AGENT" "$TASK" "$AUTO_APPROVE"
-  exit $?
-fi
-
-# ---------------------------------------------------------------------------
-# Build project context prefix
-# ---------------------------------------------------------------------------
-TASK_LOWER="${TASK,,}"
-
-# Always-included: repo root + mandatory search rule
-CONTEXT_BLOCKS=()
-CONTEXT_BLOCKS+=("REPO_ROOT: ${REPO_ROOT}")
-CONTEXT_BLOCKS+=("MANDATORY RULE: Search the codebase BEFORE responding. Use grep/find to locate files. Do NOT describe what you will do — execute the search, read the results, then act. Never respond with 'I see the project structure, what would you like to do?' — that is a failure.")
-
-# Project structure overview (always brief)
-CONTEXT_BLOCKS+=("KEY DIRECTORIES:
-  scripts/ai/         — harness CLI tools (aq-*)
-  scripts/automation/ — automation scripts (prsi-orchestrator.py, run-*)
-  ai-stack/           — MCP servers, hybrid-coordinator, local-agents
-  nix/modules/        — NixOS module definitions
-  nix/hosts/          — host-specific Nix configs
-  dashboard/          — command center dashboard (backend/ + public/)
-  config/             — runtime config, PRSI policy, context cards
-  data/               — artifacts, canary data, PRSI state artifacts")
-
-# PRSI context
-if grep -qE 'prsi|self.?improv|queue|action.queue|loop|pessimistic|recursive' <<<"$TASK_LOWER"; then
-  CONTEXT_BLOCKS+=("PRSI CONTEXT:
-  Orchestrator:     scripts/automation/prsi-orchestrator.py
-  Runtime queue:    /var/lib/nixos-ai-stack/optimizer/prsi/action-queue.json
-  Runtime state:    /var/lib/nixos-ai-stack/optimizer/prsi/runtime-state.json
-  Actions log:      /var/log/nixos-ai-stack/prsi-actions.jsonl
-  Policy file:      ${REPO_ROOT}/config/runtime-prsi-policy.json
-  Discovery latest: ${REPO_ROOT}/data/prsi-artifacts/prsi-discovery-latest.json
-  Run orchestrator: python3 scripts/automation/prsi-orchestrator.py --list
-  Read queue:       cat /var/lib/nixos-ai-stack/optimizer/prsi/action-queue.json | python3 -m json.tool
-  SEARCH FIRST: grep -r 'prsi' scripts/ --include='*.py' -l")
-fi
-
-# Dashboard context
-if grep -qE 'dashboard|command.center|frontend|backend|api|route|aistack' <<<"$TASK_LOWER"; then
-  CONTEXT_BLOCKS+=("DASHBOARD CONTEXT:
-  Backend:    dashboard/backend/api/routes/
-  Frontend:   dashboard/public/ (served from dashboard.html, 5064 lines)
-  Main entry: dashboard/backend/main.py
-  AI metrics: dashboard/backend/api/routes/aistack.py
-  SEARCH FIRST: grep -rn 'def.*route\|@app\.' dashboard/backend/ --include='*.py'")
-fi
-
-# AI stack / MCP context
-if grep -qE 'hybrid.coordinator|mcp|switchboard|coordinator|server\.py|route_handler|hints|query|health' <<<"$TASK_LOWER"; then
-  CONTEXT_BLOCKS+=("AI STACK CONTEXT:
-  Hybrid coordinator: ai-stack/mcp-servers/hybrid-coordinator/server.py (~779 lines)
-  Route handler:      ai-stack/mcp-servers/hybrid-coordinator/route_handler.py
-  Switchboard:        nix/modules/services/switchboard.nix
-  MCP servers:        nix/modules/services/mcp-servers.nix
-  Service ports:      redis=6379 pg=5432 qdrant=6333 llama=8080 embed=8081
-                      aidb=8002 hybrid=8003 ralph=8004 switchboard=8085
-                      openwebui=3001 grafana=3000 prometheus=9090
-  SEARCH FIRST: grep -n 'def.*endpoint\|@app\.\|async def' ai-stack/mcp-servers/hybrid-coordinator/server.py | head -40")
-fi
-
-# NixOS / Nix context
-if grep -qE 'nix|nixos|module|systemd|service|option|flake|rebuild|deploy' <<<"$TASK_LOWER"; then
-  CONTEXT_BLOCKS+=("NIX CONTEXT:
-  Options (SSOT): nix/modules/core/options.nix (ports, service URLs)
-  AI stack module: nix/modules/roles/ai-stack.nix
-  Host config:    nix/hosts/hyperd/
-  Pre-deploy gate: scripts/governance/tier0-validation-gate.sh --pre-deploy
-  NEVER hardcode port numbers — always reference options.nix
-  SEARCH FIRST: grep -rn 'services\.\|options\.' nix/modules/ --include='*.nix' | grep '<keyword>'")
-fi
-
-# Health / service checks
-if grep -qE 'health|check|service|running|status|fix|repair|error|fail' <<<"$TASK_LOWER"; then
-  CONTEXT_BLOCKS+=("HEALTH CHECK CONTEXT:
-  Quick phase-0 check: aq-qa 0
-  Full health digest:  aq-report
-  Service diagnose:    aq-runtime-diagnose
-  MCP health script:   scripts/check-mcp-health.sh
-  Harness hints:       aq-hints \"<task>\"")
-fi
-
-# Memory / prior context
-if grep -qE 'memory|prior|previous|recall|context|session|history' <<<"$TASK_LOWER"; then
-  CONTEXT_BLOCKS+=("MEMORY CONTEXT:
-  Search memory:  aq-memory search \"<query>\" --project ai-stack --limit 5
-  Import to AIDB: scripts/import-agent-instructions.sh
-  Session primer: aqd workflows primer --target . --objective \"<task>\"")
-fi
-
-# ---------------------------------------------------------------------------
-# Phase 24: Frontend design (impeccable) context — all agents
-# ---------------------------------------------------------------------------
-if grep -qE 'design|ui|ux|frontend|css|component|layout|typography|color|animation|responsive|impeccable|audit.*ui|critique|polish.*ui|accessibility|a11y|dark.mode|animate|colorize|typeset' <<<"$TASK_LOWER"; then
-  CONTEXT_BLOCKS+=("IMPECCABLE DESIGN CONTEXT (all-agent):
-  Skill:        impeccable (registered in harness skill registry)
-  AIDB project: impeccable-design (35 reference docs: typography, color, motion, UX)
-  Commands:     audit | critique | polish | craft | animate | colorize | typeset
-                bolder | quieter | distill | overdrive | layout | shape
-  Tool sequence:
-    1. GET  /hints?q=impeccable+<command>              — ranked hints
-    2. POST /query {query,project:impeccable-design}   — retrieve reference docs
-    3. GET  /control/ai-coordinator/skills             — list registered skills
-    4. npx impeccable detect <target>                  — anti-pattern scan (24+ patterns)
-  Anti-patterns to avoid:
-    gradient-text, glassmorphism-overuse, side-stripe-borders,
-    hero-metric-template, identical-card-grid, modal-first,
-    layout-animation, missing-reduced-motion, pure-black-white
-  SEARCH FIRST: grep -rn 'PRODUCT.md\|DESIGN.md' . --include='*.md'")
-fi
-
-# ---------------------------------------------------------------------------
-# Phase 24: Trading agents context — all agents
-# ---------------------------------------------------------------------------
-if grep -qE 'trade|trading|stock|ticker|market.anal|portfolio|financial|earnings|fundamental|sentiment.anal|technical.ind|bull|bear|equity|shares|price.target|ohlcv|macd|rsi|bollinger' <<<"$TASK_LOWER"; then
-  CONTEXT_BLOCKS+=("TRADING AGENTS CONTEXT (all-agent):
-  Framework:    ai-stack/trading-agents/ (5-team: analysts+researchers+trader+risk+portfolio)
-  Config:       ai-stack/trading-agents/config.py (reads from env vars, never hardcoded)
-  CLI:          scripts/ai/aq-trading <TICKER> <DATE> [--analysts <csv>] [--rounds <n>]
-  HTTP API (any agent can call these):
-    GET  http://127.0.0.1:8003/trading/analyze?ticker=AAPL&date=2026-05-01
-    GET  http://127.0.0.1:8003/trading/forecast?ticker=AAPL&date=2026-05-01
-    POST http://127.0.0.1:8003/trading/debate    (JSON body: ticker, trade_date, reports)
-    GET  http://127.0.0.1:8003/trading/history?ticker=AAPL
-    GET  http://127.0.0.1:8003/trading/tools     (tool discovery catalog)
-  Analyst types: market | fundamentals | news | sentiment
-  Data tools:   get_stock_data, get_indicators, get_fundamentals, get_balance_sheet,
-                get_cashflow, get_income_statement, get_news, get_insider_transactions
-  Tool sequence:
-    1. GET  /trading/tools                    — discover available tools
-    2. GET  /hints?q=trading+analysis         — workflow hints
-    3. GET  /trading/forecast?ticker=X&date=Y — quick signal
-    4. GET  /trading/analyze?ticker=X&date=Y  — full pipeline
-    5. POST /feedback {result,rating}         — capture outcome
-  SEARCH FIRST: find ai-stack/trading-agents/ -name '*.py' | head -20")
-fi
-
-# ---------------------------------------------------------------------------
-# Universal tool catalog — injected for ALL agents regardless of task
-# ---------------------------------------------------------------------------
-CONTEXT_BLOCKS+=("UNIVERSAL TOOL CATALOG (all-agent HTTP API at http://127.0.0.1:8003):
-  Core workflow:
-    GET  /hints?q=<task>                      — ranked hints + workflow guidance
-    POST /query {query,mode,limit}            — hybrid RAG retrieval + synthesis
-    GET  /discovery/capabilities              — stack capability flags
-    GET  /control/ai-coordinator/skills       — all registered skills (impeccable, trading, etc.)
-  Memory:
-    POST /memory/recall {query,limit}         — semantic memory search
-    POST /feedback {query,correction,rating}  — capture corrections/outcomes
-  Orchestration:
-    POST /control/ai-coordinator/delegate     — delegate task to runtime lane
-    POST /workflow/orchestrate                — long-running multi-agent loop
-  Design intelligence (Phase 24):
-    GET  /control/ai-coordinator/skills       — impeccable skill (audit|critique|polish|craft)
-    POST /query {project:impeccable-design}   — design reference docs
-  Financial analysis (Phase 24):
-    GET  /trading/analyze?ticker=X&date=Y     — full 5-team analysis
-    GET  /trading/forecast?ticker=X&date=Y    — quick market signal
-    GET  /trading/tools                       — financial tool discovery
-  Health:
-    GET  /health                              — stack health check
-    GET  /status                              — service status
-  NOTE: All endpoints accept standard HTTP — callable by ANY agent/model/runtime.")
-
-# ---------------------------------------------------------------------------
-# Assemble the enriched prompt
-# ---------------------------------------------------------------------------
-CONTEXT_SEPARATOR="
----"
-
-CONTEXT_BLOCK=""
-for block in "${CONTEXT_BLOCKS[@]}"; do
-  CONTEXT_BLOCK="${CONTEXT_BLOCK}${CONTEXT_SEPARATOR}
-${block}"
-done
-
-case "$FORMAT" in
-  prefixed)
-    # Prepend context block before the task — clearest for CLI agents
-    ENRICHED_TASK="[AGENT TASK CONTEXT]${CONTEXT_BLOCK}
----
-
-TASK: ${TASK}"
-    ;;
-  system)
-    # System + user split — for agents that support separate system prompts
-    ENRICHED_TASK="SYSTEM: You are a NixOS AI harness agent. Read file contents and search the codebase before answering. Never say 'I see the structure, what would you like to do?'${CONTEXT_BLOCK}
-
-USER: ${TASK}"
-    ;;
-  piped)
-    # Compact one-liner for pipe usage
-    ENRICHED_TASK="${TASK} [context: repo=${REPO_ROOT}, search-first=mandatory, key-dirs=scripts/automation|ai-stack|nix/modules|dashboard]"
-    ;;
-  *)
-    printf 'aq-delegate: unknown format "%s"\n' "$FORMAT" >&2
-    exit 1
-    ;;
-esac
-
-# ---------------------------------------------------------------------------
-# Dry-run: just print the enriched prompt
-# ---------------------------------------------------------------------------
-if [[ "$DRY_RUN" -eq 1 ]]; then
-  printf '%s\n' "$ENRICHED_TASK"
-  exit 0
-fi
-
-# ---------------------------------------------------------------------------
-# Invoke agent
+# Invoke agent (defined before first use)
+#   codex  : `codex exec` (non-interactive; plain `codex` needs a TTY)
+#            read-only sandbox unless --auto-approve (workspace-write)
+#   gemini : `-p` print mode; plan mode unless --auto-approve (accept-edits)
 # ---------------------------------------------------------------------------
 _invoke() {
   local bin="$1" agent="$2" task="$3" auto_approve="$4"
@@ -323,14 +109,14 @@ _invoke() {
       fi
       ;;
     codex)
-      if [[ "$auto_approve" -eq 1 ]]; then
-        "$bin" --approval-mode full-auto "$task"
-      else
-        "$bin" "$task"
-      fi
+      local sandbox="read-only"
+      [[ "$auto_approve" -eq 1 ]] && sandbox="workspace-write"
+      "$bin" exec -C "$REPO_ROOT" -s "$sandbox" "$task" </dev/null
       ;;
     gemini)
-      "$bin" "$task"
+      local mode="plan"
+      [[ "$auto_approve" -eq 1 ]] && mode="accept-edits"
+      "$bin" -p "$task" --mode "$mode"
       ;;
     pi)
       if [[ "$auto_approve" -eq 1 ]]; then
@@ -345,5 +131,80 @@ _invoke() {
       ;;
   esac
 }
+
+# ---------------------------------------------------------------------------
+# Skip context injection if requested
+# ---------------------------------------------------------------------------
+if [[ "$NO_CONTEXT" -eq 1 ]]; then
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '%s\n' "$TASK"
+    exit 0
+  fi
+  _invoke "$AGENT_BIN" "$AGENT" "$TASK" "$AUTO_APPROVE"
+  exit $?
+fi
+
+# ---------------------------------------------------------------------------
+# Grounding payload: one canonical SSOT for every lane.
+#   codex/gemini/pi/other -> config/local-agent-grounding.md via harness_grounding
+#   qwen (local)          -> documented reduced micro-grounding
+#                            (config/local-agent-grounding-micro.md): the local
+#                            single-slot prefill has a hard character ceiling.
+# ---------------------------------------------------------------------------
+# shellcheck source=lib/harness-grounding.sh
+source "${SCRIPT_DIR}/lib/harness-grounding.sh" 2>/dev/null || true
+
+GROUNDING=""
+if [[ "$AGENT" == "qwen" ]]; then
+  MICRO_FILE="${HARNESS_GROUNDING_FILE:-${REPO_ROOT}/config/local-agent-grounding-micro.md}"
+  if [[ -f "$MICRO_FILE" ]]; then
+    GROUNDING="$(< "$MICRO_FILE")"
+  fi
+elif declare -F harness_grounding >/dev/null; then
+  GROUNDING="$(harness_grounding "$AGENT" 2>/dev/null || true)"
+fi
+
+# ---------------------------------------------------------------------------
+# Assemble the enriched prompt
+# ---------------------------------------------------------------------------
+CONTEXT_BLOCK="REPO_ROOT: ${REPO_ROOT}"
+if [[ -n "$GROUNDING" ]]; then
+  CONTEXT_BLOCK="${CONTEXT_BLOCK}
+${GROUNDING}"
+fi
+
+case "$FORMAT" in
+  prefixed)
+    # Prepend context block before the task — clearest for CLI agents
+    ENRICHED_TASK="[AGENT TASK CONTEXT]
+${CONTEXT_BLOCK}
+---
+
+TASK: ${TASK}"
+    ;;
+  system)
+    # System + user split — for agents that support separate system prompts
+    ENRICHED_TASK="SYSTEM: You are a NixOS AI harness agent. Read file contents and search the codebase (rg, sed -n) before answering.
+${CONTEXT_BLOCK}
+
+USER: ${TASK}"
+    ;;
+  piped)
+    # Compact one-liner for pipe usage (no grounding body)
+    ENRICHED_TASK="${TASK} [context: repo=${REPO_ROOT}, grounding=config/local-agent-grounding.md]"
+    ;;
+  *)
+    printf 'aq-delegate: unknown format "%s"\n' "$FORMAT" >&2
+    exit 1
+    ;;
+esac
+
+# ---------------------------------------------------------------------------
+# Dry-run: just print the enriched prompt
+# ---------------------------------------------------------------------------
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  printf '%s\n' "$ENRICHED_TASK"
+  exit 0
+fi
 
 _invoke "$AGENT_BIN" "$AGENT" "$ENRICHED_TASK" "$AUTO_APPROVE"

@@ -1,6 +1,6 @@
 ---
 name: strict-json-output-contract
-description: "Enforce strict JSON-only model output with schema validation for machine-consumed responses."
+description: "Force and validate JSON-only model output (explicit contract, response_format, tolerant parser, exact-match probes). Use whenever model output is machine-parsed, including aq-qa probes and delegation results."
 doc_type: skill
 id: strict-json-output-contract
 title: Strict JSON Output Contract
@@ -44,7 +44,7 @@ For llama.cpp (OpenAI-compatible):
 payload = {
     "messages": [...],
     "response_format": {"type": "json_object"},  # forces JSON mode
-    "max_tokens": 180,
+    "max_tokens": ...,  # at or below _LOCAL_MAX_TOKENS_HARD_CEILING (ai_coordinator.py:430)
 }
 ```
 Note: not all models respect this — always validate the response even when set.
@@ -100,6 +100,5 @@ JSON response:
 ```
 
 ## References
-- `ai-stack/agent-memory/MEMORY.md`: "mixed prose+JSON parse break" — `rfind('{"function"')` extraction pattern
-- `tool_registry.parse_tool_call_from_llama` — existing implementation of this pattern
+- `parse_tool_call_from_llama` in `ai-stack/local-agents/tool_registry.py` — existing implementation of the `rfind('{"function"')` extraction pattern
 - Companion skill: `provider-request-error-recovery` — handles what to do when this contract is violated

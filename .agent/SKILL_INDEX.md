@@ -32,7 +32,7 @@ Agents and recursive self-improvement loops should call this before planning whe
 | `apparmor-rules` | apparmor, profile, ix, Ux, NoNewPrivileges, deny | Writing AppArmor rules; diagnosing EPERM; profile reload; denial→rule workflow |
 | `aq-workflow` | aq-resume, aq-qa, health, drop-zone, HITL, commit-gate | Session start/resume; health checks; drop zone ops; HITL queue; commit gate |
 | `coordinator-api` | coordinator, 8003, auth, loopback, /query, /memory | Calling coordinator API; auth headers; loopback exemption list; route catalog |
-| `rag-operations` | rag, qdrant, 8003, collection, embedding, seed | RAG queries; seeding knowledge; collection names; threshold tuning |
+| `rag-operations` | rag, qdrant, 8003, collection, embedding, seed | RAG queries; seeding knowledge; collection names; threshold tuning; retrieval quality checklist (absorbed the former `rag-techniques`) |
 | `osint-systems` | osint, research, public-source, website, data-source, stix, ledger | Passive public-source research; website/client discovery; osint-intelligence ledger ingestion |
 | `testing-patterns` | qa, harness_qa, http_get, check, phase, mock, timeout | Writing QA checks; debugging check failures; http_get tuple unpacking; xfail |
 | `context-efficiency` | context, tokens, RESUME, PULSE, sub-agent, slicing | Compaction recovery; sub-agent context slicing; RESUME.json authoring; token budget |
@@ -80,7 +80,6 @@ Agents and recursive self-improvement loops should call this before planning whe
 | Skill | Tags (excerpt) | When to Use |
 |-------|----------------|-------------|
 | `nixos-deployment` | nixos, deploy, flake, rebuild, channel | NixOS deployment workflows; channel management |
-| `health-monitoring` | health, spider, metrics, alerts | Service health checks; monitoring patterns |
 | `system-recovery` | recovery, rollback, failsafe | System rollback; service recovery procedures |
 
 ---
@@ -91,8 +90,7 @@ Agents and recursive self-improvement loops should call this before planning whe
 |-------|----------------|-------------|
 | `capability-intake` | plugins, skills, tools, mcp, admission | Security-gated review before adding external agent capabilities |
 | `t3mp3st-intake` | t3mp3st, redteam, dual-use, scope-gate | Blocked T3MP3ST intake review; metadata-only audit/status/gates via `aq-tempest` |
-| `security-audit` | owasp, injection, xss, sql, secrets | Pre-commit security review; OWASP top 10 check |
-| `security-scanner` | scan, vulnerability, hardening, config | Config audit; vulnerability scanning workflows |
+| `security-scanner` | scan, vulnerability, hardening, secrets, owasp, semgrep, gitleaks | Pre-commit security review (Rule 10), config audit, dependency/secret scans; absorbed `security-audit` |
 | `flake-review` | supply-chain, flake, hash, trust | Nix flake supply-chain review; input integrity |
 
 ---
@@ -101,7 +99,7 @@ Agents and recursive self-improvement loops should call this before planning whe
 
 | Skill | Tags (excerpt) | When to Use |
 |-------|----------------|-------------|
-| `ai-stack-qa` | qa, smoke, phase, stack | Full stack QA runs; phase verification |
+| `ai-stack-qa` | qa, smoke, phase, stack, health | Full stack QA runs; phase verification; declarative health check (absorbed `health-monitoring`, `system_bootstrap`) |
 | `prsi-review` | prsi, review, autonomous, claude | PRSI autonomous review workflow |
 | `tradingagents` | trading, analysis, buy, hold, sell | Financial analysis via multi-agent team |
 | `understand-anything` | graph, visualization, architecture, dashboard, diff, knowledge-graph | Generate/use codebase knowledge graphs; visualize harness/OS topology; graph-backed change impact; feeds aq-wiki |
@@ -135,8 +133,7 @@ Agents and recursive self-improvement loops should call this before planning whe
 
 | Skill | Tags (excerpt) | When to Use |
 |-------|----------------|-------------|
-| `rag-techniques` | rag, retrieval, chunking, embedding | Advanced RAG patterns; chunking strategy |
-| `aidb-knowledge` | aidb, collections, facts | AIDB-specific knowledge management |
+| `aidb-knowledge` | docs, lookup, offline | Offline keyword lookup in `docs/` (does not query AIDB) |
 
 ---
 

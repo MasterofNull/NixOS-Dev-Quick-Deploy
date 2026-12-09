@@ -55,8 +55,8 @@ aq-session-start --task "<task>"   # Mandatory context hydration before starting
 AQ_QA_SKIP_REPORT_BACKED_CHECKS=1 timeout 90 scripts/ai/aq-qa 0
 
 # Full QA with report-backed checks (slower, needs aq-report snapshot)
-AQ_PRIMARY_HOME=$HOME timeout 60 python3 scripts/ai/aq-report --format json > /tmp/rpt.json
-AQ_QA_AQ_REPORT_PATH=/tmp/rpt.json scripts/ai/aq-qa 0
+AQ_PRIMARY_HOME=$HOME timeout 60 python3 scripts/ai/aq-report --format json > .agents/delegation/outputs/aq-report.json
+AQ_QA_AQ_REPORT_PATH=.agents/delegation/outputs/aq-report.json scripts/ai/aq-qa 0
 
 # Full system report (human-readable)
 scripts/ai/aq-report
@@ -85,6 +85,9 @@ scripts/ai/aq-approve <alert-id>     # Approve (e.g. apply AppArmor rule, procee
 scripts/ai/aq-reject <alert-id>      # Reject and archive
 scripts/ai/aq-defer <alert-id>       # Defer to next session
 ```
+
+`aq-approve`, `aq-reject` and `aq-defer` are owner acts; agents do not self-approve. Owner decisions are
+asked as a plain numbered question in the CLI with a recommended default.
 
 Alert severities: `critical` > `high` > `medium` > `low`
 Alert types: `human_gate` (requires human), `auto_ok` (auto-approved), `rebuild_required`
@@ -130,7 +133,7 @@ scripts/ai/delegate-to-local --mode auto --role implementer --prompt "..."
 
 # Token budget (direct mode only):
 DIRECT_MAX_TOKENS=4096 scripts/ai/delegate-to-local --mode direct --prompt "..."
-# WARNING: default direct mode = 4096 tokens = ~4096s at 1 tok/s on Renoir APU.
+# WARNING: default direct mode = 4096 tokens = ~800s at about 5 tok/s on the Renoir APU.
 # Use DIRECT_MAX_TOKENS=512 for focused tasks. Set explicitly — don't rely on defaults.
 
 # Check status of async task:
@@ -139,9 +142,9 @@ scripts/ai/delegate-to-local --status local-YYYYMMDD-HHMMSS-<id>
 
 ### delegate-to-gemini
 ```bash
-scripts/ai/delegate-to-gemini --prompt "..." --role reviewer --mode auto_edit
-# Valid modes: auto, auto_edit, yolo, default
-# Valid roles: orchestrator, architect, implementer, reviewer
+scripts/ai/delegate-to-gemini --prompt "..." --role reviewer --mode plan
+# Valid modes: yolo|auto_edit|plan (default plan; a reviewer is plan only)
+# Valid roles: implement|implementer|reviewer|review (see role-contracts)
 
 # Async dispatch (returns immediately, check later):
 scripts/ai/delegate-to-gemini --prompt "..."
@@ -155,17 +158,15 @@ scripts/ai/delegate-to-gemini --check gemini-<id>    # Also prints output previe
 scripts/ai/delegate-to-gemini --list                 # All recent tasks
 
 # Large prompts — use prompt file:
-cat > /tmp/prompt.txt <<'EOF'
-Your prompt here...
-EOF
-scripts/ai/delegate-to-gemini --prompt-file /tmp/prompt.txt --role reviewer
+# write the prompt to .agents/delegation/outputs/<id>.prompt.txt (not /tmp: wiped on reboot)
+scripts/ai/delegate-to-gemini --prompt-file .agents/delegation/outputs/<id>.prompt.txt --role reviewer
 ```
 
 ### delegate-to-codex
 ```bash
 scripts/ai/delegate-to-codex --prompt "..." --mode edit
 # Always pipe from /dev/null: < /dev/null (Codex reads stdin)
-# Large prompts: --prompt-file /tmp/prompt.txt (not inline)
+# Large prompts: --prompt-file .agents/delegation/outputs/<id>.prompt.txt (not inline)
 scripts/ai/delegate-to-codex --status codex-<id>
 ```
 
@@ -200,13 +201,13 @@ Tier0 checks: roadmap verification (609 points), QA phase 0, env var contract, c
 docs/dashboard contract. Multi-agent validation runs are automatically serialized via `aq-gate-checkout`
 to prevent memory exhaustion, port collisions, and process hangs.
 
+Note: `tier0-validation-gate.sh` has no `--help`; any invocation starts the real gate (it takes `aq-gate-checkout`). Never probe it with `--help`.
+
 ### 6.1. Recursive Self-Improvement (RSI) Closed-Loop
-Every agent and task MUST dogfood findings into the self-improvement loop:
-1. **Detect & Measure**: Identify friction, concurrency races, or errors during execution.
-2. **Diagnose & Register**: Trace root cause (Rule 21); record in `.agent/memory/issues-backlog.md` (Rule 11a) and `.agent/WORKAROUND-REGISTER.md`.
-3. **Seed & Dogfood**: Seed MemoryBroker facts (`POST :8003/api/memory/facts`) and AIDB RAG (`scripts/data/seed-rag-knowledge.py --collection error-solutions`).
-4. **Synthesize Guards**: Build deterministic gate checks (`tier0.d/`), regression tests, or CLI tools (`aq-gate-checkout`, `aq-session-compact`).
-5. **Recursive Reuse**: Next task hydrates updated knowledge in Step 1 (ORIENT) via `aq-session-start` and `aq-hints`.
+The loop (detect/measure, diagnose/register, seed/dogfood, synthesize guards, reuse) is owned by
+`canon/blocks/recursive-self-improvement-sop.md`; the `self-improvement` skill links there.
+Seed MemoryBroker facts via `POST` to the coordinator `/api/memory/facts` and AIDB RAG via
+`scripts/data/seed-rag-knowledge.py --collection error-solutions` (collection names: `rag-operations`).
 
 ---
 
@@ -217,17 +218,17 @@ Every agent and task MUST dogfood findings into the self-improvement loop:
 python3 scripts/ai/lib/pending-update list
 
 # Persistent task outputs
-ls .agents/delegation/outputs/        # <id>.log files
-cat .agents/delegation/outputs/<id>.log
+als .agents/delegation/outputs/        # <id>.log files
+acat .agents/delegation/outputs/<id>.log
 
 # PENDING.json — current task state (survives compaction)
-cat .agent/collaboration/PENDING.json
+acat .agent/collaboration/PENDING.json
 
 # HANDOFF.md — cross-session continuity doc
-cat .agent/collaboration/HANDOFF.md
+acat .agent/collaboration/HANDOFF.md
 
 # RESUME.json — last-known objective + todo snapshot (compaction anchor)
-cat .agent/collaboration/RESUME.json
+acat .agent/collaboration/RESUME.json
 ```
 
 ---
@@ -259,8 +260,8 @@ REPO_ROOT=$PWD scripts/data/trim-ai-logs.sh             # Execute
 | `AQ_QA_AQ_REPORT_PATH` | Path to pre-computed aq-report JSON | auto |
 | `DIRECT_MAX_TOKENS` | Token budget for delegate-to-local direct mode | 4096 |
 | `LLAMA_MAX_TOKENS` | Global llama.cpp token ceiling | 1200 |
-| `HYBRID_URL` | Coordinator URL | http://127.0.0.1:8003 |
-| `AIDB_URL` | AIDB URL | http://127.0.0.1:8002 |
+| `HYBRID_URL` | Coordinator URL | from `nix/modules/core/options.nix` (hybridPort) |
+| `AIDB_URL` | AIDB URL | from `nix/modules/core/options.nix` (aidb port) |
 | `TIER0_AQ_QA_TIMEOUT_SECONDS` | Timeout for QA in tier0 gate | 120 |
 | `AQ_PRIMARY_HOME` | Override $HOME for aq-report (fixes some path resolution) | $HOME |
 
@@ -268,16 +269,18 @@ REPO_ROOT=$PWD scripts/data/trim-ai-logs.sh             # Execute
 
 ## 10. Commit Format
 
-```bash
-git commit -m "$(cat <<'EOF'
+Work in a slice worktree/branch, then `scripts/governance/tier0-validation-gate.sh --pre-commit && git commit`
+and land with `aq-land` (PR only; see `canon/blocks/delivery-workflow.md`). The commit message:
+
+```
 type(scope): short description
 
 Optional body — explain WHY not WHAT.
 
-Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-EOF
-)"
+Co-Authored-By: <agent and model as given by the session> <noreply@domain>
 ```
+
+Use the attribution line the session supplies (Rule 3); never copy a stale model name from this file.
 
 Types: `feat`, `fix`, `chore`, `docs`, `refactor`, `test`, `perf`, `ci`
 

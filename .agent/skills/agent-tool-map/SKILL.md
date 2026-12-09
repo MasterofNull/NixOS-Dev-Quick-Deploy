@@ -1,6 +1,6 @@
 ---
 name: agent-tool-map
-description: "Agent Tool Map Skill"
+description: "Map operations to the right tool and flag names for Claude, Gemini, Codex and the local Qwen agent when writing delegation prompts. Use when a delegated agent reports 'Tool not found', or before writing a prompt for a non-Claude lane."
 ---
 
 # Agent Tool Map Skill
@@ -49,14 +49,21 @@ For validation in Gemini prompts, rely on:
 
 ## 2. Gemini CLI Modes and Tool Availability
 
-| Mode | Tools available | Use for |
-|------|----------------|---------|
-| `auto_edit` | read_file, write_file, grep_search, find_files, replace, web_fetch | Code editing, review, analysis |
-| `default` | read_file, grep_search, find_files, web_fetch | Read-only research |
-| `yolo` | ALL tools, auto-approved | Full autonomous operation |
+`delegate-to-gemini --mode` (wrapper values, mapped to the Gemini CLI `--mode`):
 
-**Current harness usage**: Gemini is primarily `auto_edit` mode. Design delegation prompts
-that do not rely on shell execution.
+| Wrapper mode | CLI mode | Tools | Use for |
+|------|----------|-------|---------|
+| `plan` (default) | `plan` | read_file, grep_search, find_files, web_fetch (read-only) | Reviews and read-only research; the reviewer role is forced to `plan` |
+| `auto_edit` | `accept-edits` | adds write_file, replace; no shell | Bounded code edits |
+| `yolo` | `auto` | all tools incl. shell and git, auto-approved | Full autonomous operation |
+
+The capability matrix (which lane may do what) is owned by the `task-eligibility` skill;
+this skill only maps tool and flag names. Design delegation prompts that do not rely on
+shell execution unless the mode is `yolo`.
+
+Other wrappers: `delegate-to-claude --role plan|implement|review|research --model-tier TIER`;
+`delegate-to-codex --mode safe|edit --role implement|review|research --model M --prompt-file F`.
+Run `delegate-to-<lane> --help` for current flags.
 
 ---
 
@@ -69,7 +76,7 @@ scripts/ai/delegate-to-codex --prompt "..." < /dev/null
 
 Large prompts must go in a file:
 ```bash
-scripts/ai/delegate-to-codex --prompt-file /tmp/prompt.txt < /dev/null
+scripts/ai/delegate-to-codex --prompt-file .agents/delegation/outputs/<id>.prompt.txt < /dev/null
 ```
 
 Codex uses `apply_patch` for edits (unified diff format). When writing Codex prompts for
@@ -81,8 +88,8 @@ code changes, describe the change and let Codex generate the patch — don't ask
 
 Local agent running via `--mode agent` has access to the coordinator's MCP tools:
 - `hybrid_search` — searches AIDB collections
-- `recall_agent_memory` — retrieves from memory broker
-- `store_agent_memory` — writes to memory broker
+- `recall_memory` — retrieves from memory broker
+- `store_memory` — writes to memory broker
 - `get_hints` — gets contextual hints
 - `ai_coordinator_delegate` — delegates to sub-agent (recursive)
 
@@ -93,7 +100,7 @@ text. Do not ask it to "check the service status" or "run the QA" in direct mode
 
 ## 5. Prompt Design by Agent
 
-### For Gemini (auto_edit)
+### For Gemini (plan / auto_edit)
 - Be explicit about which files to read and edit
 - Include acceptance criteria as readable conditions ("the file should contain X")
 - Avoid asking for shell validation — use file verification instead
@@ -110,5 +117,5 @@ text. Do not ask it to "check the service status" or "run the QA" in direct mode
 - Ask for structured output (JSON/YAML) for programmatic use
 
 ### For Claude (this agent)
-- Full tool access — use Grep/Glob/Read/Edit/Bash freely
+- Full tool access; prefer the lean-ctx `ctx_*` tools and the Bash tool contract (docs/agent-guides/47-AGENT-TOOL-CONTRACT.md)
 - Can run any validation commands directly

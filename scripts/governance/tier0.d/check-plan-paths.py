@@ -25,7 +25,7 @@ def git(*a):
 
 
 def looks_like_path(tok):
-    tok = re.sub(r":\d+(?::\d+)?$", "", tok.rstrip(".,;:)"))
+    tok = re.sub(r":\d+(?:[-\u2013]\d+)?(?:,\d+(?:[-\u2013]\d+)?)*(?::\d+)?$", "", tok.rstrip(".,;:)"))
     if SKIP.search(tok) or "/" not in tok:
         return None
     if tok.startswith(PREFIXES) or re.search(r"\.[A-Za-z0-9]{1,6}$", tok):

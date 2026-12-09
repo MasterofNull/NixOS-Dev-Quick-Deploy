@@ -1,88 +1,42 @@
 ---
 name: mcp-server
-description: Instructions and workflow for the mcp-server skill.
+description: "Inspect and operate the harness MCP services (ai-aidb, ai-aider-wrapper, ai-nixos-docs, redis-mcp, hybrid-coordinator) and discover community MCP servers. Use to check MCP service status/logs read-only or to browse candidates before capability-intake; building a server is mcp-builder, installing one is capability-intake."
 ---
 
-#!/usr/bin/env python3
-"""
 # Skill: mcp-server
 
-Wrapper around `scripts/deploy-aidb-mcp-server.sh` so agents can deploy,
-inspect, or tail the MCP service deterministically.
+Read-only operation of the harness MCP services plus a community-directory browser
+(the browser was the former `all-mcp-directory` skill, merged here on 2026-12-09).
 
-Examples:
+## Status and logs (read-only)
 
 ```bash
-python .agent/skills/mcp-server/SKILL.md --action deploy
-python .agent/skills/mcp-server/SKILL.md --action status
-python .agent/skills/mcp-server/SKILL.md --action logs --tail 200 --follow
+systemctl status ai-aidb ai-aider-wrapper ai-nixos-docs redis-mcp --no-pager
+journalctl -u ai-aidb -n 100 --no-pager
+# or the helper:
+python3 .agent/skills/mcp-server/scripts/mcp_service.py --action status
+python3 .agent/skills/mcp-server/scripts/mcp_service.py --action logs --unit ai-aidb --tail 200
 ```
-"""
 
-from __future__ import annotations
+These are system units, not `--user` units. Restart or deploy is an owner act: give the owner exact
+commands. `scripts/deploy/deploy-aidb-mcp-server.sh` is deprecated and disabled; the earlier
+`aidb-mcp-server` user unit does not exist.
 
-import argparse
-import subprocess
-import sys
-from pathlib import Path
+## Discover community servers
 
+```bash
+python3 .agent/skills/mcp-server/scripts/mcp_directory.py --query nix --limit 5
+python3 .agent/skills/mcp-server/scripts/mcp_directory.py --refresh     # tries allmcpservers.com
+```
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-DEPLOY_SCRIPT = REPO_ROOT / "scripts" / "deploy-aidb-mcp-server.sh"
+The offline fallback list has four entries and their URLs are unverified. Any discovered server must
+pass the `capability-intake` skill before anything is installed or enabled. To build a new server use
+`mcp-builder`.
 
-
-def run(cmd: list[str]) -> int:
-    try:
-        return subprocess.run(cmd, cwd=REPO_ROOT, check=False).returncode
-    except FileNotFoundError as exc:
-        print(f"Command not found: {exc}", file=sys.stderr)
-        return 1
-
-
-def deploy() -> int:
-    if not DEPLOY_SCRIPT.is_file():
-        print(f"Deploy script missing: {DEPLOY_SCRIPT}", file=sys.stderr)
-        return 1
-    return run([str(DEPLOY_SCRIPT)])
-
-
-def status() -> int:
-    return run(["systemctl", "--user", "status", "aidb-mcp-server"])
-
-
-def logs(lines: int, follow: bool) -> int:
-    cmd = [
-        "journalctl",
-        "--user",
-        "-u",
-        "aidb-mcp-server",
-        "-n",
-        str(lines),
-    ]
-    if follow:
-        cmd.append("-f")
-    return run(cmd)
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Operate the AIDB MCP server")
-    parser.add_argument("--action", choices=["deploy", "status", "logs"], default="status")
-    parser.add_argument("--tail", type=int, default=100, help="Lines to tail when --action logs")
-    parser.add_argument("--follow", action="store_true", help="Follow logs (only valid for --action logs)")
-    args = parser.parse_args(argv)
-
-    if args.action == "deploy":
-        return deploy()
-    if args.action == "status":
-        return status()
-    if args.action == "logs":
-        return logs(args.tail, args.follow)
-    return 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+## Name note
+`config/capability-index.json` also names a different "mcp-server" (`scripts/ai/mcp-server`); this
+skill is the `.agent/skills/mcp-server` directory.
 
 ## Maintenance
-- Version: 1.0.0
-- Keep this skill aligned with current repository workflows.
+- Scripts: `scripts/mcp_directory.py`, `scripts/mcp_service.py`.
+- Unit names come from `nix/modules/services/mcp-servers.nix`; recheck them there.

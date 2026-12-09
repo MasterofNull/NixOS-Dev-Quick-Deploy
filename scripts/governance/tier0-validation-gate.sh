@@ -10,6 +10,16 @@
 
 set -euo pipefail
 
+for _arg in "$@"; do
+  case "$_arg" in
+    --help|-h)
+      sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      printf '\nOptions:\n  --pre-commit (default) | --pre-deploy | --maintenance   gate mode\n  --ci  --tap  --staged-isolated  --no-checkout          modifiers\n  -h, --help                                              print this help and exit without running the gate\n'
+      exit 0
+      ;;
+  esac
+done
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 cd "${REPO_ROOT}"

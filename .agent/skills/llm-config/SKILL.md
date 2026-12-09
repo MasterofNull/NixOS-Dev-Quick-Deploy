@@ -1,6 +1,6 @@
 ---
 name: llm-config
-description: "LLM Config Skill"
+description: "Rules for building llama.cpp requests in this harness: nested chat_template_kwargs.enable_thinking=false, build_llama_payload() SSOT (ai-stack/mcp-servers/shared/llm_config.py), token-budget chain, switchboard profiles and role:'tool'. Use when writing or debugging local-model payloads, empty or truncated replies, or choosing a switchboard profile."
 ---
 
 # LLM Config Skill
@@ -39,19 +39,23 @@ With thinking enabled (the default), Qwen3 emits reasoning tokens that produce a
 
 ## 2. SSOT: build_llama_payload()
 
-All llama.cpp calls MUST use `build_llama_payload()` from `shared/llm_config.py`. Never
-construct the payload dict inline.
+All llama.cpp calls MUST use `build_llama_payload()` from `ai-stack/mcp-servers/shared/llm_config.py`
+(`scripts/ai/lib/dispatch.py` also calls it). Never construct the payload dict inline.
 
 ```python
 from shared.llm_config import build_llama_payload  # or import from local path
 
 payload = build_llama_payload(
     messages=messages,        # list of {role, content} dicts
-    max_tokens=180,           # optional; env-driven if None
+    max_tokens=150,           # optional; env-driven if None
     temperature=0.3,          # optional; default 0.3
     role="implementer",       # optional; injects role system prompt
+    task_type="structured",   # optional; also stream=, model=
 )
 ```
+
+`task_type=` values: `structured`, `reasoning`, `research`, `deep_reasoning` (they select the budget/profile
+behaviour inside `llm_config.py`; read the function before relying on a specific effect).
 
 The function automatically:
 - Injects `chat_template_kwargs: {enable_thinking: false}`
@@ -70,11 +74,14 @@ The function automatically:
 2. DIRECT_MAX_TOKENS env var (set by delegate-to-local caller shell)
 3. LLAMA_MAX_TOKENS env var (global ceiling, default 1200)
 4. Mode default (direct=4096, agent=512, hybrid=768)
-5. _LOCAL_MAX_TOKENS_HARD_CEILING=180 (coordinator delegation only)
+5. _LOCAL_MAX_TOKENS_HARD_CEILING (coordinator delegation only; 150 at 2026-12-09)
 ```
 
-**Coordinator delegation hard ceiling**: `ai_coordinator.py:412` enforces 180 tokens maximum
-for ALL local profile delegations. At 1 tok/s on Renoir APU: P95 = ~244s. This is expected.
+**Coordinator delegation hard ceiling**: `_LOCAL_MAX_TOKENS_HARD_CEILING` at
+`ai-stack/mcp-servers/hybrid-coordinator/extensions/ai_coordinator.py:430` caps output for ALL local
+profile delegations (`hybrid-coordinator/ai_coordinator.py` is now a re-export shim; a comment in
+`ai_coordinator_handlers.py:1535` still says 180). Local generation is slow (about 5 tok/s, see
+project-local-agent-status), so multi-minute latencies are expected.
 
 **Direct delegation** via `delegate-to-local --mode direct` uses chain above — no hard ceiling.
 Set `DIRECT_MAX_TOKENS=512` for focused tasks to avoid multi-minute waits.
@@ -83,20 +90,20 @@ Set `DIRECT_MAX_TOKENS=512` for focused tasks to avoid multi-minute waits.
 
 ## 4. Switchboard Profiles
 
-Always choose the right profile via `x-ai-profile: <name>` header to :8085.
+Always choose the right profile via the `x-ai-profile: <name>` header to the switchboard (`$SWITCHBOARD_URL`;
+port SSOT `nix/modules/core/options.nix`).
 
-| Profile | Target | Max in | Max out | Hints | Use for |
-|---------|--------|--------|---------|-------|---------|
-| `continue-local` | local | 1200 | 768 | no | IDE inline chat |
-| `local-agent` | local | 3500 | 1024 | **YES** | Agent tasks, PRSI, harness ops |
-| `local-tool-calling` | local | 2400 | 768 | no | Built-in tool execution |
-| `embedded-assist` | local | 1800 | 512 | no | Low-token embedded queries |
-| `remote-coding` | remote | 5000 | 1800 | no | Implementation, refactoring |
-| `remote-reasoning` | remote | 6000 | 1800 | no | Architecture, policy, tradeoffs |
-| `remote-gemini` | remote | 3500 | 1400 | no | Discovery, planning, synthesis |
-| `remote-default` | remote | 3500 | 1024 | no | General remote tasks |
-| `remote-free` | remote | 3500 | 1200 | no | Low-cost probing |
-| `embedding-local` | local embed | 512 | 256 | no | Embeddings only |
+Current limits drift, so read them live instead of trusting a copied table:
+`curl -s "$SWITCHBOARD_URL/health"` (the `profiles` object lists input/output limits and `injectHints`).
+Live profiles at 2026-12-09: default, continue-local, local-agent, remote-default, remote-gemini,
+remote-free, remote-coding, remote-reasoning, remote-tool-calling, local-tool-calling, embedding-local,
+embedded-assist, coordinator-internal, local-coding (the `antigravity-collective` profile also exists; the
+Antigravity IDE is retired, so do not select it for new work).
+
+Invariants worth remembering:
+- `local-agent` is the profile for agent tasks, PRSI and harness ops, and it injects hints (`injectHints` true; also on `default` and `local-coding`).
+- `local-*` profiles target the local llama.cpp server, `remote-*` target remote providers, `embedding-local` is embeddings only.
+- Use `remote-coding` for implementation/refactoring, `remote-reasoning` for architecture/policy tradeoffs, `remote-gemini` for discovery/planning/synthesis, `remote-free` for low-cost probing.
 
 **MLFQ priority**: `agent_type=human` in coordinator delegate payload = L0 interactive
 priority. Omitting it or using `agent_type=background` = deprioritized under CPU load.

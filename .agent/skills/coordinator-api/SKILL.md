@@ -1,6 +1,6 @@
 ---
 name: coordinator-api
-description: "Coordinator API Skill"
+description: "Reference for the hybrid-coordinator HTTP API (loopback, port from nix/modules/core/options.nix hybridPort): auth and loopback bypass, key routes, payloads, rate limits, error codes. Use when calling or adding coordinator routes or debugging 401/429."
 ---
 
 # Coordinator API Skill
@@ -15,12 +15,13 @@ payloads for /query, /workflow, /control/ai-coordinator, /memory, /hints.
 ## 1. Connection
 
 ```
-Base URL:  http://127.0.0.1:8003      (always use 127.0.0.1, never hostname)
-Switchboard: http://127.0.0.1:8085   (LLM inference gateway — NOT the coordinator)
-AIDB:      http://127.0.0.1:8002      (BLOCKED for direct access — use :8003 endpoints)
+Base URL:    $HYBRID_URL    (127.0.0.1, never hostname; port SSOT = hybridPort in nix/modules/core/options.nix)
+Switchboard: $SWITCHBOARD_URL  (LLM inference gateway, NOT the coordinator; port in options.nix)
+AIDB:        $AIDB_URL         (BLOCKED for direct agent access; go through the coordinator endpoints)
 ```
 
-All coordinator calls from code: use `os.environ.get("HYBRID_URL", "http://127.0.0.1:8003")`.
+Never hardcode ports. Code reads the URL from the environment (`os.environ["HYBRID_URL"]`, injected by the
+Nix module); shell uses `${HYBRID_URL:?}`. The current values are in `nix/modules/core/options.nix`.
 
 ---
 
@@ -52,9 +53,9 @@ headers = {
 
 If your route is NOT in this list and you're calling from loopback, you still need the X-API-Key.
 
-**DUAL AUTH WARNING**: `http_server.py` has an inline `agent_prefixes` copy at ~line 1412
-(`_is_loopback_agent_request`) separate from `middleware/auth.py`. When adding new loopback
-routes, update **both** files or the route will get 401 on one code path.
+**DUAL AUTH WARNING**: loopback prefixes live in `middleware/auth.py` (`_is_loopback_agent_request`);
+`http_server_impl.py` may carry its own copy. Search both before adding a route, and update every copy
+or the route will get 401 on one code path.
 
 ---
 
@@ -66,12 +67,11 @@ POST /query                          Text query → RAG response
 POST /query/hybrid                   Hybrid dense+sparse search
 POST /v1/orchestrate                 Full agent orchestration turn
 GET  /hints?query=<text>&context=<> Contextual hints for agent prompts
-GET  /hints/list                     All available hint categories
 ```
 
 ### Memory
 ```
-POST /memory/facts                   Insert memory fact
+POST /api/memory/facts               Insert memory fact (the bare /memory/facts path is 404)
 POST /memory/broker/push             Push to memory broker (loopback agents only)
 GET  /memory/broker/status           Broker health
 POST /memory/crystalline/            Save crystallized knowledge
@@ -83,7 +83,6 @@ GET  /memory/crystalline/search      Search crystallized knowledge
 POST /control/ai-coordinator/delegate    Delegate task to local agent
 GET  /control/ai-coordinator/status      Agent runtime status
 POST /control/agents/spawn               Spawn sub-agent
-GET  /control/agents/list                List active agents
 GET  /control/runtimes                   Runtime availability
 POST /control/llm/switch                 Switch active model
 ```
@@ -92,8 +91,8 @@ POST /control/llm/switch                 Switch active model
 ```
 POST /workflow/plan                  Create workflow plan
 POST /workflow/run/start             Start workflow execution
-GET  /workflow/run/{id}/status       Workflow run status
-POST /workflow/run/{id}/step         Advance workflow step
+GET  /workflow/run/{session_id}      Workflow run state
+     /workflow/run/{session_id}/team | /consensus | /arbiter | /mode | /isolation   (registered sub-routes)
 ```
 
 ### Health + Status
@@ -125,13 +124,14 @@ GET  /metrics                        Prometheus metrics
 {
   "task": "your task description",
   "profile": "local-tool-calling",        // switchboard profile
-  "max_tokens": 180,                     // hard ceiling for local profiles
+  "max_tokens": 150,                     // must stay at or below _LOCAL_MAX_TOKENS_HARD_CEILING (extensions/ai_coordinator.py:430)
   "role": "implementer",                 // orchestrator|architect|implementer|reviewer
   "agent_type": "human"                  // "human" = L0 interactive priority (bypasses MLFQ deprioritize)
 }
 ```
 
-### /memory/facts
+### /api/memory/facts
+Collection names for RAG payloads are owned by `rag-operations`.
 ```json
 {
   "content": "fact text",

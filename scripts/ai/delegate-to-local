@@ -438,6 +438,34 @@ sys.exit(1)
             exit 2
         fi
 
+        # Compact skill projection (max 2 skills, 900 chars each; lib/local_skill_projection.py).
+        # Agent mode already receives it from aq-agent-loop, so only direct/hybrid dispatches get it
+        # here. Fail-open and degraded results add nothing. Kill switch AQ_LOCAL_SKILLS=0.
+        if [[ "${AQ_LOCAL_SKILLS:-1}" != "0" ]]; then
+            _SK_MODE="$MODE"
+            if [[ "$_SK_MODE" == "auto" ]]; then
+                _SK_MODE="$(PYTHONPATH="$LIB_DIR" python3 -c '
+import sys
+from dispatch import classify_mode
+print(classify_mode(sys.argv[1]))
+' "$PROMPT" 2>/dev/null || echo "auto")"
+            fi
+            if [[ "$_SK_MODE" != "agent" ]]; then
+                _SK_OUT="$(PYTHONPATH="$LIB_DIR" python3 -c '
+import sys
+from pathlib import Path
+from local_skill_projection import select_local_skills
+p = select_local_skills(sys.argv[1], repo_root=Path(sys.argv[2]))
+if p.status == "selected" and p.prompt:
+    sys.stdout.write(p.prompt)
+' "$PROMPT" "$REPO_ROOT" 2>/dev/null || true)"
+                if [[ -n "$_SK_OUT" ]]; then
+                    PROMPT="${PROMPT}${_SK_OUT}"
+                    info "Skill projection attached (<=2 skills, <=900 chars each)"
+                fi
+            fi
+        fi
+
         if [[ -f "$SCRIPT_DIR/aq-ledger" ]]; then
             PROMPT="${PROMPT}"$'\n\n'"=== DURABLE FINDINGS CHECKPOINT ==="$'\n'"ledger_path: ${LEDGER_PATH} | findings_path: ${FINDINGS_PATH}"$'\n'"Append verified facts as you go (root_cause, fix+commit_sha, test pass/fail, fact — no speculation):"$'\n'"scripts/ai/aq-ledger finding --id ${ID} --kind <root_cause|fix|test|fact> --fact \"<verified fact>\""
         fi

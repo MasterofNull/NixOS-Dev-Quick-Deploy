@@ -52,6 +52,50 @@ let
   aiHybridPort = lib.attrByPath ["mySystem" "mcpServers" "hybridPort"] (getRegistryPort "mcpHybrid") systemConfig;
   aiAidbPort = lib.attrByPath ["mySystem" "mcpServers" "aidbPort"] (getRegistryPort "mcpAidb") systemConfig;
   aiPostgresPort = lib.attrByPath ["mySystem" "ports" "postgres"] (getRegistryPort "postgres") systemConfig;
+  # ---- MCP SSOT projection ------------------------------------------------
+  # config/agent-mcp-catalog.json lists every server and the lanes it reaches;
+  # each lane's config below is a projection of it (no hand-written copies).
+  # Ports, URLs and key-file paths stay here (options.nix SSOT), never in JSON.
+  mcpCatalog = builtins.fromJSON (builtins.readFile ../../config/agent-mcp-catalog.json);
+  mcpExpandRepo = lib.replaceStrings ["{repo}"] [repoPath];
+  mcpHybridEnv = {
+    HYBRID_URL = "http://127.0.0.1:${toString aiHybridPort}";
+    AIDB_URL = "http://127.0.0.1:${toString aiAidbPort}";
+    HYBRID_API_KEY_FILE = "/run/secrets/hybrid_coordinator_api_key";
+    AIDB_API_KEY_FILE = "/run/secrets/aidb_api_key";
+    AQ_MCP_TIMEOUT_SCALE = mcpTimeoutScale;
+  };
+  mcpServerSpec = s:
+    if s ? url
+    then { inherit (s) url; }
+    else {
+      command = mcpExpandRepo s.command;
+      args = map mcpExpandRepo s.args;
+      env = (lib.optionalAttrs ((s.nix_env or "") == "hybrid") mcpHybridEnv) // (s.env or {});
+    };
+  # Servers a lane receives from nix (lanes whose entry another tool owns are skipped).
+  mcpLaneServers = lane:
+    lib.mapAttrs (_: mcpServerSpec) (lib.filterAttrs
+      (_: s: builtins.elem lane s.lanes && !(builtins.elem lane (s.externally_managed_lanes or [])))
+      mcpCatalog.servers);
+  mcpDropEmptyEnv = v: if (v.env or {}) == {} then removeAttrs v ["env"] else v;
+  mcpClaude = lib.mapAttrs (_: v: if v ? url then { type = "http"; inherit (v) url; } else { type = "stdio"; } // v) (mcpLaneServers "claude");
+  mcpCodex = lib.mapAttrs
+    (n: v: mcpDropEmptyEnv v // { default_tools_approval_mode = mcpCatalog.servers.${n}.codex_approval or "prompt"; })
+    (mcpLaneServers "codex");
+  mcpGemini = lib.mapAttrs (_: mcpDropEmptyEnv) (mcpLaneServers "gemini");
+  mcpOpencode = lib.mapAttrs
+    (_: v:
+      if v ? url
+      then { type = "remote"; inherit (v) url; enabled = true; }
+      else ({ type = "local"; command = [ v.command ] ++ v.args; enabled = true; }
+        // lib.optionalAttrs ((v.env or {}) != {}) { environment = v.env; }))
+    (mcpLaneServers "opencode");
+  # Generic ~/.mcp/config.json: the Claude-lane set.
+  mcpGeneric = lib.mapAttrs (_: mcpDropEmptyEnv) (mcpLaneServers "claude");
+  # Codex/Gemini tool-policy hook: "warn" prints the contract violation but does not
+  # block until the payload shape is probed live on each CLI; flip to "enforce" afterwards.
+  agentBashPolicyMode = "warn";
   switchboardProfiles = lib.attrByPath ["mySystem" "aiStack" "switchboard" "profiles"] {} systemConfig;
   continueLocalProfile = lib.attrByPath ["continue-local"] {} switchboardProfiles;
   localAgentProfile = lib.attrByPath ["local-agent"] {} switchboardProfiles;
@@ -1908,69 +1952,41 @@ if changed:
   '';
 
   # ---- MCP config bootstrap ---------------------------------------------------
-  # Keep a local MCP server catalog available for agent clients that read
-  # ~/.mcp/config.json and ~/.config/claude/mcp.json.
+  # Generic ~/.mcp/config.json and ~/.config/claude/mcp.json for clients that read
+  # them. Generated from config/agent-mcp-catalog.json (Claude-lane projection),
+  # merged into the existing file (managed ids win, user servers kept); the previous file
+  # is kept as .legacy.<ts>. An unparseable file is left untouched with a warning.
   home.activation.createMcpConfig = lib.hm.dag.entryAfter ["writeBoundary"] ''
-        mkdir -p "$HOME/.mcp"
-        mcp_config="$HOME/.mcp/config.json"
+    mkdir -p "$HOME/.mcp"
+    mcp_config="$HOME/.mcp/config.json"
+    mcp_new="$(mktemp)"
+    mcp_managed='${builtins.toJSON { mcpServers = mcpGeneric; }}'
+    mcp_ok=1
+    if [ -f "$mcp_config" ]; then
+      # Merge: managed server ids win; user-added servers and other top-level keys stay.
+      if ! ${pkgs.jq}/bin/jq --argjson m "$mcp_managed" '
+            if (type == "object") and ((.mcpServers // {}) | type == "object")
+            then .mcpServers = ((.mcpServers // {}) + $m.mcpServers)
+            else error("unexpected shape")
+            end
+          ' "$mcp_config" > "$mcp_new" 2>/dev/null; then
+        echo "warning: $mcp_config is not a JSON object with an object mcpServers; leaving it untouched" >&2
+        mcp_ok=0
+      fi
+    else
+      printf '%s\n' "$mcp_managed" | ${pkgs.jq}/bin/jq . > "$mcp_new" || mcp_ok=0
+    fi
+    if [ "$mcp_ok" = 1 ] && { [ ! -f "$mcp_config" ] || ! ${pkgs.diffutils}/bin/cmp -s "$mcp_new" "$mcp_config"; }; then
+      if [ -f "$mcp_config" ]; then
+        cp "$mcp_config" "$HOME/.mcp/config.json.legacy.$(date -u +%Y%m%d%H%M%S)"
+      fi
+      mv "$mcp_new" "$mcp_config"
+    else
+      rm -f "$mcp_new"
+    fi
 
-        write_harness_mcp_config() {
-          cat > "$mcp_config" << 'MCP_EOF'
-    {
-      "mcpServers": {
-         "hybrid-coordinator": {
-           "command": "python3",
-           "args": ["${repoPath}/scripts/ai/mcp-bridge-hybrid.py"],
-           "env": {
-             "HYBRID_URL": "http://127.0.0.1:${toString aiHybridPort}",
-             "AIDB_URL": "http://127.0.0.1:${toString aiAidbPort}",
-             "HYBRID_API_KEY_FILE": "/run/secrets/hybrid_coordinator_api_key",
-             "AIDB_API_KEY_FILE": "/run/secrets/aidb_api_key",
-             "AQ_MCP_TIMEOUT_SCALE": "${mcpTimeoutScale}"
-           }
-         },
-         "osint-tools": {
-           "command": "python3",
-           "args": ["${repoPath}/ai-stack/mcp-servers/osint-tools/server.py"]
-         },
-         "github": {
-           "command": "${repoPath}/scripts/ai/mcp-github-server",
-           "args": []
-         }
-      }
-    }
-    MCP_EOF
-        }
-
-        needs_mcp_repair=0
-        if [ ! -f "$mcp_config" ]; then
-          needs_mcp_repair=1
-         elif ! ${pkgs.jq}/bin/jq -e '.mcpServers["hybrid-coordinator"]' "$mcp_config" >/dev/null 2>&1; then
-           needs_mcp_repair=1
-         elif ! ${pkgs.jq}/bin/jq -e '.mcpServers["osint-tools"] and .mcpServers.github' "$mcp_config" >/dev/null 2>&1; then
-           needs_mcp_repair=1
-        elif ${pkgs.jq}/bin/jq -e '
-          .mcpServers
-          | to_entries
-          | any(
-              (.value.command // "") == "npx"
-              or ((.value.command // "") == "nix" and ((.value.args // []) | index("github:utensils/mcp-nixos")))
-              or (((.value.env // {}).GITHUB_PERSONAL_ACCESS_TOKEN // "") == "set-me")
-            )
-        ' "$mcp_config" >/dev/null 2>&1; then
-          needs_mcp_repair=1
-        fi
-
-        if [ "$needs_mcp_repair" = "1" ]; then
-          if [ -f "$mcp_config" ]; then
-            cp "$mcp_config" "$HOME/.mcp/config.json.legacy.$(date -u +%Y%m%d%H%M%S)"
-          fi
-          write_harness_mcp_config
-        fi
-        unset needs_mcp_repair
-
-        if [ ! -f "$HOME/.mcp/registry.json" ]; then
-          cat > "$HOME/.mcp/registry.json" << 'MCP_REGISTRY_EOF'
+    if [ ! -f "$HOME/.mcp/registry.json" ]; then
+      cat > "$HOME/.mcp/registry.json" << 'MCP_REGISTRY_EOF'
     {
        "servers": [
          { "id": "hybrid-coordinator", "category": "harness", "description": "Local harness MCP bridge for coordinator, AIDB, memory, workflow, and QA tools" },
@@ -1979,54 +1995,26 @@ if changed:
        ]
     }
     MCP_REGISTRY_EOF
-        fi
+    fi
 
-        mkdir -p "$HOME/.config/claude"
-        ln -sfn "$HOME/.mcp/config.json" "$HOME/.config/claude/mcp.json"
-         unset mcp_config
-   '';
+    mkdir -p "$HOME/.config/claude"
+    ln -sfn "$HOME/.mcp/config.json" "$HOME/.config/claude/mcp.json"
+    unset mcp_config mcp_new mcp_managed mcp_ok
+  '';
 
-  # Project the admitted MCP set into each client's real user configuration.
-  # The generic ~/.mcp catalog remains for clients that support it, while
-  # Claude and Codex use their native configuration stores.
+  # Project the catalog (config/agent-mcp-catalog.json) into every lane's real
+  # user configuration: Claude, Codex, Gemini and opencode share one server
+  # set and one name per server. Entries other tools own (lean-ctx) are left alone.
   home.activation.reconcileAgentMcpClients = lib.hm.dag.entryAfter ["createMcpConfig"] ''
     claude_cfg="$HOME/.claude.json"
-    mkdir -p "$HOME/.codex"
+    mkdir -p "$HOME/.codex" "$HOME/.gemini" "$HOME/.config/opencode"
     if [ ! -f "$claude_cfg" ]; then
       printf '{}\n' > "$claude_cfg"
     fi
     claude_tmp="$(mktemp)"
-    ${pkgs.jq}/bin/jq \
-      --arg repo "${repoPath}" \
-      --arg hybrid_url "http://127.0.0.1:${toString aiHybridPort}" \
-      --arg mcp_timeout_scale "${mcpTimeoutScale}" \
-      --arg aidb_url "http://127.0.0.1:${toString aiAidbPort}" '
-        .mcpServers = (.mcpServers // {})
-        | .mcpServers["hybrid-coordinator"] = {
-            type: "stdio",
-            command: "python3",
-            args: [($repo + "/scripts/ai/mcp-bridge-hybrid.py")],
-            env: {
-              HYBRID_URL: $hybrid_url,
-              AIDB_URL: $aidb_url,
-              HYBRID_API_KEY_FILE: "/run/secrets/hybrid_coordinator_api_key",
-              AIDB_API_KEY_FILE: "/run/secrets/aidb_api_key",
-              AQ_MCP_TIMEOUT_SCALE: $mcp_timeout_scale
-            }
-          }
-        | .mcpServers["osint-tools"] = {
-            type: "stdio",
-            command: "python3",
-            args: [($repo + "/ai-stack/mcp-servers/osint-tools/server.py")],
-            env: {}
-          }
-        | .mcpServers.github = {
-            type: "stdio",
-            command: ($repo + "/scripts/ai/mcp-github-server"),
-            args: [],
-            env: {}
-          }
-      ' "$claude_cfg" > "$claude_tmp"
+    ${pkgs.jq}/bin/jq --argjson servers '${builtins.toJSON mcpClaude}' '
+      .mcpServers = ((.mcpServers // {}) + $servers)
+    ' "$claude_cfg" > "$claude_tmp"
     chmod 600 "$claude_tmp"
     mv "$claude_tmp" "$claude_cfg"
 
@@ -2055,45 +2043,97 @@ if changed:
       | .model = "${codexDefaultModel}"
       | .model_auto_compact_token_limit = 50000
       | .model_auto_compact_token_limit_scope = "total"
-      | .mcp_servers."hybrid-coordinator" = {
-          "command": "python3",
-          "args": ["${repoPath}/scripts/ai/mcp-bridge-hybrid.py"],
-          "default_tools_approval_mode": "writes",
-          "env": {
-            "HYBRID_URL": "http://127.0.0.1:${toString aiHybridPort}",
-            "AIDB_URL": "http://127.0.0.1:${toString aiAidbPort}",
-            "HYBRID_API_KEY_FILE": "/run/secrets/hybrid_coordinator_api_key",
-            "AIDB_API_KEY_FILE": "/run/secrets/aidb_api_key",
-            "AQ_MCP_TIMEOUT_SCALE": "${mcpTimeoutScale}"
-          }
-        }
-      | .mcp_servers."osint-tools" = {
-          "command": "python3",
-          "args": ["${repoPath}/ai-stack/mcp-servers/osint-tools/server.py"],
-          "default_tools_approval_mode": "prompt"
-        }
-      | .mcp_servers.semgrep = {
-          "command": "/run/current-system/sw/bin/semgrep",
-          "args": ["mcp", "--transport", "stdio"],
-          "default_tools_approval_mode": "prompt",
-          "env": {
-            "SEMGREP_MCP_DISABLE_TRACING": "true",
-            "SEMGREP_SEND_METRICS": "off"
-          }
-        }
-      | .mcp_servers.openaiDeveloperDocs = {
-          "url": "https://developers.openai.com/mcp",
-          "default_tools_approval_mode": "auto"
-        }
+      | .mcp_servers += ${builtins.toJSON mcpCodex}
       | to_entries | sort_by(.value | kind == "map") | from_entries
     ' "$codex_cfg" > "$codex_tmp"
     chmod 600 "$codex_tmp"
     mv "$codex_tmp" "$codex_cfg"
-    unset claude_cfg claude_tmp codex_cfg codex_tmp
+
+    # Gemini/agy: canonical ids; retire the pre-catalog display-name entries.
+    gemini_cfg="$HOME/.gemini/settings.json"
+    if [ ! -f "$gemini_cfg" ]; then
+      printf '{}\n' > "$gemini_cfg"
+    fi
+    gemini_tmp="$(mktemp)"
+    ${pkgs.jq}/bin/jq --argjson servers '${builtins.toJSON mcpGemini}' '
+      .mcpServers = (((.mcpServers // {}) | del(.["Harness MCP"], .["Semgrep MCP"], .["REA MCP"], .["Playwright MCP"])) + $servers)
+    ' "$gemini_cfg" > "$gemini_tmp"
+    chmod 600 "$gemini_tmp"
+    mv "$gemini_tmp" "$gemini_cfg"
+
+    # opencode: global opencode.json is merged with the user's opencode.jsonc,
+    # so this file carries only the generated mcp block.
+    opencode_cfg="$HOME/.config/opencode/opencode.json"
+    if [ ! -f "$opencode_cfg" ]; then
+      printf '{"$schema":"https://opencode.ai/config.json"}\n' > "$opencode_cfg"
+    fi
+    opencode_tmp="$(mktemp)"
+    ${pkgs.jq}/bin/jq --argjson servers '${builtins.toJSON mcpOpencode}' '
+      .mcp = ((.mcp // {}) + $servers)
+    ' "$opencode_cfg" > "$opencode_tmp"
+    chmod 600 "$opencode_tmp"
+    mv "$opencode_tmp" "$opencode_cfg"
+    unset claude_cfg claude_tmp codex_cfg codex_tmp gemini_cfg gemini_tmp opencode_cfg opencode_tmp
   '';
 
-  # Make skills catalog agent-agnostic: Claude and Codex both read the same
-  # project skill definitions from .agent/skills, without duplicate installs.
+  # Tool-policy hook parity (Claude has it in .claude/settings.json): register the
+  # same aq-bash-tool-policy-hook for Codex (PreToolUse/Bash) and Gemini/agy
+  # (BeforeTool/shell). Command shape follows each CLI's existing lean-ctx hook entries.
+  # Mode is "warn" until a live payload probe; the hook honours AQ_BASH_POLICY_MODE.
+  home.activation.reconcileAgentHooks = lib.hm.dag.entryAfter ["reconcileAgentMcpClients"] ''
+    policy_cmd='env AQ_BASH_POLICY_MODE=${agentBashPolicyMode} python3 ${repoPath}/scripts/ai/aq-bash-tool-policy-hook'
+    session_cmd='python3 ${repoPath}/scripts/ai/aq-hook-session-start'
+    codex_hooks="$HOME/.codex/hooks.json"
+    mkdir -p "$HOME/.codex"
+    if [ ! -e "$codex_hooks" ]; then
+      printf '{}\n' > "$codex_hooks" && chmod 600 "$codex_hooks" || { echo "error: cannot initialise $codex_hooks" >&2; exit 1; }
+    fi
+    if ${pkgs.jq}/bin/jq -e 'type == "object"' "$codex_hooks" >/dev/null 2>&1; then
+      codex_tmp="$(mktemp)" || { echo "error: mktemp failed for $codex_hooks" >&2; exit 1; }
+      if ${pkgs.jq}/bin/jq --arg policy "$policy_cmd" --arg session "$session_cmd" '
+        def strip($frag): map(.hooks |= map(select((.command // "") | contains($frag) | not))) | map(select((.hooks | length) > 0));
+        .hooks = (.hooks // {})
+        | .hooks.PreToolUse = ((.hooks.PreToolUse // []) | strip("aq-bash-tool-policy-hook"))
+        | .hooks.PreToolUse += [{matcher: "Bash", hooks: [{type: "command", command: $policy, timeout: 5}]}]
+        | .hooks.SessionStart = ((.hooks.SessionStart // []) | strip("aq-hook-session-start"))
+        | .hooks.SessionStart += [{matcher: "startup|resume|clear", hooks: [{type: "command", command: $session, timeout: 2}]}]
+      ' "$codex_hooks" > "$codex_tmp" && chmod 600 "$codex_tmp" && mv "$codex_tmp" "$codex_hooks"; then
+        :
+      else
+        rm -f "$codex_tmp"
+        echo "error: failed to register Codex hooks in $codex_hooks" >&2
+        exit 1
+      fi
+    else
+      echo "warning: $codex_hooks is not a valid JSON object; leaving it untouched (Codex hooks not registered)" >&2
+    fi
+    gemini_cfg="$HOME/.gemini/settings.json"
+    if [ -f "$gemini_cfg" ]; then
+      if ${pkgs.jq}/bin/jq -e 'type == "object"' "$gemini_cfg" >/dev/null 2>&1; then
+        gemini_tmp="$(mktemp)" || { echo "error: mktemp failed for $gemini_cfg" >&2; exit 1; }
+        if ${pkgs.jq}/bin/jq --arg policy "$policy_cmd" '
+          .hooks = (.hooks // {})
+          | .hooks.BeforeTool = (((.hooks.BeforeTool // []) | map(.hooks |= map(select((.command // "") | contains("aq-bash-tool-policy-hook") | not))) | map(select((.hooks | length) > 0)))
+              + [{matcher: "shell|execute_command|run_shell_command", hooks: [{type: "command", command: $policy}]}])
+        ' "$gemini_cfg" > "$gemini_tmp" && chmod 600 "$gemini_tmp" && mv "$gemini_tmp" "$gemini_cfg"; then
+          :
+        else
+          rm -f "$gemini_tmp"
+          echo "error: failed to register Gemini hooks in $gemini_cfg" >&2
+          exit 1
+        fi
+      else
+        echo "warning: $gemini_cfg is not a valid JSON object; leaving it untouched (Gemini hooks not registered)" >&2
+      fi
+    fi
+    unset policy_cmd session_cmd codex_hooks codex_tmp gemini_cfg gemini_tmp
+  '';
+
+  # Make skills catalog agent-agnostic: every lane reads the same project skill
+  # definitions from .agent/skills. Claude and opencode use the live
+  # ~/.claude/skills link; Codex (~/.codex/skills) and agy (~/.agents/skills) get
+  # per-skill links. Dangling links pointing into the SSOT (archived skills) are
+  # pruned; real directories and third-party links are never touched.
   home.activation.linkSharedAgentSkills = lib.hm.dag.entryAfter ["createMcpConfig"] ''
     src="${sharedSkillsDir}"
 
@@ -2101,21 +2141,32 @@ if changed:
       mkdir -p "$HOME/.claude"
       ln -sfn "$src" "$HOME/.claude/skills"
 
-      mkdir -p "$HOME/.codex/skills"
-      for d in "$src"/*; do
-        [ -d "$d" ] || continue
-        name="$(basename "$d")"
-        target="$HOME/.codex/skills/$name"
-        if [ -L "$target" ]; then
-          ln -sfn "$d" "$target"
-          continue
-        fi
-        if [ -e "$target" ]; then
-          continue
-        fi
-        ln -s "$d" "$target"
+      for dest in "$HOME/.codex/skills" "$HOME/.agents/skills"; do
+        mkdir -p "$dest"
+        for d in "$src"/*; do
+          [ -d "$d" ] || continue
+          target="$dest/$(basename "$d")"
+          if [ -L "$target" ]; then
+            cur="$(readlink "$target")"
+            case "$cur" in
+              "$src"/*) ln -sfn "$d" "$target" ;;
+              *) echo "warning: $target points at $cur (not under $src); leaving it in place" >&2 ;;
+            esac
+            continue
+          fi
+          if [ -e "$target" ]; then
+            continue
+          fi
+          ln -s "$d" "$target"
+        done
+        for target in "$dest"/*; do
+          [ -L "$target" ] || continue
+          case "$(readlink "$target")" in
+            "$src"/*) [ -e "$target" ] || rm -f "$target" ;;
+          esac
+        done
       done
-      unset d name target
+      unset dest d target cur
     fi
     unset src
   '';

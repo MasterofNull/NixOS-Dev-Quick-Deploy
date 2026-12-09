@@ -48,8 +48,8 @@ als .agents/plans/ | head -20
 als .agents/planning/plans/ | head -20
 
 # Check active PRDs
-acat .agent/PROJECT-PRD.md | head -60
 acat .agent/PROJECT-AGENTIC-MIND-STANDARDIZATION-PRD.md | head -40
+# plus the tracker.json of each plan dir under .agents/plans/ (editorial status)
 ```
 
 ### C. Current System Health (aq-report + aq-qa)
@@ -108,12 +108,14 @@ Once a slice is selected:
    scripts/governance/tier0-validation-gate.sh --pre-commit
    ```
 7. **Seed new bug patterns** if the slice fixed a real bug: `scripts/data/seed-rag-knowledge.py`
-8. **Commit autonomously**:
+8. **Commit per the delivery workflow** (`canon/blocks/delivery-workflow.md`): slice worktree/branch from
+   `origin/main`, then
    ```bash
    git add <specific files>
-   scripts/governance/tier0-validation-gate.sh --pre-commit
-   git commit -m "type(scope): description\n\nCo-Authored-By: AQ <noreply@harness.local>"
+   scripts/governance/tier0-validation-gate.sh --pre-commit && git commit
    ```
+   with the Rule 3 attribution line the session supplies, then land through `aq-land` (PR only). The RSI loop
+   itself is owned by `canon/blocks/recursive-self-improvement-sop.md`.
    Then report: what changed, what validation passed, what to review.
 
 ---
@@ -123,7 +125,7 @@ Once a slice is selected:
 After execution:
 - Update `RESUME.json`: `todo_snapshot` marks the item complete
 - Append to `PULSE.log`: `[ISO] [local-agent] [complete]: <slice-title> — <outcome>`
-- Record new issue/pattern to `memory/issues-backlog.md` if discovered during the slice
+- Record new issue/pattern to `.agent/memory/issues-backlog.md` if discovered during the slice
 
 ---
 
@@ -143,12 +145,12 @@ After execution:
 
 | File | What it tells you |
 |---|---|
-| `memory/issues-backlog.md` | Open bugs, P1/P2/P3, root causes |
+| `.agent/memory/issues-backlog.md` | Open bugs, P1/P2/P3, root causes |
 | `.agent/collaboration/RESUME.json` | In-flight objective and todos |
 | `.agent/collaboration/PULSE.log` | What was done recently |
 | `.agent/collaboration/HANDOFF.md` | Session-to-session continuity |
 | `.agents/plans/*.md` | Active implementation plans |
-| `.agent/PROJECT-PRD.md` | Current project priorities |
+| `.agent/PROJECT-AGENTIC-MIND-STANDARDIZATION-PRD.md` and plan `tracker.json` files | Current project priorities |
 | `aq-report` | Live system health report |
 | `aq-qa 0` | Pass/fail check suite |
 

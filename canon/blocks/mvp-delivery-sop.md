@@ -31,6 +31,14 @@ a reason to restart the entire ceremony. Reopen only the affected decision for
 material scope/contract changes or critical correctness, data-loss, authority,
 or security defects. MVP implementation is not automatically release acceptance.
 
+First-pass MVP review alternates models (owner 2026-12-09). Strict
+non-self-review is waived during the build phase, provided every turn's reviewer
+is a different model from that turn's author. Model A creates. Model B reviews
+and fixes. Model A may then review and fix B's changes. A model never reviews
+its own immediately preceding change. Record the author and reviewer models per
+turn. Receipts still come only from the recorded wrapper. The MVP-boundary audit
+below still requires genuinely independent review.
+
 Declare a working MVP only after the frozen end-to-end user journeys succeed
 with real dependencies, visible progress and terminal outcomes, and reproducible
 evidence. Source presence, green syntax checks, staged files, and simulated

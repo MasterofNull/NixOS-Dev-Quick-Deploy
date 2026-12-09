@@ -75,7 +75,7 @@
     {
       "name": "template-skill",
       "kind": "skill",
-      "reason": "skill authoring template, intentionally never invoked"
+      "reason": "skill authoring template, intentionally never invoked; moved to .agent/skills/skill-creator/assets/template-skill (2026-12-09)"
     },
     {
       "name": "aq-adopt-workflow",
@@ -455,7 +455,7 @@
       "set": "B",
       "item": "aq-factory",
       "function": "One-command skill scaffolder",
-      "parity": "None: template-skill is copy-by-hand; lint-skill-template.sh only lints; aq-skill-factory starts from gap patterns",
+      "parity": "None: template-skill (now skill-creator/assets/template-skill) is copy-by-hand; lint-skill-template.sh only lints; aq-skill-factory starts from gap patterns",
       "decision": "REVIVE-INTEGRATE",
       "reason": "Old output (no frontmatter, 'Not implemented' __init__.py) failed the current skill lint contract. Rewritten to emit name/description frontmatter SKILL.md; added --root/--dry-run. Trigger: `aq factory` + hints rule scaffold_new_skill."
     },

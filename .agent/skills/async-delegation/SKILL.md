@@ -1,24 +1,22 @@
 ---
 name: async-delegation
-description: "Skill: Asynchronous Delegation"
+description: "Queue a task for background execution via the drop zone (aq-drop) or delegate-to-* wrappers and collect the result later. Use when work should run without blocking the session or be handed to another lane."
 ---
 
 # Skill: Asynchronous Delegation
 
-- **Purpose**: Autonomously execute arbitrary tasks dropped into the `tasks_inbox/` directory by users or other agents.
+- **Purpose**: Hand a task to a lane without blocking the current session.
 - **Variables**:
-  - `task_file`: Path to the `.md` file containing the task description.
+  - `lane`: target wrapper (`delegate-to-local`, `delegate-to-codex`, `delegate-to-claude`, `delegate-to-gemini`).
+  - `brief`: the slice brief, written per the `slice-authoring` skill.
 - **Instructions**:
-  1. Read the `task_file` to understand the objective.
-  2. Map the objective to the codebase using Agentic Grep (`agrep`).
-  3. Formulate a `PLAN.md` and check it into memory.
-  4. Handoff to the Coder agent to implement the required changes within an Intent Lock (`PENDING.json`).
-  5. The Coder will handoff to the Auditor for review.
-  6. Upon successful audit, commit the changes with a message referencing the original `task_file`.
-  7. Move the `task_file` to `tasks_inbox/archive/` to prevent re-triggering.
-- **Workflow**:
-  1. `read_file` (task_file)
-  2. Handoff: Architect -> Coder -> Auditor
-  3. `run_shell_command` (git commit)
-  4. `run_shell_command` (mv task_file tasks_inbox/archive/)
-- **Report**: A summary of the completed task and the commit hash.
+  1. Write the brief per `slice-authoring` (objective, scope boundary, acceptance, checks).
+  2. Queue it either through the drop zone: `scripts/ai/aq-drop --title ... --body ...` (writes `.agents/drops/*.drop.yaml`; see `aq-workflow` section 4), or directly with `delegate-to-<lane>`, which runs in the background by default (`--status`, `--check`, `--list` inspect it).
+  3. Pass an explicit lane and `--model` (Rule 17); never inherit the orchestrator tier.
+  4. Collect output from `.agents/delegation/outputs/`; review it through a different lane (see `reviewer-gate`).
+  5. Escalate blockers per `escalation-protocol`.
+- **Report**: the dispatch id, lane/model used, and where the result landed.
+
+Note: the earlier `tasks_inbox/` Architect -> Coder -> Auditor chain had no consumer in the repo and
+was removed from this skill. `tasks_inbox/` now only holds capability-intake documents. If a consumer
+is ever added, archive the old text under `.agent/archive/` (Rule 12) rather than reintroducing it here.

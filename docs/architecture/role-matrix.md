@@ -163,7 +163,7 @@ These are current typical assignments. Any model may fill any role when the orch
 |---|---|---|
 | Claude (Sonnet/Opus) | orchestrator, architect, reviewer | Primary orchestrator for Phase 58A |
 | Codex | orchestrator (own sequences), implementer, reviewer | Final acceptance on most 58A slices per team plan |
-| Gemini (Antigravity IDE) | **orchestrator, findings review, cross-check reviewer, architect** | Front-door orchestrator and reviewer; delegates bounded implementation and RSI repair roles to sub-agents per Rule 17 |
+| Gemini (headless Gemini CLI; the Antigravity IDE was retired 2026-11-05) | **orchestrator, findings review, cross-check reviewer, architect** | Front-door orchestrator and reviewer; delegates bounded implementation and RSI repair roles to sub-agents per Rule 17 |
 | Local inference (current Qwen) | bounded reasoner or implementer; embedded retrieval | First-class lane under common contracts, shaped by measured hardware/model/tool limits; see 58A.5 |
 
 ### Lane state-observability rule (2026-07-11, from the C0.2 incident)

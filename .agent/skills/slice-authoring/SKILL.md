@@ -1,6 +1,6 @@
 ---
 name: slice-authoring
-description: "Slice Authoring Skill"
+description: "Write a bounded delegation brief: objective, scope boundary, acceptance criteria, checks/caps block, findings ledger. Use before dispatching any sub-agent or writing a slice prompt."
 ---
 
 # Slice Authoring Skill
@@ -32,7 +32,7 @@ relevant_files:
 
 acceptance_criteria:
   - GET /api/aistack/alerts/status returns 200 with {"queue_depth": N, "pending": [...]}
-  - aq-qa 0 passes (77/77) after change
+  - the check_command exits 0 after the change
   - No new AppArmor denials in journalctl -u apparmor.service
 
 constraints:
@@ -64,6 +64,8 @@ A slice brief missing any of these three fields is invalid and will be rejected 
 
 ## 3. What to Include vs Exclude
 
+This section owns context slicing for sub-agents; `context-efficiency` and `multi-agent-collab` link here.
+
 | Include | Exclude |
 |---------|---------|
 | File paths (not content) | Full HANDOFF.md (link to it) |
@@ -85,7 +87,7 @@ Good acceptance criteria are binary — pass or fail, no ambiguity:
 ```
 # GOOD:
 - GET /api/route returns 200 with field "status" == "ok"
-- aq-qa 0 passes (77/77 checks)
+- The slice's check command exits 0 (name it exactly)
 - File X contains pattern Y (verifiable with grep_search)
 - No Python syntax errors (py_compile passes)
 
@@ -96,7 +98,7 @@ Good acceptance criteria are binary — pass or fail, no ambiguity:
 - "Handle edge cases"
 ```
 
-For Gemini (no shell): use file-verifiable criteria only:
+For Gemini in `plan`/`auto_edit` (no shell; capability matrix in `task-eligibility`): use file-verifiable criteria only:
 ```
 - acceptance_criteria:
   - The file scripts/ai/aq-alerts contains a function named format_alert_line
@@ -109,15 +111,17 @@ For Gemini (no shell): use file-verifiable criteria only:
 ## 5. Role Assignment in Delegation Prompt
 
 ```bash
-# In delegate-to-gemini:
-scripts/ai/delegate-to-gemini --role implementer --prompt-file /tmp/slice.txt
+# In delegate-to-gemini (reviewer role forces --mode plan):
+scripts/ai/delegate-to-gemini --role implementer --prompt-file .agents/delegation/outputs/<id>.prompt.txt
 
 # In delegate-to-local:
-scripts/ai/delegate-to-local --mode agent --role implementer --prompt-file /tmp/slice.txt
+scripts/ai/delegate-to-local --mode agent --role implementer --prompt-file .agents/delegation/outputs/<id>.prompt.txt
 
 # In Codex:
-scripts/ai/delegate-to-codex --prompt-file /tmp/slice.txt
+scripts/ai/delegate-to-codex --role implement --prompt-file .agents/delegation/outputs/<id>.prompt.txt
 # (include "Your role: implementer" in the prompt text)
+
+# Per-wrapper --role values: see the role-contracts skill. Always pass an explicit model (Rule 17).
 ```
 
 Role assignment in the prompt also sets the context tone:
@@ -150,15 +154,12 @@ Owned paths (enforced): write the `in_scope` globs, one per line, to `.agents/de
 
 ## 7. Token Budget by Agent
 
-| Agent | Prompt budget | File reading budget | Output budget |
-|-------|--------------|---------------------|---------------|
-| Claude | ~4000 | Unlimited | Unlimited |
-| Gemini | <2000 (routing 429 above this) | auto_edit reads on demand | ~1400 |
-| Codex | Any (use --prompt-file) | reads on demand | Any |
-| Local (direct) | <512 for best results | None — direct mode has no tool access | 180 (coordinator ceiling) |
-| Local (agent) | <3500 | reads on demand | 512 |
-
-**For Gemini**: if the slice prompt + context exceeds ~1500 tokens, split into 2 slices.
+Per-lane budgets live in `config/model-coordinator.json` (lane context sizes) and
+`config/brief-caps-tiers.json` (tier caps; see section 9). Local output is also bounded by
+`_LOCAL_MAX_TOKENS_HARD_CEILING` (`ai-stack/mcp-servers/hybrid-coordinator/extensions/ai_coordinator.py:430`).
+Rules of thumb: Gemini prompts stay small (large prompts hit routing 429; split a slice that exceeds
+about 1500 tokens of prompt plus context); Codex takes large prompts via `--prompt-file`; local direct
+mode has no tool access and works best under about 512 prompt tokens.
 
 ---
 
@@ -168,9 +169,10 @@ When assigning reviewer role, always request an explicit verdict at the end:
 
 ```
 After reviewing, output your final verdict as the LAST LINE in this exact format:
-VERDICT: PASS|FAIL|REQUEST_REVISION — <one-line reason>
+VERDICT: PASS|PASS_WITH_FOLLOWUPS|REQUEST_CHANGES — <one-line reason>
 
-If REQUEST_REVISION: list specific changes needed with file:line references.
+REQUEST_CHANGES only for real defects, failing checks or false evidence (see `reviewer-gate`).
+If REQUEST_CHANGES: list specific changes needed with file:line references.
 ```
 
 The orchestrator maps review input to `ACCEPTED`, `IMPLEMENTED_FOLLOWUP_REQUIRED`,
@@ -208,7 +210,7 @@ Defaults below ship in `config/brief-caps-tiers.json` (override the file with `A
 
 The flat fields `check_command`, `token_budget`, `turn_cap` (section 2) remain accepted as aliases.
 
-Enforcement schedule: a missing `checks.command` is a WARN until the 2026-12-02 checkpoint and a FAIL from that date (`AQ_BRIEF_CHECKS_FAIL_FROM=YYYY-MM-DD|never` overrides it). A bad tier or non-positive cap is always a FAIL. Parser and validator: `scripts/ai/lib/brief_caps.py` (`validate FILE`), tests `scripts/testing/test-brief-caps.py`.
+Enforcement schedule: a missing `checks.command` was a WARN until the 2026-12-02 checkpoint and is a FAIL since that date (`AQ_BRIEF_CHECKS_FAIL_FROM=YYYY-MM-DD|never` overrides it). A bad tier or non-positive cap is always a FAIL. Parser and validator: `scripts/ai/lib/brief_caps.py` (`validate FILE`), tests `scripts/testing/test-brief-caps.py`.
 
 What is enforced vs measured: `delegate-to-local --prompt-file BRIEF` passes `caps.output_tokens` as `--max-tokens` when `--max-tokens` is not given (enforced). Input tokens, turns and the other lanes (codex, gemini, claude) are measured only: actuals go to `<delegation-dir>/brief-caps.jsonl` and `aq-scoreboard` prints over-cap and unknown counts. The savings claim from the source (lanes) is unvalidated until that log has data.
 

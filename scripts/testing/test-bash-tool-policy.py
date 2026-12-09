@@ -112,6 +112,11 @@ with tempfile.TemporaryDirectory() as td:
     d2 = json.loads(open(log).read().splitlines()[-1])
     if d2["rule"] != "bare-ls" or d2["token"] != "ls":
         fails.append(f"telemetry offender: {d2}")
+    # Codex/Gemini registration is warn-only (AQ_BASH_POLICY_MODE=warn): message but exit 0.
+    w = subprocess.run([sys.executable, hook], input=json.dumps({"tool_input": {"command": "cat x"}}),
+                       capture_output=True, text=True, env=dict(env, AQ_BASH_POLICY_MODE="warn"))
+    if w.returncode != 0 or "[warn-only]" not in w.stderr:
+        fails.append(f"warn mode: rc={w.returncode} err={w.stderr!r}")
 
 with tempfile.TemporaryDirectory() as td:
     r = subprocess.run([sys.executable, hook], input=json.dumps({"tool_input": {"command": "rg x"}}),

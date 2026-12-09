@@ -1,6 +1,6 @@
 ---
 name: role-contracts
-description: "Role Contracts Skill"
+description: "Authority matrix (may/must/may-not/escalation) for orchestrator, architect, implementer, reviewer and rsi roles, and how roles are passed to each delegate wrapper. Use when assigned a role or writing a dispatch that assigns one."
 ---
 
 # Role Contracts Skill
@@ -47,7 +47,7 @@ explicitly assigned by the orchestrator. Unassigned = implementer.
 | Dimension | Rule |
 |-----------|------|
 | **May** | Reject work for any acceptance-criteria failure; request revision; produce written verdict |
-| **Must** | Check against declared acceptance criteria; produce explicit PASS/FAIL/REVISION verdict; not review own work |
+| **Must** | Check against declared acceptance criteria; produce an explicit verdict (PASS, PASS_WITH_FOLLOWUPS or REQUEST_CHANGES; see `reviewer-gate`); not review own work |
 | **May not** | Accept without checking criteria; propose new scope during review; skip review because implementer "seems correct" |
 | **Escalation** | Design question found → escalate to architect before verdict; destructive action found → escalate to orchestrator |
 
@@ -119,7 +119,10 @@ For local model tasks, role is injected as a system message prefix:
 "rsi":          "[Role: rsi] Root-cause incidents and friction, formulate minimal verified remediations with automated guards, and record findings in backlog and memory. Do not broaden scope."
 ```
 
-For delegation scripts: `--role orchestrator|architect|implementer|reviewer|rsi`
+For delegation scripts, `--role` values differ per wrapper: local: `orchestrator|architect|implementer|reviewer`;
+codex: `implement|review|research`; claude: `plan|implement|review|research`;
+gemini: `implement|implementer|reviewer|review` (reviewer forces `--mode plan`).
+`rsi` is conveyed in prompt text. Run `delegate-to-<lane> --help` for current values.
 
 Remote models (Claude, Gemini, Codex): role is passed in the delegation prompt text,
 not injected at the API level. Honor it the same way.
@@ -128,7 +131,8 @@ not injected at the API level. Honor it the same way.
 
 ## 6. Role Escalation Time-Bound
 
-If an implementer surfaces an escalation (out-of-scope, blocking ambiguity, arch question)
+The stop-and-surface doctrine and escalation record format are owned by the `escalation-protocol` skill.
+In short: if an implementer surfaces an escalation (out-of-scope, blocking ambiguity, arch question)
 and it is NOT acknowledged within the current session:
 1. Record the open question in PULSE.log
 2. Stop the affected slice — leave it in a clean partial state
