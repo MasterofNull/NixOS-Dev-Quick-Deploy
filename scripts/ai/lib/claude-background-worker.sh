@@ -59,11 +59,39 @@ release_slot_fd() {
     slot_fd=""
 }
 
-# Worker death (signal) must still reconcile the registry.
+# Worker death (signal) must stop the provider tree BEFORE the slot is released and the terminal
+# row is written, otherwise a second dispatch can run beside a still-live provider. The provider
+# sits under the --internal-ledger-run bash, which defers its own TERM trap until its foreground
+# child exits, so the whole descendant tree is signalled, not just $child.
+descendants() {
+    local p
+    for p in $(pgrep -P "$1" 2>/dev/null || true); do
+        descendants "$p"
+        echo "$p"
+    done
+}
+stop_provider() {
+    [[ -n "${child:-}" ]] || return 0
+    local pids i p alive
+    pids="$(descendants "$child") $child"
+    # shellcheck disable=SC2086
+    kill -TERM $pids 2>/dev/null || true
+    for i in $(seq 1 50); do
+        alive=""
+        for p in $pids; do kill -0 "$p" 2>/dev/null && alive=1; done
+        [[ -n "$alive" ]] || break
+        sleep 0.1
+    done
+    # shellcheck disable=SC2086
+    [[ -z "$alive" ]] || kill -KILL $pids 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+}
 terminal_done=false
 on_term() {
     if [[ "$terminal_done" != "true" ]]; then
         terminal_done=true
+        [[ -z "${hb:-}" ]] || kill "$hb" 2>/dev/null || true
+        stop_provider
         release_slot_fd
         ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         reg_update status=failed exit_code=143 "finished_at=$ts" terminal_reason=worker_terminated || true

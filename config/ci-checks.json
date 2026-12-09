@@ -8,7 +8,7 @@
     },
     "scripts/testing/test-work-ledger.py": {
       "timeout_s": 360,
-      "reason": "WrapperLedgerTest drives the real delegate-to-{codex,gemini,claude,local} wrappers across 4 lanes x 2 modes with stub providers: 34-66 s wall unloaded to moderate and 156 s at load ~35 (no network; the flock slot race that also made it fail is fixed in the test env). Allow over twice the worst observed wall; follow-up: virtual-clock the status polling."
+      "reason": "WrapperLedgerTest drives the real delegate-to-{codex,gemini,claude,local} wrappers across 4 lanes x 2 modes with stub providers: 34-66 s wall unloaded to moderate and 156 s at load ~35 (no network; the flock slot race that also made it fail was fixed in the production delegate-to-claude wrapper and worker, not in the test env). Allow over twice the worst observed wall; follow-up: virtual-clock the status polling."
     },
     "scripts/testing/test-aq-land.py": {
       "timeout_s": 450,

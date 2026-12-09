@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -42,6 +43,11 @@ class DelegateClaudeLifecycleTest(unittest.TestCase):
             "#!/usr/bin/env python3\n"
             "import os, sys, time\n"
             "time.sleep(float(os.environ.get('FAKE_SLEEP', '0')))\n"
+            "if os.environ.get('FAKE_PIDFILE'):\n"
+            "    open(os.environ['FAKE_PIDFILE'], 'w').write(str(os.getpid()))\n"
+            "end = time.time() + 60\n"
+            "while os.environ.get('FAKE_GATE') and not os.path.exists(os.environ['FAKE_GATE']) and time.time() < end:\n"
+            "    time.sleep(0.05)\n"
             "print('STUB_OUTPUT')\n"
             "sys.exit(int(os.environ.get('FAKE_EXIT', '0')))\n")
         self.fake.chmod(0o755)
@@ -181,15 +187,34 @@ class DelegateClaudeLifecycleTest(unittest.TestCase):
     def test_background_slot_free_once_terminal_row_visible(self) -> None:
         # Default cap leaves ONE implement slot. A terminal registry row must never be visible
         # while the worker (or a heartbeat sleep it spawned) still holds that slot.
-        env = {"FAKE_SLEEP": "4", "DELEGATE_CLAUDE_HEARTBEAT_S": "30"}  # its sleep outlives the killed heartbeat subshell
+        gate = Path(self.temp.name) / "gate"
+        env = {"FAKE_GATE": str(gate), "DELEGATE_CLAUDE_HEARTBEAT_S": "30"}  # its sleep outlives the killed heartbeat subshell
         self.assertEqual(self.run_wrapper("--prompt", "first", **env).returncode, 0)
         self.assertTrue(self.wait_for(lambda: len(self.registry()) == 1))
-        busy = self.run_wrapper("--prompt", "second", **env)
+        busy = self.run_wrapper("--prompt", "second", **env)  # provider is held on the gate, so this is deterministic
         self.assertEqual(busy.returncode, 3, busy.stderr)
         self.assertIn("slot", busy.stderr)
+        gate.write_text("go")
         self.assertTrue(self.wait_for(lambda: self.registry()[-1]["status"] != "running", timeout=30))
         again = self.run_wrapper("--prompt", "third", DELEGATE_CLAUDE_HEARTBEAT_S="30")
         self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertTrue(self.wait_for(lambda: len(self.registry()) == 2 and self.registry()[-1]["status"] != "running", timeout=30))
+
+    def test_worker_term_stops_provider_before_slot_is_free(self) -> None:
+        gate, pidfile = Path(self.temp.name) / "gate", Path(self.temp.name) / "provider.pid"
+        env = {"FAKE_GATE": str(gate), "FAKE_PIDFILE": str(pidfile)}
+        self.assertEqual(self.run_wrapper("--prompt", "victim", **env).returncode, 0)
+        self.assertTrue(self.wait_for(pidfile.exists))
+        provider = int(pidfile.read_text())
+        worker = self.registry()[-1]["pid"]
+        os.kill(worker, signal.SIGTERM)
+        self.assertTrue(self.wait_for(lambda: self.registry()[-1]["status"] != "running", timeout=30))
+        # Terminal row visible => provider already gone and slot already free.
+        with self.assertRaises(ProcessLookupError):
+            os.kill(provider, 0)
+        again = self.run_wrapper("--prompt", "next")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertTrue(self.wait_for(lambda: len(self.registry()) == 2 and self.registry()[-1]["status"] != "running", timeout=30))
 
 
 if __name__ == "__main__":

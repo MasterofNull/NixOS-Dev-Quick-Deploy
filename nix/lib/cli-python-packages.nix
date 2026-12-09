@@ -5,6 +5,8 @@
 # at runtime (e.g. `No module named 'fido2'`). Add shared deps HERE only.
 ps: with ps; [
   httpx
+  # pyyaml: governance gates (check-doc-frontmatter, env-contract) and several
+  # aq-* CLIs parse YAML; without it they degrade to yaml-free/skip fallbacks.
   pyyaml
   redis
   # Governance/QA gate + Foundation-C crypto dep set. Without these, tier0
