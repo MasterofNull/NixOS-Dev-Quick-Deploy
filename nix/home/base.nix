@@ -391,6 +391,23 @@ let
     rustfmt # Rust formatter for editor/tooling integration
     nodejs # Node.js runtime (required by AI extension language servers)
   ]);
+  # Claude Code LSP plugins (docs/agent-guides/49-POLYGLOT-TOOLCHAIN.md).
+  # true only where the plugin's server binary is on PATH (Tier-1 resident or a
+  # Tier-3 aq-tool shim); false = declared-off with the reason beside it.
+  claudeEnabledPlugins = {
+    "clangd-lsp@claude-plugins-official" = true; # clangd (cpp-dev role)
+    "typescript-lsp@claude-plugins-official" = true; # typescript-language-server (Tier 1)
+    "gopls-lsp@claude-plugins-official" = true; # gopls (Tier 1)
+    "rust-analyzer-lsp@claude-plugins-official" = true; # rust-analyzer (rust profile)
+    "pyright-lsp@claude-plugins-official" = true; # pyright-langserver (Tier 1 pyright)
+    "swift-lsp@claude-plugins-official" = true; # sourcekit-lsp (Tier-3 aq-tool shim)
+    "csharp-lsp@claude-plugins-official" = false; # csharp-ls only in devShell polyglot-dotnet
+    "jdtls-lsp@claude-plugins-official" = false; # jdtls only in devShell polyglot-java
+    "kotlin-lsp@claude-plugins-official" = false; # `kotlin-lsp` binary not in nixpkgs (kotlin-language-server is in polyglot-java)
+    "lua-lsp@claude-plugins-official" = false; # lua-language-server only in devShell polyglot-lua
+    "php-lsp@claude-plugins-official" = false; # needs intelephense (unfree, not shipped; polyglot-php has phpactor)
+    "ruby-lsp@claude-plugins-official" = false; # needs `ruby-lsp`; devShell polyglot-ruby ships solargraph
+  };
 in {
   home.stateVersion = "25.11";
   programs.home-manager.enable = true;
@@ -1063,6 +1080,15 @@ in {
       unset tmp
     fi
     unset settings_file
+  '';
+
+  # Merge-only (never overwrite): sets .enabledPlugins keys, preserves all else,
+  # refuses a malformed ~/.claude/settings.json (warns; activation continues).
+  home.activation.enforceClaudeEnabledPlugins = lib.hm.dag.entryAfter ["writeBoundary"] ''
+    PATH="${pkgs.jq}/bin:${pkgs.coreutils}/bin:$PATH" ${pkgs.bash}/bin/bash \
+      "${repoPath}/scripts/deploy/merge-claude-enabled-plugins.sh" \
+      "$HOME/.claude/settings.json" '${builtins.toJSON claudeEnabledPlugins}' \
+      || echo "[home-manager] WARNING: Claude enabledPlugins merge skipped (see error above)" >&2
   '';
 
   # Enforce Codex extension settings on every activation.

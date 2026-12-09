@@ -20,6 +20,8 @@ in {
     # pre-fetched browsers) enabled by default for ai-dev profile per owner
     # activation direction (2026-09-26).
     mySystem.roles.agenticToolchain.enable = lib.mkDefault true;
+    # Owner 2026-12-09: polyglot Tier-1 LSPs/formatters resident for all agent lanes.
+    mySystem.roles.agenticToolchain.profiles = lib.mkDefault ["rust" "polyglot"];
     mySystem.mcpServers.enable = lib.mkDefault true;
     # Owner 2026-11-18: lean-ctx logs and compresses but never blocks harness tools.
     mySystem.leanCtx.shellSecurity = lib.mkDefault "warn";

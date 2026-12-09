@@ -96,3 +96,7 @@ The repo standardizes on Agentic CLI tools because they are more context-efficie
 - Searches that may touch canon/agent files use `rg --hidden` (or `ctx_search`); `.agent/` is hidden and plain `rg` skips it.
 - Never run bare `git stash` / `git stash pop`: the stash stack is shared across worktrees. Use a WIP commit, or `git stash push -m <tag>` and `git stash apply <sha>`.
 - Never `pkill -f` / `pgrep -f` with a pattern the caller's own command line contains; stop processes by PID.
+
+## Polyglot tooling
+
+Language servers/formatters for all languages (PATH, `nix develop .#polyglot-<lang>`, `aq-tool` shims): `docs/agent-guides/49-POLYGLOT-TOOLCHAIN.md`.

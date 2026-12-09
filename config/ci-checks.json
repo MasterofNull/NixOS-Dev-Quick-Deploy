@@ -2776,6 +2776,19 @@
         "git"
       ],
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "merge-claude-enabled-plugins-test",
+      "cmd": "scripts/testing/test-merge-claude-enabled-plugins.sh",
+      "paths": [
+        "scripts/deploy/merge-claude-enabled-plugins.sh",
+        "scripts/testing/test-merge-claude-enabled-plugins.sh"
+      ],
+      "needs": [
+        "bash",
+        "jq"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     }
   ],
   "ci_exempt": [
