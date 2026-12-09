@@ -23,6 +23,19 @@ class EvalExecutionError(RuntimeError):
     """The worker could not produce a verdict (crash, non-zero exit, timeout)."""
 
 
+def classify_outcome(matched: bool, terminal_ok: bool, exit_code: int | None, timed_out: bool) -> str:
+    """The single decision point for one worker run: triggered | not_triggered | incomplete.
+
+    A target match is definitive. Otherwise a non-trigger counts only when the run
+    finished cleanly: a non-error result event, no timeout, and exit status 0.
+    """
+    if matched:
+        return "triggered"
+    if timed_out or not terminal_ok or exit_code != 0:
+        return "incomplete"
+    return "not_triggered"
+
+
 def find_project_root() -> Path:
     """Find the project root by walking up from cwd looking for .claude/.
 
@@ -96,116 +109,116 @@ def run_single_query(
         stdout = process.stdout
         assert stdout is not None
 
-        triggered = False
         start_time = time.time()
+        deadline = start_time + timeout
         buffer = ""
-        # Track state for stream event detection
-        pending_tool_name = None
+        matched = False        # target skill/command seen in a tool call
+        terminal_ok = False    # a non-error `result` event arrived
+        timed_out = False
+        # Partial tool_use input accumulated from stream events
+        pending_tool = False
         accumulated_json = ""
 
-        def decide(line: str) -> bool | None:
-            """Feed one stream-json line; return a verdict, or None to keep scanning."""
-            nonlocal triggered, pending_tool_name, accumulated_json
+        def observe(line: str) -> None:
+            """Fold one stream-json line into the state; never decides anything."""
+            nonlocal matched, terminal_ok, pending_tool, accumulated_json
             try:
                 event = json.loads(line)
             except json.JSONDecodeError:
-                return None
-
-            # Early detection via stream events
-            if event.get("type") == "stream_event":
+                return
+            etype = event.get("type")
+            if etype == "stream_event":
                 se = event.get("event", {})
                 se_type = se.get("type", "")
-
                 if se_type == "content_block_start":
                     cb = se.get("content_block", {})
-                    if cb.get("type") == "tool_use":
-                        tool_name = cb.get("name", "")
-                        if tool_name in ("Skill", "Read"):
-                            pending_tool_name = tool_name
-                            accumulated_json = ""
-                        else:
-                            return False
-
-                elif se_type == "content_block_delta" and pending_tool_name:
+                    pending_tool = cb.get("type") == "tool_use" and cb.get("name", "") in ("Skill", "Read")
+                    accumulated_json = ""
+                elif se_type == "content_block_delta" and pending_tool:
                     delta = se.get("delta", {})
                     if delta.get("type") == "input_json_delta":
                         accumulated_json += delta.get("partial_json", "")
                         if clean_name in accumulated_json:
-                            return True
-
-                elif se_type in ("content_block_stop", "message_stop"):
-                    if pending_tool_name:
-                        return clean_name in accumulated_json
-                    if se_type == "message_stop":
-                        return False
-
-            # Fallback: full assistant message. Keep scanning every tool call
-            # until a target-skill match or the terminal result.
-            elif event.get("type") == "assistant":
-                message = event.get("message", {})
-                for content_item in message.get("content", []):
-                    if content_item.get("type") != "tool_use":
+                            matched = True
+                elif se_type == "content_block_stop":
+                    if pending_tool and clean_name in accumulated_json:
+                        matched = True
+                    pending_tool = False
+            elif etype == "assistant":
+                for item in event.get("message", {}).get("content", []):
+                    if item.get("type") != "tool_use":
                         continue
-                    tool_name = content_item.get("name", "")
-                    tool_input = content_item.get("input", {})
-                    if tool_name == "Skill" and clean_name in tool_input.get("skill", ""):
-                        triggered = True
-                    elif tool_name == "Read" and clean_name in tool_input.get("file_path", ""):
-                        triggered = True
-                if triggered:
-                    return True
+                    name = item.get("name", "")
+                    tool_input = item.get("input", {})
+                    if name == "Skill" and clean_name in tool_input.get("skill", ""):
+                        matched = True
+                    elif name == "Read" and clean_name in tool_input.get("file_path", ""):
+                        matched = True
+            elif etype == "result":
+                subtype = event.get("subtype")
+                errored = bool(event.get("is_error")) or (subtype is not None and subtype != "success")
+                terminal_ok = not errored
 
-            elif event.get("type") == "result":
-                return triggered
-            return None
-
-        def drain_lines() -> bool | None:
+        def feed(text: str) -> None:
             nonlocal buffer
+            buffer += text
             while "\n" in buffer:
                 line, buffer = buffer.split("\n", 1)
-                line = line.strip()
-                if line:
-                    verdict = decide(line)
-                    if verdict is not None:
-                        return verdict
-            return None
+                if line.strip():
+                    observe(line.strip())
 
+        exit_code: int | None = None
         try:
-            while time.time() - start_time < timeout:
-                if process.poll() is not None:
-                    # Child already exited: parse whatever it left in the pipe before giving up.
-                    remaining = stdout.read()
-                    if remaining:
-                        buffer += remaining.decode("utf-8", errors="replace")
-                    if buffer.strip() and not buffer.endswith("\n"):
-                        buffer += "\n"
-                    verdict = drain_lines()
-                    if verdict is not None:
-                        return verdict
-                    if process.returncode != 0:
-                        raise EvalExecutionError(f"claude -p exited {process.returncode} without a result")
-                    return triggered
-
-                ready, _, _ = select.select([stdout], [], [], 1.0)
+            # Read until a match, a terminal result, EOF, or the deadline; every
+            # path leaves this loop by `break` and reaches the single decision below.
+            while not (matched or terminal_ok):
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                ready, _, _ = select.select([stdout], [], [], min(1.0, remaining))
                 if not ready:
+                    if process.poll() is not None:
+                        # Child exited without closing the pipe: take what is buffered, then stop.
+                        while select.select([stdout], [], [], 0)[0]:
+                            chunk = os.read(stdout.fileno(), 8192)
+                            if not chunk:
+                                break
+                            feed(chunk.decode("utf-8", errors="replace"))
+                        break
                     continue
-
                 chunk = os.read(stdout.fileno(), 8192)
                 if not chunk:
-                    # EOF: wait for exit so the exit-path drain handles the buffer and status.
-                    process.wait()
-                    continue
-                buffer += chunk.decode("utf-8", errors="replace")
+                    break  # EOF
+                feed(chunk.decode("utf-8", errors="replace"))
+            if buffer.strip():
+                feed("\n")  # flush an unterminated final line
 
-                verdict = drain_lines()
-                if verdict is not None:
-                    return verdict
-            raise EvalExecutionError(f"timed out after {timeout}s without a result")
+            # Reap: bounded by the remaining timeout, then terminate, then kill.
+            # A match or timeout does not wait for the child at all.
+            wait_s = 0.0 if (matched or timed_out) else max(0.0, deadline - time.time())
+            try:
+                process.wait(timeout=wait_s)
+            except subprocess.TimeoutExpired:
+                timed_out = timed_out or not matched
+                process.terminate()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            exit_code = process.returncode
         finally:
-            # Clean up process on any exit path (return, exception, timeout)
             if process.poll() is None:
                 process.kill()
                 process.wait()
+
+        outcome = classify_outcome(matched, terminal_ok, exit_code, timed_out)
+        if outcome == "incomplete":
+            raise EvalExecutionError(
+                f"no usable verdict (terminal_ok={terminal_ok}, exit={exit_code}, timed_out={timed_out})"
+            )
+        return outcome == "triggered"
     finally:
         if command_file.exists():
             command_file.unlink()

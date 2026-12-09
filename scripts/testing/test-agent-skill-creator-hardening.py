@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import threading
 from functools import partial
 from http.server import HTTPServer
@@ -112,6 +113,12 @@ def test_run_eval(tmp: Path) -> None:
         "        printf '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Skill\",\"input\":{\"skill\":\"%s\"}}]}}\\n' \"$name\"\n"
         "        printf '{\"type\":\"result\"}\\n' ;;\n"
         "  none) printf '{\"type\":\"result\"}\\n' ;;\n"
+        "  streamother) printf '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"content_block\":{\"type\":\"tool_use\",\"name\":\"Bash\"}}}\\n'\n"
+        "        printf '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Skill\",\"input\":{\"skill\":\"%s\"}}]}}\\n' \"$name\"\n"
+        "        printf '{\"type\":\"result\"}\\n' ;;\n"
+        "  errresult) printf '{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true}\\n' ;;\n"
+        "  okexit2) printf '{\"type\":\"result\",\"subtype\":\"success\"}\\n'; exit 2 ;;\n"
+        "  hang) exec 1>&-; exec sleep 30 ;;\n"
         "esac\n"
     )
     stub.chmod(0o755)
@@ -131,6 +138,29 @@ def test_run_eval(tmp: Path) -> None:
     check("output left in pipe after child exit is parsed", single("drain") is True)
     check("fallback keeps scanning past a non-target tool call", single("scan") is True)
     check("clean run without trigger is a real non-trigger", single("none") is False)
+
+    # round-2 findings: every exit path goes through classify_outcome
+    check("unrelated stream tool call does not end the scan", single("streamother") is True)
+
+    def raises(mode: str, timeout: int = 10) -> bool:
+        os.environ["STUB_MODE"] = mode
+        try:
+            re_mod.run_single_query("q", "demo", "desc", timeout, str(proj))
+        except re_mod.EvalExecutionError:
+            return True
+        return False
+
+    check("error result is incomplete, not a verdict", raises("errresult"))
+    check("non-zero exit after a result is incomplete", raises("okexit2"))
+    t0 = time.time()
+    hung = raises("hang", timeout=3)
+    check("child that closes stdout but keeps running is bounded and incomplete",
+          hung and time.time() - t0 < 12, f"hung={hung} elapsed={time.time() - t0:.1f}s")
+    co = getattr(re_mod, "classify_outcome", None)
+    check("classify_outcome table", co is not None
+          and co(True, False, None, True) == "triggered" and co(False, True, 0, False) == "not_triggered"
+          and co(False, True, 1, False) == "incomplete" and co(False, False, 0, False) == "incomplete"
+          and co(False, True, 0, True) == "incomplete")
 
     os.environ["STUB_MODE"] = "fail"
     res = re_mod.run_eval([{"query": "q", "should_trigger": True}], "demo", "desc", 1, 10, proj)
