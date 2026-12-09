@@ -178,6 +178,19 @@ class DelegateClaudeLifecycleTest(unittest.TestCase):
         # slots released after completion
         self.assertEqual(self.run_wrapper("--wait", "--prompt", "again").returncode, 0)
 
+    def test_background_slot_free_once_terminal_row_visible(self) -> None:
+        # Default cap leaves ONE implement slot. A terminal registry row must never be visible
+        # while the worker (or a heartbeat sleep it spawned) still holds that slot.
+        env = {"FAKE_SLEEP": "4", "DELEGATE_CLAUDE_HEARTBEAT_S": "30"}  # its sleep outlives the killed heartbeat subshell
+        self.assertEqual(self.run_wrapper("--prompt", "first", **env).returncode, 0)
+        self.assertTrue(self.wait_for(lambda: len(self.registry()) == 1))
+        busy = self.run_wrapper("--prompt", "second", **env)
+        self.assertEqual(busy.returncode, 3, busy.stderr)
+        self.assertIn("slot", busy.stderr)
+        self.assertTrue(self.wait_for(lambda: self.registry()[-1]["status"] != "running", timeout=30))
+        again = self.run_wrapper("--prompt", "third", DELEGATE_CLAUDE_HEARTBEAT_S="30")
+        self.assertEqual(again.returncode, 0, again.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

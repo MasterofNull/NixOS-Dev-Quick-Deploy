@@ -46,11 +46,25 @@ with open(registry + ".lock", "a") as lk:
 PYEOF
 }
 
+# Slot fd inherited from delegate-to-claude (AQ_SLOT_FD, empty on the --force-budget no-slot path).
+# Unlock BEFORE any terminal registry write: flock -u drops the lock on the shared open file
+# description, so descendants still holding a copy (heartbeat sleep) cannot keep the slot held
+# after the registry says the task ended.
+slot_fd="${AQ_SLOT_FD:-}"
+unset AQ_SLOT_FD
+release_slot_fd() {
+    [[ "$slot_fd" =~ ^[0-9]+$ ]] || return 0
+    flock -u "$slot_fd" 2>/dev/null || true
+    { exec {slot_fd}>&-; } 2>/dev/null || true
+    slot_fd=""
+}
+
 # Worker death (signal) must still reconcile the registry.
 terminal_done=false
 on_term() {
     if [[ "$terminal_done" != "true" ]]; then
         terminal_done=true
+        release_slot_fd
         ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         reg_update status=failed exit_code=143 "finished_at=$ts" terminal_reason=worker_terminated || true
     fi
@@ -62,6 +76,8 @@ trap on_term TERM INT HUP
 child=$!
 reg_update "provider_pid=$child" "heartbeat_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" || true
 (
+    # the heartbeat (and its sleep) must never hold a copy of the slot fd
+    if [[ "$slot_fd" =~ ^[0-9]+$ ]]; then { exec {slot_fd}>&-; } 2>/dev/null || true; fi
     while kill -0 "$child" 2>/dev/null; do
         sleep "${DELEGATE_CLAUDE_HEARTBEAT_S:-30}" &
         wait $! 2>/dev/null
@@ -73,6 +89,7 @@ hb=$!
 wait "$child"
 exit_code=$?
 kill "$hb" 2>/dev/null || true
+release_slot_fd
 end_ms="$(date +%s%3N 2>/dev/null || echo 0)"
 latency_ms=$(( end_ms - start_ms ))
 prompt_brief="${prompt:0:100}"

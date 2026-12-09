@@ -516,11 +516,6 @@ exec "$REAL_PYTHON" "$@"
             "AQ_USAGE_TELEMETRY": "0", "HYBRID_COORDINATOR_URL": "http://127.0.0.1:9", "A2A_BUDGET_BYPASS": "1",
             "DELEGATE_CODEX_IGNORE_COOLDOWN": "1", "CODEX_BIN": str(self.stub), "GEMINI_BIN": str(self.stub),
             "CLAUDE_BIN": str(self.stub),
-            # Registry "done" lands before the background worker exits and frees its flock slot,
-            # so back-to-back dispatches race for the single implement slot (MAX_PARALLEL=2 leaves
-            # one; slot-0 is review-only) and fail "no free claude slot" under load. These tests
-            # assert ledger behaviour, not the slot cap (see test-delegate-to-claude-lifecycle.py).
-            "DELEGATE_CLAUDE_MAX_PARALLEL": "8",
         }
 
     def script(self, name: str, body: str) -> Path:
