@@ -571,8 +571,11 @@ in {
     glow
 
     # Python AI/dev toolchain expected by system health checks
+    # Shared CLI deps (nix/lib/cli-python-packages.nix) + heavy ML/dev extras.
+    # This env shadows the system python3 on PATH, so it MUST include the shared set.
     (python3.withPackages (ps:
-      with ps; [
+      (import ../lib/cli-python-packages.nix ps)
+      ++ (with ps; [
         pandas
         numpy
         ps."scikit-learn"
@@ -621,7 +624,7 @@ in {
         # when a demo UI explicitly needs it.
         # Playwright for browser automation — uses system chromium (no download needed)
         playwright
-      ]))
+      ])))
 
     # Continue CLI — AI-powered coding assistant for the terminal
     continueCli
