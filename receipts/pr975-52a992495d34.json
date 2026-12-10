@@ -1,0 +1,21 @@
+{
+  "schema": 2,
+  "pr": 975,
+  "reviewed_head_sha": "52a992495d3438e0df246e15f6fb4da6e1476fa4",
+  "run_id": "claude-20261210-002335-a06660",
+  "reviewer_lane": "claude",
+  "author_lane": "sonnet",
+  "verdict": "PASS_WITH_FOLLOWUPS",
+  "reviewer_instance": "Simurg@claude/claude-opus-5-5#claude-2",
+  "author_instance": "Simurg@sonnet/unknown",
+  "output_file": ".agents/delegation/outputs/claude-20261210-002335-a06660.log",
+  "output_sha256": "bf0541f3f8fddf98bfb9db78d24fa929b78b1e3dc9924cc6864072adfc10105e",
+  "output_bytes": 3875,
+  "registry_output_sha256": "bf0541f3f8fddf98bfb9db78d24fa929b78b1e3dc9924cc6864072adfc10105e",
+  "created_at": "2026-12-10T08:26:38Z",
+  "repo": "MasterofNull/NixOS-Dev-Quick-Deploy",
+  "policy_version": "review-receipts/1",
+  "tree": "46e9d976652e723769fad6062f5dba8509cf7932",
+  "base_commit": "0209b14c0cd04c041dc55d52b013865b8160fe86",
+  "subject_diff_sha256": "f323a7a39b9d680f5500584fafe96bc5a21eba5b609ccba9dff0152ca7294e16"
+}
