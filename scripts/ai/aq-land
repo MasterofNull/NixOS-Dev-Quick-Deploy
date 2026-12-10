@@ -64,6 +64,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -276,6 +277,7 @@ class LaneRejected(Exception):
 RETRY_GUARDED_KINDS = frozenset({"tier0_failed", "preflight_stopped", "review_negative", "land_dirty_tree", "merge_conflict"})  # an unchanged-head retry of these cannot pass (Rule 6)
 CLASS_BY_KIND = {"review_negative": "defect", "review_exhausted": "lane", "merge_conflict": "concurrency",
                  "ci_checks_failed": "ci", "ci_checks_timeout": "ci"}
+STAGE_ORDER = {"preflight": 0, "tier0": 1, "review": 2, "push": 3, "pr": 4, "receipt": 5, "checks": 6}  # a later stage failing proves the earlier ones passed; merge/guard are ambiguous and absent
 PROCESS_STAGES = frozenset({"tier0", "preflight", "guard", "push", "lock", "receipt", "claim"})
 CYCLE_BLOCK_MAX_LINES = 40
 
@@ -1641,9 +1643,12 @@ class Land:
 
     def record_failure(self, stage, kind, *, pr=None, head=None, checks=None, lane="", run_id="", detail="", log_path="", final=True):
         self.recorded = final  # main() emits a generic event for any Stop that reaches it with none recorded; final=False for events that do not stop the run
+        if final:
+            self.failed_stage = stage
         try:
             row = {
                 "schema": 1,
+                "event_id": uuid.uuid4().hex,  # extra field: rsi_sweep reads named keys only; links resolution rows without a seconds-resolution collision
                 "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "stage": stage,
                 "kind": kind,
@@ -1677,33 +1682,62 @@ class Land:
             os.close(fd)
 
     def journal_rows(self, name):
-        """This branch's rows from a journal; unreadable or malformed lines are skipped, never fatal."""
+        """This branch's rows from a journal. Bytes are decoded per line: a bad line is skipped and counted in one WARN, never fatal."""
         try:
-            lines = (self.journal_dir() / name).read_text().splitlines()
+            data = (self.journal_dir() / name).read_bytes()
         except (OSError, SystemExit):
             return []
-        rows = []
-        for line in lines:
+        rows, bad = [], 0
+        for raw in data.split(b"\n"):
+            if not raw.strip():
+                continue
             try:
-                row = json.loads(line)
-            except ValueError:
+                row = json.loads(raw.decode("utf-8"))
+            except ValueError:  # includes UnicodeDecodeError
+                bad += 1
                 continue
             if isinstance(row, dict) and row.get("branch") == self.branch:
                 rows.append(row)
+        if bad:
+            print(f"aq-land: WARN {name}: skipped {bad} unreadable row(s)", file=sys.stderr)
         return rows
 
+    @staticmethod
+    def event_key(row):
+        return row.get("event_id") or hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+
+    def attempt_failures(self):
+        """Failure rows that belong to THIS landing attempt of the branch name. When both the row and the checkpoint carry a PR number, the row
+        counts only if they are equal. Otherwise it counts when its head is an ancestor of (or equal to) HEAD. So a reused branch name never
+        inherits an old PR's failures, and a rewritten (amended or rebased) head with no PR link is left out rather than credited."""
+        cur_pr, head, out = self.cp.get("pr"), self.safe_head(), []
+        for r in self.journal_rows("failure-events.jsonl"):
+            h, pr = r.get("head_sha"), r.get("pr")
+            if not h or not r.get("at") or not head:
+                continue
+            if cur_pr is not None and pr is not None:
+                if cur_pr == pr:
+                    out.append(r)
+                continue
+            if h == head or self.gitrc("merge-base", "--is-ancestor", h, head) == 0:
+                out.append(r)
+        return out
+
+    def resolution_state(self):
+        """failure event key -> latest resolution row (statuses: retry, candidate, resolved, superseded)."""
+        return {r.get("failure_event_id"): r for r in self.journal_rows("failure-resolutions.jsonl") if r.get("failure_event_id")}
+
     def cycle_check(self):
-        """Before the expensive stages: refuse an unchanged-head retry of a failure that cannot pass (Rule 6) and, once the head has moved,
-        record which commits resolved the branch's latest failure."""
-        failures = [r for r in self.journal_rows("failure-events.jsonl") if r.get("head_sha") and r.get("at")]
+        """Before the expensive stages: refuse an unchanged-head retry of a failure that cannot pass (Rule 6). Once the head has moved, record the
+        new commits as a retry CANDIDATE only; finalize_cycle credits them as the fix after the failed stage (or a later one) passes at this head."""
+        failures = self.attempt_failures()
+        self.pending_event = None
         if not failures:
             return
         last = failures[-1]
-        if any(r.get("failure_at") == last["at"] and r.get("failure_head") == last["head_sha"] for r in self.journal_rows("failure-resolutions.jsonl")):
+        if self.event_key(last) in self.resolution_state():
             return
         head, reason = self.safe_head(), (self.a.retry_reason or "").strip()
-        if not head:
-            return
         if head == last["head_sha"]:
             if not reason:
                 if last.get("kind") in RETRY_GUARDED_KINDS:
@@ -1711,11 +1745,12 @@ class Land:
                     raise Stop("retry", f"head {head[:12]} already failed at {last.get('stage')}/{last.get('kind')} ({last['at']}): {str(last.get('detail', ''))[:160]}; "
                                         f"commit a change, or pass --retry-reason \"<what changed in your hypothesis>\" (Rule 6)", kind="retry_unchanged_head")
                 return
-            self.record_resolution(last, head, "retry", reason)
+            self.record_resolution(last, head, "retry", "retry", reason)
         else:
-            self.record_resolution(last, head, failure_class(last), reason or None)
+            self.record_resolution(last, head, "candidate", failure_class(last), reason or None)
+            self.pending_event = last
 
-    def record_resolution(self, failure, head, klass, retry_reason):
+    def record_resolution(self, failure, head, status, klass, retry_reason):
         try:
             out = self.git("log", "--format=%h\t%s", f"{failure['head_sha']}..HEAD", check=False)
             fixes = []
@@ -1725,25 +1760,52 @@ class Land:
             self.append_journal("failure-resolutions.jsonl", {
                 "schema": 1, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "branch": self.branch,
                 "pr": failure.get("pr") if failure.get("pr") is not None else self.cp.get("pr"),
+                "status": status, "failure_event_id": self.event_key(failure),
                 "failure_at": failure["at"], "failure_stage": failure.get("stage"), "failure_kind": failure.get("kind"),
                 "failure_head": failure["head_sha"], "resolved_head": head, "fix_commits": fixes,
                 "class": klass, "retry_reason": retry_reason})
         except Exception as e:  # noqa: BLE001
             print(f"aq-land: WARN failure-resolutions not logged: {type(e).__name__}", file=sys.stderr)
 
+    def finalize_cycle(self, landed):
+        """End of a run: credit the pending candidate only on evidence. Landing the PR, or a new failure at a LATER stage than the one that
+        failed, proves the earlier stage passed at this head. A repeat failure at the same, an earlier or an unordered stage supersedes it with
+        no fix credited; an unknown outcome leaves the candidate pending (AP-10: unknown is never success)."""
+        cand = getattr(self, "pending_event", None)
+        if not cand:
+            return
+        self.pending_event = None
+        failed = getattr(self, "failed_stage", None)
+        old, new = STAGE_ORDER.get(cand.get("stage")), STAGE_ORDER.get(failed)
+        if landed or (old is not None and new is not None and new > old):
+            status, klass = "resolved", failure_class(cand)
+        elif failed:
+            status, klass = "superseded", "none"
+        else:
+            return
+        self.record_resolution(cand, self.safe_head(), status, klass, (self.a.retry_reason or "").strip() or None)
+
     def cycles_block(self):
-        """Per-PR view of this branch's failure -> fix cycles for the PR body: one bounded line per failure, never a review-record key."""
-        failures = self.journal_rows("failure-events.jsonl")
+        """Per-PR view of this attempt's failure -> fix cycles for the PR body: one bounded line per failure, never a review-record key."""
+        failures = self.attempt_failures()
         if not failures:
             return []
-        resolved = {(r.get("failure_at"), r.get("failure_head")): r for r in self.journal_rows("failure-resolutions.jsonl")}
+        state = self.resolution_state()
         room = CYCLE_BLOCK_MAX_LINES - 3  # heading, a possible truncation note, and the closing blank line
         shown, omitted = failures[-room:], max(0, len(failures) - room)
         lines = ["### Landing cycles"] + ([f"- {omitted} older cycle(s) omitted"] if omitted else [])
         for r in shown:
             detail = " ".join(str(r.get("detail", "")).split())[:100]
-            res = resolved.get((r.get("at"), r.get("head_sha")))
-            outcome = "unresolved" if not res else f"{res.get('class')}: " + ("; ".join(res.get("fix_commits") or []) or "no new commits")[:300]
+            res = state.get(self.event_key(r))
+            fixes = ("; ".join(res.get("fix_commits") or []) or "no new commits")[:300] if res else ""
+            if not res:
+                outcome = "unresolved"
+            elif res.get("status") == "candidate":
+                outcome = f"pending, fix not yet verified: {fixes}"
+            elif res.get("status") == "superseded":
+                outcome = f"failed again, no fix credited: {fixes}"
+            else:
+                outcome = f"{res.get('class')}: {fixes}"
             lines.append(f"- {r.get('at')} {r.get('stage')}/{r.get('kind')} {str(r.get('head_sha'))[:9]}: {detail} -> {' '.join(outcome.split())}")
         return lines + [""]
 
@@ -2100,11 +2162,15 @@ def main():
     land = None
     try:
         land = Land(a)
-        return land.go()
+        rc = land.go()
+        land.finalize_cycle(rc == 0)
+        return rc
     except Stop as e:
         print(f"aq-land: STOP {e.stage}: {e}", file=sys.stderr)
         if land is not None and not getattr(land, "recorded", False):
             land.record_failure(e.stage, e.kind, head=land.safe_head(), detail=str(e))
+        if land is not None:
+            land.finalize_cycle(False)
     except Exception as e:  # one line, no traceback
         print(f"aq-land: STOP {stage}: unexpected {e.__class__.__name__}: {str(e)[:200]}", file=sys.stderr)
     finally:

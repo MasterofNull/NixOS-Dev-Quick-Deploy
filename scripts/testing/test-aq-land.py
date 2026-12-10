@@ -2473,9 +2473,21 @@ class Friction(Base):
 class LandingCycles(Base):
     """failure -> fix ledger (failure-resolutions.jsonl), the Rule 6 unchanged-head retry guard and the PR body's Landing cycles view."""
 
-    def resolutions(self):
+    def resolutions(self, *statuses):
         journal = self.S / "deleg/outputs/aq-land/failure-resolutions.jsonl"
-        return [json.loads(line) for line in journal.read_text().splitlines()] if journal.exists() else []
+        rows = [json.loads(line) for line in journal.read_text().splitlines()] if journal.exists() else []
+        return [r for r in rows if not statuses or r["status"] in statuses]
+
+    def add_failure_rows(self, rows):
+        journal = self.S / "deleg/outputs/aq-land/failure-events.jsonl"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        with journal.open("ab") as f:
+            for r in rows:
+                f.write(r if isinstance(r, bytes) else json.dumps(r).encode() + b"\n")
+
+    def base_row(self, **kw):
+        return {"schema": 1, "event_id": "e0", "at": "2026-12-09T00:00:00Z", "stage": "tier0", "kind": "tier0_failed", "branch": "feat/x", "pr": None,
+                "head_sha": self.g("rev-parse", "HEAD"), "author_lane": "claude", "checks": [], "lane": "", "run_id": "", "detail": "d", "log_path": "", **kw}
 
     def fail_tier0_then_fix(self):
         (self.S / "tier0.fail").write_text("")
@@ -2488,14 +2500,16 @@ class LandingCycles(Base):
         failed_head = self.g("rev-parse", "HEAD")
         self.fail_tier0_then_fix()
         self.land(expect=0)
-        row, = self.resolutions()
+        self.assertEqual([r["status"] for r in self.resolutions()], ["candidate", "resolved"])
+        row = self.resolutions("resolved")[0]
         failure, = self.failure_events()
+        self.assertEqual(row["failure_event_id"], failure["event_id"])
         self.assertEqual(row["schema"], 1)
         self.assertEqual((row["failure_at"], row["failure_stage"], row["failure_kind"], row["failure_head"]),
                          (failure["at"], "tier0", "tier0_failed", failed_head))
         self.assertEqual(row["resolved_head"], self.g("rev-parse", "HEAD"))
         self.assertEqual([c.split(" ", 1)[1] for c in row["fix_commits"]], ["change scripts/fix2.py", "change scripts/fix.py"])
-        self.assertEqual((row["class"], row["retry_reason"], row["branch"], row["pr"]), ("process", None, "feat/x", None))
+        self.assertEqual((row["class"], row["retry_reason"], row["branch"], row["pr"]), ("process", None, "feat/x", 77))
         self.assertEqual((self.S / "deleg/outputs/aq-land/failure-resolutions.jsonl").stat().st_mode & 0o777, 0o600)
         self.assertEqual(len(self.failure_events()), 1)  # schema-1 failure journal untouched by the resolution write
 
@@ -2505,7 +2519,7 @@ class LandingCycles(Base):
         self.assertEqual(self.resolutions(), [])
         self.land(expect=0)
         self.land(expect=0)  # a second run at the same new head finds the PR merged and adds nothing
-        self.assertEqual(len(self.resolutions()), 1)
+        self.assertEqual([r["status"] for r in self.resolutions()], ["candidate", "resolved"])
 
     def test_class_is_derived_from_the_failure(self):
         for kind, stage, want in (("review_negative", "review", "defect"), ("review_exhausted", "review", "lane"),
@@ -2532,7 +2546,7 @@ class LandingCycles(Base):
         self.stop_line(self.land(expect=1))  # still refused: the refusal did not clear the guard
         self.land("--retry-reason", "stub gate marker removed", expect=0)
         row, = self.resolutions()
-        self.assertEqual((row["class"], row["retry_reason"], row["resolved_head"]), ("retry", "stub gate marker removed", row["failure_head"]))
+        self.assertEqual((row["status"], row["class"], row["retry_reason"], row["resolved_head"]), ("retry", "retry", "stub gate marker removed", row["failure_head"]))
         self.assertEqual(row["fix_commits"], [])
 
     def test_same_head_ci_failure_is_allowed_and_a_reason_is_recorded(self):
@@ -2560,7 +2574,9 @@ class LandingCycles(Base):
         section = body[body.index("### Landing cycles"):body.index("## What")].rstrip("\n").splitlines()
         self.assertLessEqual(len(section), 40)
         self.assertEqual(len(section) - 1, 2)  # heading + one line per failure
-        self.assertTrue(all(l.startswith("- ") and "tier0/tier0_failed" in l and "-> process: " in l for l in section[1:]), section)
+        self.assertTrue(all(l.startswith("- ") and "tier0/tier0_failed" in l for l in section[1:]), section)
+        self.assertIn("failed again, no fix credited", section[1])  # the first fix attempt failed tier0 again
+        self.assertIn("-> pending, fix not yet verified: ", section[2])  # composed during the landing that verifies it; the resolved row follows
         self.assertIn("change scripts/fix3.py", section[2])
         self.assertNotIn("unresolved", "\n".join(section))
         self.assertLess(body.index("### Review record"), body.index("### Landing cycles"))
@@ -2573,14 +2589,86 @@ class LandingCycles(Base):
         row = json.loads(journal.read_text().splitlines()[0])
         with journal.open("a") as f:
             for i in range(45):
-                f.write(json.dumps({**row, "at": f"2026-12-09T00:00:{i:02d}Z", "head_sha": f"{i:040x}", "detail": "d" * 300}) + "\n")
+                f.write(json.dumps({**row, "event_id": f"x{i}", "at": f"2026-12-09T00:00:{i:02d}Z", "detail": "d" * 300}) + "\n")
         self.land("--retry-reason", "x", expect=0)
         body = self.pr_body()
         section = body[body.index("### Landing cycles"):body.index("## What")].rstrip("\n").splitlines()
         self.assertEqual(len(section), 39)  # heading, omission note, 37 rows; with the closing blank line the block is the 40-line cap
         self.assertIn("older cycle(s) omitted", section[1])
-        self.assertTrue(all("unresolved" in l or "process:" in l for l in section[2:]))
-        self.assertTrue(all(len(l) < 220 for l in section[2:]), max(len(l) for l in section))  # detail capped at 100 chars
+        self.assertTrue(all("unresolved" in l or "pending" in l for l in section[2:]))
+        self.assertTrue(all(len(l) < 260 for l in section[2:]), max(len(l) for l in section))  # detail capped at 100 chars
+
+
+    # ---- review round 1 (codex REQUEST_CHANGES on c286ca3ce): each test fails on that revision
+
+    def test_unrelated_commit_that_still_fails_is_not_credited_as_the_fix(self):
+        (self.S / "tier0.fail").write_text("")
+        self.land(expect=1)
+        self.change("docs/unrelated.md", "x\n")
+        self.change("scripts/unrelated.py", "print(9)\n")
+        self.land(expect=1)  # tier0 still fails: same stage again
+        self.assertEqual([r["status"] for r in self.resolutions()], ["candidate", "superseded"])
+        self.assertEqual(self.resolutions("superseded")[0]["class"], "none")
+        self.assertEqual(self.resolutions("resolved"), [])
+        (self.S / "tier0.fail").unlink()
+        self.land("--retry-reason", "gate marker removed", expect=0)
+
+    def test_failing_at_a_later_stage_credits_the_earlier_stage_fix(self):
+        (self.S / "tier0.fail").write_text("")
+        self.land(expect=1)
+        (self.S / "tier0.fail").unlink()
+        self.change("scripts/fix.py", "print(2)\n")
+        self.cfg({"gemini": {"mode": "negative"}})
+        self.land("--lanes", "gemini", expect=1)  # tier0 now passes; review rejects
+        self.assertEqual([r["status"] for r in self.resolutions()], ["candidate", "resolved"])
+        self.assertEqual(self.failure_events()[-1]["kind"], "review_negative")
+
+    def test_two_failures_in_one_second_stay_distinct(self):
+        head = self.g("rev-parse", "HEAD")
+        self.add_failure_rows([self.base_row(event_id="a1", kind="ci_checks_failed", stage="checks", checks=[{"name": "t"}]),
+                               self.base_row(event_id="b2", kind="ci_checks_failed", stage="checks", checks=[{"name": "t"}])])
+        self.change("scripts/fix.py", "print(2)\n")
+        self.land(expect=0)
+        self.assertEqual({r["failure_event_id"] for r in self.resolutions()}, {"b2"})  # only the latest event is resolved
+        line = [l for l in self.pr_body().splitlines() if l.startswith("- 2026-12-09T00:00:00Z")]
+        self.assertEqual(len(line), 2)
+        self.assertIn("unresolved", line[0])
+        self.assertIn("pending", line[1])
+        self.assertEqual(len({r["event_id"] for r in self.failure_events()}), 2)
+        self.assertNotEqual(head, self.g("rev-parse", "HEAD"))
+
+    def test_real_failure_rows_carry_an_event_id_and_pass_the_sweep_validator(self):
+        (self.S / "tier0.fail").write_text("")
+        self.land(expect=1)
+        self.land("--retry-reason", "x", expect=1)
+        ids = [e["event_id"] for e in self.failure_events()]
+        self.assertEqual(len(set(ids)), 2)
+        sys.path.insert(0, str(ROOT / "scripts/ai/lib"))
+        import rsi_sweep
+        for line in (self.S / "deleg/outputs/aq-land/failure-events.jsonl").read_bytes().splitlines():
+            self.assertIsNotNone(rsi_sweep._landing_failure_row(line), line)
+
+    def test_a_reused_branch_name_does_not_inherit_an_old_prs_failures(self):
+        unrelated = "ab" * 20
+        self.add_failure_rows([self.base_row(event_id="old1", pr=5, head_sha=unrelated, at="2026-11-01T00:00:00Z"),
+                               self.base_row(event_id="old2", pr=None, head_sha="cd" * 20, at="2026-11-01T00:00:01Z")])
+        self.land(expect=0)
+        self.assertEqual(self.resolutions(), [])  # nothing credited to an attempt it never belonged to
+        self.assertNotIn("Landing cycles", self.pr_body())
+
+    def test_pr_number_scopes_rows_when_the_head_was_rewritten(self):
+        self.gh_state({"rollups": [[{"name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://x/actions/runs/47"}, RD_OK]], "required": ["test"]})
+        self.land(expect=1)  # creates PR 77 and fails checks
+        self.g("commit", "-q", "--amend", "-m", "reworded")  # head rewritten: old head no longer an ancestor
+        self.gh_state({})
+        self.land(expect=1)
+        candidate, = self.resolutions("candidate")  # the PR number, not ancestry, links the failure to this rewritten head
+        self.assertEqual(candidate["failure_kind"], "ci_checks_failed")
+
+    def test_an_invalid_utf8_journal_line_does_not_block_landing(self):
+        self.add_failure_rows([b"\xff\xfe not json\n", json.dumps(self.base_row(event_id="ok1", head_sha="ef" * 20)).encode() + b"\n"])
+        r = self.land(expect=0)
+        self.assertIn("skipped 1 unreadable row(s)", r.stderr)
 
 
 def types_namespace(d):

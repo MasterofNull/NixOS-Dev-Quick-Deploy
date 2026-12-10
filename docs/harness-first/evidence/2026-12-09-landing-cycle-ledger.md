@@ -96,3 +96,46 @@ Reviewed PASS_WITH_FOLLOWUPS on the first cycle; in CI.
 - a per-PR view
 
 This slice adds a resolution record written at the next land, the Rule 6 retry guard, and a "Landing cycles" section in each PR body.
+
+
+## Slice verification: new tests fail on the base, pass with the change
+
+Commands run from the slice worktree; each test file is `scripts/testing/test-aq-land.py`.
+
+**Retry guard on the base revision (origin/main aq-land, no guard):**
+
+```
+$ git checkout origin/main -- scripts/ai/aq-land
+$ python3 scripts/testing/test-aq-land.py LandingCycles.test_same_head_tier0_failure_stops_and_needs_a_retry_reason
+FAIL: test_same_head_tier0_failure_stops_and_needs_a_retry_reason
+AssertionError: 0 != 1 : [aq-land] claim land-feat_x: acquired
+Ran 1 test in 2.056s
+FAILED (failures=1)
+```
+
+The same-head re-land after a tier0 failure succeeds on the base (exit 0) where the guard must stop it (exit 1).
+
+**Review round 1 regressions on the first ledger revision (c286ca3ce), the 14-test `LandingCycles` class:**
+
+```
+$ git checkout c286ca3ce -- scripts/ai/aq-land
+$ python3 scripts/testing/test-aq-land.py LandingCycles
+FAIL/ERROR (12 of 14), including:
+  test_unrelated_commit_that_still_fails_is_not_credited_as_the_fix      (finding 1: credit before the stage re-runs)
+  test_failing_at_a_later_stage_credits_the_earlier_stage_fix            (finding 1)
+  test_two_failures_in_one_second_stay_distinct                          (finding 2: at+head key collision)
+  test_real_failure_rows_carry_an_event_id_and_pass_the_sweep_validator  (finding 2)
+  test_a_reused_branch_name_does_not_inherit_an_old_prs_failures         (finding 3: branch-name-only scope)
+  test_pr_number_scopes_rows_when_the_head_was_rewritten                 (finding 3)
+  test_an_invalid_utf8_journal_line_does_not_block_landing               (finding 4: read_text raised outside the handler)
+Ran 14 tests; FAILED (failures=4, errors=8)
+```
+
+**With the fix:** `Ran 14 tests ... OK` for `LandingCycles`.
+
+### Design notes from review round 1
+
+- A new head records a `candidate` resolution row only. `finalize_cycle` writes `resolved` (class derived, fix commits credited) when the PR lands, or when the run fails at a strictly later stage than the one that failed (order: preflight, tier0, review, push, pr, receipt, checks). A repeat failure at the same, an earlier or an unordered stage writes `superseded` (class `none`, no fix credited). An unknown outcome stays `candidate`.
+- Failure rows gain an `event_id` (uuid4 hex). rsi_sweep's validator reads named keys only and does not reject extra keys, so schema 1 is unchanged; test-rsi-sweep.py passes and a test feeds real rows to `rsi_sweep._landing_failure_row`. Resolution rows key on `failure_event_id`.
+- Attempt scope: a failure row belongs to the current landing attempt when its PR number equals the checkpoint's PR number; when either side has no PR yet, when its head is an ancestor of (or equal to) HEAD. A PR-number mismatch always excludes it. Rows from a reused branch name, or a rewritten head with no PR link, are left out rather than credited.
+- The journals are read as bytes and decoded per line; an undecodable line is skipped and counted in one WARN.
