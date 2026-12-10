@@ -207,6 +207,6 @@ AIDB's `/vector/search` → `search_vectors()` → PostgreSQL `document_embeddin
 ## Agent-Authored Anti-Patterns
 
 ### AP-15: default-enabling a feature whose sops secret is not yet provisioned (CRITICAL NixOS)
-Default-enabling a feature whose sops secret is not yet provisioned: validateSopsFiles=false hides it at eval, and activation drops all /run/secrets. Rule: secret-dependent features ship default-off; enable in the same cycle the key is added.
+Default-enabling a feature whose sops secret is not yet provisioned: validateSopsFiles=false hides it at eval, and a manifest/SOPS mismatch fails setupSecrets at activation, leaving /run/secrets absent (documented: .agent/INFRASTRUCTURE-CONSTRAINTS.md:135). Rule: secret-dependent features ship default-off; enable in the same cycle the key is added.
 
 *Last updated: 2026-06-28 | Maintained by all agents | Seed to RAG after adding patterns*

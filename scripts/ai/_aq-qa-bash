@@ -1755,6 +1755,21 @@ _check 1 "0.10.5" "model catalog/profile freshness" \
     # 0.10.66 aq-confine acceptance (local runs require working bwrap + cgroup scope; CI sets its own env)
     _check 1 "0.10.66" "aq-confine acceptance: profiles, goldens, cgroup scope limits, bwrap isolation (AQ_CONFINE_REQUIRE=1 locally)" \
       env "AQ_CONFINE_REQUIRE=$([[ -n "${CI:-}" ]] && echo 0 || echo 1)" python3 "${REPO_ROOT}/scripts/testing/test-aq-confine.py"
+    # 0.10.67 Factory CI runner (aq.factory.runner): enabled state is read from the installed units, as in _feature_port_contract
+    local runner_units runner_unit runner_state
+    runner_units="$(systemctl list-unit-files "github-runner-*.service" --no-legend 2>/dev/null | while read -r runner_unit _; do printf "%s\n" "$runner_unit"; done)"
+    if [[ -z "$runner_units" ]]; then
+      _skip 1 "0.10.67" "factory CI runner units active" "aq.factory.runner disabled on this host (no github-runner-* units installed)"
+    else
+      for runner_unit in $runner_units; do
+        runner_state="$(_systemd_unit_state "$runner_unit")"
+        case "$runner_state" in
+          active|observer:healthy) _pass 1 "0.10.67:${runner_unit%.service}" "factory CI runner unit $runner_unit active" ;;
+          denied) _skip 1 "0.10.67:${runner_unit%.service}" "factory CI runner unit $runner_unit active" "systemd probe denied in current sandbox" ;;
+          *) _fail 1 "0.10.67:${runner_unit%.service}" "factory CI runner unit $runner_unit active" "${runner_state#inactive:}" ;;
+        esac
+      done
+    fi
   fi
 
   # 0.9.4 Runtime safety contract policy (Phase 39)
