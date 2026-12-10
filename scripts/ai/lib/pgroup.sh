@@ -130,3 +130,47 @@ pgroup_release() {
     trap - TERM INT HUP EXIT
     _PGROUP_PID=""
 }
+
+# pgroup_stop_verified <pgid> [grace_s=5]: for a provider started with `setsid` (pgid == pid). TERM the
+# group, poll until empty, KILL, poll again; returns 0 only when the group is verified empty, so a caller
+# can release a slot / write a terminal row afterwards. An unreaped zombie leader (our child) would keep
+# `kill -0 -- -pgid` true, so it is reaped while polling. Unlike pgroup_kill this does not rely on the
+# tracked _PGROUP_PID, and it follows children spawned during shutdown because they inherit the group.
+#
+# Before the child's setsid() has run, its group does not exist yet but the pid is alive in OUR group: that
+# is "not empty", and the pid itself (ppid == this shell, so never a recycled stranger) gets the signal.
+_pgroup_alive() {  # _pgroup_alive <pgid>: 0 while the group, or the not-yet-grouped child, still exists
+    local pg="$1" line st="" pp=""
+    line="$(sed -n '1p' "/proc/$pg/stat" 2>/dev/null)" || line=""
+    if [[ -n "$line" ]]; then
+        line="${line##*) }"
+        read -r st pp _ <<<"$line"
+    fi
+    if [[ "$st" == Z ]]; then wait "$pg" 2>/dev/null || true; fi
+    kill -0 -- "-$pg" 2>/dev/null && return 0
+    [[ -n "$st" && "$st" != Z && "$pp" == "$$" ]]
+}
+
+_pgroup_signal() {  # _pgroup_signal <SIG> <pgid>
+    kill -s "$1" -- "-$2" 2>/dev/null && return 0
+    kill -0 "$2" 2>/dev/null && kill -s "$1" "$2" 2>/dev/null
+    return 0
+}
+
+pgroup_stop_verified() {
+    local pg="${1:-}" grace="${2:-5}" i n phase
+    [[ "$pg" =~ ^[0-9]+$ && "$pg" -gt 1 ]] || return 0
+    n=$(( grace * 10 ))
+    _pgroup_alive "$pg" || return 0
+    for phase in TERM KILL; do
+        _pgroup_signal "$phase" "$pg"
+        for ((i = 0; i < n; i++)); do
+            _pgroup_alive "$pg" || return 0
+            sleep 0.1
+            # a child spawned, or a setsid completed, after the signal: signal again once a second
+            if (( i % 10 == 9 )); then _pgroup_signal "$phase" "$pg"; fi
+        done
+    done
+    _pgroup_alive "$pg" || return 0
+    return 1
+}

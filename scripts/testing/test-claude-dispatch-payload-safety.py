@@ -25,6 +25,7 @@ class ClaudeDispatchPayloadSafetyTest(unittest.TestCase):
         (self.repo / ".agents/delegation/outputs").mkdir(parents=True)
         shutil.copy2(ROOT / "scripts/ai/delegate-to-claude", self.repo / "scripts/ai")
         shutil.copy2(ROOT / "scripts/ai/lib/claude-background-worker.sh", library)
+        shutil.copy2(ROOT / "scripts/ai/lib/pgroup.sh", library)
         shutil.copy2(ROOT / "config/model-coordinator.json", self.repo / "config")
         # Egress gate fails closed without its tool and config.
         shutil.copy2(ROOT / "config/remote-lane-egress.json", self.repo / "config")

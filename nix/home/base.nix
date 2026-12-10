@@ -571,8 +571,12 @@ in {
     glow
 
     # Python AI/dev toolchain expected by system health checks
+    # Shared CLI deps (nix/lib/cli-python-packages.nix) + heavy ML/dev extras.
+    # This env shadows the system python3 on PATH, so it MUST include the shared set;
+    # packages in the shared list (pytest, httpx, pydantic, ...) are owned there, not repeated here.
     (python3.withPackages (ps:
-      with ps; [
+      (import ../lib/cli-python-packages.nix ps)
+      ++ (with ps; [
         pandas
         numpy
         ps."scikit-learn"
@@ -586,22 +590,10 @@ in {
         black
         ruff
         mypy
-        pytest
         ps."pytest-cov"
         ps."pytest-xdist"
-        ps."pytest-asyncio"
         ps.trio
-        ps.httpx
-        ps.fastapi
-        ps.uvicorn
-        ps.pydantic
         ps.requests
-        ps.psutil
-        ps.redis
-        # pyyaml: governance gates (check-doc-frontmatter, env-contract) and several
-        # aq-* CLIs parse YAML; without it they degrade to yaml-free/skip fallbacks.
-        # Provisioning it in the CLI python lets those checks validate fully.
-        ps.pyyaml
         # Note: pytest-anyio doesn't exist in nixpkgs; anyio includes pytest plugin
         jupyterlab
         notebook
@@ -621,7 +613,7 @@ in {
         # when a demo UI explicitly needs it.
         # Playwright for browser automation — uses system chromium (no download needed)
         playwright
-      ]))
+      ])))
 
     # Continue CLI — AI-powered coding assistant for the terminal
     continueCli
