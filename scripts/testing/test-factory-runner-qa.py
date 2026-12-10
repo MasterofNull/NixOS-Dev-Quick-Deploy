@@ -50,6 +50,7 @@ class Scenario:
             "error": 'echo "Failed to list unit files: Bad message" >&2; exit 5',
             "denied": 'echo "Operation not permitted" >&2; exit 1',
             "perm": 'echo "Access denied" >&2; exit 1',
+            "eperm_err": 'echo "Failed: EPERM" >&2; exit 1',
             "bus": 'echo "Failed to connect to bus: No such file or directory" >&2; exit 1',
         }[list_unit]
         active_body = {"active": "echo active", "inactive": "echo inactive; exit 3"}[active]
@@ -83,9 +84,12 @@ class Scenario:
             # only the OLD invocation ever listened; the active one (invocation id above) has not
             "old_only": 'case "$*" in *_SYSTEMD_INVOCATION_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa*) echo starting;; '
                         '*_SYSTEMD_INVOCATION_ID=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb*) echo "Listening for Jobs";; '
-                        '*) echo "Listening for Jobs"; echo "Started new invocation";; esac',
+                        '*) exit 1;; esac',
         }[journal]
-        self.journalctl = stub(tmp / "journalctl", journal_body)
+        # Reject any query lacking the requested invocation filter, so a dropped filter fails the test.
+        self.journalctl = stub(
+            tmp / "journalctl",
+            f'case "$*" in *_SYSTEMD_INVOCATION_ID={invocation}*) {journal_body};; *) exit 1;; esac')
 
     def evaluate(self, mod):
         return mod.evaluate(str(self.instances), self.systemctl, self.journalctl)
@@ -201,6 +205,14 @@ class FactoryRunnerQa(unittest.TestCase):
         rows = Scenario(self.tmp, "ouroboros\n", journal="old_only", invocation="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").evaluate(self.mod)
         connected = [r for r in rows if r[1].endswith(":connected")][0]
         self.assertEqual(connected[0], "PASS", connected)
+
+    def test_instance_named_eperm_is_not_a_sandbox_denial(self):
+        rows = Scenario(self.tmp, "eperm\n").evaluate(self.mod)
+        self.assertEqual(self.statuses(rows), {"0.10.72:eperm": "PASS", "0.10.72:eperm:connected": "PASS"})
+
+    def test_failed_command_with_eperm_stderr_is_denial(self):
+        rows = Scenario(self.tmp, "ouroboros\n", list_unit="eperm_err").evaluate(self.mod)
+        self.assertEqual(rows[0][0], "SKIP", rows)
 
     def test_bus_failure_is_a_discovery_fail_not_a_sandbox_skip(self):
         rows = Scenario(self.tmp, "ouroboros\n", list_unit="bus").evaluate(self.mod)

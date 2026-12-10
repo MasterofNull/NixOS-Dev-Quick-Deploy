@@ -52,6 +52,12 @@ def _run(argv: list[str]) -> tuple[int, str]:
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 
 
+def _denied(rc: int, out: str, unit: str) -> bool:
+    # Only a failed command's diagnostics can be a sandbox denial; successful output (unit listings)
+    # may legitimately contain "eperm" in an instance name, which is also stripped from failures.
+    return rc != 0 and bool(DENIED_RE.search(out.replace(unit, "")))
+
+
 def read_instances(path: str) -> tuple[list[str] | None, str]:
     """Return (names, error). names is None when the file does not exist."""
     try:
@@ -85,7 +91,7 @@ def evaluate(instances_file: str | None = None, systemctl: str | None = None,
         rid = f"{CHECK_ID}:{name}"
 
         rc, out = _run([systemctl, "list-unit-files", unit, "--no-legend"])
-        if DENIED_RE.search(out):
+        if _denied(rc, out, unit):
             results.append(("SKIP", rid, f"{desc} unit {unit} installed", "systemd probe denied in current sandbox"))
             continue
         listed = rc == 0 and any(row.split()[:1] == [unit] for row in out.splitlines())
@@ -98,7 +104,7 @@ def evaluate(instances_file: str | None = None, systemctl: str | None = None,
             continue
 
         rc, out = _run([systemctl, "is-active", unit])
-        if DENIED_RE.search(out):
+        if _denied(rc, out, unit):
             results.append(("SKIP", rid, f"{desc} unit {unit} active", "systemd probe denied in current sandbox"))
             continue
         if rc != 0 or out.strip() != "active":
