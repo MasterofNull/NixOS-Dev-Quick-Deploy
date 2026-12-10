@@ -151,7 +151,8 @@ def main() -> int:
 
         srv = HTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
-        tenv = dict(env, HYBRID_COORDINATOR_URL=f"http://127.0.0.1:{srv.server_port}")
+        tenv = dict(env, HYBRID_HOST="127.0.0.1", HYBRID_PORT=str(srv.server_port),
+                    HYBRID_COORDINATOR_URL=f"http://127.0.0.1:{srv.server_port}")
         keyfile = tmp / "key"
         keyfile.write_text("secret-test-key\n")
         r = run([str(AQ_TRADING), "--tools"], dict(tenv, HYBRID_API_KEY="", HYBRID_API_KEY_FILE=str(keyfile)))

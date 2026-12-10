@@ -229,7 +229,7 @@ class _Recorder:
 class SyncDocsCredentialBinding(unittest.TestCase):
     """High: the stored AIDB bearer key is bound to the configured AIDB origin and never sent elsewhere."""
 
-    SECRET = "stored-secret-key-value"
+    FIXTURE_TOKEN = "fixture-not-a-credential"
 
     def _run(self, *, base_url: str, aidb_port: str, extra_env: dict[str, str] | None = None, args: tuple[str, ...] = ()):
         with tempfile.TemporaryDirectory() as raw:
@@ -238,14 +238,14 @@ class SyncDocsCredentialBinding(unittest.TestCase):
             docs.mkdir()
             (docs / "a.md").write_text("# a\n")
             keyfile = tmp / "stored.key"
-            keyfile.write_text(self.SECRET)
+            keyfile.write_text(self.FIXTURE_TOKEN)
             env = {**os.environ, "AIDB_BASE_URL": base_url, "AIDB_HOST": "127.0.0.1", "AIDB_PORT": aidb_port,
                    "AIDB_API_KEY_FILE": str(keyfile), "DOCS_DIR": str(docs)}
             env.pop("AIDB_API_KEY", None)
             env.pop("AIDB_API_KEY_OVERRIDE", None)
             env.update(extra_env or {})
             proc = subprocess.run(["bash", str(SYNC_SH), *args], env=env, capture_output=True, text=True, timeout=60)
-        self.assertNotIn(self.SECRET, proc.stdout + proc.stderr)
+        self.assertNotIn(self.FIXTURE_TOKEN, proc.stdout + proc.stderr)
         return proc
 
     def test_stored_key_not_sent_to_other_origin(self):
@@ -283,7 +283,7 @@ class SyncDocsCredentialBinding(unittest.TestCase):
             self._run(base_url=f"http://127.0.0.1:{rec.port}", aidb_port=str(rec.port))
         finally:
             rec.close()
-        self.assertIn(f"Bearer {self.SECRET}", [h for h in rec.seen if h])
+        self.assertIn(f"Bearer {self.FIXTURE_TOKEN}", [h for h in rec.seen if h])
 
     def test_default_port_and_case_normalized_for_origin_compare(self):
         out = subprocess.run(
@@ -835,12 +835,12 @@ class PackageSkillArchiveFidelity(unittest.TestCase):
 class AqTradingCredentialBinding(unittest.TestCase):
     """Codex round 2: the stored coordinator key is bound to its configured origin; --tools only reads the catalog."""
 
-    SECRET = "stored-coordinator-secret"
+    FIXTURE_TOKEN = "fixture-not-a-credential-coord"
 
     def _run(self, rec, *, url: bool, extra_env: dict[str, str] | None = None):
         with tempfile.TemporaryDirectory() as raw:
             env = {k: v for k, v in os.environ.items() if not k.startswith("HYBRID_")}
-            env.update({"HYBRID_API_KEY": self.SECRET, "HYBRID_API_KEY_FILE": str(Path(raw) / "none"),
+            env.update({"HYBRID_API_KEY": self.FIXTURE_TOKEN, "HYBRID_API_KEY_FILE": str(Path(raw) / "none"),
                         "HYBRID_HOST": "127.0.0.1"})
             if url:
                 env["HYBRID_COORDINATOR_URL"] = f"http://127.0.0.1:{rec.port}"
@@ -849,7 +849,7 @@ class AqTradingCredentialBinding(unittest.TestCase):
                 env["HYBRID_PORT"] = str(rec.port)
             env.update(extra_env or {})
             proc = subprocess.run(["bash", str(AQ_TRADING), "--tools"], env=env, capture_output=True, text=True, timeout=60)
-        self.assertNotIn(self.SECRET, proc.stdout + proc.stderr)
+        self.assertNotIn(self.FIXTURE_TOKEN, proc.stdout + proc.stderr)
         return proc
 
     def test_stored_key_not_sent_to_overridden_origin(self):
@@ -877,13 +877,13 @@ class AqTradingCredentialBinding(unittest.TestCase):
         finally:
             rec.close()
         self.assertTrue(rec.api_keys)
-        self.assertEqual(set(rec.api_keys), {self.SECRET})
+        self.assertEqual(set(rec.api_keys), {self.FIXTURE_TOKEN})
 
 
 class SyncDocsTransport(unittest.TestCase):
     """Codex round 2: large documents, token-free argv, and 2xx-only success."""
 
-    SECRET = "argv-canary-token"
+    FIXTURE_TOKEN = "fixture-argv-canary"
 
     def _sync(self, files: dict[str, str], *, post_status: int = 200, stub_curl: bool = False,
               stub_body: str | None = None, home: Path | None = None, location: str | None = None):
@@ -897,7 +897,7 @@ class SyncDocsTransport(unittest.TestCase):
                 for name, text in files.items():
                     (docs / name).write_text(text, encoding="utf-8")
                 key = tmp / "key"
-                key.write_text(self.SECRET)
+                key.write_text(self.FIXTURE_TOKEN)
                 env = {**os.environ, "AIDB_BASE_URL": f"http://127.0.0.1:{rec.port}", "AIDB_HOST": "127.0.0.1",
                        "AIDB_PORT": str(rec.port), "DOCS_DIR": str(docs), "AIDB_API_KEY_FILE": str(key)}
                 env.pop("AIDB_API_KEY", None)
@@ -939,8 +939,8 @@ class SyncDocsTransport(unittest.TestCase):
         proc, rec, argv = self._sync({"a.md": "# a\n"}, stub_curl=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(argv, "stub curl never ran")
-        self.assertNotIn(self.SECRET, argv)
-        self.assertIn(f"Bearer {self.SECRET}", [h for h in rec.seen if h], "the credential must still reach the origin")
+        self.assertNotIn(self.FIXTURE_TOKEN, argv)
+        self.assertIn(f"Bearer {self.FIXTURE_TOKEN}", [h for h in rec.seen if h], "the credential must still reach the origin")
 
     def test_redirect_with_nonempty_body_is_a_failure(self):
         proc, rec, _ = self._sync({"a.md": "# a\n"}, post_status=302)
