@@ -8,11 +8,13 @@ for a set of queries. Outputs results as JSON.
 import argparse
 import json
 import os
+import re
 import select
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -22,20 +24,58 @@ from .utils import parse_skill_md
 
 
 class EvalExecutionError(RuntimeError):
-    """The worker could not produce a verdict (crash, non-zero exit, timeout)."""
+    """The worker could not produce a verdict (crash, non-zero exit, timeout, limit)."""
 
 
-def classify_outcome(matched: bool, terminal_ok: bool, exit_code: int | None, timed_out: bool) -> str:
+# Stream/record bounds: an unterminated line, an oversized tool input or a flood of output is an
+# execution error, never an unbounded buffer.
+MAX_LINE_BYTES = 1 << 20
+MAX_TOOL_INPUT_BYTES = 64 << 10
+MAX_TOTAL_BYTES = 32 << 20
+SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def classify_outcome(
+    matched: bool, terminal_ok: bool, exit_code: int | None, timed_out: bool, limit_exceeded: bool = False,
+) -> str:
     """The single decision point for one worker run: triggered | not_triggered | incomplete.
 
     A target match is definitive. Otherwise a non-trigger counts only when the run
-    finished cleanly: a non-error result event, no timeout, and exit status 0.
+    finished cleanly: a non-error result event, no timeout, no limit violation, exit 0.
     """
     if matched:
         return "triggered"
-    if timed_out or not terminal_ok or exit_code != 0:
+    if timed_out or limit_exceeded or not terminal_ok or exit_code != 0:
         return "incomplete"
     return "not_triggered"
+
+
+def normalize_eval_set(eval_set: list[dict]) -> list[dict]:
+    """Validate an eval set and give every case a stable id (explicit `id`, else case-NNNN).
+
+    Duplicate query text (same or conflicting labels) and duplicate ids are rejected up front,
+    so results can be aggregated and split by id rather than by text.
+    """
+    out: list[dict] = []
+    seen_ids: set[str] = set()
+    seen_queries: dict[str, str] = {}
+    for i, item in enumerate(eval_set):
+        if not isinstance(item, dict) or not isinstance(item.get("query"), str) or not item["query"].strip():
+            raise ValueError(f"eval case {i}: 'query' must be a non-empty string")
+        if not isinstance(item.get("should_trigger"), bool):
+            raise ValueError(f"eval case {i}: 'should_trigger' must be a boolean")
+        case_id = str(item.get("id", f"case-{i:04d}"))
+        if case_id in seen_ids:
+            raise ValueError(f"eval case {i}: duplicate id {case_id!r}")
+        if item["query"] in seen_queries:
+            raise ValueError(
+                f"eval case {i}: duplicate query text (also {seen_queries[item['query']]}); "
+                "remove or reword it so results join by case id unambiguously"
+            )
+        seen_ids.add(case_id)
+        seen_queries[item["query"]] = case_id
+        out.append({**item, "id": case_id})
+    return out
 
 
 def find_project_root() -> Path:
@@ -51,6 +91,22 @@ def find_project_root() -> Path:
     return current
 
 
+def _tool_matches(name: str, tool_input: object, clean_name: str, command_path: str) -> bool:
+    """Exact match of a completed tool input against this worker's own installed command."""
+    if not isinstance(tool_input, dict):
+        return False
+    if name == "Skill":
+        skill = tool_input.get("skill")
+        return isinstance(skill, str) and skill.lstrip("/") == clean_name
+    if name == "Read":
+        fp = tool_input.get("file_path")
+        if not isinstance(fp, str):
+            return False
+        base = os.path.dirname(os.path.dirname(os.path.dirname(command_path)))
+        return os.path.realpath(os.path.join(base, fp)) == os.path.realpath(command_path)
+    return False
+
+
 def run_single_query(
     query: str,
     skill_name: str,
@@ -61,22 +117,22 @@ def run_single_query(
 ) -> bool:
     """Run a single query and return whether the skill was triggered.
 
-    Creates a command file in .claude/commands/ so it appears in Claude's
-    available_skills list, then runs `claude -p` with the raw query.
-    Uses --include-partial-messages to detect triggering early from
-    stream events (content_block_start) rather than waiting for the
-    full assistant message, which only arrives after tool execution.
+    Installs the skill as a command in a private per-worker project dir (so it appears in
+    Claude's available_skills list and no other worker's copy is visible), then runs
+    `claude -p` with the query on stdin. Detection is an exact match of the completed tool
+    input (Skill name, or the command file path) against this worker's own copy.
     """
+    if not isinstance(skill_name, str) or not SLUG_RE.fullmatch(skill_name):
+        raise ValueError(f"invalid skill name for a command file: {skill_name!r}")
     unique_id = uuid.uuid4().hex[:8]
     clean_name = f"{skill_name}-skill-{unique_id}"
-    # Isolated per-worker project dir: parallel workers never share a .claude/commands, so the
-    # model can only see this worker's copy of the skill (project_root is kept for API stability).
-    work_dir = Path(tempfile.mkdtemp(prefix="skill-eval-"))
+    # project_root is kept for API stability; the worker never touches it.
+    work_dir = Path(tempfile.mkdtemp(prefix="skill-eval-"))  # private (0700), owned by this call
     project_commands_dir = work_dir / ".claude" / "commands"
     command_file = project_commands_dir / f"{clean_name}.md"
 
     try:
-        project_commands_dir.mkdir(parents=True, exist_ok=True)
+        project_commands_dir.mkdir(parents=True)
         # Use YAML block scalar to avoid breaking on quotes in description
         indented_desc = "\n  ".join(skill_description.split("\n"))
         command_content = (
@@ -87,11 +143,13 @@ def run_single_query(
             f"# {skill_name}\n\n"
             f"This skill handles: {skill_description}\n"
         )
-        command_file.write_text(command_content)
+        with command_file.open("x") as fh:  # exclusive create
+            fh.write(command_content)
 
+        # The query travels on stdin, never argv (no process-list exposure, no option collisions).
         cmd = [
             "claude",
-            "-p", query,
+            "-p",
             "--output-format", "stream-json",
             "--verbose",
             "--include-partial-messages",
@@ -106,6 +164,7 @@ def run_single_query(
 
         process = subprocess.Popen(
             cmd,
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             cwd=work_dir,
@@ -113,23 +172,38 @@ def run_single_query(
         )
         stdout = process.stdout
         assert stdout is not None
+        assert process.stdin is not None
 
-        start_time = time.time()
-        deadline = start_time + timeout
+        query_bytes = query.encode("utf-8")
+
+        def send_query(stream=process.stdin, data=query_bytes) -> None:
+            try:
+                stream.write(data)
+                stream.close()
+            except (BrokenPipeError, OSError, ValueError):
+                pass
+
+        threading.Thread(target=send_query, daemon=True).start()
+
+        deadline = time.monotonic() + timeout
         buffer = ""
-        matched = False        # target skill/command seen in a tool call
+        total_bytes = 0
+        matched = False        # exact target skill/command in a completed tool input
         terminal_ok = False    # a non-error `result` event arrived
         timed_out = False
-        # Partial tool_use input accumulated from stream events
-        pending_tool = False
+        limit_exceeded = False
+        # Partial tool_use input accumulated from stream events (matched only once complete)
+        pending_name = ""
         accumulated_json = ""
 
         def observe(line: str) -> None:
             """Fold one stream-json line into the state; never decides anything."""
-            nonlocal matched, terminal_ok, pending_tool, accumulated_json
+            nonlocal matched, terminal_ok, pending_name, accumulated_json, limit_exceeded
             try:
                 event = json.loads(line)
             except json.JSONDecodeError:
+                return
+            if not isinstance(event, dict):
                 return
             etype = event.get("type")
             if etype == "stream_event":
@@ -137,47 +211,54 @@ def run_single_query(
                 se_type = se.get("type", "")
                 if se_type == "content_block_start":
                     cb = se.get("content_block", {})
-                    pending_tool = cb.get("type") == "tool_use" and cb.get("name", "") in ("Skill", "Read")
+                    is_target_tool = cb.get("type") == "tool_use" and cb.get("name", "") in ("Skill", "Read")
+                    pending_name = cb.get("name", "") if is_target_tool else ""
                     accumulated_json = ""
-                elif se_type == "content_block_delta" and pending_tool:
+                elif se_type == "content_block_delta" and pending_name:
                     delta = se.get("delta", {})
                     if delta.get("type") == "input_json_delta":
                         accumulated_json += delta.get("partial_json", "")
-                        if clean_name in accumulated_json:
-                            matched = True
+                        if len(accumulated_json) > MAX_TOOL_INPUT_BYTES:
+                            limit_exceeded = True
+                            pending_name = ""
                 elif se_type == "content_block_stop":
-                    if pending_tool and clean_name in accumulated_json:
-                        matched = True
-                    pending_tool = False
+                    if pending_name:
+                        try:
+                            tool_input = json.loads(accumulated_json)
+                        except json.JSONDecodeError:
+                            tool_input = None
+                        if _tool_matches(pending_name, tool_input, clean_name, str(command_file)):
+                            matched = True
+                    pending_name = ""
             elif etype == "assistant":
                 for item in event.get("message", {}).get("content", []):
-                    if item.get("type") != "tool_use":
-                        continue
-                    name = item.get("name", "")
-                    tool_input = item.get("input", {})
-                    if name == "Skill" and clean_name in tool_input.get("skill", ""):
-                        matched = True
-                    elif name == "Read" and clean_name in tool_input.get("file_path", ""):
+                    if item.get("type") == "tool_use" and _tool_matches(
+                        item.get("name", ""), item.get("input", {}), clean_name, str(command_file)
+                    ):
                         matched = True
             elif etype == "result":
                 subtype = event.get("subtype")
                 errored = bool(event.get("is_error")) or (subtype is not None and subtype != "success")
                 terminal_ok = not errored
 
-        def feed(text: str) -> None:
-            nonlocal buffer
-            buffer += text
+        def feed(raw: bytes) -> None:
+            nonlocal buffer, total_bytes, limit_exceeded
+            total_bytes += len(raw)
+            buffer += raw.decode("utf-8", errors="replace")
             while "\n" in buffer:
                 line, buffer = buffer.split("\n", 1)
                 if line.strip():
                     observe(line.strip())
+            if len(buffer) > MAX_LINE_BYTES or total_bytes > MAX_TOTAL_BYTES:
+                limit_exceeded = True
+                buffer = ""
 
         exit_code: int | None = None
         try:
-            # Read until a match, a terminal result, EOF, or the deadline; every
+            # Read until a match, a terminal result, EOF, a limit, or the deadline; every
             # path leaves this loop by `break` and reaches the single decision below.
-            while not (matched or terminal_ok):
-                remaining = deadline - time.time()
+            while not (matched or terminal_ok or limit_exceeded):
+                remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     timed_out = True
                     break
@@ -185,23 +266,27 @@ def run_single_query(
                 if not ready:
                     if process.poll() is not None:
                         # Child exited without closing the pipe: take what is buffered, then stop.
-                        while select.select([stdout], [], [], 0)[0]:
+                        while (
+                            not (matched or terminal_ok or limit_exceeded)
+                            and time.monotonic() < deadline
+                            and select.select([stdout], [], [], 0)[0]
+                        ):
                             chunk = os.read(stdout.fileno(), 8192)
                             if not chunk:
                                 break
-                            feed(chunk.decode("utf-8", errors="replace"))
+                            feed(chunk)
                         break
                     continue
                 chunk = os.read(stdout.fileno(), 8192)
                 if not chunk:
                     break  # EOF
-                feed(chunk.decode("utf-8", errors="replace"))
-            if buffer.strip():
-                feed("\n")  # flush an unterminated final line
+                feed(chunk)
+            if buffer.strip() and not limit_exceeded:
+                feed(b"\n")  # flush an unterminated final line
 
             # Reap: bounded by the remaining timeout, then terminate, then kill.
-            # A match or timeout does not wait for the child at all.
-            wait_s = 0.0 if (matched or timed_out) else max(0.0, deadline - time.time())
+            # A match, limit or timeout does not wait for the child at all.
+            wait_s = 0.0 if (matched or timed_out or limit_exceeded) else max(0.0, deadline - time.monotonic())
             try:
                 process.wait(timeout=wait_s)
             except subprocess.TimeoutExpired:
@@ -218,10 +303,11 @@ def run_single_query(
                 process.kill()
                 process.wait()
 
-        outcome = classify_outcome(matched, terminal_ok, exit_code, timed_out)
+        outcome = classify_outcome(matched, terminal_ok, exit_code, timed_out, limit_exceeded)
         if outcome == "incomplete":
             raise EvalExecutionError(
-                f"no usable verdict (terminal_ok={terminal_ok}, exit={exit_code}, timed_out={timed_out})"
+                f"no usable verdict (terminal_ok={terminal_ok}, exit={exit_code}, "
+                f"timed_out={timed_out}, limit_exceeded={limit_exceeded})"
             )
         return outcome == "triggered"
     finally:
@@ -240,6 +326,7 @@ def run_eval(
     model: str | None = None,
 ) -> dict:
     """Run the full eval set and return results."""
+    eval_set = normalize_eval_set(eval_set)
     results = []
 
     with ProcessPoolExecutor(max_workers=num_workers) as executor:
@@ -262,7 +349,7 @@ def run_eval(
         query_items: dict[str, dict] = {}
         for future in as_completed(future_to_info):
             item, _ = future_to_info[future]
-            query = item["query"]
+            query = item["id"]  # aggregate by stable case id, never by query text
             query_items[query] = item
             query_triggers.setdefault(query, [])
             query_errors.setdefault(query, 0)
@@ -278,7 +365,8 @@ def run_eval(
         item = query_items[query]
         if query_errors[query]:
             incomplete.append({
-                "query": query,
+                "id": query,
+                "query": query_items[query]["query"],
                 "should_trigger": item["should_trigger"],
                 "status": "error" if not triggers else "incomplete",
                 "errors": query_errors[query],
@@ -292,7 +380,8 @@ def run_eval(
         else:
             did_pass = trigger_rate < trigger_threshold
         results.append({
-            "query": query,
+            "id": query,
+            "query": item["query"],
             "should_trigger": should_trigger,
             "trigger_rate": trigger_rate,
             "triggers": sum(triggers),

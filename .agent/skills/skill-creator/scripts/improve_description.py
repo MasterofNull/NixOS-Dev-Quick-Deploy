@@ -12,39 +12,65 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from .utils import parse_skill_md
 
 
+_ENV_KEEP_EXACT = {"PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SHELL", "TERM", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+_ENV_KEEP_PREFIX = ("LC_", "XDG_", "ANTHROPIC_", "CLAUDE_CODE_", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY")
+
+
+def _minimal_env() -> dict[str, str]:
+    """Only what claude needs to run and authenticate; CLAUDECODE (the nesting guard) is dropped."""
+    return {
+        k: v for k, v in os.environ.items()
+        if k != "CLAUDECODE" and (k in _ENV_KEEP_EXACT or k.startswith(_ENV_KEEP_PREFIX))
+    }
+
+
 def _call_claude(prompt: str, model: str | None, timeout: int = 300) -> str:
     """Run `claude -p` with the prompt on stdin and return the text response.
 
-    Prompt goes over stdin (not argv) because it embeds the full SKILL.md
-    body and can easily exceed comfortable argv length.
+    The prompt embeds untrusted skill content and query history, so the call runs with all
+    tools disabled, in a private empty working directory, with a minimal environment.
+    Prompt goes over stdin (not argv) because it can easily exceed comfortable argv length.
     """
-    cmd = ["claude", "-p", "--output-format", "text"]
+    cmd = ["claude", "-p", "--output-format", "text", "--tools", ""]
     if model:
         cmd.extend(["--model", model])
 
-    # Remove CLAUDECODE env var to allow nesting claude -p inside a
-    # Claude Code session. The guard is for interactive terminal conflicts;
-    # programmatic subprocess usage is safe. Same pattern as run_eval.py.
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
-
-    result = subprocess.run(
-        cmd,
-        input=prompt,
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=timeout,
-    )
+    with tempfile.TemporaryDirectory(prefix="skill-improve-") as empty_cwd:
+        result = subprocess.run(
+            cmd,
+            input=prompt,
+            capture_output=True,
+            text=True,
+            env=_minimal_env(),
+            cwd=empty_cwd,
+            timeout=timeout,
+        )
     if result.returncode != 0:
         raise RuntimeError(
             f"claude -p exited {result.returncode}\nstderr: {result.stderr}"
         )
     return result.stdout
+
+
+MAX_DESCRIPTION_CHARS = 1024
+_TAG_RE = re.compile(r"<new_description>(.*?)</new_description>", re.DOTALL)
+
+
+def parse_tagged_description(text: str) -> str | None:
+    """Exactly one non-empty <new_description> within the length limit, else None."""
+    matches = _TAG_RE.findall(text)
+    if len(matches) != 1:
+        return None
+    description = matches[0].strip().strip('"').strip()
+    if not description or len(description) > MAX_DESCRIPTION_CHARS:
+        return None
+    return description
 
 
 def improve_description(
@@ -142,44 +168,46 @@ I'd encourage you to be creative and mix up the style in different iterations si
 Please respond with only the new description text in <new_description> tags, nothing else."""
 
     text = _call_claude(prompt, model)
-
-    match = re.search(r"<new_description>(.*?)</new_description>", text, re.DOTALL)
-    description = match.group(1).strip().strip('"') if match else text.strip().strip('"')
+    candidate = parse_tagged_description(text)
+    raw_len = len(_TAG_RE.findall(text)[0].strip()) if len(_TAG_RE.findall(text)) == 1 else None
 
     transcript: dict = {
         "iteration": iteration,
         "prompt": prompt,
         "response": text,
-        "parsed_description": description,
-        "char_count": len(description),
-        "over_limit": len(description) > 1024,
+        "parsed_description": candidate,
+        "char_count": raw_len,
+        "over_limit": raw_len is not None and raw_len > MAX_DESCRIPTION_CHARS,
     }
 
-    # Safety net: the prompt already states the 1024-char hard limit, but if
-    # the model blew past it anyway, make one fresh single-turn call that
-    # quotes the too-long version and asks for a shorter rewrite. (The old
-    # SDK path did this as a true multi-turn; `claude -p` is one-shot, so we
-    # inline the prior output into the new prompt instead.)
-    if len(description) > 1024:
-        shorten_prompt = (
+    # One fresh single-turn retry when the output is not exactly one non-empty tagged
+    # description within the limit (`claude -p` is one-shot, so the prior output is quoted
+    # into the new prompt). Untagged or empty text is never accepted as a description.
+    if candidate is None:
+        quoted = text.strip()[:4000]
+        retry_prompt = (
             f"{prompt}\n\n"
             f"---\n\n"
-            f"A previous attempt produced this description, which at "
-            f"{len(description)} characters is over the 1024-character hard limit:\n\n"
-            f'"{description}"\n\n'
-            f"Rewrite it to be under 1024 characters while keeping the most "
-            f"important trigger words and intent coverage. Respond with only "
-            f"the new description in <new_description> tags."
+            f"A previous attempt did not produce exactly one non-empty <new_description> block "
+            f"of at most {MAX_DESCRIPTION_CHARS} characters. Its output was:\n\n"
+            f"{quoted}\n\n"
+            f"Respond with only the new description, under {MAX_DESCRIPTION_CHARS} characters, "
+            f"in exactly one <new_description> tag, keeping the most important trigger words "
+            f"and intent coverage."
         )
-        shorten_text = _call_claude(shorten_prompt, model)
-        match = re.search(r"<new_description>(.*?)</new_description>", shorten_text, re.DOTALL)
-        shortened = match.group(1).strip().strip('"') if match else shorten_text.strip().strip('"')
+        retry_text = _call_claude(retry_prompt, model)
+        candidate = parse_tagged_description(retry_text)
+        transcript["rewrite_prompt"] = retry_prompt
+        transcript["rewrite_response"] = retry_text
+        transcript["rewrite_description"] = candidate
 
-        transcript["rewrite_prompt"] = shorten_prompt
-        transcript["rewrite_response"] = shorten_text
-        transcript["rewrite_description"] = shortened
-        transcript["rewrite_char_count"] = len(shortened)
-        description = shortened
+    if candidate is None:
+        # Keep the last valid candidate (the description being improved) rather than adopt junk.
+        print("Warning: no valid <new_description> after retry; keeping the previous description", file=sys.stderr)
+        transcript["rejected"] = True
+        description = current_description
+    else:
+        description = candidate
 
     transcript["final_description"] = description
 

@@ -13,10 +13,67 @@ import sys
 from pathlib import Path
 
 
+def esc(value: object) -> str:
+    """Escape any value for HTML text or a double-quoted attribute."""
+    return html.escape(str(value), quote=True)
+
+
+def _nonneg_int(value: object, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{where}: expected a non-negative integer, got {value!r}")
+    return value
+
+
+def _opt_int(value: object, where: str) -> int | None:
+    return None if value is None else _nonneg_int(value, where)
+
+
+def _validate_results(results: object, where: str) -> list[dict]:
+    if not isinstance(results, list):
+        raise ValueError(f"{where}: expected a list")
+    for i, r in enumerate(results):
+        at = f"{where}[{i}]"
+        if not isinstance(r, dict) or not isinstance(r.get("query"), str):
+            raise ValueError(f"{at}: expected an object with a string 'query'")
+        if not isinstance(r.get("should_trigger", True), bool):
+            raise ValueError(f"{at}.should_trigger: expected a boolean")
+        if not isinstance(r.get("pass", False), bool):
+            raise ValueError(f"{at}.pass: expected a boolean")
+        _nonneg_int(r.get("triggers", 0), f"{at}.triggers")
+        _nonneg_int(r.get("runs", 0), f"{at}.runs")
+    return results
+
+
+def validate_report_data(data: object) -> dict:
+    """Schema-check run_loop output before rendering; raises ValueError on any violation."""
+    if not isinstance(data, dict):
+        raise ValueError("report data must be a JSON object")
+    history = data.get("history", [])
+    if not isinstance(history, list):
+        raise ValueError("history: expected a list")
+    for i, h in enumerate(history):
+        at = f"history[{i}]"
+        if not isinstance(h, dict):
+            raise ValueError(f"{at}: expected an object")
+        _validate_results(h.get("train_results", h.get("results", [])), f"{at}.train_results")
+        if h.get("test_results") is not None:
+            _validate_results(h["test_results"], f"{at}.test_results")
+        for key in ("train_passed", "test_passed", "passed", "train_incomplete", "test_incomplete"):
+            _opt_int(h.get(key), f"{at}.{key}")
+    for key in ("iterations_run", "train_size", "test_size"):
+        _opt_int(data.get(key), key)
+    for key in ("original_description", "best_description", "best_score", "best_test_score",
+                "best_validation_score", "best_train_score", "selection_basis"):
+        if data.get(key) is not None and not isinstance(data[key], str):
+            raise ValueError(f"{key}: expected a string")
+    return data
+
+
 def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") -> str:
     """Generate HTML report from loop output data. If auto_refresh is True, adds a meta refresh tag."""
+    data = validate_report_data(data)
     history = data.get("history", [])
-    title_prefix = html.escape(skill_name + " \u2014 ") if skill_name else ""
+    title_prefix = esc(str(skill_name) + " \u2014 ") if skill_name else ""
 
     # Get all unique queries from train and test sets, with should_trigger info
     train_queries: list[dict] = []
@@ -152,13 +209,18 @@ def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") 
 """]
 
     # Summary section
-    best_test_score = data.get('best_test_score')
+    # The holdout picked the winner, so its score is a validation score, not an untouched test score.
+    basis = data.get("selection_basis")
+    if basis is None:
+        basis = "validation" if data.get("best_test_score") else "train"
+    basis_label = "validation (selected on this set; optimistic)" if basis == "validation" else str(basis)
+    best_score = data.get("best_validation_score") or data.get("best_score") or "n/a"
     html_parts.append(f"""
     <div class="summary">
-        <p><strong>Original:</strong> {html.escape(data.get('original_description', 'N/A'))}</p>
-        <p class="best"><strong>Best:</strong> {html.escape(data.get('best_description', 'N/A'))}</p>
-        <p><strong>Best Score:</strong> {data.get('best_score', 'N/A')} {'(test)' if best_test_score else '(train)'}</p>
-        <p><strong>Iterations:</strong> {data.get('iterations_run', 0)} | <strong>Train:</strong> {data.get('train_size', '?')} | <strong>Test:</strong> {data.get('test_size', '?')}</p>
+        <p><strong>Original:</strong> {esc(data.get('original_description', 'N/A'))}</p>
+        <p class="best"><strong>Best:</strong> {esc(data.get('best_description', 'N/A'))}</p>
+        <p><strong>Best Score:</strong> {esc(best_score)} ({esc(basis_label)})</p>
+        <p><strong>Iterations:</strong> {esc(data.get('iterations_run', 0))} | <strong>Train:</strong> {esc(data.get('train_size', '?'))} | <strong>Test:</strong> {esc(data.get('test_size', '?'))}</p>
     </div>
 """)
 
@@ -188,12 +250,12 @@ def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") 
     # Add column headers for train queries
     for qinfo in train_queries:
         polarity = "positive-col" if qinfo["should_trigger"] else "negative-col"
-        html_parts.append(f'                <th class="{polarity}">{html.escape(qinfo["query"])}</th>\n')
+        html_parts.append(f'                <th class="{polarity}">{esc(qinfo["query"])}</th>\n')
 
     # Add column headers for test queries (different color)
     for qinfo in test_queries:
         polarity = "positive-col" if qinfo["should_trigger"] else "negative-col"
-        html_parts.append(f'                <th class="test-col {polarity}">{html.escape(qinfo["query"])}</th>\n')
+        html_parts.append(f'                <th class="test-col {polarity}">{esc(qinfo["query"])}</th>\n')
 
     html_parts.append("""            </tr>
         </thead>
@@ -202,9 +264,9 @@ def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") 
 
     # Find best iteration for highlighting
     if test_queries:
-        best_iter = max(history, key=lambda h: h.get("test_passed") or 0).get("iteration")
+        best_iter = max(history, key=lambda h: h.get("test_passed") or 0).get("iteration") if history else None
     else:
-        best_iter = max(history, key=lambda h: h.get("train_passed", h.get("passed", 0))).get("iteration")
+        best_iter = max(history, key=lambda h: h.get("train_passed", h.get("passed", 0))).get("iteration") if history else None
 
     # Add rows for each iteration
     for h in history:
@@ -248,17 +310,26 @@ def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") 
         test_class = score_class(test_correct, test_runs)
 
         row_class = "best-row" if iteration == best_iter else ""
+        train_inc = h.get("train_incomplete") or 0
+        test_inc = h.get("test_incomplete") or 0
+        train_note = f" ({train_inc} incomplete)" if train_inc else ""
+        test_note = f" ({test_inc} incomplete)" if test_inc else ""
+        test_cell = f"{test_correct}/{test_runs}{test_note}" if test_results else "n/a"
 
         html_parts.append(f"""            <tr class="{row_class}">
-                <td>{iteration}</td>
-                <td><span class="score {train_class}">{train_correct}/{train_runs}</span></td>
-                <td><span class="score {test_class}">{test_correct}/{test_runs}</span></td>
-                <td class="description">{html.escape(description)}</td>
+                <td>{esc(iteration)}</td>
+                <td><span class="score {train_class}">{train_correct}/{train_runs}{train_note}</span></td>
+                <td><span class="score {test_class if test_results else 'score-ok'}">{esc(test_cell)}</span></td>
+                <td class="description">{esc(description)}</td>
 """)
 
         # Add result for each train query
         for qinfo in train_queries:
-            r = train_by_query.get(qinfo["query"], {})
+            r = train_by_query.get(qinfo["query"])
+            if r is None:
+                # Errored/incomplete query: neither pass nor fail.
+                html_parts.append('                <td class="result">n/a<span class="rate">incomplete</span></td>\n')
+                continue
             did_pass = r.get("pass", False)
             triggers = r.get("triggers", 0)
             runs = r.get("runs", 0)
@@ -266,11 +337,15 @@ def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") 
             icon = "✓" if did_pass else "✗"
             css_class = "pass" if did_pass else "fail"
 
-            html_parts.append(f'                <td class="result {css_class}">{icon}<span class="rate">{triggers}/{runs}</span></td>\n')
+            html_parts.append(f'                <td class="result {css_class}">{icon}<span class="rate">{esc(triggers)}/{esc(runs)}</span></td>\n')
 
         # Add result for each test query (with different background)
         for qinfo in test_queries:
-            r = test_by_query.get(qinfo["query"], {})
+            r = test_by_query.get(qinfo["query"])
+            if r is None:
+                # Errored/incomplete query: neither pass nor fail.
+                html_parts.append('                <td class="result test-result">n/a<span class="rate">incomplete</span></td>\n')
+                continue
             did_pass = r.get("pass", False)
             triggers = r.get("triggers", 0)
             runs = r.get("runs", 0)
@@ -278,7 +353,7 @@ def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") 
             icon = "✓" if did_pass else "✗"
             css_class = "pass" if did_pass else "fail"
 
-            html_parts.append(f'                <td class="result test-result {css_class}">{icon}<span class="rate">{triggers}/{runs}</span></td>\n')
+            html_parts.append(f'                <td class="result test-result {css_class}">{icon}<span class="rate">{esc(triggers)}/{esc(runs)}</span></td>\n')
 
         html_parts.append("            </tr>\n")
 
@@ -307,7 +382,11 @@ def main():
     else:
         data = json.loads(Path(args.input).read_text())
 
-    html_output = generate_html(data, skill_name=args.skill_name)
+    try:
+        html_output = generate_html(data, skill_name=args.skill_name)
+    except ValueError as e:
+        print(f"Error: invalid report data: {e}", file=sys.stderr)
+        sys.exit(1)
 
     if args.output:
         Path(args.output).write_text(html_output)

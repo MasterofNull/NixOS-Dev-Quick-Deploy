@@ -749,6 +749,7 @@ Lean-ctx & pre-warmed caches     Zero recurring failures
 - **Stage 1: Detect & Measure (Execution / Mid-Phase)**:
   - Continuously monitor execution for runtime friction, concurrency races, latency spikes, or tool contention.
   - "You cannot manage what you cannot measure": if an issue occurs without observable telemetry or clear diagnostics, instrument it immediately.
+  - **Review findings are RSI input (owner 2026-12-09)**: every finding a reviewer raises on agent-authored work (any severity, accepted or fixed) is a detected defect in the *authoring process*, not just in the diff. Fixing the diff alone is incomplete: the defect class goes through Stages 2-5 as a named anti-pattern. A fix that introduces a new finding is itself a finding.
   - **Gate Contention**: When multiple agents run heavyweight validation simultaneously, serialize access by running tier0 via its wrapper (`scripts/governance/tier0-validation-gate.sh`), which acquires and releases the `aq-gate-checkout` lock itself — never take a second checkout around it — to prevent tool contention, memory exhaustion, and hanging processes.
 
 - **Stage 2: Root-Cause Diagnosis & Registration**:
@@ -778,6 +779,7 @@ Lean-ctx & pre-warmed caches     Zero recurring failures
 - **Stage 5: Continuous Reuse in Frontend Prep**:
   - Every completed cycle enriches the shared AIDB knowledge base, MemoryBroker, and cached indexes.
   - Future agent sessions hydrate these learnings automatically in Step 1 (ORIENT) via `aq-session-start`, `aq-hints`, and `aq-resume`.
+  - **Active, not passive, reuse**: anti-patterns are fed forward. Every implementer dispatch includes the anti-patterns relevant to the slice's file types and operations (e.g. process cleanup, git staging, path resolution, HTML rendering). The implementer self-checks against them before handing back. Where a deterministic check is possible, the anti-pattern also gets a guard (Stage 4), so prevention does not depend on reading.
   - The harness achieves compounding capability: each task makes subsequent tasks faster, leaner, and less error-prone.
 
 ### 2. Mandatory Task Closeout Checklist

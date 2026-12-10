@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Eval Set Review - __SKILL_NAME_PLACEHOLDER__</title>
+  <title>Eval Set Review</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600&family=Lora:wght@400;500&display=swap" rel="stylesheet">
@@ -38,12 +38,12 @@
   </style>
 </head>
 <body>
-  <h1>Eval Set Review: <span id="skill-name">__SKILL_NAME_PLACEHOLDER__</span></h1>
-  <p class="description">Current description: <span id="skill-desc">__SKILL_DESCRIPTION_PLACEHOLDER__</span></p>
+  <h1>Eval Set Review: <span id="skill-name"></span></h1>
+  <p class="description">Current description: <span id="skill-desc"></span></p>
 
   <div class="controls">
-    <button class="btn btn-add" onclick="addRow()">+ Add Query</button>
-    <button class="btn btn-export" onclick="exportEvalSet()">Export Eval Set</button>
+    <button class="btn btn-add" id="btn-add">+ Add Query</button>
+    <button class="btn btn-export" id="btn-export">Export Eval Set</button>
   </div>
 
   <table>
@@ -60,18 +60,36 @@
   <p class="summary" id="summary"></p>
 
   <script>
+    // Rendered only by render_eval_review() in eval-viewer/generate_review.py, which substitutes
+    // each placeholder with script-safe JSON. Do not substitute these by hand.
     const EVAL_DATA = __EVAL_DATA_PLACEHOLDER__;
+    const SKILL_NAME = __SKILL_NAME_PLACEHOLDER__;
+    const SKILL_DESCRIPTION = __SKILL_DESCRIPTION_PLACEHOLDER__;
+    const RUN_ID = __RUN_ID_PLACEHOLDER__;
 
-    let evalItems = [...EVAL_DATA];
+    const RUN_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+    const runIdValid = typeof RUN_ID === 'string' && RUN_ID_RE.test(RUN_ID);
+    document.getElementById('skill-name').textContent = String(SKILL_NAME);
+    document.getElementById('skill-desc').textContent = String(SKILL_DESCRIPTION);
+    document.title = 'Eval Set Review - ' + String(SKILL_NAME);
+
+    let nextId = 1;
+    let focusId = null;
+    let evalItems = (Array.isArray(EVAL_DATA) ? EVAL_DATA : []).map(item => ({
+      id: nextId++,
+      query: typeof item.query === 'string' ? item.query : '',
+      should_trigger: item.should_trigger === true,
+    }));
 
     function render() {
       const tbody = document.getElementById('eval-body');
-      tbody.innerHTML = '';
+      tbody.replaceChildren();
 
-      // Sort: should-trigger first, then should-not-trigger
+      // Sort: should-trigger first, then should-not-trigger (stable)
       const sorted = evalItems
-        .map((item, origIdx) => ({ ...item, origIdx }))
-        .sort((a, b) => (b.should_trigger ? 1 : 0) - (a.should_trigger ? 1 : 0));
+        .map((item, pos) => ({ item, pos }))
+        .sort((a, b) => ((b.item.should_trigger ? 1 : 0) - (a.item.should_trigger ? 1 : 0)) || (a.pos - b.pos))
+        .map(x => x.item);
 
       let lastGroup = null;
       sorted.forEach(item => {
@@ -79,44 +97,62 @@
         if (group !== lastGroup) {
           const headerRow = document.createElement('tr');
           headerRow.className = 'section-header';
-          headerRow.innerHTML = `<td colspan="3">${item.should_trigger ? 'Should Trigger' : 'Should NOT Trigger'}</td>`;
+          const th = document.createElement('td');
+          th.colSpan = 3;
+          th.textContent = item.should_trigger ? 'Should Trigger' : 'Should NOT Trigger';
+          headerRow.appendChild(th);
           tbody.appendChild(headerRow);
           lastGroup = group;
         }
 
-        const idx = item.origIdx;
         const tr = document.createElement('tr');
-        tr.innerHTML = `
-          <td><textarea class="query-input" onchange="updateQuery(${idx}, this.value)">${escapeHtml(item.query)}</textarea></td>
-          <td>
-            <label class="toggle">
-              <input type="checkbox" ${item.should_trigger ? 'checked' : ''} onchange="updateTrigger(${idx}, this.checked)">
-              <span class="slider"></span>
-            </label>
-            <span style="margin-left:8px;font-size:0.8rem;color:#b0aea5">${item.should_trigger ? 'Yes' : 'No'}</span>
-          </td>
-          <td><button class="btn-delete" onclick="deleteRow(${idx})">Delete</button></td>
-        `;
+        tr.dataset.itemId = String(item.id);
+
+        const qTd = document.createElement('td');
+        const ta = document.createElement('textarea');
+        ta.className = 'query-input';
+        ta.value = item.query;
+        ta.addEventListener('input', () => { item.query = ta.value; updateSummary(); });
+        qTd.appendChild(ta);
+
+        const tTd = document.createElement('td');
+        const label = document.createElement('label');
+        label.className = 'toggle';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = item.should_trigger;
+        cb.addEventListener('change', () => { item.should_trigger = cb.checked; render(); });
+        const slider = document.createElement('span');
+        slider.className = 'slider';
+        label.append(cb, slider);
+        const yn = document.createElement('span');
+        yn.style.cssText = 'margin-left:8px;font-size:0.8rem;color:#b0aea5';
+        yn.textContent = item.should_trigger ? 'Yes' : 'No';
+        tTd.append(label, yn);
+
+        const aTd = document.createElement('td');
+        const del = document.createElement('button');
+        del.className = 'btn-delete';
+        del.textContent = 'Delete';
+        del.addEventListener('click', () => { evalItems = evalItems.filter(i => i.id !== item.id); render(); });
+        aTd.appendChild(del);
+
+        tr.append(qTd, tTd, aTd);
         tbody.appendChild(tr);
       });
       updateSummary();
+      if (focusId !== null) {
+        const row = tbody.querySelector('tr[data-item-id="' + focusId + '"] textarea');
+        focusId = null;
+        if (row) row.focus();
+      }
     }
-
-    function escapeHtml(text) {
-      const div = document.createElement('div');
-      div.textContent = text;
-      return div.innerHTML;
-    }
-
-    function updateQuery(idx, value) { evalItems[idx].query = value; updateSummary(); }
-    function updateTrigger(idx, value) { evalItems[idx].should_trigger = value; render(); }
-    function deleteRow(idx) { evalItems.splice(idx, 1); render(); }
 
     function addRow() {
-      evalItems.push({ query: '', should_trigger: true });
+      const item = { id: nextId++, query: '', should_trigger: true };
+      evalItems.push(item);
+      focusId = item.id;
       render();
-      const inputs = document.querySelectorAll('.query-input');
-      inputs[inputs.length - 1].focus();
     }
 
     function updateSummary() {
@@ -127,8 +163,13 @@
     }
 
     function exportEvalSet() {
+      if (!runIdValid) {
+        alert('This page has no valid run ID; regenerate it with render_eval_review().');
+        return;
+      }
       const valid = evalItems.filter(i => i.query.trim() !== '');
-      const data = valid.map(i => ({ query: i.query.trim(), should_trigger: i.should_trigger }));
+      const items = valid.map(i => ({ query: i.query.trim(), should_trigger: i.should_trigger }));
+      const data = { run_id: RUN_ID, eval_set: items };
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -140,6 +181,8 @@
       URL.revokeObjectURL(url);
     }
 
+    document.getElementById('btn-add').addEventListener('click', addRow);
+    document.getElementById('btn-export').addEventListener('click', exportEvalSet);
     render();
   </script>
 </body>

@@ -11,7 +11,11 @@ Example:
 """
 
 import fnmatch
+import os
+import stat
 import sys
+import tempfile
+import time
 import zipfile
 from pathlib import Path
 from scripts.quick_validate import validate_skill
@@ -63,8 +67,13 @@ def package_skill(skill_path, output_dir=None):
 
     # Validate SKILL.md exists
     skill_md = skill_path / "SKILL.md"
-    if not skill_md.exists():
+    try:
+        md_mode = skill_md.lstat().st_mode
+    except OSError:
         print(f"❌ Error: SKILL.md not found in {skill_path}")
+        return None
+    if not stat.S_ISREG(md_mode):
+        print(f"❌ Error: SKILL.md must be a regular file, not a link or special file: {skill_md}")
         return None
 
     # Run validation before packaging
@@ -86,19 +95,53 @@ def package_skill(skill_path, output_dir=None):
 
     skill_filename = output_path / f"{skill_name}.skill"
 
-    # Create the .skill file (zip format)
+    # Never write through a destination link or over a directory.
+    if skill_filename.is_symlink() or skill_filename.is_dir():
+        print(f"❌ Error: destination must not be a symlink or directory: {skill_filename}")
+        return None
+
+    # Build in a private, exclusively created staging file (mode 0600) next to the destination,
+    # keep it and the destination out of the manifest, and publish atomically after the ZIP closes.
+    fd, staging_name = tempfile.mkstemp(dir=output_path, prefix=".skill-staging-", suffix=".tmp")
+    os.close(fd)
+    staging = Path(staging_name).resolve()
+    final = (output_path / f"{skill_name}.skill").resolve()
     try:
-        with zipfile.ZipFile(skill_filename, 'w', zipfile.ZIP_DEFLATED) as zipf:
-            # Walk through the skill directory, excluding build artifacts
-            for file_path in skill_path.rglob('*'):
-                if not file_path.is_file():
-                    continue
-                arcname = file_path.relative_to(skill_path.parent)
-                if should_exclude(arcname):
-                    print(f"  Skipped: {arcname}")
-                    continue
-                zipf.write(file_path, arcname)
-                print(f"  Added: {arcname}")
+        with zipfile.ZipFile(staging, 'w', zipfile.ZIP_DEFLATED) as zipf:
+            for dirpath, dirnames, filenames in os.walk(skill_path, followlinks=False):
+                base = Path(dirpath)
+                kept = []
+                for d in sorted(dirnames):
+                    if (base / d).is_symlink():
+                        print(f"  Skipped symlink: {(base / d).relative_to(skill_path.parent)}")
+                    else:
+                        kept.append(d)
+                dirnames[:] = kept
+                for fname in sorted(filenames):
+                    file_path = base / fname
+                    arcname = file_path.relative_to(skill_path.parent)
+                    if file_path.resolve() in (staging, final) or should_exclude(arcname):
+                        print(f"  Skipped: {arcname}")
+                        continue
+                    try:
+                        fdesc = os.open(file_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    except OSError:
+                        print(f"  Skipped (link or unreadable): {arcname}")
+                        continue
+                    with os.fdopen(fdesc, "rb") as fh:
+                        st = os.fstat(fh.fileno())
+                        if not stat.S_ISREG(st.st_mode):
+                            print(f"  Skipped (not a regular file): {arcname}")
+                            continue
+                        info = zipfile.ZipInfo(arcname.as_posix(), date_time=time.localtime(st.st_mtime)[:6])
+                        info.external_attr = (stat.S_IMODE(st.st_mode) & 0o755 | 0o644) << 16
+                        info.compress_type = zipfile.ZIP_DEFLATED
+                        zipf.writestr(info, fh.read())
+                    print(f"  Added: {arcname}")
+        os.chmod(staging, 0o644)
+        if skill_filename.is_symlink() or skill_filename.is_dir():
+            raise OSError(f"destination changed during packaging: {skill_filename}")
+        os.replace(staging, skill_filename)
 
         print(f"\n✅ Successfully packaged skill to: {skill_filename}")
         return skill_filename
@@ -106,6 +149,9 @@ def package_skill(skill_path, output_dir=None):
     except Exception as e:
         print(f"❌ Error creating .skill file: {e}")
         return None
+    finally:
+        if staging.exists():
+            staging.unlink()
 
 
 def main():

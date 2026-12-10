@@ -42,16 +42,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-def calculate_stats(values: list[float]) -> dict:
-    """Calculate mean, stddev, min, max for a list of values."""
-    if not values:
-        return {"mean": 0.0, "stddev": 0.0, "min": 0.0, "max": 0.0}
+def calculate_stats(values: list[float | None]) -> dict:
+    """Calculate mean, stddev, min, max over the observed values.
 
-    n = len(values)
-    mean = sum(values) / n
+    Unavailable values (None) are excluded, and an empty set yields unset (None) statistics
+    with n=0: absence is never reported as zero.
+    """
+    observed = [v for v in values if v is not None]
+    if not observed:
+        return {"mean": None, "stddev": None, "min": None, "max": None, "n": 0}
+
+    n = len(observed)
+    mean = sum(observed) / n
 
     if n > 1:
-        variance = sum((x - mean) ** 2 for x in values) / (n - 1)
+        variance = sum((x - mean) ** 2 for x in observed) / (n - 1)
         stddev = math.sqrt(variance)
     else:
         stddev = 0.0
@@ -59,14 +64,26 @@ def calculate_stats(values: list[float]) -> dict:
     return {
         "mean": round(mean, 4),
         "stddev": round(stddev, 4),
-        "min": round(min(values), 4),
-        "max": round(max(values), 4)
+        "min": round(min(observed), 4),
+        "max": round(max(observed), 4),
+        "n": n,
     }
 
 
-def load_run_results(benchmark_dir: Path) -> dict:
+def _number(value) -> float | None:
+    """A finite number, else None (bools and strings are not numbers here)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def load_run_results(benchmark_dir: Path, manifest: dict | None = None) -> dict:
     """
     Load all run results from a benchmark directory.
+
+    `manifest`, when given, is filled per configuration with the expected run directories,
+    the observed (graded) runs, and the missing/invalid ones, so a partial benchmark is
+    visible instead of silently shrinking.
 
     Returns dict keyed by config name (e.g. "with_skill"/"without_skill",
     or "new_skill"/"old_skill"), each containing a list of run results.
@@ -107,50 +124,81 @@ def load_run_results(benchmark_dir: Path) -> dict:
             config = config_dir.name
             if config not in results:
                 results[config] = []
+            entry = None
+            if manifest is not None:
+                entry = manifest.setdefault(config, {"expected": 0, "observed": 0, "missing": [], "invalid": []})
 
             for run_dir in sorted(config_dir.glob("run-*")):
-                run_number = int(run_dir.name.split("-")[1])
+                run_label = f"eval-{eval_id}/{config}/{run_dir.name}"
+                if entry is not None:
+                    entry["expected"] += 1
+                try:
+                    run_number = int(run_dir.name.split("-")[1])
+                except (ValueError, IndexError):
+                    print(f"Warning: unparseable run directory name: {run_dir}")
+                    if entry is not None:
+                        entry["invalid"].append(run_label)
+                    continue
                 grading_file = run_dir / "grading.json"
 
                 if not grading_file.exists():
                     print(f"Warning: grading.json not found in {run_dir}")
+                    if entry is not None:
+                        entry["missing"].append(run_label)
                     continue
 
                 try:
                     with open(grading_file) as f:
                         grading = json.load(f)
-                except json.JSONDecodeError as e:
+                except (json.JSONDecodeError, OSError) as e:
                     print(f"Warning: Invalid JSON in {grading_file}: {e}")
+                    if entry is not None:
+                        entry["invalid"].append(run_label)
+                    continue
+
+                summary = grading.get("summary") if isinstance(grading, dict) else None
+                pass_rate = _number(summary.get("pass_rate")) if isinstance(summary, dict) else None
+                if not isinstance(summary, dict) or pass_rate is None:
+                    print(f"Warning: {grading_file} has no numeric summary.pass_rate")
+                    if entry is not None:
+                        entry["invalid"].append(run_label)
                     continue
 
                 # Extract metrics
                 result = {
                     "eval_id": eval_id,
                     "run_number": run_number,
-                    "pass_rate": grading.get("summary", {}).get("pass_rate", 0.0),
-                    "passed": grading.get("summary", {}).get("passed", 0),
-                    "failed": grading.get("summary", {}).get("failed", 0),
-                    "total": grading.get("summary", {}).get("total", 0),
+                    "pass_rate": pass_rate,
+                    "passed": summary.get("passed", 0),
+                    "failed": summary.get("failed", 0),
+                    "total": summary.get("total", 0),
                 }
 
-                # Extract timing — check grading.json first, then sibling timing.json
-                timing = grading.get("timing", {})
-                result["time_seconds"] = timing.get("total_duration_seconds", 0.0)
+                # Duration and tokens are resolved independently (grading.json first, then the
+                # sibling timing.json); each stays None when no source has it. output_chars is a
+                # different unit and is never reported as tokens.
+                timing = grading.get("timing", {}) if isinstance(grading.get("timing"), dict) else {}
+                time_seconds = _number(timing.get("total_duration_seconds"))
+                tokens = _number(timing.get("total_tokens"))
                 timing_file = run_dir / "timing.json"
-                if result["time_seconds"] == 0.0 and timing_file.exists():
+                if (time_seconds is None or tokens is None) and timing_file.exists():
                     try:
                         with open(timing_file) as tf:
                             timing_data = json.load(tf)
-                        result["time_seconds"] = timing_data.get("total_duration_seconds", 0.0)
-                        result["tokens"] = timing_data.get("total_tokens", 0)
-                    except json.JSONDecodeError:
-                        pass
+                    except (json.JSONDecodeError, OSError):
+                        timing_data = {}
+                    if isinstance(timing_data, dict):
+                        if time_seconds is None:
+                            time_seconds = _number(timing_data.get("total_duration_seconds"))
+                        if tokens is None:
+                            tokens = _number(timing_data.get("total_tokens"))
+                result["time_seconds"] = time_seconds
+                result["tokens"] = tokens
 
                 # Extract metrics if available
                 metrics = grading.get("execution_metrics", {})
                 result["tool_calls"] = metrics.get("total_tool_calls", 0)
-                if not result.get("tokens"):
-                    result["tokens"] = metrics.get("output_chars", 0)
+                result["output_chars"] = _number(metrics.get("output_chars"))
                 result["errors"] = metrics.get("errors_encountered", 0)
 
                 # Extract expectations — viewer requires fields: text, passed, evidence
@@ -169,6 +217,8 @@ def load_run_results(benchmark_dir: Path) -> dict:
                 result["notes"] = notes
 
                 results[config].append(result)
+                if entry is not None:
+                    entry["observed"] += 1
 
     return results
 
@@ -185,17 +235,9 @@ def aggregate_results(results: dict) -> dict:
     for config in configs:
         runs = results.get(config, [])
 
-        if not runs:
-            run_summary[config] = {
-                "pass_rate": {"mean": 0.0, "stddev": 0.0, "min": 0.0, "max": 0.0},
-                "time_seconds": {"mean": 0.0, "stddev": 0.0, "min": 0.0, "max": 0.0},
-                "tokens": {"mean": 0, "stddev": 0, "min": 0, "max": 0}
-            }
-            continue
-
         pass_rates = [r["pass_rate"] for r in runs]
         times = [r["time_seconds"] for r in runs]
-        tokens = [r.get("tokens", 0) for r in runs]
+        tokens = [r.get("tokens") for r in runs]
 
         run_summary[config] = {
             "pass_rate": calculate_stats(pass_rates),
@@ -211,14 +253,15 @@ def aggregate_results(results: dict) -> dict:
         primary = run_summary.get(configs[0], {}) if configs else {}
         baseline = {}
 
-    delta_pass_rate = primary.get("pass_rate", {}).get("mean", 0) - baseline.get("pass_rate", {}).get("mean", 0)
-    delta_time = primary.get("time_seconds", {}).get("mean", 0) - baseline.get("time_seconds", {}).get("mean", 0)
-    delta_tokens = primary.get("tokens", {}).get("mean", 0) - baseline.get("tokens", {}).get("mean", 0)
+    def delta_of(metric: str, fmt: str) -> str:
+        a = primary.get(metric, {}).get("mean")
+        b = baseline.get(metric, {}).get("mean")
+        return format(a - b, fmt) if a is not None and b is not None else "n/a"
 
     run_summary["delta"] = {
-        "pass_rate": f"{delta_pass_rate:+.2f}",
-        "time_seconds": f"{delta_time:+.1f}",
-        "tokens": f"{delta_tokens:+.0f}"
+        "pass_rate": delta_of("pass_rate", "+.2f"),
+        "time_seconds": delta_of("time_seconds", "+.1f"),
+        "tokens": delta_of("tokens", "+.0f"),
     }
 
     return run_summary
@@ -228,7 +271,8 @@ def generate_benchmark(benchmark_dir: Path, skill_name: str = "", skill_path: st
     """
     Generate complete benchmark.json from run results.
     """
-    results = load_run_results(benchmark_dir)
+    manifest: dict = {}
+    results = load_run_results(benchmark_dir, manifest)
     run_summary = aggregate_results(results)
 
     # Build runs array for benchmark.json
@@ -245,7 +289,8 @@ def generate_benchmark(benchmark_dir: Path, skill_name: str = "", skill_path: st
                     "failed": result["failed"],
                     "total": result["total"],
                     "time_seconds": result["time_seconds"],
-                    "tokens": result.get("tokens", 0),
+                    "tokens": result.get("tokens"),
+                    "output_chars": result.get("output_chars"),
                     "tool_calls": result.get("tool_calls", 0),
                     "errors": result.get("errors", 0)
                 },
@@ -268,7 +313,13 @@ def generate_benchmark(benchmark_dir: Path, skill_name: str = "", skill_path: st
             "analyzer_model": "<model-name>",
             "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "evals_run": eval_ids,
-            "runs_per_configuration": 3
+            # Observed vs expected runs per configuration, from the run directories found on disk.
+            "runs_per_configuration": {c: m["observed"] for c, m in manifest.items()},
+            "expected_runs_per_configuration": {c: m["expected"] for c, m in manifest.items()},
+            "missing_runs": [x for m in manifest.values() for x in m["missing"]],
+            "invalid_runs": [x for m in manifest.values() for x in m["invalid"]],
+            "complete": all(m["observed"] == m["expected"] for m in manifest.values()),
+            "units": {"time_seconds": "seconds", "tokens": "tokens", "output_chars": "characters"},
         },
         "runs": runs,
         "run_summary": run_summary,
@@ -276,6 +327,14 @@ def generate_benchmark(benchmark_dir: Path, skill_name: str = "", skill_path: st
     }
 
     return benchmark
+
+
+def fmt_stat(stat: dict, scale: float, unit: str, digits: int) -> str:
+    """mean ± stddev, or n/a when the metric was never observed."""
+    mean = stat.get("mean")
+    if mean is None:
+        return "n/a"
+    return f"{mean * scale:.{digits}f}{unit} ± {(stat.get('stddev') or 0) * scale:.{digits}f}{unit}"
 
 
 def generate_markdown(benchmark: dict) -> str:
@@ -295,7 +354,12 @@ def generate_markdown(benchmark: dict) -> str:
         "",
         f"**Model**: {metadata['executor_model']}",
         f"**Date**: {metadata['timestamp']}",
-        f"**Evals**: {', '.join(map(str, metadata['evals_run']))} ({metadata['runs_per_configuration']} runs each per configuration)",
+        f"**Evals**: {', '.join(map(str, metadata['evals_run']))} (runs per configuration: "
+        + ", ".join(f"{c} {metadata['runs_per_configuration'].get(c, 0)}/{n}"
+                    for c, n in metadata.get("expected_runs_per_configuration", {}).items())
+        + ")",
+        *([f"**INCOMPLETE**: missing {metadata['missing_runs']} invalid {metadata['invalid_runs']}"]
+          if not metadata.get("complete", True) else []),
         "",
         "## Summary",
         "",
@@ -310,17 +374,17 @@ def generate_markdown(benchmark: dict) -> str:
     # Format pass rate
     a_pr = a_summary.get("pass_rate", {})
     b_pr = b_summary.get("pass_rate", {})
-    lines.append(f"| Pass Rate | {a_pr.get('mean', 0)*100:.0f}% ± {a_pr.get('stddev', 0)*100:.0f}% | {b_pr.get('mean', 0)*100:.0f}% ± {b_pr.get('stddev', 0)*100:.0f}% | {delta.get('pass_rate', '—')} |")
+    lines.append(f"| Pass Rate | {fmt_stat(a_pr, 100, '%', 0)} | {fmt_stat(b_pr, 100, '%', 0)} | {delta.get('pass_rate', '—')} |")
 
     # Format time
     a_time = a_summary.get("time_seconds", {})
     b_time = b_summary.get("time_seconds", {})
-    lines.append(f"| Time | {a_time.get('mean', 0):.1f}s ± {a_time.get('stddev', 0):.1f}s | {b_time.get('mean', 0):.1f}s ± {b_time.get('stddev', 0):.1f}s | {delta.get('time_seconds', '—')}s |")
+    lines.append(f"| Time | {fmt_stat(a_time, 1, 's', 1)} | {fmt_stat(b_time, 1, 's', 1)} | {delta.get('time_seconds', '—')}s |")
 
     # Format tokens
     a_tokens = a_summary.get("tokens", {})
     b_tokens = b_summary.get("tokens", {})
-    lines.append(f"| Tokens | {a_tokens.get('mean', 0):.0f} ± {a_tokens.get('stddev', 0):.0f} | {b_tokens.get('mean', 0):.0f} ± {b_tokens.get('stddev', 0):.0f} | {delta.get('tokens', '—')} |")
+    lines.append(f"| Tokens | {fmt_stat(a_tokens, 1, '', 0)} | {fmt_stat(b_tokens, 1, '', 0)} | {delta.get('tokens', '—')} |")
 
     # Notes section
     if benchmark.get("notes"):
@@ -393,7 +457,7 @@ def main():
     for config in configs:
         pr = run_summary[config]["pass_rate"]["mean"]
         label = config.replace("_", " ").title()
-        print(f"  {label}: {pr*100:.1f}% pass rate")
+        print(f"  {label}: {'n/a' if pr is None else f'{pr*100:.1f}%'} pass rate")
     print(f"  Delta:         {delta.get('pass_rate', '—')}")
 
 

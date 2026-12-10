@@ -148,12 +148,12 @@ def test_run_loop() -> None:
     rl: Any = importlib.import_module("scripts.run_loop")
     eval_set = [{"query": f"p{i}", "should_trigger": True} for i in range(10)] + [
         {"query": f"n{i}", "should_trigger": False} for i in range(10)]
-    train, test = rl.split_eval_set(eval_set, 0.5)
-    test_q = [q["query"] for q in test]
+    train, test = rl.split_eval_set(rl.normalize_eval_set(eval_set), 0.5)
+    test_q = [q["id"] for q in test]
     calls = {"n": 0}
 
     def row(q: dict, ok: bool) -> dict:
-        return {"query": q["query"], "should_trigger": q["should_trigger"], "trigger_rate": 1.0,
+        return {"id": q["id"], "query": q["query"], "should_trigger": q["should_trigger"], "trigger_rate": 1.0,
                 "triggers": 1, "runs": 1, "pass": ok}
 
     def fake_run_eval(**kw):
@@ -161,13 +161,13 @@ def test_run_loop() -> None:
         it = calls["n"]
         results, incomplete = [], []
         for q in kw["eval_set"]:
-            in_test = q["query"] in test_q
-            idx = test_q.index(q["query"]) if in_test else -1
+            in_test = q["id"] in test_q
+            idx = test_q.index(q["id"]) if in_test else -1
             if not in_test:
                 results.append(row(q, it == 2))  # iteration 1: train fails; iteration 2: all pass
             elif it == 1:  # 6 pass, 3 fail, 1 incomplete
                 if idx == 0:
-                    incomplete.append({"query": q["query"], "should_trigger": q["should_trigger"], "status": "error"})
+                    incomplete.append({"id": q["id"], "query": q["query"], "should_trigger": q["should_trigger"], "status": "error"})
                 else:
                     results.append(row(q, idx <= 6))
             else:  # 5 pass, 5 fail, complete
@@ -199,7 +199,7 @@ def test_run_eval(tmp: Path) -> None:
         'name="$(basename "$(printf %s .claude/commands/*.md)" .md)"\n'
         'case "$STUB_MODE" in\n'
         "  fail) exit 3 ;;\n"
-        "  drain) printf '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"/x/%s\"}}]}}' \"$name\"; exit 0 ;;\n"
+        "  drain) printf '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\".claude/commands/%s.md\"}}]}}' \"$name\"; exit 0 ;;\n"
         "  scan) printf '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{}}]}}\\n'\n"
         "        printf '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Skill\",\"input\":{\"skill\":\"%s\"}}]}}\\n' \"$name\"\n"
         "        printf '{\"type\":\"result\"}\\n' ;;\n"
@@ -210,7 +210,7 @@ def test_run_eval(tmp: Path) -> None:
         "  errresult) printf '{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true}\\n' ;;\n"
         "  okexit2) printf '{\"type\":\"result\",\"subtype\":\"success\"}\\n'; exit 2 ;;\n"
         "  hang) exec 1>&-; exec sleep 30 ;;\n"
-        "  solo) [ \"$(printf '%s\\n' .claude/commands/*.md | wc -l)\" = 1 ] && printf '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"/x/%s\"}}]}}\\n{\"type\":\"result\"}\\n' \"$name\" ;;\n"
+        "  solo) [ \"$(printf '%s\\n' .claude/commands/*.md | wc -l)\" = 1 ] && printf '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\".claude/commands/%s.md\"}}]}}\\n{\"type\":\"result\"}\\n' \"$name\" ;;\n"
         "esac\n"
     )
     stub.chmod(0o755)

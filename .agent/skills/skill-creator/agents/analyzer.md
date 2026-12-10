@@ -10,7 +10,7 @@ After the blind comparator determines a winner, the Post-hoc Analyzer "unblids" 
 
 You receive these parameters in your prompt:
 
-- **winner**: "A" or "B" (from blind comparison)
+- **winner**: "A", "B" or "TIE" (from blind comparison). On "TIE" there is no winner or loser: treat the two sides symmetrically, report the strengths both share and the differences the comparator could not resolve, and make no ranking claim or "loser" improvement list
 - **winner_skill_path**: Path to the skill that produced the winning output
 - **winner_transcript_path**: Path to the execution transcript for the winner
 - **loser_skill_path**: Path to the skill that produced the losing output

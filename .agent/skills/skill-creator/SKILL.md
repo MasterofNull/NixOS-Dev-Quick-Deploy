@@ -166,9 +166,9 @@ This section is one continuous sequence — don't stop partway through. Do NOT u
 
 Put results in `<skill-name>-workspace/` as a sibling to the skill directory. Within the workspace, organize results by iteration (`iteration-1/`, `iteration-2/`, etc.) and within that, each test case gets a directory (`eval-0/`, `eval-1/`, etc.). Don't create all of this upfront — just create directories as you go.
 
-### Step 1: Spawn all runs (with-skill AND baseline) in the same turn
+### Step 1: Run every case with-skill AND baseline, through a bounded queue
 
-For each test case, spawn two subagents in the same turn — one with the skill, one without. This is important: don't spawn the with-skill runs first and then come back for baselines later. Launch everything at once so it all finishes around the same time.
+For each test case, run two subagents — one with the skill, one without — and always launch a case's with-skill and baseline runs together so they finish around the same time. Do not launch every case at once: use a bounded worker queue (at most 6 concurrent subagents, fewer if the model or machine is constrained) and feed it case pairs until the eval set is done. Record each case's state (`completed`, `failed`, or `not_started`) in `<workspace>/iteration-<N>/run-status.json` as it changes, so a stopped or overloaded batch is visible and resumable instead of silently partial. Do not move on to grading while any case is `not_started` or unexplained `failed`.
 
 **With-skill run:**
 
@@ -239,9 +239,10 @@ Put each with_skill version before its baseline counterpart.
      <workspace>/iteration-N \
      --skill-name "my-skill" \
      --benchmark <workspace>/iteration-N/benchmark.json \
-     > /dev/null 2>&1 &
+     > <workspace>/iteration-N/viewer.log 2>&1 &
    VIEWER_PID=$!
    ```
+   Verify startup before telling the user anything: poll `<workspace>/iteration-N/viewer.log` for up to ~10 seconds for the `URL:` line, confirm `kill -0 $VIEWER_PID` still succeeds, and fetch that URL (for example `curl -fsS <url> >/dev/null`). Use the URL the viewer printed (the port can differ from the default). If it did not start, read `viewer.log`, fix the cause or fall back to `--static`, and do not announce a review that is not being served.
    For iteration 2+, also pass `--previous-workspace <workspace>/iteration-<N-1>`.
 
    **Cowork / headless environments:** If `webbrowser.open()` is not available or the environment has no display, use `--static <output_path>` to write a standalone HTML file instead of starting a server. Feedback will be downloaded as a `feedback.json` file when the user clicks "Submit All Reviews". After download, copy `feedback.json` into the workspace directory for the next iteration to pick up.
@@ -271,15 +272,17 @@ When the user tells you they're done, read `feedback.json`:
 ```json
 {
   "reviews": [
-    {"run_id": "eval-0-with_skill", "feedback": "the chart is missing axis labels", "timestamp": "..."},
-    {"run_id": "eval-1-with_skill", "feedback": "", "timestamp": "..."},
-    {"run_id": "eval-2-with_skill", "feedback": "perfect, love this", "timestamp": "..."}
+    {"run_id": "eval-0/with_skill", "feedback": "the chart is missing axis labels", "timestamp": "..."},
+    {"run_id": "eval-1/with_skill", "feedback": "", "timestamp": "..."},
+    {"run_id": "eval-2/with_skill", "feedback": "perfect, love this", "timestamp": "..."}
   ],
   "status": "complete"
 }
 ```
 
-Empty feedback means the user thought it was fine. Focus your improvements on the test cases where the user had specific complaints.
+Run IDs are paths relative to the workspace (`eval-0/with_skill`), not hyphenated. The browser viewer always POSTs `base_revision`; a stale value gets a 409 (reload and retry). Scripted clients may omit `base_revision`, which makes their write last-writer-wins.
+
+Blank feedback is not approval. A run counts as reviewed only when its entry has non-empty feedback or `"reviewed": true` (an explicit reviewed state), or the user tells you in chat that they looked at it and had no complaints. For any run that is neither, ask the user before treating it as fine, and do not stop iterating on the strength of untouched runs. Focus your improvements on the test cases where the user had specific complaints.
 
 Kill the viewer server when you're done with it:
 
@@ -324,7 +327,7 @@ Keep going until:
 
 ## Advanced: Blind comparison
 
-For situations where you want a more rigorous comparison between two versions of a skill (e.g., the user asks "is the new version actually better?"), there's a blind comparison system. Read `agents/comparator.md` and `agents/analyzer.md` for the details. The basic idea is: give two outputs to an independent agent without telling it which is which, and let it judge quality. Then analyze why the winner won.
+For situations where you want a more rigorous comparison between two versions of a skill (e.g., the user asks "is the new version actually better?"), there's a blind comparison system. Read `agents/comparator.md` and `agents/analyzer.md` for the details. The basic idea is: give two outputs to an independent agent without telling it which is which, and let it judge quality. Then analyze why the winner won. Stage the two outputs under neutral, randomized `A/` and `B/` paths (for example `<workspace>/blind/<case>/A/outputs/`) with no `with_skill`, `old_skill` or version names anywhere in the paths or file names the comparator sees, and keep the A/B-to-configuration mapping in a separate file (`<workspace>/blind/<case>/mapping.json`) that is not among the comparator's inputs; apply it only after the verdict.
 
 This is optional, requires subagents, and most users won't need it. The human review loop is usually sufficient.
 
@@ -366,9 +369,9 @@ Present the eval set to the user for review using the HTML template:
    - `__EVAL_DATA_PLACEHOLDER__` → the JSON array of eval items (no quotes around it — it's a JS variable assignment)
    - `__SKILL_NAME_PLACEHOLDER__` → the skill's name
    - `__SKILL_DESCRIPTION_PLACEHOLDER__` → the skill's current description
-3. Write to a temp file (e.g., `/tmp/eval_review_<skill-name>.html`) and open it: `open /tmp/eval_review_<skill-name>.html`
+3. Generate a run ID (`RUN_ID=$(uuidgen)`; it must match `[A-Za-z0-9_-]{8,64}`), create a private directory (`REVIEW_DIR=$(mktemp -d)`), save the eval items to `$REVIEW_DIR/eval_set.json`, and render the page with `python eval-viewer/generate_review.py render-eval-review --eval-set "$REVIEW_DIR/eval_set.json" --skill-name <name> --description <desc> --run-id "$RUN_ID" --out "$REVIEW_DIR/eval_review.html"` (this fills `__RUN_ID_PLACEHOLDER__` and refuses an existing output path). Open it. Never use a predictable shared path such as `/tmp/eval_review_<skill-name>.html`.
 4. The user can edit queries, toggle should-trigger, add/remove entries, then click "Export Eval Set"
-5. The file downloads to `~/Downloads/eval_set.json` — check the Downloads folder for the most recent version in case there are multiple (e.g., `eval_set (1).json`)
+5. The file downloads to `~/Downloads/` as `eval_set*.json` containing `{run_id, eval_set}`. Consume an export only if its `run_id` equals this run's ID and its `eval_set` matches the schema (a list of objects with a string `query` and a boolean `should_trigger`); a file with a missing or different run ID is stale or from another review, so ignore it and ask the user to re-export.
 
 This step matters — bad eval queries lead to bad descriptions.
 

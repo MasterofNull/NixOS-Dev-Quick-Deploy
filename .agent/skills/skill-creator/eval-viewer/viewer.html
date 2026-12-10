@@ -7,7 +7,6 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600&family=Lora:wght@400;500&display=swap" rel="stylesheet">
-  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" integrity="sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT" crossorigin="anonymous"></script>
   <style>
     :root {
       --bg: #faf9f5;
@@ -652,35 +651,60 @@
     let feedbackMap = {};  // run_id -> feedback text
     let currentIndex = 0;
     let visitedRuns = new Set();
+    let revision = 0;        // server-side feedback revision this page last saw
+    let saveTimer = null;    // pending autosave
+    let submitted = false;   // a complete review was sent; only a new user edit reopens it
+    let writeChain = Promise.resolve();  // serializes every POST
+
+    // ---- DOM helper: build nodes with textContent only (no HTML parsing) ----
+    function el(tag, opts, children) {
+      const node = document.createElement(tag);
+      const o = opts || {};
+      if (o.cls) node.className = o.cls;
+      if (o.text !== undefined) node.textContent = String(o.text);
+      if (o.title !== undefined) node.title = String(o.title);
+      if (o.style) node.style.cssText = o.style;
+      for (const c of (children || [])) node.appendChild(c);
+      return node;
+    }
+
+    // Numbers from untrusted JSON: finite number or null, never 0 or NaN stand-ins.
+    function num(v) { return typeof v === "number" && Number.isFinite(v) ? v : null; }
+    function fmtNum(v, digits, suffix) {
+      const n = num(v);
+      return n === null ? "n/a" : n.toFixed(digits) + (suffix || "");
+    }
+    function countOf(v) { return Number.isInteger(v) && v >= 0 ? String(v) : "n/a"; }
+    function safeText(v) { return v === null || v === undefined ? "" : String(v); }
 
     // ---- Init ----
     async function init() {
-      // Load saved feedback from server — but only if this isn't a fresh
-      // iteration (indicated by previous_feedback being present). When
-      // previous feedback exists, the feedback.json on disk is stale from
-      // the prior iteration and should not pre-fill the textareas.
-      const hasPrevious = Object.keys(EMBEDDED_DATA.previous_feedback || {}).length > 0
-        || Object.keys(EMBEDDED_DATA.previous_outputs || {}).length > 0;
-      if (!hasPrevious) {
-        try {
-          const resp = await fetch("/api/feedback");
+      // Current feedback always loads from this workspace's feedback.json; previous-iteration
+      // feedback (EMBEDDED_DATA.previous_feedback) is comparison-only and never restored into the form.
+      try {
+        const resp = await fetch("/api/feedback");
+        if (resp.ok) {
           const data = await resp.json();
-          if (data.reviews) {
-            for (const r of data.reviews) feedbackMap[r.run_id] = r.feedback;
+          if (Number.isInteger(data.revision) && data.revision >= 0) revision = data.revision;
+          if (Array.isArray(data.reviews)) {
+            for (const r of data.reviews) {
+              if (r && typeof r.run_id === "string" && typeof r.feedback === "string") feedbackMap[r.run_id] = r.feedback;
+            }
           }
-        } catch { /* first run, no feedback yet */ }
-      }
+          if (typeof data.warning === "string") showToast(data.warning);
+        }
+      } catch { /* static mode or first run: no server feedback */ }
 
-      document.getElementById("skill-name").textContent = EMBEDDED_DATA.skill_name;
+      document.getElementById("skill-name").textContent = String(EMBEDDED_DATA.skill_name);
       showRun(0);
 
       // Wire up feedback auto-save
       const textarea = document.getElementById("feedback");
-      let saveTimeout = null;
       textarea.addEventListener("input", () => {
-        clearTimeout(saveTimeout);
+        submitted = false;  // an explicit edit reopens a submitted review
+        clearTimeout(saveTimer);
         document.getElementById("feedback-status").textContent = "";
-        saveTimeout = setTimeout(() => saveCurrentFeedback(), 800);
+        saveTimer = setTimeout(() => saveCurrentFeedback(), 800);
       });
     }
 
@@ -763,11 +787,11 @@
     // ---- Render outputs ----
     function renderOutputs(run) {
       const container = document.getElementById("outputs-body");
-      container.innerHTML = "";
+      container.replaceChildren();
 
       const outputs = run.outputs || [];
       if (outputs.length === 0) {
-        container.innerHTML = '<div class="empty-state">No output files</div>';
+        container.appendChild(el("div", { cls: "empty-state", text: "No output files" }));
         return;
       }
 
@@ -806,7 +830,7 @@
           iframe.src = file.data_uri;
           content.appendChild(iframe);
         } else if (file.type === "xlsx") {
-          renderXlsx(content, file.data_b64);
+          renderXlsx(content, file);
         } else if (file.type === "binary") {
           const a = document.createElement("a");
           a.className = "download-link";
@@ -826,32 +850,15 @@
       }
     }
 
-    // ---- XLSX rendering via SheetJS ----
-    function renderXlsx(container, b64Data) {
-      try {
-        const raw = Uint8Array.from(atob(b64Data), c => c.charCodeAt(0));
-        const wb = XLSX.read(raw, { type: "array" });
-
-        for (let i = 0; i < wb.SheetNames.length; i++) {
-          const sheetName = wb.SheetNames[i];
-          const ws = wb.Sheets[sheetName];
-
-          if (wb.SheetNames.length > 1) {
-            const sheetLabel = document.createElement("div");
-            sheetLabel.style.cssText =
-              "font-weight:600; font-size:0.8rem; color:#b0aea5; margin-top:0.5rem; margin-bottom:0.25rem;";
-            sheetLabel.textContent = "Sheet: " + sheetName;
-            container.appendChild(sheetLabel);
-          }
-
-          const htmlStr = XLSX.utils.sheet_to_html(ws, { editable: false });
-          const wrapper = document.createElement("div");
-          wrapper.innerHTML = htmlStr;
-          container.appendChild(wrapper);
-        }
-      } catch (err) {
-        container.textContent = "Error rendering spreadsheet: " + err.message;
-      }
+    // ---- Spreadsheet files: no in-page preview. Parsing an untrusted workbook needs decompressed-size
+    // and dimension limits plus a terminable worker; without those it can exhaust the tab, so the
+    // file is offered as a download only. ----
+    function renderXlsx(container, file) {
+      container.appendChild(el("div", { cls: "empty-state", text: "Spreadsheet preview is disabled (untrusted workbook); download to inspect." }));
+      const a = el("a", { cls: "download-link", text: "Download " + safeText(file.name) });
+      a.href = getDownloadUri(file);
+      a.download = safeText(file.name);
+      container.appendChild(a);
     }
 
     // ---- Grades ----
@@ -870,39 +877,33 @@
       content.classList.remove("open");
       document.getElementById("grades-arrow").classList.remove("open");
 
-      const summary = grading.summary || {};
-      const expectations = grading.expectations || [];
+      const summary = (grading && typeof grading.summary === "object" && grading.summary) || {};
+      const expectations = Array.isArray(grading.expectations) ? grading.expectations : [];
 
-      let html = '<div style="padding: 1rem;">';
+      const wrap = el("div", { style: "padding: 1rem;" });
 
-      // Summary line
-      // Grading JSON is untrusted: only finite numbers/integers reach innerHTML.
-      const rateNum = typeof summary.pass_rate === "number" && Number.isFinite(summary.pass_rate) ? summary.pass_rate : null;
-      const passRate = rateNum != null ? Math.round(rateNum * 100) + "%" : "?";
-      const badgeClass = rateNum >= 0.8 ? "grade-pass" : rateNum >= 0.5 ? "" : "grade-fail";
-      const countOf = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
-      html += '<div class="grades-summary">';
-      html += '<span class="grade-badge ' + badgeClass + '">' + passRate + '</span>';
-      html += '<span>' + countOf(summary.passed) + ' passed, ' + countOf(summary.failed) + ' failed of ' + countOf(summary.total) + '</span>';
-      html += '</div>';
+      // Grading JSON is untrusted: numbers are validated, text goes through textContent.
+      const rateNum = num(summary.pass_rate);
+      const passRate = rateNum !== null ? Math.round(rateNum * 100) + "%" : "n/a";
+      const badgeClass = rateNum === null ? "" : rateNum >= 0.8 ? "grade-pass" : rateNum >= 0.5 ? "" : "grade-fail";
+      wrap.appendChild(el("div", { cls: "grades-summary" }, [
+        el("span", { cls: "grade-badge " + badgeClass, text: passRate }),
+        el("span", { text: countOf(summary.passed) + " passed, " + countOf(summary.failed) + " failed of " + countOf(summary.total) }),
+      ]));
 
-      // Assertions list
-      html += '<ul class="assertion-list">';
+      const ul = el("ul", { cls: "assertion-list" });
       for (const exp of expectations) {
-        const statusClass = exp.passed ? "pass" : "fail";
-        const statusIcon = exp.passed ? "\u2713" : "\u2717";
-        html += '<li class="assertion-item">';
-        html += '<span class="assertion-status ' + statusClass + '">' + statusIcon + '</span>';
-        html += '<span>' + escapeHtml(exp.text) + '</span>';
-        if (exp.evidence) {
-          html += '<div class="assertion-evidence">' + escapeHtml(exp.evidence) + '</div>';
-        }
-        html += '</li>';
+        if (!exp || typeof exp !== "object") continue;
+        const ok = exp.passed === true;
+        const li = el("li", { cls: "assertion-item" }, [
+          el("span", { cls: "assertion-status " + (ok ? "pass" : "fail"), text: ok ? "✓" : "✗" }),
+          el("span", { text: safeText(exp.text) }),
+        ]);
+        if (exp.evidence) li.appendChild(el("div", { cls: "assertion-evidence", text: safeText(exp.evidence) }));
+        ul.appendChild(li);
       }
-      html += '</ul>';
-
-      html += '</div>';
-      content.innerHTML = html;
+      wrap.appendChild(ul);
+      content.replaceChildren(wrap);
     }
 
     function toggleGrades() {
@@ -929,7 +930,7 @@
       document.getElementById("prev-outputs-arrow").classList.remove("open");
 
       // Render the files into the content area
-      content.innerHTML = "";
+      content.replaceChildren();
       const wrapper = document.createElement("div");
       wrapper.style.padding = "1rem";
 
@@ -967,7 +968,7 @@
           iframe.src = file.data_uri;
           fc.appendChild(iframe);
         } else if (file.type === "xlsx") {
-          renderXlsx(fc, file.data_b64);
+          renderXlsx(fc, file);
         } else if (file.type === "binary") {
           const a = document.createElement("a");
           a.className = "download-link";
@@ -992,78 +993,106 @@
     }
 
     // ---- Feedback (saved to server -> feedback.json) ----
-    function saveCurrentFeedback() {
+    // Every write goes through writeChain (one in flight), carries the revision this page last saw,
+    // and is accepted only when the server acks {ok:true, revision}. A failed write keeps the edits
+    // in feedbackMap so the next save retries them.
+    function captureCurrentFeedback() {
       const run = EMBEDDED_DATA.runs[currentIndex];
       const text = document.getElementById("feedback").value;
-
       if (text.trim() === "") {
         delete feedbackMap[run.id];
       } else {
         feedbackMap[run.id] = text;
       }
+    }
 
-      // Build reviews array from map
-      const reviews = [];
-      for (const [run_id, feedback] of Object.entries(feedbackMap)) {
-        if (feedback.trim()) {
-          reviews.push({ run_id, feedback, timestamp: new Date().toISOString() });
+    function postFeedback(buildPayload) {
+      const p = writeChain.then(async () => {
+        const payload = buildPayload();
+        if (payload === null) return { skipped: true };
+        payload.base_revision = revision;
+        let resp;
+        try {
+          resp = await fetch("/api/feedback", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+        } catch {
+          return { network: true, payload };
         }
-      }
+        let ack = null;
+        try { ack = await resp.json(); } catch { /* not JSON */ }
+        if (!resp.ok || !ack || ack.ok !== true || !Number.isInteger(ack.revision)) {
+          return { error: (ack && ack.error) || ("HTTP " + resp.status), conflict: resp.status === 409 };
+        }
+        revision = ack.revision;
+        return { ok: true, payload };
+      });
+      writeChain = p.catch(() => {});
+      return p;
+    }
 
-      fetch("/api/feedback", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reviews, status: "in_progress" }),
-      }).then(() => {
-        document.getElementById("feedback-status").textContent = "Saved";
-      }).catch(() => {
-        // Static mode or server unavailable — no-op on auto-save,
-        // feedback will be downloaded on final submit
-        document.getElementById("feedback-status").textContent = "Will download on submit";
+    function saveCurrentFeedback() {
+      clearTimeout(saveTimer);
+      captureCurrentFeedback();
+      const status = document.getElementById("feedback-status");
+      return postFeedback(() => {
+        if (submitted) return null;  // never downgrade a submitted review to in_progress
+        const reviews = [];
+        const ts = new Date().toISOString();
+        for (const [run_id, feedback] of Object.entries(feedbackMap)) {
+          if (feedback.trim()) reviews.push({ run_id, feedback, timestamp: ts });
+        }
+        return { reviews, status: "in_progress" };
+      }).then((r) => {
+        if (r.skipped) return;
+        if (r.ok) status.textContent = "Saved";
+        else if (r.network) status.textContent = "Will download on submit";
+        else if (r.conflict) status.textContent = "Not saved: feedback changed elsewhere; reload the page";
+        else status.textContent = "Not saved (" + r.error + "); will retry on next edit";
       });
     }
 
     // ---- Done ----
     function showDoneDialog() {
-      // Save current textarea to feedbackMap (but don't POST yet)
-      const run = EMBEDDED_DATA.runs[currentIndex];
-      const text = document.getElementById("feedback").value;
-      if (text.trim() === "") {
-        delete feedbackMap[run.id];
-      } else {
-        feedbackMap[run.id] = text;
-      }
+      clearTimeout(saveTimer);
+      captureCurrentFeedback();
+      submitted = true;  // blocks any queued autosave from persisting in_progress after this
 
-      // POST once with status: complete — include ALL runs so the model
-      // can distinguish "no feedback" (looks good) from "not reviewed"
-      const reviews = [];
-      const ts = new Date().toISOString();
-      for (const r of EMBEDDED_DATA.runs) {
-        reviews.push({ run_id: r.id, feedback: feedbackMap[r.id] || "", timestamp: ts });
-      }
-      const payload = JSON.stringify({ reviews, status: "complete" }, null, 2);
-      fetch("/api/feedback", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: payload,
-      }).then(() => {
-        document.getElementById("done-overlay").classList.add("visible");
-      }).catch(() => {
-        // Server not available (static mode) — download as file
-        const blob = new Blob([payload], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "feedback.json";
-        a.click();
-        URL.revokeObjectURL(url);
-        document.getElementById("done-overlay").classList.add("visible");
+      // Include ALL runs so the model can distinguish "no feedback" (looks good) from "not reviewed"
+      const build = () => {
+        const reviews = [];
+        const ts = new Date().toISOString();
+        for (const r of EMBEDDED_DATA.runs) {
+          reviews.push({ run_id: r.id, feedback: feedbackMap[r.id] || "", timestamp: ts });
+        }
+        return { status: "complete", reviews };
+      };
+      postFeedback(build).then((r) => {
+        if (r.ok) {
+          document.getElementById("done-overlay").classList.add("visible");
+        } else if (r.network) {
+          // Server not available (static mode): download as file
+          const blob = new Blob([JSON.stringify(r.payload, null, 2)], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "feedback.json";
+          a.click();
+          URL.revokeObjectURL(url);
+          document.getElementById("done-overlay").classList.add("visible");
+        } else {
+          submitted = false;  // edits stay in feedbackMap; user can retry
+          document.getElementById("feedback-status").textContent =
+            r.conflict ? "Submit failed: feedback changed elsewhere; reload the page" : "Submit failed (" + r.error + "); try again";
+          showToast("Submit failed; your feedback is kept for retry");
+        }
       });
     }
 
     function closeDoneDialog() {
-      // Reset status back to in_progress
-      saveCurrentFeedback();
+      // UI-only: the submitted review stays complete on the server.
       document.getElementById("done-overlay").classList.remove("visible");
     }
 
@@ -1097,12 +1126,6 @@
       return "#";
     }
 
-    function escapeHtml(text) {
-      const div = document.createElement("div");
-      div.textContent = text;
-      return div.innerHTML;
-    }
-
     // ---- View switching ----
     function switchView(view) {
       document.querySelectorAll(".view-tab").forEach(t => t.classList.remove("active"));
@@ -1112,210 +1135,227 @@
     }
 
     // ---- Benchmark rendering ----
+    // benchmark.json is untrusted. Every node is built with DOM APIs and textContent, title is a
+    // property, and numbers are validated (null renders as "n/a", never 0 or NaN).
+    function titleCase(s) { return safeText(s).replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase()); }
+    function tcell(text, cls) { return el("td", { text: text, cls: cls || undefined }); }
+    function trow(cells, cls) { return el("tr", { cls: cls || undefined }, cells); }
+    function thead(labels) { return el("thead", {}, [trow(labels.map(l => el("th", { text: l })))]); }
+
     function renderBenchmark() {
       const data = EMBEDDED_DATA.benchmark;
-      if (!data) return;
+      if (!data || typeof data !== "object") return;
 
       // Show the tabs
       document.getElementById("view-tabs").style.display = "flex";
 
       const container = document.getElementById("benchmark-content");
-      const summary = data.run_summary || {};
-      const metadata = data.metadata || {};
-      const notes = data.notes || [];
-
-      let html = "";
+      const summary = (data.run_summary && typeof data.run_summary === "object") ? data.run_summary : {};
+      const metadata = (data.metadata && typeof data.metadata === "object") ? data.metadata : {};
+      const notes = Array.isArray(data.notes) ? data.notes : [];
+      const out = [];
 
       // Header
-      html += "<h2 style='font-family: Poppins, sans-serif; margin-bottom: 0.5rem;'>Benchmark Results</h2>";
-      html += "<p style='color: var(--text-muted); font-size: 0.875rem; margin-bottom: 1.25rem;'>";
-      if (metadata.skill_name) html += "<strong>" + escapeHtml(metadata.skill_name) + "</strong> &mdash; ";
-      if (metadata.timestamp) html += metadata.timestamp + " &mdash; ";
-      if (metadata.evals_run) html += "Evals: " + metadata.evals_run.join(", ") + " &mdash; ";
-      html += (metadata.runs_per_configuration || "?") + " runs per configuration";
-      html += "</p>";
+      out.push(el("h2", { text: "Benchmark Results", style: "font-family: Poppins, sans-serif; margin-bottom: 0.5rem;" }));
+      const sub = el("p", { style: "color: var(--text-muted); font-size: 0.875rem; margin-bottom: 1.25rem;" });
+      if (metadata.skill_name) {
+        sub.appendChild(el("strong", { text: safeText(metadata.skill_name) }));
+        sub.appendChild(document.createTextNode(" — "));
+      }
+      let subText = "";
+      if (metadata.timestamp) subText += safeText(metadata.timestamp) + " — ";
+      if (Array.isArray(metadata.evals_run)) subText += "Evals: " + metadata.evals_run.map(safeText).join(", ") + " — ";
+      subText += (metadata.runs_per_configuration ? safeText(metadata.runs_per_configuration) : "?") + " runs per configuration";
+      sub.appendChild(document.createTextNode(subText));
+      out.push(sub);
 
-      // Summary table
-      html += '<table class="benchmark-table">';
-
-      function fmtStat(stat, pct) {
-        if (!stat) return "—";
-        const suffix = pct ? "%" : "";
-        const m = pct ? (stat.mean * 100).toFixed(0) : stat.mean.toFixed(1);
-        const s = pct ? (stat.stddev * 100).toFixed(0) : stat.stddev.toFixed(1);
-        return m + suffix + " ± " + s + suffix;
+      // Incomplete benchmark warning (aggregate_benchmark: missing/invalid runs, complete flag)
+      const missing = Array.isArray(metadata.missing_runs) ? metadata.missing_runs : [];
+      const invalid = Array.isArray(metadata.invalid_runs) ? metadata.invalid_runs : [];
+      if (metadata.complete === false || missing.length || invalid.length) {
+        out.push(el("div", {
+          cls: "benchmark-notes",
+          text: "INCOMPLETE benchmark: " + missing.length + " missing run(s), " + invalid.length + " invalid run(s). "
+            + "Statistics below exclude them; n/a means no data."
+            + (missing.length ? " Missing: " + missing.map(safeText).join(", ") + "." : "")
+            + (invalid.length ? " Invalid: " + invalid.map(safeText).join(", ") + "." : ""),
+        }));
       }
 
-      function deltaClass(val) {
-        if (!val) return "";
-        const n = parseFloat(val);
-        if (n > 0) return "benchmark-delta-positive";
-        if (n < 0) return "benchmark-delta-negative";
-        return "";
+      function fmtStat(stat, pct) {
+        if (!stat || typeof stat !== "object") return "n/a";
+        const mean = num(stat.mean);
+        if (mean === null) return "n/a";
+        const sd = num(stat.stddev);
+        const scale = pct ? 100 : 1;
+        const digits = pct ? 0 : 1;
+        const suffix = pct ? "%" : "";
+        const n = Number.isInteger(stat.n) && stat.n >= 0 ? " (n=" + stat.n + ")" : "";
+        return (mean * scale).toFixed(digits) + suffix + " ± "
+          + (sd === null ? "n/a" : (sd * scale).toFixed(digits) + suffix) + n;
+      }
+
+      function deltaText(v, suffix) {
+        if (typeof v !== "string" && typeof v !== "number") return { text: "n/a", cls: "" };
+        const s = String(v);
+        const n = parseFloat(s);
+        if (!Number.isFinite(n)) return { text: "n/a", cls: "" };
+        return { text: s + (suffix || ""), cls: n > 0 ? "benchmark-delta-positive" : n < 0 ? "benchmark-delta-negative" : "" };
       }
 
       // Discover config names dynamically (everything except "delta")
       const configs = Object.keys(summary).filter(k => k !== "delta");
       const configA = configs[0] || "config_a";
       const configB = configs[1] || "config_b";
-      const labelA = configA.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
-      const labelB = configB.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
-      const a = summary[configA] || {};
-      const b = summary[configB] || {};
-      const delta = summary.delta || {};
+      const a = (summary[configA] && typeof summary[configA] === "object") ? summary[configA] : {};
+      const b = (summary[configB] && typeof summary[configB] === "object") ? summary[configB] : {};
+      const delta = (summary.delta && typeof summary.delta === "object") ? summary.delta : {};
 
-      html += "<thead><tr><th>Metric</th><th>" + escapeHtml(labelA) + "</th><th>" + escapeHtml(labelB) + "</th><th>Delta</th></tr></thead>";
-      html += "<tbody>";
-
-      html += "<tr><td><strong>Pass Rate</strong></td>";
-      html += "<td>" + fmtStat(a.pass_rate, true) + "</td>";
-      html += "<td>" + fmtStat(b.pass_rate, true) + "</td>";
-      html += '<td class="' + deltaClass(delta.pass_rate) + '">' + (delta.pass_rate || "—") + "</td></tr>";
-
-      // Time (only show row if data exists)
-      if (a.time_seconds || b.time_seconds) {
-        html += "<tr><td><strong>Time (s)</strong></td>";
-        html += "<td>" + fmtStat(a.time_seconds, false) + "</td>";
-        html += "<td>" + fmtStat(b.time_seconds, false) + "</td>";
-        html += '<td class="' + deltaClass(delta.time_seconds) + '">' + (delta.time_seconds ? delta.time_seconds + "s" : "—") + "</td></tr>";
-      }
-
-      // Tokens (only show row if data exists)
-      if (a.tokens || b.tokens) {
-        html += "<tr><td><strong>Tokens</strong></td>";
-        html += "<td>" + fmtStat(a.tokens, false) + "</td>";
-        html += "<td>" + fmtStat(b.tokens, false) + "</td>";
-        html += '<td class="' + deltaClass(delta.tokens) + '">' + (delta.tokens || "—") + "</td></tr>";
-      }
-
-      html += "</tbody></table>";
+      const sumTable = el("table", { cls: "benchmark-table" });
+      sumTable.appendChild(thead(["Metric", titleCase(configA), titleCase(configB), "Delta"]));
+      const sumBody = el("tbody");
+      const addMetric = (label, key, pct, suffix) => {
+        const d = deltaText(delta[key], suffix);
+        sumBody.appendChild(trow([
+          el("td", {}, [el("strong", { text: label })]),
+          tcell(fmtStat(a[key], pct)), tcell(fmtStat(b[key], pct)), tcell(d.text, d.cls),
+        ]));
+      };
+      addMetric("Pass Rate", "pass_rate", true, "");
+      if (a.time_seconds || b.time_seconds) addMetric("Time (s)", "time_seconds", false, "s");
+      if (a.tokens || b.tokens) addMetric("Tokens", "tokens", false, "");
+      sumTable.appendChild(sumBody);
+      out.push(sumTable);
 
       // Per-eval breakdown (if runs data available)
-      const runs = data.runs || [];
+      const runs = Array.isArray(data.runs) ? data.runs.filter(r => r && typeof r === "object") : [];
       if (runs.length > 0) {
-        const evalIds = [...new Set(runs.map(r => r.eval_id))].sort((a, b) => a - b);
+        const evalIds = [...new Set(runs.map(r => r.eval_id))].sort((x, y) => {
+          const nx = num(x), ny = num(y);
+          if (nx === null && ny === null) return safeText(x).localeCompare(safeText(y));
+          if (nx === null) return 1;
+          if (ny === null) return -1;
+          return nx - ny;
+        });
 
-        html += "<h3 style='font-family: Poppins, sans-serif; margin-bottom: 0.75rem;'>Per-Eval Breakdown</h3>";
+        out.push(el("h3", { text: "Per-Eval Breakdown", style: "font-family: Poppins, sans-serif; margin-bottom: 0.75rem;" }));
 
-        const hasTime = runs.some(r => r.result && r.result.time_seconds != null);
-        const hasErrors = runs.some(r => r.result && r.result.errors > 0);
+        const hasTime = runs.some(r => r.result && num(r.result.time_seconds) !== null);
+        const hasErrors = runs.some(r => r.result && num(r.result.errors) !== null && r.result.errors > 0);
+        const rateClass = (rate) => rate === null ? "" : rate >= 0.8 ? "benchmark-delta-positive" : rate < 0.5 ? "benchmark-delta-negative" : "";
 
         for (const evalId of evalIds) {
           const evalRuns = runs.filter(r => r.eval_id === evalId);
-          const evalName = evalRuns[0] && evalRuns[0].eval_name ? evalRuns[0].eval_name : "Eval " + evalId;
+          const evalName = evalRuns[0] && evalRuns[0].eval_name ? safeText(evalRuns[0].eval_name) : "Eval " + safeText(evalId);
 
-          html += "<h4 style='font-family: Poppins, sans-serif; margin: 1rem 0 0.5rem; color: var(--text);'>" + escapeHtml(evalName) + "</h4>";
-          html += '<table class="benchmark-table">';
-          html += "<thead><tr><th>Config</th><th>Run</th><th>Pass Rate</th>";
-          if (hasTime) html += "<th>Time (s)</th>";
-          if (hasErrors) html += "<th>Crashes During Execution</th>";
-          html += "</tr></thead>";
-          html += "<tbody>";
+          out.push(el("h4", { text: evalName, style: "font-family: Poppins, sans-serif; margin: 1rem 0 0.5rem; color: var(--text);" }));
+          const heads = ["Config", "Run", "Pass Rate"];
+          if (hasTime) heads.push("Time (s)");
+          if (hasErrors) heads.push("Crashes During Execution");
+          const table = el("table", { cls: "benchmark-table" });
+          table.appendChild(thead(heads));
+          const tbody = el("tbody");
 
           // Group by config and render with average rows
-          const configGroups = [...new Set(evalRuns.map(r => r.configuration))];
+          const configGroups = [...new Set(evalRuns.map(r => safeText(r.configuration)))];
           for (let ci = 0; ci < configGroups.length; ci++) {
             const config = configGroups[ci];
-            const configRuns = evalRuns.filter(r => r.configuration === config);
+            const configRuns = evalRuns.filter(r => safeText(r.configuration) === config);
             if (configRuns.length === 0) continue;
 
             const rowClass = ci === 0 ? "benchmark-row-with" : "benchmark-row-without";
-            const configLabel = config.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+            const configLabel = titleCase(config);
 
             for (const run of configRuns) {
-              const r = run.result || {};
-              const prClass = r.pass_rate >= 0.8 ? "benchmark-delta-positive" : r.pass_rate < 0.5 ? "benchmark-delta-negative" : "";
-              html += '<tr class="' + rowClass + '">';
-              html += "<td>" + configLabel + "</td>";
-              html += "<td>" + run.run_number + "</td>";
-              html += '<td class="' + prClass + '">' + ((r.pass_rate || 0) * 100).toFixed(0) + "% (" + (r.passed || 0) + "/" + (r.total || 0) + ")</td>";
-              if (hasTime) html += "<td>" + (r.time_seconds != null ? r.time_seconds.toFixed(1) : "—") + "</td>";
-              if (hasErrors) html += "<td>" + (r.errors || 0) + "</td>";
-              html += "</tr>";
+              const r = (run.result && typeof run.result === "object") ? run.result : {};
+              const rate = num(r.pass_rate);
+              const cells = [
+                tcell(configLabel),
+                tcell(countOf(run.run_number)),
+                tcell(rate === null ? "n/a" : (rate * 100).toFixed(0) + "% (" + countOf(r.passed) + "/" + countOf(r.total) + ")", rateClass(rate)),
+              ];
+              if (hasTime) cells.push(tcell(fmtNum(r.time_seconds, 1)));
+              if (hasErrors) cells.push(tcell(countOf(r.errors)));
+              tbody.appendChild(trow(cells, rowClass));
             }
 
-            // Average row
-            const rates = configRuns.map(r => (r.result || {}).pass_rate || 0);
-            const avgRate = rates.reduce((a, b) => a + b, 0) / rates.length;
-            const avgPrClass = avgRate >= 0.8 ? "benchmark-delta-positive" : avgRate < 0.5 ? "benchmark-delta-negative" : "";
-            html += '<tr class="benchmark-row-avg ' + rowClass + '">';
-            html += "<td>" + configLabel + "</td>";
-            html += "<td>Avg</td>";
-            html += '<td class="' + avgPrClass + '">' + (avgRate * 100).toFixed(0) + "%</td>";
+            // Average row: only over runs that have a rate (n/a runs are excluded, not zeroed)
+            const rates = configRuns.map(r => num((r.result || {}).pass_rate)).filter(v => v !== null);
+            const avgRate = rates.length ? rates.reduce((x, y) => x + y, 0) / rates.length : null;
+            const avgCells = [
+              tcell(configLabel), tcell("Avg"),
+              tcell(avgRate === null ? "n/a" : (avgRate * 100).toFixed(0) + "% (n=" + rates.length + "/" + configRuns.length + ")", rateClass(avgRate)),
+            ];
             if (hasTime) {
-              const times = configRuns.map(r => (r.result || {}).time_seconds).filter(t => t != null);
-              html += "<td>" + (times.length ? (times.reduce((a, b) => a + b, 0) / times.length).toFixed(1) : "—") + "</td>";
+              const times = configRuns.map(r => num((r.result || {}).time_seconds)).filter(t => t !== null);
+              avgCells.push(tcell(times.length ? (times.reduce((x, y) => x + y, 0) / times.length).toFixed(1) : "n/a"));
             }
-            if (hasErrors) html += "<td></td>";
-            html += "</tr>";
+            if (hasErrors) avgCells.push(tcell(""));
+            tbody.appendChild(trow(avgCells, "benchmark-row-avg " + rowClass));
           }
-          html += "</tbody></table>";
+          table.appendChild(tbody);
+          out.push(table);
 
           // Per-assertion detail for this eval
           const runsWithExpectations = {};
           for (const config of configGroups) {
-            runsWithExpectations[config] = evalRuns.filter(r => r.configuration === config && r.expectations && r.expectations.length > 0);
+            runsWithExpectations[config] = evalRuns.filter(r => safeText(r.configuration) === config && Array.isArray(r.expectations) && r.expectations.length > 0);
           }
-          const hasAnyExpectations = Object.values(runsWithExpectations).some(runs => runs.length > 0);
-          if (hasAnyExpectations) {
-            // Collect all unique assertion texts across all configs
+          if (Object.values(runsWithExpectations).some(rs => rs.length > 0)) {
             const allAssertions = [];
             const seen = new Set();
             for (const config of configGroups) {
               for (const run of runsWithExpectations[config]) {
-                for (const exp of (run.expectations || [])) {
-                  if (!seen.has(exp.text)) {
-                    seen.add(exp.text);
-                    allAssertions.push(exp.text);
-                  }
+                for (const exp of run.expectations) {
+                  if (!exp || typeof exp !== "object") continue;
+                  const t = safeText(exp.text);
+                  if (!seen.has(t)) { seen.add(t); allAssertions.push(t); }
                 }
               }
             }
 
-            html += '<table class="benchmark-table" style="margin-top: 0.5rem;">';
-            html += "<thead><tr><th>Assertion</th>";
-            for (const config of configGroups) {
-              const label = config.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
-              html += "<th>" + escapeHtml(label) + "</th>";
-            }
-            html += "</tr></thead><tbody>";
-
+            const at = el("table", { cls: "benchmark-table", style: "margin-top: 0.5rem;" });
+            at.appendChild(thead(["Assertion", ...configGroups.map(titleCase)]));
+            const atb = el("tbody");
             for (const assertionText of allAssertions) {
-              html += "<tr><td>" + escapeHtml(assertionText) + "</td>";
-
+              const cells = [tcell(assertionText)];
               for (const config of configGroups) {
-                html += "<td>";
+                const td = el("td");
                 for (const run of runsWithExpectations[config]) {
-                  const exp = (run.expectations || []).find(e => e.text === assertionText);
+                  const exp = run.expectations.find(e => e && safeText(e.text) === assertionText);
                   if (exp) {
-                    const cls = exp.passed ? "benchmark-delta-positive" : "benchmark-delta-negative";
-                    const icon = exp.passed ? "\u2713" : "\u2717";
-                    html += '<span class="' + cls + '" title="Run ' + run.run_number + ': ' + escapeHtml(exp.evidence || "") + '">' + icon + "</span> ";
+                    const ok = exp.passed === true;
+                    td.appendChild(el("span", {
+                      cls: ok ? "benchmark-delta-positive" : "benchmark-delta-negative",
+                      title: "Run " + countOf(run.run_number) + ": " + safeText(exp.evidence),
+                      text: ok ? "✓" : "✗",
+                    }));
+                    td.appendChild(document.createTextNode(" "));
                   } else {
-                    html += "— ";
+                    td.appendChild(document.createTextNode("— "));
                   }
                 }
-                html += "</td>";
+                cells.push(td);
               }
-              html += "</tr>";
+              atb.appendChild(trow(cells));
             }
-            html += "</tbody></table>";
+            at.appendChild(atb);
+            out.push(at);
           }
         }
       }
 
       // Notes
       if (notes.length > 0) {
-        html += '<div class="benchmark-notes">';
-        html += "<h3>Analysis Notes</h3>";
-        html += "<ul>";
-        for (const note of notes) {
-          html += "<li>" + escapeHtml(note) + "</li>";
-        }
-        html += "</ul></div>";
+        const box = el("div", { cls: "benchmark-notes" });
+        box.appendChild(el("h3", { text: "Analysis Notes" }));
+        const ul = el("ul");
+        for (const note of notes) ul.appendChild(el("li", { text: safeText(note) }));
+        box.appendChild(ul);
+        out.push(box);
       }
 
-      container.innerHTML = html;
+      container.replaceChildren(...out);
     }
 
     // ---- Start ----

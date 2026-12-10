@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .generate_report import generate_html
 from .improve_description import improve_description
-from .run_eval import find_project_root, run_eval
+from .run_eval import find_project_root, normalize_eval_set, run_eval
 from .utils import parse_skill_md
 
 
@@ -64,9 +64,17 @@ def run_loop(
     name, original_description, content = parse_skill_md(skill_path)
     current_description = description_override or original_description
 
+    # Validate and assign stable case ids before splitting (results join by id, not query text).
+    eval_set = normalize_eval_set(eval_set)
+
     # Split into train/test if holdout > 0
     if holdout > 0:
         train_set, test_set = split_eval_set(eval_set, holdout)
+        if not train_set:
+            raise ValueError(
+                f"eval set too small for holdout={holdout}: the split leaves no training example "
+                f"({len(eval_set)} cases); add cases or lower --holdout"
+            )
         if verbose:
             print(f"Split: {len(train_set)} train, {len(test_set)} test (holdout={holdout})", file=sys.stderr)
     else:
@@ -100,15 +108,15 @@ def run_loop(
         eval_elapsed = time.time() - t0
 
         # Split results back into train/test by matching queries
-        train_queries_set = {q["query"] for q in train_set}
-        train_result_list = [r for r in all_results["results"] if r["query"] in train_queries_set]
-        test_result_list = [r for r in all_results["results"] if r["query"] not in train_queries_set]
+        train_ids = {q["id"] for q in train_set}
+        train_result_list = [r for r in all_results["results"] if r["id"] in train_ids]
+        test_result_list = [r for r in all_results["results"] if r["id"] not in train_ids]
 
         train_passed = sum(1 for r in train_result_list if r["pass"])
         # Denominators are the planned sample sizes: an errored query is neither pass nor fail,
         # but it never shrinks the total (1 pass + 9 timeouts is 1/10, not 1/1).
         train_total = len(train_set)
-        train_incomplete = [r for r in all_results.get("incomplete", []) if r["query"] in train_queries_set]
+        train_incomplete = [r for r in all_results.get("incomplete", []) if r["id"] in train_ids]
         train_summary = {"passed": train_passed, "failed": train_total - train_passed - len(train_incomplete),
                          "total": train_total, "incomplete": len(train_incomplete)}
         train_results = {"results": train_result_list, "summary": train_summary}
@@ -116,7 +124,7 @@ def run_loop(
         if test_set:
             test_passed = sum(1 for r in test_result_list if r["pass"])
             test_total = len(test_set)
-            test_incomplete = [r for r in all_results.get("incomplete", []) if r["query"] not in train_queries_set]
+            test_incomplete = [r for r in all_results.get("incomplete", []) if r["id"] not in train_ids]
             test_summary = {"passed": test_passed, "failed": test_total - test_passed - len(test_incomplete),
                             "total": test_total, "incomplete": len(test_incomplete)}
             test_results = {"results": test_result_list, "summary": test_summary}
@@ -244,6 +252,10 @@ def run_loop(
         "original_description": original_description,
         "best_description": best["description"],
         "best_score": best_score,
+        # The holdout set picked the winning iteration, so its score is a validation score (optimistic),
+        # not an untouched test score. Key kept as best_test_score for report compatibility.
+        "selection_basis": "validation" if test_set else "train",
+        "best_validation_score": f"{best['test_passed']}/{best['test_total']}" if test_set else None,
         "best_train_score": f"{best['train_passed']}/{best['train_total']}"
         + (f" ({best['train_incomplete']} incomplete)" if best["train_incomplete"] else ""),
         "best_test_score": (f"{best['test_passed']}/{best['test_total']}"
@@ -256,6 +268,19 @@ def run_loop(
         "test_size": len(test_set),
         "history": history,
     }
+
+
+def allocate_results_dir(base_dir: Path, stamp: str) -> Path:
+    """Exclusively create <base_dir>/<stamp>[-n] (mode 0700); never reuse or follow an existing entry."""
+    base_dir.mkdir(parents=True, exist_ok=True)
+    for attempt in range(100):
+        candidate = base_dir / (stamp if attempt == 0 else f"{stamp}-{attempt}")
+        try:
+            candidate.mkdir(mode=0o700)
+        except FileExistsError:
+            continue
+        return candidate
+    raise FileExistsError(f"no free results directory name under {base_dir}")
 
 
 def main():
@@ -287,8 +312,9 @@ def main():
     # Set up live report path
     if args.report != "none":
         if args.report == "auto":
-            timestamp = time.strftime("%Y%m%d_%H%M%S")
-            live_report_path = Path(tempfile.gettempdir()) / f"skill_description_report_{skill_path.name}_{timestamp}.html"
+            # Private (0700) unique directory: no predictable shared-/tmp name to pre-plant a symlink on.
+            report_dir = Path(tempfile.mkdtemp(prefix=f"skill_description_report_{skill_path.name}_"))
+            live_report_path = report_dir / "report.html"
         else:
             live_report_path = Path(args.report)
         # Open the report immediately so the user can watch
@@ -300,8 +326,11 @@ def main():
     # Determine output directory (create before run_loop so logs can be written)
     if args.results_dir:
         timestamp = time.strftime("%Y-%m-%d_%H%M%S")
-        results_dir = Path(args.results_dir) / timestamp
-        results_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            results_dir = allocate_results_dir(Path(args.results_dir), timestamp)
+        except OSError as e:
+            print(f"Error: could not allocate a results directory: {e}", file=sys.stderr)
+            sys.exit(1)
     else:
         results_dir = None
 
