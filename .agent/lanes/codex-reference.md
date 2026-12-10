@@ -331,3 +331,7 @@ Use the narrowest matching canonical profile and keep the object model distinct:
 - Tool contract: `docs/agent-guides/47-AGENT-TOOL-CONTRACT.md`
 
 If a preferred tool is unavailable, use one documented fallback and move on. Do not waste turns rediscovering the same absence. If there is no fallback,
+
+## Polyglot tooling
+
+Language servers/formatters for all languages (PATH, `nix develop .#polyglot-<lang>`, `aq-tool` shims): `docs/agent-guides/49-POLYGLOT-TOOLCHAIN.md`.

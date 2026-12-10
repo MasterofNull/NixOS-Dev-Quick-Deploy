@@ -762,6 +762,7 @@ jobs:
             --only service-manager-sudo-commands-test \
             --only mcp-integrity-baseline-test \
             --only sweep-lanes-test \
+            --only merge-claude-enabled-plugins-test \
             --only tests-misc-a-c \
             --only tests-misc-d-h
 
