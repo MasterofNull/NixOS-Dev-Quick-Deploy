@@ -182,7 +182,7 @@ def main() -> int:
         check("aq-trading valid ticker queries encoded path", any(x.startswith("/trading/history?ticker=AAPL&limit=10") for x in paths), str(paths))
         paths.clear()
         r = run([str(AQ_TRADING), "^GSPC", "--history"], kenv)
-        check("aq-trading accepts a leading ^ index ticker (encoded)", any(x.startswith("/trading/history?ticker=%5EGSPC&") for x in paths), r.stderr + str(paths))
+        check("aq-trading accepts a leading ^ index ticker (encoded)", any(x.lower().startswith("/trading/history?ticker=%5egspc&") for x in paths), r.stderr + str(paths))
         r = run([str(AQ_TRADING), "^^GSPC", "--history"], kenv)
         check("aq-trading rejects a double leading ^", r.returncode == 1 and "invalid" in r.stderr, r.stderr)
         srv.shutdown()

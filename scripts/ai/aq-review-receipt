@@ -735,6 +735,8 @@ def cmd_verify(a) -> int:
             ), reverse=True)
         revoked, rerr = load_revocations(root, a.remote, tip)
         candidates = [json.loads(Path(a.receipt).read_text(encoding="utf-8"))] if a.receipt else published
+        if automatic_reuse and not a.receipt:
+            candidates = [data for data in candidates if data.get("verdict") in {"PASS", "PASS_WITH_FOLLOWUPS"}]
     except (subprocess.SubprocessError, OSError, ValueError) as exc:
         print(f"verify FAILED: cannot read receipt ({exc.__class__.__name__}); failing closed", file=sys.stderr)
         return 1

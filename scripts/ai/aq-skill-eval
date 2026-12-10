@@ -28,6 +28,8 @@ def analyze_skills(skills_dir: Path) -> list[dict]:
             continue
         skill_md = entry / "SKILL.md"
         if not skill_md.is_file():
+            if any(entry.glob("*/SKILL.md")):
+                continue
             results.append({
                 "skill": entry.name,
                 "status": "invalid_missing_skill_md",
