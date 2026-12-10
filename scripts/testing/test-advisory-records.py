@@ -236,6 +236,29 @@ class CatalogPostgres(unittest.TestCase):
         ]
         self.assertIn(later, linked)
 
+    def test_alias_claim_and_merge_audit_events_do_not_collide(self) -> None:
+        target = self.store.accept(assertion("collide-target"))
+        source = self.store.accept(assertion("collide-source"))
+        hypothesis = origin("collide-claim", kind="agent-hypothesis")
+        self.assertEqual(self.store.link_alias(source, target, hypothesis), "quarantined")
+        self.assertEqual(self.store.merge(source, target, hypothesis), "quarantined")
+        events = sorted(item["event"] for item in self.record(source)["aliases"])
+        self.assertEqual(events, ["alias", "merge"])
+        self.assertEqual(self.store.merge(source, target, hypothesis), "quarantined")
+        events = sorted(item["event"] for item in self.record(source)["aliases"])
+        self.assertEqual(events, ["alias", "merge"])
+
+    def test_second_publisher_confirmation_is_merge_evidence(self) -> None:
+        first = self.store.accept(assertion("confirm-first"))
+        second = self.store.accept(assertion("confirm-second"))
+        alias = "CVE-2099-8888"
+        self.assertEqual(self.store.link_alias(first, alias, origin(alias, source="nvd")), "linked")
+        osv = origin(alias, source="osv")
+        self.assertEqual(self.store.link_alias(first, alias, osv), "linked")
+        self.assertEqual(self.store.link_alias(second, alias, osv), "quarantined")
+        self.assertEqual(self.store.merge(second, first, osv), "merged")
+        self.assertEqual(self.record(second)["redirect_to"], first)
+
     def test_package_history_expiry_and_reopening(self) -> None:
         aq_id = self.store.accept(assertion("exposure-history"))
         expires = datetime.now(timezone.utc) + timedelta(days=1)

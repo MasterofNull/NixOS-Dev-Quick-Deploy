@@ -180,6 +180,9 @@ class AdvisoryStore:
         statement: JsonObject = {"alias": alias, "outcome": outcome}
         if reviewer is not None:
             statement["reviewer"] = reviewer
+        if event != "alias":
+            # Part of the fingerprint so an audit row never collides with an alias claim.
+            statement["event"] = event
         assertion = self._append(aq_id, origin, statement)
         self._db.execute(
             """
@@ -204,7 +207,8 @@ class AdvisoryStore:
             if not self._is_publisher_fact(provenance) or (row and self._resolve(cast("str", row[0])) != root):
                 return self._alias_event(root, alias, provenance, "quarantined")
             if row:
-                self._append(root, provenance, {"alias": alias, "outcome": "linked"})
+                # A further publisher confirming a linked alias is evidence merge() reads per publisher.
+                self._alias_event(root, alias, provenance, "confirmed")
                 return "linked"
             return self._alias_event(root, alias, provenance, "linked")
 
@@ -237,8 +241,8 @@ class AdvisoryStore:
                     ON (right_alias.aq_id, right_alias.assertion) = (right_evidence.aq_id, right_evidence.ordinal)
                 WHERE left_alias.aq_id = ANY(%s) AND right_alias.aq_id = ANY(%s)
                     AND left_alias.event = 'alias' AND right_alias.event = 'alias'
-                    AND left_alias.outcome IN ('linked', 'quarantined')
-                    AND right_alias.outcome IN ('linked', 'quarantined')
+                    AND left_alias.outcome IN ('linked', 'confirmed', 'quarantined')
+                    AND right_alias.outcome IN ('linked', 'confirmed', 'quarantined')
                     AND left_evidence.origin @> %s AND right_evidence.origin @> %s
                 ORDER BY left_alias.alias
                 LIMIT 1
