@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-LIB = REPO / "scripts" / "ai" / "lib" / "factory_runner_qa.py"
+LIB = Path(os.environ.get("FACTORY_RUNNER_QA_LIB", str(REPO / "scripts" / "ai" / "lib" / "factory_runner_qa.py")))
 QA_BASH = REPO / "scripts" / "ai" / "_aq-qa-bash"
 NIX = REPO / "nix" / "modules" / "roles" / "factory-runner.nix"
 
@@ -39,7 +39,7 @@ class Scenario:
     """A tmp dir with an instances file and stub systemctl/journalctl."""
 
     def __init__(self, tmp: Path, instances: str | None, list_unit="ok", active="active", journal="up",
-                 invocation="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"):
+                 invocation="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", restart_mid_probe=False):
         self.instances = tmp / "runner-instances"
         if instances is not None:
             self.instances.write_text(instances)
@@ -52,13 +52,26 @@ class Scenario:
             "bus": 'echo "Failed to connect to bus: No such file or directory" >&2; exit 1',
         }[list_unit]
         active_body = {"active": "echo active", "inactive": "echo inactive; exit 3"}[active]
+        if restart_mid_probe:
+            # The first InvocationID read returns the id the journal is scoped to; every later read
+            # returns a new one (the runner restarted while the journal was being read). Count file, no sleeps.
+            counter = tmp / "show-count"
+            show_body = (f'n=$(cat "{counter}" 2>/dev/null || echo 0); echo $((n+1)) > "{counter}"; '
+                         f'if [ "$n" -eq 0 ]; then echo {invocation}; else echo cccccccccccccccccccccccccccccccc; fi')
+        else:
+            show_body = f"echo {invocation}"
         self.systemctl = stub(
             tmp / "systemctl",
-            f'case "$1" in list-unit-files) {list_body};; is-active) {active_body};; show) echo {invocation};; esac',
+            f'case "$1" in list-unit-files) {list_body};; is-active) {active_body};; show) {show_body};; esac',
         )
         journal_body = {
             "up": 'echo "Connected to GitHub"; echo "Listening for Jobs"',
             "down": 'echo "Listening for Jobs"; echo "Runner connect error: Http response code: 401"',
+            "reconnected": 'echo "Runner connect error: Http response code: 401"; echo "Runner reconnected."',
+            "reconnected_listening": 'echo "Runner connect error: Http response code: 401"; echo "Runner reconnected."; '
+                                     'echo "Listening for Jobs"',
+            "error_after_reconnect": 'echo "Runner connect error: Http response code: 401"; echo "Runner reconnected."; '
+                                     'echo "Runner connect error: Http response code: 401"',
             "empty": "exit 0",
             "fail": 'echo "Hint: not seeing messages" >&2; exit 1',
             "none": 'echo "starting"',
@@ -124,6 +137,24 @@ class FactoryRunnerQa(unittest.TestCase):
         st = self.statuses(rows)
         self.assertEqual(st["0.10.72:ouroboros"], "PASS")
         self.assertEqual(st["0.10.72:ouroboros:connected"], "FAIL")
+
+    def _connected(self, rows):
+        return [r for r in rows if r[1].endswith(":connected")][0]
+
+    def test_reconnect_after_connect_error_is_recovered(self):
+        for journal in ("reconnected", "reconnected_listening"):
+            rows = Scenario(self.tmp, "ouroboros\n", journal=journal).evaluate(self.mod)
+            self.assertEqual(self._connected(rows)[0], "PASS", (journal, rows))
+
+    def test_connect_error_after_reconnect_is_still_down(self):
+        rows = Scenario(self.tmp, "ouroboros\n", journal="error_after_reconnect").evaluate(self.mod)
+        self.assertEqual(self._connected(rows)[0], "FAIL", rows)
+
+    def test_invocation_change_during_probe_is_unverified_never_pass(self):
+        rows = Scenario(self.tmp, "ouroboros\n", journal="up", restart_mid_probe=True).evaluate(self.mod)
+        connected = self._connected(rows)
+        self.assertEqual(connected[0], "SKIP", rows)
+        self.assertIn("WARN unverified", connected[3])
 
     def test_unreadable_or_inconclusive_journal_is_unverified_warn_never_pass(self):
         for journal in ("fail", "empty", "none"):

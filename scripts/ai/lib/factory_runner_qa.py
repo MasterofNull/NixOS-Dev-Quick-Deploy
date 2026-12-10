@@ -26,7 +26,7 @@ NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,24}")
 DENIED_RE = re.compile(
     r"\bEACCES\b|\bEPERM\b|permission denied|access denied|operation not permitted|"
     r"interactive authentication required", re.I)
-CONNECTED_RE = re.compile(r"Listening for Jobs", re.I)
+CONNECTED_RE = re.compile(r"Listening for Jobs|Runner reconnected", re.I)
 DISCONNECTED_RE = re.compile(
     r"Runner connect error|Failed to connect|registration has been deleted|"
     r"Http response code: (401|403|404)|Unauthorized|Session .*conflict|Runner registration failed",
@@ -111,6 +111,13 @@ def evaluate(instances_file: str | None = None, systemctl: str | None = None,
         if rc != 0 or not out:
             results.append(("SKIP", cid, cdesc, f"WARN unverified: journal not readable (rc={rc}) {out[:120]}".rstrip()))
             continue
+        # A runner can restart (ephemeral runners do) between the InvocationID lookup and the journal
+        # read; a journal fetched for a superseded invocation must never vouch for the live one.
+        rc2, inv_after = _run([systemctl, "show", "-p", "InvocationID", "--value", unit])
+        if rc2 != 0 or inv_after.strip() != inv:
+            results.append(("SKIP", cid, cdesc, "WARN unverified: the runner restarted during the probe (InvocationID changed)"))
+            continue
+        # Events are read in journal order and the last one wins (connect error, then reconnected = up).
         state, line = None, ""
         for row in out.splitlines():
             if CONNECTED_RE.search(row):

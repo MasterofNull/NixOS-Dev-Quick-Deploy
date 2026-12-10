@@ -64,3 +64,11 @@ report reached                                      # configured-but-missing run
 Post-fix the same two stubs report FAIL (see scripts/testing/test-factory-runner-qa.py: test_discovery_error_is_reported_as_fail_with_diagnostic, test_configured_but_unit_missing_fails). Running that test file against a b9632818a export (module absent) gives `Ran 16 tests ... FAILED (failures=3, errors=13)`; on the fixed tree it gives `Ran 16 tests ... OK`.
 
 Second review round: the journal query is scoped to the active invocation (systemctl show -p InvocationID, journalctl _SYSTEMD_INVOCATION_ID=<id>), so a Listening for Jobs line from a previous run cannot pass a freshly restarted runner; the sandbox SKIP is reserved for explicit permission errors (EACCES/EPERM, Permission denied, Access denied, Interactive authentication required), and Failed to connect to bus is a discovery FAIL with the diagnostic. Tests: scripts/testing/test-factory-runner-qa.py (20 tests; 2 fail on a161fb38d: old-invocation PASS and bus-as-SKIP).
+
+## Runner reconnect recovery and InvocationID recheck (2026-12-10)
+
+`factory_runner_qa.py` treated a journal that ended with `Runner reconnected` after a `Runner connect error` as down. The connected check now counts `Runner reconnected` as up
+(events are read in journal order, last one wins; a connect error after a reconnect is still down). It also re-reads the unit InvocationID after the journal read and reports
+`WARN unverified` when it changed, so a journal fetched for a superseded invocation cannot vouch for a restarted runner. Tests (stubbed systemctl/journalctl, no sleeps):
+reconnect recovered, connect error after reconnect still down, invocation change mid-probe is SKIP and never PASS; `FACTORY_RUNNER_QA_LIB` lets a test point at another copy of the lib.
+`scripts/testing/test-factory-runner-qa.py`: 23 tests OK.
