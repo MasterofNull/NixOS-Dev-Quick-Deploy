@@ -1,29 +1,50 @@
 # Flake refresh before rebuild (2026-12-03)
 
 Slice: `nix flake update` of all inputs, release notes read, our Nix adapted in the same change.
-Base: origin/main 3a0f6d245. Dates are the `lastModified` of each locked rev.
+Refreshed twice: 2026-12-03 (first lock, PR #937 as opened) and again 2026-12-10 after merging origin/main 704f91bdd
+(the first lock was a week old). The tables below describe the 2026-12-10 lock; moves are measured against origin/main's lock. Dates are the `lastModified` of each locked rev.
 
-## Input table (moved inputs)
+## Objective
 
-| Input | Old rev (date) | New rev (date) | Commits |
+Refresh `flake.lock` (all inputs) before the next host rebuild, read the upstream notes for every moved input over the full range
+(removed/renamed options, default changes, migrations), adapt our Nix in the same change, and show the refreshed lock still evaluates
+for the host, the install-VM checks and the other flake outputs. No rebuild or switch is part of this slice.
+
+## Workflow/Session IDs
+
+- Implementer: `Simurg@claude/sonnet#aa34667` (Claude Sonnet 5.5, bounded implementer subagent). Dispatching orchestrator: the main conversation.
+- Branch `chore/flake-refresh-20261203` (PR #937). Local working branch `pr937-fix` in worktree `.claude/worktrees/pr937`, based on origin/chore/flake-refresh-20261203, then merged origin/main (704f91bdd).
+- The 2026-12-03 evidence below was written by an earlier session of the same PR; this refresh section set was added on 2026-12-10.
+- No `aq-session-start`/`aq-hints` run was captured for the refresh itself; no workflow run id exists for it.
+
+## Delegation Decision
+
+Bounded mechanical slice (lock refresh, eval, notes review) executed by a Sonnet-tier implementer under Rule 17 (cheapest correct lane); the orchestrator
+did not self-implement. Local Qwen was not used: it cannot reach GitHub release/compare APIs or run `nix flake update`/`nix eval` against the
+full flake within its capability envelope, so this slice stayed on a remote Claude lane. Review by a different lane is requested at landing (`aq-land`).
+
+## Input table (moved inputs, origin/main lock to 2026-12-10 lock)
+
+| Input | origin/main rev (date) | New rev (date) | Commits |
 |---|---|---|---|
-| nixpkgs (nixos-26.05) | f68407657ad2 (2026-11-16) | 02c2b5b48355 (2026-12-02) | 947 |
-| nixpkgs-unstable | 04906337b6d5 (2026-11-17) | c555305170f8 (2026-12-01) | 10982 (only fast-lane packages reviewed, see below) |
+| nixpkgs (nixos-26.05) | f68407657ad2 (2026-11-16) | 1a679097240b (2026-12-09) | 947 to 02c2b5b48355 (2026-12-02), then 230 more |
+| nixpkgs-unstable | 04906337b6d5 (2026-11-17) | f13cc2263db2 (2026-12-06) | thousands (only fast-lane packages reviewed, see below) |
 | home-manager (release-26.05) | 5643e73425b8 (2026-11-17) | 8427ce843886 (2026-11-30) | 3 |
-| disko | 1dd30c29c88d (2026-11-10) | b4b178f363e2 (2026-11-30) | 6 |
-| disko/nixpkgs | 8c3cede7ddc2 (2026-06-08) | d9479961b0aa (2026-11-29) | n/a |
-| nixos-hardware | 33475966110d (2026-11-18) | 274a52685923 (2026-12-01) | 15 |
-| sops-nix | 7c637afdccdf (2026-11-16) | d797e27c9d03 (2026-12-03) | 5 |
-| nixified-ai (+enable-container-tests) | d65d4b026b18 (2026-11-19) | 0f8828c13521 (2026-12-01) | 30 |
+| disko | 1dd30c29c88d (2026-11-10) | e1bafa5eb173 (2026-12-10) | 6 to b4b178f363e2, then 4 more |
+| disko/nixpkgs | 8c3cede7ddc2 (2026-06-08) | 9215894a320d (2026-12-08) | n/a |
+| nixos-hardware | 33475966110d (2026-11-18) | 0837393fc236 (2026-12-10) | 15 to 274a52685923, then 26 more |
+| nixos-hardware/nixpkgs | b1b875982b17 (2026-09-16) | f13cc2263db2 (2026-12-06) | n/a |
+| sops-nix | 7c637afdccdf (2026-11-16) | c60841d57ffe (2026-12-05) | 5 to d797e27c9d03, then 2 more |
+| nixified-ai (+enable-container-tests) | d65d4b026b18 (2026-11-19) | 58489d37a323 (2026-12-09) | 30 to 0f8828c13521, then 18 more |
 
-Unchanged (already current): crane, flake-compat, flake-parts, hercules-ci-effects, impermanence, lanzaboote, nixos-rocm, pre-commit, rust-overlay, treefmt-nix, home-manager_2 and the other nested nixpkgs.
+Unchanged (already current): crane, flake-compat, flake-parts, hercules-ci-effects, impermanence, lanzaboote, nixos-rocm, pre-commit, rust-overlay, treefmt-nix, home-manager_2 and the other nested nixpkgs/flake-parts inputs.
 
-## Package versions that matter (nix eval against old vs new nixpkgs rev)
+## Package versions that matter (nix eval, origin/main lock vs nixos-26.05 1a679097240b)
 
-| Package | Old | New |
+| Package | origin/main lock | 2026-12-10 lock |
 |---|---|---|
-| kernel (host: `boot.kernelPackages` = linuxPackages_latest) | 7.3.4 | 7.3.7 |
-| linuxPackages (LTS) | 6.18.63 | 6.18.66 |
+| kernel (host: `boot.kernelPackages` = linuxPackages_latest) | 7.3.4 | 7.3.8 |
+| linuxPackages (LTS) | 6.18.63 | 6.18.67 |
 | postgresql_17 (pinned by `nix/overlays/security-fixes.nix`) | 17.12 | 17.12 (NO major change) |
 | llama-cpp | 9190 | 9190 |
 | qdrant | 1.17.1 | 1.17.1 |
@@ -33,7 +54,7 @@ Unchanged (already current): crane, flake-compat, flake-parts, hercules-ci-effec
 | openssh | 10.6p2 | 10.6p2 |
 | sops | 3.13.3 | 3.13.3 |
 
-Running kernel on the host today: 7.3.6 (`uname -r`). Switching activates 7.3.7 after reboot.
+Running kernel on the host today: 7.3.4 (`uname -r`). Switching activates 7.3.8 after reboot.
 
 ## Release-note findings
 
@@ -51,6 +72,17 @@ Running kernel on the host today: 7.3.6 (`uname -r`). Switching activates 7.3.7 
 - nixos-hardware: raspberry-pi, apple/t2, spacemit changes only. Our module is `lenovo-thinkpad-p14s-amd-gen2`, untouched.
   https://github.com/NixOS/nixos-hardware/compare/33475966110d...274a52685923
 - nixified-ai: automated comfyui npins updates only. https://github.com/nixified-ai/flake/compare/d65d4b026b18...0f8828c13521
+
+- 2026-12-10 range (second refresh), full commit lists read via the GitHub compare API:
+  - nixpkgs 26.05 02c2b5b48355..1a679097240b (230 commits, release-26.05 backports): kernels linux_7_3 7.3.7 -> 7.3.8, linux_6_18 -> 6.18.67, linux_6_12/6_6/6_1 point
+    releases; `linux_5_10`/`linux_5_15` removed (we use neither: host is linux_latest 7.3, the LTS lane is 6.18); `nixos/nginx` now prefers P-384 over X25519 and P-256
+    (we do not enable nginx in the host profile); dhcpcd security patches; browser point releases; hugo, mastodon, tor, luanti bumps. No postgresql/redis/qdrant/llama-cpp/systemd/openssh changes (nix eval above agrees).
+  - disko b4b178f363e2..e1bafa5eb173: 4 commits, automated flake-input updates only. The install-VM adaptation in flake.nix (disko testLib rebuilt on our nixpkgs) still evaluates.
+  - sops-nix d797e27c9d03..c60841d57ffe: 2 commits, documentation only (SSH recipients, post-quantum age).
+  - nixos-hardware 274a52685923..0837393fc236: 26 commits: new Acer Predator Helios 300 profile, helios4 kernel 5.15 -> 6.18, tests-only dependabot bumps. Our module (`lenovo-thinkpad-p14s-amd-gen2`) is untouched.
+  - nixified-ai 0f8828c13521..58489d37a323: 18 commits, automated comfyui package updates only.
+  - home-manager: unchanged since the first refresh (8427ce843886).
+  - grafana 13.3.1 -> 13.3.2 (nixpkgs-unstable fast-lane): upstream v13.3.2 release notes list two CVE fixes (CVE-2026-107561, CVE-2026-88960) and provisioning fixes; no config or schema change. nmap 7.991 -> 7.993 (point release). antigravity-ide stays 2.9.0 (already reviewed below).
 
 ## Fast-lane packages (nix/overlays/fast-lane-manifest.nix: active + leaf) under old vs new nixpkgs-unstable
 
@@ -124,3 +156,47 @@ documented lighter-weight equivalent in test.yml and the dry-build passed.
   mosaic (unpinned branch), pi-coding-agent 0.55.3 -> 1.8.0 (major). `aq-pin-watch apply` has no deterministic path for these (applied 0).
 - Intake candidates: github-mcp-readonly 0.20.2 -> 2.3.0 (major), osv-scanner 2.2.4 -> 2.7.1, trivy 0.66.0 -> 0.77.0 (minor, need sign-off).
 - Not run: a full read of the nixpkgs-unstable commit range (10982 commits); reviewed per fast-lane package instead (next section).
+
+## Upstream changes reviewed
+
+- nixpkgs nixos-26.05: 947 + 230 commit subject lines (compare API), kernel 7.3.8 / 6.18.67, removed linux_5_10/5_15, nginx TLS group preference, dhcpcd security patches. No option removed or renamed that our modules use.
+- nixpkgs-unstable: fast-lane packages only (grafana 13.3.2 release notes, nmap, antigravity-ide 2.7.0/2.8.0/2.9.0 changelog); the other fast-lane and leaf packages evaluate to unchanged versions.
+- home-manager release-26.05 (3 commits), sops-nix (7 commits across both refreshes), disko (10 across both), nixos-hardware (41 across both), nixified-ai (48 across both): commit lists read; none touches an option, module or flag we consume.
+- Not reviewed: the full nixpkgs-unstable commit range; reviewed per fast-lane package instead. No upstream source diff was read for nixified-ai (automated npins updates).
+
+## Commands Executed
+
+- `git merge origin/main` in the pr937 worktree (clean, no conflicts); `nix flake update` (log shows each input old -> new rev).
+- `gh api repos/<owner>/<repo>/compare/<old>...<new>` for disko, sops-nix, nixos-hardware, nixified-ai, nixpkgs; `gh release view v13.3.2 --repo grafana/grafana`.
+- `nix-instantiate --eval --strict --json` of a version table against nixpkgs 1a679097240b and f13cc2263db2.
+- Per-output eval, one `nix eval --raw .#<output>` per output with `NIXPKGS_ALLOW_UNFREE=1`:
+  `nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel.drvPath`, `checks.x86_64-linux."aqos-install-vm-disko-plain".drvPath`,
+  `checks.x86_64-linux."aqos-install-vm-disko-luks".drvPath`, `...config.boot.kernelPackages.kernel.version`, `...config.services.postgresql.package.version`,
+  plus a sweep over every `nixosConfigurations`, `homeConfigurations` and `checks` attribute listed by `nix flake show --json`.
+- No `nixos-rebuild`, `nix build`, switch or reboot.
+
+## Validation Evidence
+
+- hyperd-ai-dev toplevel: `/nix/store/s3355nk722wch7r0b1yiqhx4gprd0vsr-nixos-system-hyperd-26.05.20261209.1a67909.drv`.
+- `aqos-install-vm-disko-plain`: `/nix/store/97jq4plb08rj46cp8d0xi9jkxp195iqm-vm-test-run-disko-aqos-install-vm-plain.drv`; `aqos-install-vm-disko-luks`:
+  `/nix/store/23p99611y8r0ddglkr9vr3dff0zzydv3-vm-test-run-disko-aqos-install-vm-luks.drv` (the flake.nix disko testLib adaptation from the first refresh still evaluates, no infinite recursion).
+- Kernel 7.3.8, postgresql 17.12.
+- Sweep: 14 of 15 outputs evaluated; the one reported failure was a bogus `homeConfigurations.type` attribute my sweep script derived from the `flake show` JSON (not a real output), not an evaluation failure.
+- `flake.nix` needed no change from the second refresh.
+- Not run: `nix flake check --all-systems --no-build` and a system build/dry-build on the new lock; the per-output evals are the documented lighter-weight equivalent. The live-overrides build (`path:` ref, includes the gitignored deploy-options.local.nix) is still unvalidated, as in item 4b below; the owner or orchestrator must run it before the rebuild.
+
+## Rollback Plan
+
+Revert the PR (restores the previous `flake.lock` and flake.nix); nothing was activated, so no host rollback is needed. After a later rebuild, boot the previous generation
+(systemd-boot menu or `nixos-rebuild switch --rollback`) to return to the prior kernel and package set.
+
+## Residual Risk
+
+- A full build of the new closure was not run here; build failures that evaluation does not reveal remain possible (the 2026-12-03 dry-build covered an older lock).
+- Kernel 7.3.8 and grafana 13.3.2 take effect only after rebuild/reboot; neither was exercised.
+- The live host config (with the gitignored overrides) has not been evaluated on this lock.
+- The nixpkgs-unstable range was reviewed only for fast-lane packages.
+
+## Hint Feedback
+
+No aq-hints query was made for this refresh and no hint was consumed, so there is no hint feedback to record. Friction noted: the first lock's tier0 python gate fails on merge commits because of main's baseline debt (fixed in slice `fix/python-gate-main-debt`).
