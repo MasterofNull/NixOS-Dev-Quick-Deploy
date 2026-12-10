@@ -22,6 +22,14 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_DOCS_DIR = REPO_ROOT / "docs"
 
 
+def display_path(path: Path) -> Path:
+    resolved = path.resolve()
+    try:
+        return resolved.relative_to(REPO_ROOT)
+    except ValueError:
+        return resolved
+
+
 def iter_docs(docs_root: Path):
     for path in sorted(docs_root.rglob("*.md")):
         if ".git" in path.parts:
@@ -32,7 +40,7 @@ def iter_docs(docs_root: Path):
 def list_documents(docs_root: Path, project: str) -> None:
     print(f"Documents for project '{project}' under {docs_root}")
     for path in iter_docs(docs_root):
-        rel = path.relative_to(REPO_ROOT)
+        rel = display_path(path)
         print(f"- {rel}")
 
 
@@ -42,7 +50,7 @@ def show_document(path: Path) -> None:
     print(dedent(
         f"""
         ----------------------------------------------------------------
-        {path.relative_to(REPO_ROOT)}
+        {display_path(path)}
         ----------------------------------------------------------------
         """
     ))
@@ -57,7 +65,7 @@ def search_documents(docs_root: Path, query: str, limit: int) -> None:
         lowered = text.lower()
         if q not in lowered:
             continue
-        rel = doc.relative_to(REPO_ROOT)
+        rel = display_path(doc)
         lines = text.splitlines()
         found_line = next(
             (
@@ -91,7 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    docs_dir = args.docs
+    docs_dir = args.docs.resolve()
 
     if not docs_dir.exists():
         parser.error(f"Docs directory not found: {docs_dir}")
