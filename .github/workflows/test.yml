@@ -746,6 +746,7 @@ jobs:
       - name: Run manifest checks (shard 4)
         if: matrix.shard == 4
         run: |
+          export PATH="$(pg_config --bindir):$PATH"
           chmod +x scripts/governance/run-ci-checks.sh
           ./scripts/governance/run-ci-checks.sh --all \
             --only ai-stack-health-monitor-tests \
@@ -762,6 +763,7 @@ jobs:
             --only service-manager-sudo-commands-test \
             --only mcp-integrity-baseline-test \
             --only sweep-lanes-test \
+            --only tests-advisory-catalog \
             --only merge-claude-enabled-plugins-test \
             --only tests-misc-a-c \
             --only tests-misc-d-h

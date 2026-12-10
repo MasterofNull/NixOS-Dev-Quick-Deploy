@@ -2,6 +2,7 @@
 """CLI for System 1 High-Frequency Triage Engine (`aq-triage`).
 
 Usage:
+  aq-triage advisory-catalog --help
   aq-triage --status [--json]
   aq-triage --classify "<message>" [--unit "<unit>"] [--json]
   aq-triage --ingest [--limit <N>] [--unit "<unit>"] [--json]
@@ -11,7 +12,10 @@ from __future__ import annotations
 try:  # aq-usage-hook
     import importlib.util as _aqu, os as _aqo
     _aqs = _aqu.spec_from_file_location("aq_usage", _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"))
-    _aqm = _aqu.module_from_spec(_aqs); _aqs.loader.exec_module(_aqm); _aqm.record(__file__, __name__)
+    if _aqs is not None and _aqs.loader is not None:
+        _aqm = _aqu.module_from_spec(_aqs)
+        _aqs.loader.exec_module(_aqm)
+        _aqm.record(__file__, __name__)
 except Exception:
     pass
 
@@ -24,10 +28,14 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO_ROOT / "scripts" / "ai" / "lib"))
 
-from triage_engine import JournalStreamTriage, FastClassifier, health_summary
-
-
 def main() -> int:
+    if sys.argv[1:2] == ["advisory-catalog"]:
+        from advisory_catalog_import import main as catalog_main
+
+        return catalog_main(sys.argv[2:])
+
+    from triage_engine import FastClassifier, JournalStreamTriage
+
     parser = argparse.ArgumentParser(description="System 1 High-Frequency Stream Triage Engine")
     parser.add_argument("--status", action="store_true", help="Print triage engine status and cursor metrics")
     parser.add_argument("--classify", type=str, metavar="MSG", help="Classify a single log message")

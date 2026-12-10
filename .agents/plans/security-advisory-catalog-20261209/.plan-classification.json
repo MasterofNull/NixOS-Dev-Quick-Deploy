@@ -1,0 +1,5 @@
+{
+  "classification": "durable_plan",
+  "tracking_route": "tracker.json",
+  "evidence": "tracker.json declares plan.id=security-advisory-catalog-20261209 with 4 slices; PRD rev3 is PLAN_READY_WITH_FOLLOWUPS (CONSENSUS.md)"
+}
