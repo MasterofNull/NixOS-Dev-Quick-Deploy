@@ -205,6 +205,37 @@ class CatalogPostgres(unittest.TestCase):
         self.assertEqual(self.record(second)["exposures"], before)
         self.assertIn("quarantined", [item["outcome"] for item in self.record(second)["aliases"]])
 
+    def test_quarantined_merges_are_not_shared_alias_evidence(self) -> None:
+        a = self.store.accept(assertion("evidence-a"))
+        b = self.store.accept(assertion("evidence-b"))
+        c = self.store.accept(assertion("evidence-c"))
+        publisher = origin("CVE-2099-5555")
+        self.assertEqual(self.store.merge(b, a, publisher), "quarantined")
+        self.assertEqual(self.store.merge(c, a, publisher), "quarantined")
+        self.assertEqual(self.store.merge(b, c, publisher, reviewer="independent-reviewer"), "quarantined")
+        self.assertEqual(self.store.merge(b, c, publisher), "quarantined")
+        self.assertIsNone(self.record(b)["redirect_to"])
+        self.assertIsNone(self.record(c)["redirect_to"])
+
+    def test_link_alias_records_event_on_redirect_root(self) -> None:
+        root = self.store.accept(assertion("root-record"))
+        moved = self.store.accept(assertion("moved-record"))
+        shared = "CVE-2099-7777"
+        self.assertEqual(self.store.link_alias(root, shared, origin(shared)), "linked")
+        self.assertEqual(self.store.link_alias(moved, shared, origin(shared)), "quarantined")
+        self.assertEqual(
+            self.store.merge(moved, root, origin(shared), reviewer="independent-reviewer"), "merged"
+        )
+        later = "CVE-2099-7778"
+        self.assertEqual(self.store.link_alias(moved, later, origin(later)), "linked")
+        self.assertIn(later, [item["alias"] for item in self.record(root)["aliases"]])
+        self.assertNotIn(later, [item["alias"] for item in self.record(moved)["aliases"]])
+        linked = [
+            item["statement"]["alias"] for item in self.record(root)["assertions"]
+            if item["statement"].get("outcome") == "linked"
+        ]
+        self.assertIn(later, linked)
+
     def test_package_history_expiry_and_reopening(self) -> None:
         aq_id = self.store.accept(assertion("exposure-history"))
         expires = datetime.now(timezone.utc) + timedelta(days=1)
@@ -261,6 +292,87 @@ class CatalogPostgres(unittest.TestCase):
         self.assertEqual(len(snapshot["records"]), len(before["records"]) + 6)
         self.assertEqual(invoke(*seed_import), accepted)
         self.assertEqual(invoke("export"), snapshot)
+
+
+class TriageImport(unittest.TestCase):
+    """The --triage-revision parsers: malformed rows, expires= parsing and replay."""
+
+    ORIGIN = {
+        "source": "internal-review-finding", "locator": "abc123:.agents/plans/cve-triage-20261002/TRIAGE.md",
+        "retrieved_at": "2026-07-14T00:00:00+00:00", "kind": "local-observation", "digest": "2" * 64,
+    }
+    TABLE = (
+        "## Summary table (sorted)\n| package | a | versions | b | c | d | lever | confidence |\n"
+        "|---|---|---|---|---|---|---|---|\n"
+    )
+
+    def setUp(self) -> None:
+        self.importer = importlib.import_module("advisory_catalog_import")
+
+    def test_markdown_malformed_row_and_empty_table_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "malformed triage row"):
+            self.importer._markdown_decisions(self.TABLE + "| pkg | only | three |\n", self.ORIGIN)
+        with self.assertRaisesRegex(ValueError, "no package decisions"):
+            self.importer._markdown_decisions(self.TABLE, self.ORIGIN)
+        row = "| pkg | 1 | 1.0 | 2 | 3 | 4 | bump | high |\n## Per-package evidence notes\n- pkg: why\n"
+        (entry,) = self.importer._markdown_decisions(self.TABLE + row, self.ORIGIN)
+        self.assertEqual(entry["assertions"][0]["statement"]["rationale"], "why")
+        self.assertEqual(entry["assertions"][0]["origin"]["native_id"].rsplit(":", 1)[1], "pkg")
+
+    def grype(self, *reasons: str) -> list[dict[str, Any]]:
+        rules = "".join(
+            f"  - vulnerability: CVE-2099-{n}\n    package:\n      name: pkg{n}\n      version: '1'\n"
+            f"    reason: \"{reason}\"\n" for n, reason in enumerate(reasons)
+        )
+        return self.importer._grype_decisions("ignore:\n" + rules, dict(self.ORIGIN, source="internal-scan"))
+
+    def test_grype_expires_parsing(self) -> None:
+        valid, impossible, repeated, absent = self.grype(
+            "ok expires=2027-02-15", "bad expires=2027-13-45", "twice expires=2027-01-01 expires=2027-01-02", "none"
+        )
+        self.assertEqual(valid["exposures"][0]["expires_at"], "2027-02-16T00:00:00+00:00")
+        self.assertEqual(valid["assertions"][0]["statement"]["expiry"], "2027-02-15")
+        self.assertEqual(valid["assertions"][0]["statement"]["flags"], [])
+        for entry in (impossible, repeated):
+            self.assertNotIn("expires_at", entry["exposures"][0])
+            self.assertEqual(entry["assertions"][0]["statement"]["flags"], ["ambiguous", "undated"])
+        self.assertEqual(absent["assertions"][0]["statement"]["flags"], ["undated"])
+        with self.assertRaisesRegex(ValueError, "requires a package and reason"):
+            self.grype("   ")
+        with self.assertRaisesRegex(ValueError, "expected an ignore list"):
+            self.importer._grype_decisions("ignore: nope\n", self.ORIGIN)
+
+    def test_revision_import_replay_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="aq-triage-repo-", dir="/tmp") as temp:
+            repo = Path(temp)
+            files = {
+                self.importer.TRIAGE_PATH: self.TABLE + "| pkg | 1 | 1.0 | 2 | 3 | 4 | bump | high |\n",
+                self.importer.GRYPE_PATH: (
+                    "ignore:\n  - vulnerability: CVE-2099-1\n    package:\n      name: pkg\n"
+                    "      version: '1'\n    reason: \"r expires=2027-02-15\"\n"
+                ),
+            }
+            for name, text in files.items():
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text(text)
+            git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            subprocess.run([*git, "init", "-q"], check=True, timeout=20)
+            subprocess.run([*git, "add", "-A"], check=True, timeout=20)
+            subprocess.run([*git, "commit", "-q", "-m", "fixture"], check=True, timeout=20)
+            first = self.importer.repository_triage("HEAD", repo)
+            self.assertEqual(first, self.importer.repository_triage("HEAD", repo))
+        self.assertEqual(len(first), 2)
+        with disposable_postgres() as options:
+            psycopg = importlib.import_module("psycopg")
+            with psycopg.connect(**options) as conn:
+                for statement in migration_sql():
+                    conn.execute(statement)
+                store = importlib.import_module("advisory_records").AdvisoryStore(conn)
+                ids = store.import_triage(first)
+                snapshot = store.export()
+                self.assertEqual(store.import_triage(first), ids)
+                self.assertEqual(store.export(), snapshot)
+                self.assertEqual(len(set(ids)), 2)
 
 
 class GateMutation(unittest.TestCase):

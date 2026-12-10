@@ -174,7 +174,8 @@ class AdvisoryStore:
         return origin["kind"] == "upstream-fact" and not self._origins[source] and not source.startswith("internal-")
 
     def _alias_event(
-        self, aq_id: str, alias: str, origin: JsonObject, outcome: str, reviewer: str | None = None
+        self, aq_id: str, alias: str, origin: JsonObject, outcome: str, reviewer: str | None = None,
+        event: str = "alias",
     ) -> str:
         statement: JsonObject = {"alias": alias, "outcome": outcome}
         if reviewer is not None:
@@ -182,10 +183,10 @@ class AdvisoryStore:
         assertion = self._append(aq_id, origin, statement)
         self._db.execute(
             """
-            INSERT INTO advisory_aliases (aq_id, assertion, alias, outcome)
-            VALUES (%s, %s, %s, %s) ON CONFLICT (aq_id, assertion) DO NOTHING
+            INSERT INTO advisory_aliases (aq_id, assertion, alias, outcome, event)
+            VALUES (%s, %s, %s, %s, %s) ON CONFLICT (aq_id, assertion) DO NOTHING
             """,
-            (aq_id, assertion, alias, outcome),
+            (aq_id, assertion, alias, outcome, event),
         )
         return outcome
 
@@ -201,11 +202,11 @@ class AdvisoryStore:
                 "SELECT aq_id FROM advisory_aliases WHERE alias = %s AND outcome = 'linked'", (alias,)
             ).fetchone()
             if not self._is_publisher_fact(provenance) or (row and self._resolve(cast("str", row[0])) != root):
-                return self._alias_event(aq_id, alias, provenance, "quarantined")
+                return self._alias_event(root, alias, provenance, "quarantined")
             if row:
-                self._append(aq_id, provenance, {"alias": alias, "outcome": "linked"})
+                self._append(root, provenance, {"alias": alias, "outcome": "linked"})
                 return "linked"
-            return self._alias_event(aq_id, alias, provenance, "linked")
+            return self._alias_event(root, alias, provenance, "linked")
 
     def _resolve_locked(self, aq_id: str) -> str:
         self._lock()
@@ -220,7 +221,7 @@ class AdvisoryStore:
             source = self._resolve_locked(aq_id)
             target = self._resolve(into_id)
             if not self._is_publisher_fact(provenance):
-                return self._alias_event(aq_id, into_id, provenance, "quarantined")
+                return self._alias_event(source, into_id, provenance, "quarantined", event="merge")
             members = self._members(source)
             target_members = self._members(target)
             identity = Jsonb({key: provenance[key] for key in ("source", "native_id", "locator", "kind", "digest")})
@@ -235,7 +236,9 @@ class AdvisoryStore:
                 JOIN advisory_assertions right_evidence
                     ON (right_alias.aq_id, right_alias.assertion) = (right_evidence.aq_id, right_evidence.ordinal)
                 WHERE left_alias.aq_id = ANY(%s) AND right_alias.aq_id = ANY(%s)
-                    AND left_alias.outcome <> 'merged' AND right_alias.outcome <> 'merged'
+                    AND left_alias.event = 'alias' AND right_alias.event = 'alias'
+                    AND left_alias.outcome IN ('linked', 'quarantined')
+                    AND right_alias.outcome IN ('linked', 'quarantined')
                     AND left_evidence.origin @> %s AND right_evidence.origin @> %s
                 ORDER BY left_alias.alias
                 LIMIT 1
@@ -243,7 +246,7 @@ class AdvisoryStore:
                 (members, target_members, identity, identity),
             ).fetchone()
             if shared_alias is None:
-                return self._alias_event(aq_id, into_id, provenance, "quarantined")
+                return self._alias_event(source, into_id, provenance, "quarantined", event="merge")
             hypothesis = self._db.execute(
                 """
                 SELECT 1 FROM advisory_aliases a JOIN advisory_assertions s
@@ -257,10 +260,10 @@ class AdvisoryStore:
                 (members, target_members, target_members, members, members + target_members, shared_alias[0]),
             ).fetchone()
             if hypothesis is not None and reviewer is None:
-                return self._alias_event(aq_id, into_id, provenance, "quarantined")
+                return self._alias_event(source, into_id, provenance, "quarantined", event="merge")
             if source != target:
                 self._db.execute("UPDATE advisory_records SET redirect_to = %s WHERE aq_id = %s", (target, source))
-            return self._alias_event(aq_id, into_id, provenance, "merged", reviewer)
+            return self._alias_event(source, into_id, provenance, "merged", reviewer, event="merge")
 
     def _members(self, root: str) -> list[str]:
         rows = self._db.execute(

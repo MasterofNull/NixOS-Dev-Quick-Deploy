@@ -190,7 +190,7 @@ def main(argv: list[str]) -> int:
     sources.add_argument("--triage-revision", help="Import repository triage and Grype ignores from a Git revision")
     importer.add_argument(
         "--dry-run", action="store_true",
-        help="Roll back imported rows. PostgreSQL still advances the ID sequence, so use a disposable database.",
+        help="Roll back imported rows. AQ ids roll back with the transaction; only the assertion ordinal identity leaves harmless gaps.",
     )
     commands.add_parser("export")
     args = parser.parse_args(argv)

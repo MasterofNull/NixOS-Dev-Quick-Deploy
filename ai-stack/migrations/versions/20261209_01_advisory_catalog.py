@@ -56,6 +56,8 @@ UPGRADE_SQL = (
         assertion BIGINT NOT NULL,
         alias TEXT NOT NULL CHECK (alias <> ''),
         outcome TEXT NOT NULL CHECK (outcome IN ('linked', 'quarantined', 'merged')),
+        event TEXT NOT NULL DEFAULT 'alias' CHECK (event IN ('alias', 'merge')),
+        CHECK (event = 'alias' OR outcome IN ('quarantined', 'merged')),
         PRIMARY KEY (aq_id, assertion),
         FOREIGN KEY (aq_id, assertion) REFERENCES advisory_assertions (aq_id, ordinal)
     )
