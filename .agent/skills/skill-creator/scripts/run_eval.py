@@ -59,6 +59,8 @@ def normalize_eval_set(eval_set: list[dict]) -> list[dict]:
     Duplicate query text (same or conflicting labels) and duplicate ids are rejected up front,
     so results can be aggregated and split by id rather than by text.
     """
+    if not isinstance(eval_set, list) or not eval_set:
+        raise ValueError("eval set is empty: nothing to score (an empty set must never read as all passed)")
     out: list[dict] = []
     seen_ids: set[str] = set()
     seen_queries: dict[str, str] = {}
@@ -317,6 +319,17 @@ def run_single_query(
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+def positive_int(value) -> int:
+    """argparse type: an integer >= 1."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {value!r}") from None
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {n}")
+    return n
+
+
 def run_eval(
     eval_set: list[dict],
     skill_name: str,
@@ -329,6 +342,10 @@ def run_eval(
     model: str | None = None,
 ) -> dict:
     """Run the full eval set and return results."""
+    if not isinstance(runs_per_query, int) or isinstance(runs_per_query, bool) or runs_per_query < 1:
+        raise ValueError(f"runs_per_query must be a positive integer, got {runs_per_query!r}")
+    if not isinstance(num_workers, int) or isinstance(num_workers, bool) or num_workers < 1:
+        raise ValueError(f"num_workers must be a positive integer, got {num_workers!r}")
     eval_set = normalize_eval_set(eval_set)
     results = []
 
@@ -393,7 +410,10 @@ def run_eval(
         })
 
     passed = sum(1 for r in results if r["pass"])
-    total = len(results)
+    # The denominator is the planned case count: an errored case is neither pass nor fail, but it
+    # never shrinks the total (1 pass + 9 worker errors is 1/10, not 1/1).
+    total = len(eval_set)
+    failed = total - passed - len(incomplete)
 
     return {
         "skill_name": skill_name,
@@ -403,7 +423,7 @@ def run_eval(
         "summary": {
             "total": total,
             "passed": passed,
-            "failed": total - passed,
+            "failed": failed,
             "incomplete": len(incomplete),
         },
     }
@@ -414,9 +434,9 @@ def main():
     parser.add_argument("--eval-set", required=True, help="Path to eval set JSON file")
     parser.add_argument("--skill-path", required=True, help="Path to skill directory")
     parser.add_argument("--description", default=None, help="Override description to test")
-    parser.add_argument("--num-workers", type=int, default=10, help="Number of parallel workers")
+    parser.add_argument("--num-workers", type=positive_int, default=10, help="Number of parallel workers")
     parser.add_argument("--timeout", type=int, default=30, help="Timeout per query in seconds")
-    parser.add_argument("--runs-per-query", type=int, default=3, help="Number of runs per query")
+    parser.add_argument("--runs-per-query", type=positive_int, default=3, help="Number of runs per query")
     parser.add_argument("--trigger-threshold", type=float, default=0.5, help="Trigger rate threshold")
     parser.add_argument("--model", default=None, help="Model to use for claude -p (default: user's configured model)")
     parser.add_argument("--verbose", action="store_true", help="Print progress to stderr")
@@ -450,7 +470,8 @@ def main():
 
     if args.verbose:
         summary = output["summary"]
-        print(f"Results: {summary['passed']}/{summary['total']} passed", file=sys.stderr)
+        print(f"Results: {summary['passed']}/{summary['total']} passed, {summary['failed']} failed, "
+              f"{summary['incomplete']} incomplete", file=sys.stderr)
         for r in output["results"]:
             status = "PASS" if r["pass"] else "FAIL"
             rate_str = f"{r['triggers']}/{r['runs']}"

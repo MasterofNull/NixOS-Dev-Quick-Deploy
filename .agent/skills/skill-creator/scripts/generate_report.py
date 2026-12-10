@@ -262,11 +262,15 @@ def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") 
         <tbody>
 """)
 
-    # Find best iteration for highlighting
+    # Find best iteration for highlighting; an iteration with incomplete cases is only eligible
+    # when every iteration is incomplete (same rule as run_loop).
     if test_queries:
-        best_iter = max(history, key=lambda h: h.get("test_passed") or 0).get("iteration") if history else None
+        score_key, inc_key = "test_passed", "test_incomplete"
     else:
-        best_iter = max(history, key=lambda h: h.get("train_passed", h.get("passed", 0))).get("iteration") if history else None
+        score_key, inc_key = "train_passed", "train_incomplete"
+    complete = [h for h in history if not h.get(inc_key)]
+    pool = complete or history
+    best_iter = max(pool, key=lambda h: h.get(score_key, h.get("passed", 0)) or 0).get("iteration") if pool else None
 
     # Add rows for each iteration
     for h in history:

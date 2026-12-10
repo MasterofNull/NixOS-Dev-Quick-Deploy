@@ -20,7 +20,7 @@ if not __package__:
 
 from .generate_report import generate_html
 from .improve_description import improve_description
-from .run_eval import find_project_root, normalize_eval_set, run_eval
+from .run_eval import find_project_root, normalize_eval_set, positive_int, run_eval
 from .utils import parse_skill_md
 
 
@@ -67,7 +67,13 @@ def run_loop(
     name, original_description, content = parse_skill_md(skill_path)
     current_description = description_override or original_description
 
-    # Validate and assign stable case ids before splitting (results join by id, not query text).
+    if not isinstance(max_iterations, int) or max_iterations < 1:
+        raise ValueError(f"max_iterations must be a positive integer, got {max_iterations!r}")
+    if not 0 <= holdout < 1:
+        raise ValueError(f"holdout must be in [0, 1), got {holdout!r}")
+
+    # Validate (an empty set is rejected) and assign stable case ids before splitting
+    # (results join by id, not query text).
     eval_set = normalize_eval_set(eval_set)
 
     # Split into train/test if holdout > 0
@@ -83,6 +89,8 @@ def run_loop(
     else:
         train_set = eval_set
         test_set = []
+    if not train_set:
+        raise ValueError("empty training set: nothing to score")
 
     history = []
     exit_reason = "unknown"
@@ -291,10 +299,10 @@ def main():
     parser.add_argument("--eval-set", required=True, help="Path to eval set JSON file")
     parser.add_argument("--skill-path", required=True, help="Path to skill directory")
     parser.add_argument("--description", default=None, help="Override starting description")
-    parser.add_argument("--num-workers", type=int, default=10, help="Number of parallel workers")
+    parser.add_argument("--num-workers", type=positive_int, default=10, help="Number of parallel workers")
     parser.add_argument("--timeout", type=int, default=30, help="Timeout per query in seconds")
-    parser.add_argument("--max-iterations", type=int, default=5, help="Max improvement iterations")
-    parser.add_argument("--runs-per-query", type=int, default=3, help="Number of runs per query")
+    parser.add_argument("--max-iterations", type=positive_int, default=5, help="Max improvement iterations")
+    parser.add_argument("--runs-per-query", type=positive_int, default=3, help="Number of runs per query")
     parser.add_argument("--trigger-threshold", type=float, default=0.5, help="Trigger rate threshold")
     parser.add_argument("--holdout", type=float, default=0.4, help="Fraction of eval set to hold out for testing (0 to disable)")
     parser.add_argument("--model", required=True, help="Model for improvement")
