@@ -32,6 +32,7 @@ def query_cache(monkeypatch):
     spec = importlib.util.spec_from_file_location(
         "_query_quality_cache", COORDINATOR / "extensions/quality_cache.py"
     )
+    assert spec is not None and spec.loader is not None
     cache = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, cache)
     spec.loader.exec_module(cache)
