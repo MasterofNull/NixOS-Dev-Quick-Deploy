@@ -1,4 +1,16 @@
-"""Transactional security advisory catalog backed by the existing AIDB Postgres."""
+"""Transactional security advisory catalog backed by the existing AIDB Postgres.
+
+Trust-model invariants (every authorization or trust decision below implements exactly these):
+
+I1. An alias assertion's identity is (root aq_id, alias, publisher identity, event). An identical repeat
+    is a no-op: no new row and no audit change. A different publisher asserting an existing link
+    records one 'confirmed' evidence row, once per publisher.
+I2. A merge of A and B is authorized iff an alias was asserted with event 'alias' and an allowlisted
+    outcome (linked, confirmed, quarantined) on BOTH roots by the SAME publisher identity, AND no
+    agent-hypothesis was asserted on ANY alias present on both sides, unless a reviewer is given.
+I3. Merge is idempotent: if A and B already resolve to the same root, return 'merged' and write nothing.
+I4. Audit rows (event 'merge') are never evidence and never count as a hypothesis.
+"""
 
 from __future__ import annotations
 
@@ -193,21 +205,36 @@ class AdvisoryStore:
         )
         return outcome
 
+    @staticmethod
+    def _identity(provenance: JsonObject) -> Jsonb:
+        # retrieved_at is excluded: re-fetching the same publisher record is the same assertion.
+        return Jsonb({key: provenance[key] for key in ("source", "native_id", "locator", "kind", "digest")})
+
     def link_alias(self, aq_id: str, alias: str, origin: JsonObject) -> str:
-        """Record a publisher's alias assertion, quarantining ambiguous links."""
+        """Record a publisher alias assertion (invariant I1)."""
         provenance = self._origin(origin)
         alias = _text(alias, "alias").strip()
         if alias.upper().startswith(("CVE-", "GHSA-")):
             alias = alias.upper()
         with self._db.transaction():
             root = self._resolve_locked(aq_id)
+            prior = self._db.execute(
+                """
+                SELECT a.outcome FROM advisory_aliases a JOIN advisory_assertions s
+                    ON (a.aq_id, a.assertion) = (s.aq_id, s.ordinal)
+                WHERE a.event = 'alias' AND a.alias = %s AND a.aq_id = ANY(%s) AND s.origin @> %s
+                ORDER BY a.assertion LIMIT 1
+                """,
+                (alias, self._members(root), self._identity(provenance)),
+            ).fetchone()
+            if prior is not None:
+                return "quarantined" if prior[0] == "quarantined" else "linked"
             row = self._db.execute(
                 "SELECT aq_id FROM advisory_aliases WHERE alias = %s AND outcome = 'linked'", (alias,)
             ).fetchone()
             if not self._is_publisher_fact(provenance) or (row and self._resolve(cast("str", row[0])) != root):
                 return self._alias_event(root, alias, provenance, "quarantined")
             if row:
-                # A further publisher confirming a linked alias is evidence merge() reads per publisher.
                 self._alias_event(root, alias, provenance, "confirmed")
                 return "linked"
             return self._alias_event(root, alias, provenance, "linked")
@@ -217,21 +244,25 @@ class AdvisoryStore:
         return self._resolve(aq_id)
 
     def merge(self, aq_id: str, into_id: str, origin: JsonObject, *, reviewer: str | None = None) -> str:
-        """Record an identity decision based on a pinned publisher assertion."""
+        """Record an identity decision based on a pinned publisher assertion (invariants I2-I4)."""
         provenance = self._origin(origin)
         if reviewer is not None:
             _text(reviewer, "reviewer")
         with self._db.transaction():
             source = self._resolve_locked(aq_id)
             target = self._resolve(into_id)
+            if source == target:
+                return "merged"
             if not self._is_publisher_fact(provenance):
                 return self._alias_event(source, into_id, provenance, "quarantined", event="merge")
             members = self._members(source)
             target_members = self._members(target)
-            identity = Jsonb({key: provenance[key] for key in ("source", "native_id", "locator", "kind", "digest")})
+            identity = self._identity(provenance)
+            # I2: the same publisher identity asserted an alias, as an alias event with an
+            # allowlisted outcome, on both roots. Merge audit rows (event 'merge') never match.
             shared_alias = self._db.execute(
                 """
-                SELECT left_alias.alias
+                SELECT 1
                 FROM advisory_aliases left_alias
                 JOIN advisory_aliases right_alias ON right_alias.alias = left_alias.alias
                     AND right_alias.aq_id <> left_alias.aq_id
@@ -244,29 +275,31 @@ class AdvisoryStore:
                     AND left_alias.outcome IN ('linked', 'confirmed', 'quarantined')
                     AND right_alias.outcome IN ('linked', 'confirmed', 'quarantined')
                     AND left_evidence.origin @> %s AND right_evidence.origin @> %s
-                ORDER BY left_alias.alias
                 LIMIT 1
                 """,
                 (members, target_members, identity, identity),
             ).fetchone()
             if shared_alias is None:
                 return self._alias_event(source, into_id, provenance, "quarantined", event="merge")
+            # I2: an agent hypothesis on ANY alias present on both sides requires a reviewer.
             hypothesis = self._db.execute(
                 """
                 SELECT 1 FROM advisory_aliases a JOIN advisory_assertions s
                     ON (a.aq_id, a.assertion) = (s.aq_id, s.ordinal)
-                WHERE a.outcome = 'quarantined' AND s.origin->>'kind' = 'agent-hypothesis'
-                    AND ((a.aq_id = ANY(%s) AND a.alias = ANY(%s))
-                      OR (a.aq_id = ANY(%s) AND a.alias = ANY(%s))
-                      OR (a.aq_id = ANY(%s) AND a.alias = %s))
+                WHERE a.event = 'alias' AND s.origin->>'kind' = 'agent-hypothesis'
+                    AND a.aq_id = ANY(%s)
+                    AND a.alias IN (
+                        SELECT alias FROM advisory_aliases WHERE event = 'alias' AND aq_id = ANY(%s)
+                        INTERSECT
+                        SELECT alias FROM advisory_aliases WHERE event = 'alias' AND aq_id = ANY(%s)
+                    )
                 LIMIT 1
                 """,
-                (members, target_members, target_members, members, members + target_members, shared_alias[0]),
+                (members + target_members, members, target_members),
             ).fetchone()
             if hypothesis is not None and reviewer is None:
                 return self._alias_event(source, into_id, provenance, "quarantined", event="merge")
-            if source != target:
-                self._db.execute("UPDATE advisory_records SET redirect_to = %s WHERE aq_id = %s", (target, source))
+            self._db.execute("UPDATE advisory_records SET redirect_to = %s WHERE aq_id = %s", (target, source))
             return self._alias_event(source, into_id, provenance, "merged", reviewer, event="merge")
 
     def _members(self, root: str) -> list[str]:

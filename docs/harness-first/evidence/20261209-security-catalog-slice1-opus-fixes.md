@@ -18,3 +18,13 @@ Output lines:
 - `AssertionError: Lists differ: [alias] != [alias, merge]` (test_alias_claim_and_merge_audit_events_do_not_collide; quotes elided)
 - `AssertionError: quarantined != merged` (test_second_publisher_confirmation_is_merge_evidence; quotes elided)
 Summary: Ran 14 tests, FAILED (failures=2). After the fix: Ran 14 tests, OK.
+
+## Third Codex round (3feb7fd2a): invariants rewrite
+The trust model is now stated as I1-I4 at the top of scripts/ai/lib/advisory_records.py and implemented exactly: identical assertion repeat is a no-op (confirmation once per publisher identity); merge authorization needs same-publisher alias evidence on both roots and no agent-hypothesis on any alias present on both sides unless a reviewer is given; merge replay on an already-merged pair returns merged and writes nothing; audit rows are never evidence or hypotheses.
+
+Pre-fix run on 3feb7fd2a (same nix shell command as above), Ran 18, FAILED failures=4:
+- test_i1_identical_assertion_repeat_is_a_noop_and_confirmation_is_once_per_publisher: AssertionError, record differs after an identical repeat
+- test_i2_hypothesis_on_any_shared_alias_blocks_merge_without_reviewer: AssertionError: merged != quarantined
+- test_i2_merge_audit_rows_are_not_hypotheses: AssertionError: quarantined != merged
+- test_i3_merge_replay_is_idempotent: AssertionError: quarantined != merged
+After the rewrite: Ran 18 tests, OK.

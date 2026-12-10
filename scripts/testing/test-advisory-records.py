@@ -192,6 +192,9 @@ class CatalogPostgres(unittest.TestCase):
         )
         self.assertEqual(self.store.link_alias(second, alias, origin(alias)), "quarantined")
         self.assertEqual(
+            self.store.link_alias(second, alias, origin(alias, kind="agent-hypothesis")), "quarantined"
+        )
+        self.assertEqual(
             self.store.merge(second, first, origin(alias, kind="agent-hypothesis")), "quarantined"
         )
         self.assertIsNone(self.record(second)["redirect_to"])
@@ -258,6 +261,63 @@ class CatalogPostgres(unittest.TestCase):
         self.assertEqual(self.store.link_alias(second, alias, osv), "quarantined")
         self.assertEqual(self.store.merge(second, first, osv), "merged")
         self.assertEqual(self.record(second)["redirect_to"], first)
+
+    def alias_rows(self, aq_id: str) -> list[tuple[str, str, str]]:
+        return [(item["event"], item["outcome"], item["alias"]) for item in self.record(aq_id)["aliases"]]
+
+    def test_i1_identical_assertion_repeat_is_a_noop_and_confirmation_is_once_per_publisher(self) -> None:
+        a = self.store.accept(assertion("i1-a"))
+        alias = "CVE-2099-0101"
+        nvd, osv = origin(alias, source="nvd"), origin(alias, source="osv")
+        self.assertEqual(self.store.link_alias(a, alias, nvd), "linked")
+        self.assertEqual(self.store.link_alias(a, alias, osv), "linked")
+        snapshot = self.record(a)
+        self.assertEqual(self.store.link_alias(a, alias, nvd), "linked")
+        self.assertEqual(self.store.link_alias(a, alias, osv), "linked")
+        self.assertEqual(self.record(a), snapshot)
+        self.assertEqual(
+            sorted(outcome for _, outcome, _ in self.alias_rows(a)), ["confirmed", "linked"]
+        )
+
+    def test_i2_hypothesis_on_any_shared_alias_blocks_merge_without_reviewer(self) -> None:
+        a = self.store.accept(assertion("i2-a"))
+        b = self.store.accept(assertion("i2-b"))
+        publisher = origin("i2-publisher")
+        first, second = "CVE-2099-0201", "CVE-2099-0202"
+        for alias in (first, second):
+            self.assertEqual(self.store.link_alias(a, alias, publisher), "linked")
+            self.assertEqual(self.store.link_alias(b, alias, publisher), "quarantined")
+        hypothesis = origin("i2-hypothesis", kind="agent-hypothesis")
+        self.assertEqual(self.store.link_alias(b, second, hypothesis), "quarantined")
+        self.assertEqual(self.store.merge(b, a, publisher), "quarantined")
+        self.assertIsNone(self.record(b)["redirect_to"])
+        self.assertEqual(self.store.merge(b, a, publisher, reviewer="independent-reviewer"), "merged")
+        self.assertEqual(self.record(b)["redirect_to"], a)
+
+    def test_i2_merge_audit_rows_are_not_hypotheses(self) -> None:
+        a = self.store.accept(assertion("i2b-a"))
+        b = self.store.accept(assertion("i2b-b"))
+        alias = "CVE-2099-0211"
+        publisher = origin(alias)
+        self.assertEqual(self.store.link_alias(a, alias, publisher), "linked")
+        self.assertEqual(self.store.link_alias(b, alias, publisher), "quarantined")
+        hypothesis = origin("i2b-hypothesis", kind="agent-hypothesis")
+        self.assertEqual(self.store.merge(b, a, hypothesis), "quarantined")
+        self.assertEqual(self.store.merge(b, a, publisher), "merged")
+
+    def test_i3_merge_replay_is_idempotent(self) -> None:
+        a = self.store.accept(assertion("i3-a"))
+        b = self.store.accept(assertion("i3-b"))
+        alias = "CVE-2099-0301"
+        publisher = origin(alias)
+        self.assertEqual(self.store.link_alias(a, alias, publisher), "linked")
+        self.assertEqual(self.store.link_alias(b, alias, publisher), "quarantined")
+        self.assertEqual(self.store.link_alias(b, alias, origin("i3-hyp", kind="agent-hypothesis")), "quarantined")
+        self.assertEqual(self.store.merge(b, a, publisher, reviewer="independent-reviewer"), "merged")
+        snapshot = (self.record(a), self.record(b))
+        self.assertEqual(self.store.merge(b, a, publisher), "merged")
+        self.assertEqual(self.store.merge(b, a, publisher, reviewer="independent-reviewer"), "merged")
+        self.assertEqual((self.record(a), self.record(b)), snapshot)
 
     def test_package_history_expiry_and_reopening(self) -> None:
         aq_id = self.store.accept(assertion("exposure-history"))
