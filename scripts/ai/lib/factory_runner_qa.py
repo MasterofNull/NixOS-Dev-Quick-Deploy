@@ -26,7 +26,11 @@ NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,24}")
 DENIED_RE = re.compile(
     r"\bEACCES\b|\bEPERM\b|permission denied|access denied|operation not permitted|"
     r"interactive authentication required", re.I)
-CONNECTED_RE = re.compile(r"Listening for Jobs|Runner reconnected", re.I)
+# The runner writes whole-message status records, optionally prefixed with "YYYY-MM-DD HH:MM:SSZ: ".
+# Only a complete record counts as connected, and any row containing a failure marker is never connected
+# (so "Failed to connect; retrying before Listening for Jobs" is down, not up).
+CONNECTED_RE = re.compile(
+    r"^(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z?: )?(?:Listening for Jobs|Runner reconnected)\.?\s*$", re.I)
 DISCONNECTED_RE = re.compile(
     r"Runner connect error|Failed to connect|registration has been deleted|"
     r"Http response code: (401|403|404)|Unauthorized|Session .*conflict|Runner registration failed",
@@ -81,8 +85,9 @@ def evaluate(instances_file: str | None = None, systemctl: str | None = None,
         if DENIED_RE.search(out):
             results.append(("SKIP", rid, f"{desc} unit {unit} installed", "systemd probe denied in current sandbox"))
             continue
-        if unit not in out:
-            if rc in (0, 1):
+        listed = rc == 0 and any(row.split()[:1] == [unit] for row in out.splitlines())
+        if not listed:
+            if rc in (0, 1) and unit not in out:
                 reason = f"configured instance has no installed unit (rebuild pending?): {out[:160]}"
             else:
                 reason = f"unit discovery failed rc={rc}: {out[:160]}"
@@ -120,10 +125,10 @@ def evaluate(instances_file: str | None = None, systemctl: str | None = None,
         # Events are read in journal order and the last one wins (connect error, then reconnected = up).
         state, line = None, ""
         for row in out.splitlines():
-            if CONNECTED_RE.search(row):
-                state, line = "up", row
-            elif DISCONNECTED_RE.search(row):
+            if DISCONNECTED_RE.search(row):
                 state, line = "down", row
+            elif CONNECTED_RE.match(row.strip()):
+                state, line = "up", row
         if state == "up":
             results.append(("PASS", cid, cdesc, ""))
         elif state == "down":

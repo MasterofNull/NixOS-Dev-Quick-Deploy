@@ -46,6 +46,7 @@ class Scenario:
         list_body = {
             "ok": 'echo "$2 enabled enabled"',
             "missing": "exit 0",
+            "nonzero_names_unit": 'echo "Failed to list $2: Unit file $2 changed on disk" >&2; exit 5',
             "error": 'echo "Failed to list unit files: Bad message" >&2; exit 5',
             "denied": 'echo "Operation not permitted" >&2; exit 1',
             "perm": 'echo "Access denied" >&2; exit 1',
@@ -72,6 +73,8 @@ class Scenario:
                                      'echo "Listening for Jobs"',
             "error_after_reconnect": 'echo "Runner connect error: Http response code: 401"; echo "Runner reconnected."; '
                                      'echo "Runner connect error: Http response code: 401"',
+            "ambiguous": 'echo "Failed to connect; retrying before Listening for Jobs"',
+            "timestamped_up": 'echo "2026-12-10 12:00:00Z: Listening for Jobs"',
             "empty": "exit 0",
             "fail": 'echo "Hint: not seeing messages" >&2; exit 1',
             "none": 'echo "starting"',
@@ -149,6 +152,20 @@ class FactoryRunnerQa(unittest.TestCase):
     def test_connect_error_after_reconnect_is_still_down(self):
         rows = Scenario(self.tmp, "ouroboros\n", journal="error_after_reconnect").evaluate(self.mod)
         self.assertEqual(self._connected(rows)[0], "FAIL", rows)
+
+    def test_ambiguous_failure_line_mentioning_listening_is_never_connected(self):
+        rows = Scenario(self.tmp, "ouroboros\n", journal="ambiguous").evaluate(self.mod)
+        self.assertEqual(self._connected(rows)[0], "FAIL", rows)
+
+    def test_timestamped_runner_status_record_is_connected(self):
+        rows = Scenario(self.tmp, "ouroboros\n", journal="timestamped_up").evaluate(self.mod)
+        self.assertEqual(self._connected(rows)[0], "PASS", rows)
+
+    def test_nonzero_discovery_naming_the_unit_is_a_fail_not_installed(self):
+        rows = Scenario(self.tmp, "ouroboros\n", list_unit="nonzero_names_unit").evaluate(self.mod)
+        st = {r[1]: r[0] for r in rows}
+        self.assertEqual(st["0.10.72:ouroboros"], "FAIL", rows)
+        self.assertNotIn("0.10.72:ouroboros:connected", st)
 
     def test_invocation_change_during_probe_is_unverified_never_pass(self):
         rows = Scenario(self.tmp, "ouroboros\n", journal="up", restart_mid_probe=True).evaluate(self.mod)

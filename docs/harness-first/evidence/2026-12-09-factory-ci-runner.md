@@ -72,3 +72,15 @@ Second review round: the journal query is scoped to the active invocation (syste
 `WARN unverified` when it changed, so a journal fetched for a superseded invocation cannot vouch for a restarted runner. Tests (stubbed systemctl/journalctl, no sleeps):
 reconnect recovered, connect error after reconnect still down, invocation change mid-probe is SKIP and never PASS; `FACTORY_RUNNER_QA_LIB` lets a test point at another copy of the lib.
 `scripts/testing/test-factory-runner-qa.py`: 23 tests OK.
+
+### Review round fixes (anchored journal records, strict discovery) and pre-fix proof
+
+- Journal rows: a row containing a failure marker is never connected; only a whole status record (optionally prefixed `YYYY-MM-DD HH:MM:SSZ: `) of `Listening for Jobs` or `Runner reconnected` counts as up.
+  `Failed to connect; retrying before Listening for Jobs` is down.
+- Discovery: unit is installed only if `list-unit-files` exited 0 and a result row's first field is exactly the unit name; a nonzero exit whose diagnostic merely names the unit is a FAIL.
+- Tests run against the PRIOR implementation (`git show 317cdf362~1:scripts/ai/lib/factory_runner_qa.py`, copied to an untracked `.agents/tmp/factory_runner_qa_prior.py`):
+  `FACTORY_RUNNER_QA_LIB=.agents/tmp/factory_runner_qa_prior.py python3 scripts/testing/test-factory-runner-qa.py` -> `Ran 26 tests`, `FAILED (failures=4)`:
+  `test_reconnect_after_connect_error_is_recovered`, `test_invocation_change_during_probe_is_unverified_never_pass`,
+  `test_ambiguous_failure_line_mentioning_listening_is_never_connected`, `test_nonzero_discovery_naming_the_unit_is_a_fail_not_installed`.
+  (`test_timestamped_runner_status_record_is_connected` passes on both; it guards the anchored pattern against rejecting real runner records.)
+- Fixed tree: same command without the override -> `Ran 26 tests`, `OK`.
