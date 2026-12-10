@@ -116,3 +116,7 @@ Owner: hyperd
 Validate with `scripts/governance/repo-structure-lint.sh --staged`
 
 ## Delegation
+
+## Polyglot tooling
+
+Language servers/formatters for all languages (PATH, `nix develop .#polyglot-<lang>`, `aq-tool` shims): `docs/agent-guides/49-POLYGLOT-TOOLCHAIN.md`.

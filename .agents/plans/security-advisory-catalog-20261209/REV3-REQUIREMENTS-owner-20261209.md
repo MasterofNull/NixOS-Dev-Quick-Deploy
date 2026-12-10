@@ -1,0 +1,11 @@
+# Rev3 requirements: owner decision 2026-12-09
+
+1. **One catalog.** Internal findings (repo issues from `.agent/memory/issues-backlog.md`, error findings from AIDB `error-solutions` and RSI incidents, internal review and evaluation findings, and internal CVE-like vulnerability findings) live in the SAME record store and schema as external advisories. There is no separate store.
+2. **Origin metadata on every record and assertion:**
+   - `origin.source` from a controlled vocabulary. Initial set: `github-advisory`, `cisa-kev`, `nvd`, `osv`, `nixos-security`, `epss`, `exploit-db`, `vendor-advisory`, `internal-issue`, `internal-error`, `internal-review-finding`, `internal-scan` (grype/semgrep/codeql). Extensible by config, not code.
+   - `origin.native_id`, `origin.locator` (URL or repo path@revision), `origin.retrieved_at`, `origin.kind` (`upstream-fact` | `local-observation` | `agent-hypothesis`).
+   - Records aggregate multiple origins. Filtering and the dashboard can slice by origin.
+3. **Internal id scheme** (e.g. `AQ-YYYY-NNNN`). It is aliased to upstream CVE/GHSA/OSV ids when one exists, using the same publisher-asserted-alias rule. An internal-to-upstream link added by an agent is a hypothesis until reviewed.
+4. **Exploit and vulnerability databases beyond GHSA/KEV/NVD/OSV:** ingest metadata only. That means exploit availability, KEV status, EPSS score and date, maturity, and reference URL. Never payloads, PoC code or reproduction steps. Each additional source is an adapter in the existing radar registry with the same freshness and failure reporting. List the candidates and their licensing/ToS constraints (Exploit-DB, EPSS/FIRST, NixOS/Debian security trackers, vendor advisories) and mark which are in the MVP.
+5. **Seed data.** The first internal records come from the 2026-12-09 tool evaluations in `.agents/delegation/outputs/tool-eval-20261209/` (A–H). Examples: swallowed fetch exceptions, hardcoded ports, agent-run owner acts in skills, raw grep in injected payloads, interactive CLI invoked non-interactively, reviewer granted edit mode. Each gets a design-level pattern, trigger, failure mechanism, guard and lifecycle.
+6. **Bad-pattern lessons for agent memory.** The same review gate and guard-binding apply regardless of origin.

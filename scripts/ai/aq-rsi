@@ -6,6 +6,7 @@
   pending  high-risk rows awaiting owner sign-off (delegates to aq-rsi-pending)
   approve  print the exact owner verify command for a row; never approves anything
   reconcile resolve code-scanning incidents whose alerts are all closed upstream (positive evidence only)
+  archive  move resolved incidents to a timestamped runtime archive
   convene  probe: ask the next dispatch run for one tiny real expert round (proves the unit sandbox); result in `status`
   sweep    observation-only ingest of persistent signals into the ledger (unknown != healthy)
 """
@@ -218,6 +219,24 @@ def cmd_reconcile(args) -> int:
     return rsi_sweep.reconcile(alerts=alerts, dry_run=args.dry_run, as_json=args.json)
 
 
+def cmd_archive(args) -> int:
+    import rsi_lifecycle
+    try:
+        result = rsi_lifecycle.archive(args.older_than_days, all_resolved=args.all_resolved,
+                                       dry_run=args.dry_run)
+    except (ValueError, OSError) as exc:
+        print(f"aq-rsi archive: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result, sort_keys=True))
+    else:
+        action = "Would archive" if args.dry_run else "Archived"
+        print(f"{action} {result['archived_count']} resolved incidents. "
+              f"{result['remaining_open_count']} open remain. "
+              f"Archive path: {result['archive_path'] or 'none'}")
+    return 0
+
+
 def cmd_convene(args) -> int:
     import rsi_convene
     path = rsi_convene._probe_path()
@@ -263,6 +282,12 @@ def main() -> int:
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_reconcile)
+    p = sub.add_parser("archive", help="move resolved incidents to a timestamped runtime archive")
+    p.add_argument("--older-than-days", type=int, default=7, help="minimum resolved age in days (default: 7)")
+    p.add_argument("--all-resolved", action="store_true", help="archive every resolved incident regardless of age")
+    p.add_argument("--dry-run", action="store_true", help="preview the archive without writing files")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_archive)
     p = sub.add_parser("convene", help="request a convene sandbox probe")
     p.add_argument("action", choices=("probe",))
     p.set_defaults(fn=cmd_convene)

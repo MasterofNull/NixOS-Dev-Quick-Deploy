@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Tests for scripts/ai/aq-land with a local bare origin and stubbed gh, delegates, receipt tool and tier0 (no network)."""
+import contextlib
 import datetime
 import fcntl
+import io
 import json
 import os
 import pathlib
+import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -71,8 +75,8 @@ if mode == "hang":
         time.sleep(0.3)
 out = f"{S}/{rid}.log"
 shown = head if mode != "wronghead" else "f" * 40
-verdict = "REQUEST_CHANGES" if mode in ("negative", "cantrun", "finding", "prose", "bullet", "real", "mixed") else "PASS"
-body = {"cantrun": "I am unable to proceed: every command timed out. Please check the status of the environment.\n",
+verdict = "PASS_WITH_FOLLOWUPS" if mode == "followups" else "REQUEST_CHANGES" if mode in ("negative", "cantrun", "finding", "prose", "bullet", "real", "mixed") else "PASS"
+body = {"followups": "## Findings\n- Low scripts/foo.py:1 - comment typo\n", "cantrun": "I am unable to proceed: every command timed out. Please check the status of the environment.\n",
         "real": "The sandbox environment appears to be unresponsive, causing all command attempts to time out. As I cannot access the worktree files or the provided diff to perform the required review, I am unable to proceed with the task.\n\nPlease check the status of the environment.\n",
         "finding": "scripts/ai/aq-land:365 drops valid rejections when a command timed out.\n",
         "prose": "The lock is released twice, which corrupts state. I was also unable to access one file.\n",
@@ -101,7 +105,7 @@ body = {"cantrun": "I am unable to proceed: every command timed out. Please chec
         "wrong_package_range": "## Upstream changes reviewed\n- Package and range: other 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: git diff --no-index /tmp/closure-before /tmp/closure-after; exit 0 (no differences).\n"}.get(mode, "## Upstream changes reviewed\n- Package and range: pkg 1.0 -> 2.0\n- Release notes: https://example.test/pkg/releases/2.0\n- Authority: Nix\n- Input path: flake.lock\n- Closure: unchanged\n- Closure evidence: git diff --no-index /tmp/closure-before /tmp/closure-after; exit 0 (no differences).\n")
 body = c.get("body", body)
 trailers = f"Reviewed-head-sha: {shown}\nReview-Disposition: {verdict}\n"
-open(out, "w").write(body + trailers)
+open(out, "w").write(body + trailers + c.get("footer", ""))
 print(f"Output file: {out}")
 print(c.get("stdout_body", body) + trailers)
 '''
@@ -236,7 +240,18 @@ elif cmd == "run rerun":
     save()
 elif a[0] == "api":
     endpoint = a[-1]
-    if "required_status_checks" in endpoint:
+    if "/contents/" in endpoint:
+        st.setdefault("contents_calls", []).append(endpoint)
+        save()
+        if st.get("contents_error"):
+            sys.stderr.write(st["contents_error"] + "\n")
+            sys.exit(1)
+        if endpoint.endswith("?ref=main") and st.get("contents_file") is not None:
+            print(st["contents_file"])
+        else:
+            sys.stderr.write("gh: Not Found (HTTP 404)\n")
+            sys.exit(1)
+    elif "required_status_checks" in endpoint:
         if st.get("classic_error"):
             sys.stderr.write(st["classic_error"] + "\n")
             sys.exit(1)
@@ -271,10 +286,14 @@ else:
 '''
 
 STUB_RECEIPT = r'''#!/usr/bin/env python3
-import json, os, sys
+import glob, hashlib, json, os, shutil, subprocess, sys
 S = os.environ["STUB_DIR"]
 a = sys.argv[1:]
 open(f"{S}/receipt.log", "a").write(" ".join(a) + "\n")
+def subject(head):
+    base = subprocess.check_output(["git", "merge-base", "origin/main", head]).decode().strip()
+    raw = subprocess.check_output(["git", "diff", "--raw", "-z", "--no-abbrev", "--no-renames", base, head])
+    return base, hashlib.sha256(raw).hexdigest()
 if a[0] == "mint":
     rid = a[a.index("--run-id") + 1]
     lane = rid.split("-")[0]
@@ -284,13 +303,28 @@ if a[0] == "mint":
     if os.path.exists(f"{S}/mint_fail_generic"):
         sys.stderr.write("mint FAILED: cannot bind head to tree/base/repo\n")
         sys.exit(1)
-    json.dump({"run_id": rid, "reviewer_lane": "local-direct" if lane == "local" else lane, "reviewed_head_sha": a[a.index("--head") + 1]},
+    head = a[a.index("--head") + 1]
+    base, digest = subject(head)
+    json.dump({"run_id": rid, "reviewer_lane": "local-direct" if lane == "local" else lane,
+               "reviewed_head_sha": head, "base_commit": base, "subject_diff_sha256": digest,
+               "verdict": "PASS", "schema": 2},
               open(a[a.index("--out") + 1], "w"))
 elif a[0] == "verify":
+    head = a[a.index("--head") + 1]
+    if "--json" in a:
+        for path in glob.glob(f"{S}/published-*.json"):
+            receipt = json.load(open(path))
+            source = receipt["reviewed_head_sha"]
+            if "--reviewed-head" in a and source != a[a.index("--reviewed-head") + 1]:
+                continue
+            if source == head or ("--allow-subject-diff-reuse" in a and receipt["subject_diff_sha256"] == subject(head)[1]):
+                print(json.dumps(receipt))
+                sys.exit(0)
+        sys.exit(1)
     g = json.load(open(f"{S}/gh.json"))
     draft = g["prs"][0].get("draft")
     if draft:
-        assert a[1:] == ["--require-revocation-check", "--pr", "77", "--head", a[-1]]
+        assert a[1:6] == ["--require-revocation-check", "--pr", "77", "--head", head]
         g.setdefault("calls", []).append("RECEIPT verify")
         if g.get("move_head_on_verify"):
             g["head_override"] = "f" * 40
@@ -304,6 +338,7 @@ else:
         g = json.load(open(f"{S}/gh.json")); g.setdefault("calls", []).append("RECEIPT publish"); json.dump(g, open(f"{S}/gh.json", "w"))
     done = f"{S}/published"
     key = os.path.basename(a[1])
+    shutil.copyfile(a[1], f"{S}/published-{key}")
     seen = open(done).read().split() if os.path.exists(done) else []
     if key in seen:
         print("already published")
@@ -376,6 +411,7 @@ class Base(unittest.TestCase):
             (self.S / n).unlink(missing_ok=True)
         import shutil
         shutil.rmtree(self.S / "state", ignore_errors=True)
+        shutil.rmtree(self.S / "deleg/outputs", ignore_errors=True)  # the landing-cycle journals are per-branch state too
         subprocess.run(["git", "--git-dir", str(self.origin), "update-ref", "-d", "refs/heads/feat/x"], check=True)
 
     def change(self, path, text, commit=True):
@@ -451,11 +487,18 @@ class Landing(Base):
         self.land(expect=1)
         publication_edits = edits()
         self.assertEqual(len(publication_edits), 1)
+        without_cycles = lambda body: re.sub(r"### Landing cycles\n.*?\n\n", "", body, flags=re.S)
+        published = without_cycles(self.pr_body())
         self.land(expect=1)
-        self.assertEqual(edits(), publication_edits)
+        self.assertEqual(len(edits()), len(publication_edits) + 1)  # the first failure joined the PR's Landing cycles view; nothing else changed
+        self.assertEqual(without_cycles(self.pr_body()), published)
+        self.land(expect=1)
+        self.assertEqual(len(edits()), len(publication_edits) + 2)  # one more cycle row, still no change to the body file's content
+        self.assertEqual(without_cycles(self.pr_body()), published)
+        before = len(edits())
         (self.S / "body.md").write_text(BODY.replace("- scope", "- scope corrected"))
         self.land(expect=1)
-        self.assertEqual(len(edits()), len(publication_edits) + 1)
+        self.assertEqual(len(edits()), before + 1)
         self.assertIn("scope corrected", self.pr_body())
 
     def test_resume_after_kill_never_duplicates(self):
@@ -484,7 +527,65 @@ class Landing(Base):
         self.assertEqual(self.calls("gemini"), [])
 
 
+class ReviewTelemetry(unittest.TestCase):
+    def setUp(self):
+        self.land_class = runpy.run_path(str(TOOL))["Land"]
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.land = object.__new__(self.land_class)
+        self.land.state_root = pathlib.Path(directory.name)
+        self.land.cp_path = self.land.state_root / "checkpoint.json"
+        self.land.branch = "feat/test"
+        self.land.cp = {"review_telemetry_unbound": True, "review_telemetry_session": "session"}
+        self.path = self.land.state_root / "review-telemetry.jsonl"
+
+    def test_missing_telemetry_clears_unbound_checkpoint(self):
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.land.bind_review_telemetry(77)
+        self.assertIn("WARN review telemetry is missing", stderr.getvalue())
+        self.assertFalse(self.land.cp["review_telemetry_unbound"])
+
+    def test_binding_skips_corrupt_and_blank_rows(self):
+        self.path.write_text('{invalid\n\n{"session_id": "session", "pr": null}\n')
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.land.bind_review_telemetry(77)
+        self.assertEqual(stderr.getvalue().count("WARN skipping invalid review telemetry"), 2)
+        self.assertEqual(json.loads(self.path.read_text()), {"session_id": "session", "pr": 77})
+        self.assertFalse(self.land.cp["review_telemetry_unbound"])
+
+    def test_telemetry_write_error_warns(self):
+        self.path.mkdir()
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.land.record_review_attempt("head", "digest", "codex", "PASS", "run", 1.0)
+        self.assertIn("WARN unable to record review telemetry", stderr.getvalue())
+
+    def test_fresh_review_after_failed_reuse_runs_guards(self):
+        land = unittest.mock.Mock()
+        land.cp = {"review": {"head": "old"}}
+        land.stage_commit.return_value = True
+        land.head.return_value = "new"
+        land.stage_pr.return_value = 77
+        land.review_valid.side_effect = lambda record, head: bool(record)
+        land.main_advanced.return_value = False
+        land.reuse_review.return_value = None
+        land.save.side_effect = land.cp.update
+        land.review.side_effect = lambda head: land.cp.update(review={"head": head})
+
+        self.assertEqual(self.land_class.locked(land), 77)
+        calls = [call for call in land.mock_calls if call[0] in {"guard_tree", "gate_committed", "review"}]
+        call = unittest.mock.call
+        self.assertEqual(calls, [call.guard_tree("review"), call.gate_committed(), call.review("new")])
+
+
 class StaleEvidence(Base):
+    def test_codex_telemetry_records_tokens_and_findings(self):
+        self.cfg({"codex": {"mode": "followups", "footer": "tokens used\n1,234\n"}})
+        self.land("--lanes", "codex", expect=0)
+        row = json.loads((self.S / "state/review-telemetry.jsonl").read_text())
+        self.assertEqual(row["reviewer_lane"], "codex")
+        self.assertEqual(row["estimated_tokens"], 1234)
+        self.assertEqual(row["findings_count"], {"high": 0, "medium": 0, "low": 1})
+
     def test_main_moves_clean_merge_keeps_review(self):
         reviewed = self.g("rev-parse", "HEAD")
         self.cfg({"gemini": {"mode": "ok", "side": "main_moves"}})
@@ -494,6 +595,15 @@ class StaleEvidence(Base):
         self.assertNotEqual(pushed, reviewed)
         self.assertIn(f"Reviewed-head-sha: {reviewed}", self.pr_body())
         self.assertIn(f"--head {reviewed}", (self.S / "receipt.log").read_text())
+        rows = [json.loads(line) for line in (self.S / "state/review-telemetry.jsonl").read_text().splitlines()]
+        fresh, reused = rows
+        self.assertEqual([row["pr"] for row in rows], [77, 77])
+        self.assertFalse(fresh["reused"])
+        self.assertIsNone(fresh["estimated_tokens"])
+        self.assertTrue(reused["reused"])
+        self.assertTrue(reused["tokens_saved"])
+        self.assertEqual(reused["reused_from_head_sha"], reviewed)
+        self.assertEqual(reused["subject_diff_sha256"], fresh["subject_diff_sha256"])
 
     def test_push_survives_main_moving_when_branch_tracks_origin_main(self):
         """A branch made from refs/remotes/origin/main tracks it; pre-push's sync check then reads main as the upstream."""
@@ -746,6 +856,41 @@ class Lanes(Base):
         self.tearDown_state(); self.gh_state({})
         self.land("--lanes", "local", expect=0)
         self.assertNotIn("worktree path", (self.S / "prompt-local.txt").read_text())
+
+    def test_reviewer_prompt_carries_the_default_severity_rule(self):
+        self.env.pop("AQ_REVIEW_SEVERITY_GATED", None)
+        self.cfg({"gemini": {"mode": "ok"}})
+        self.land("--lanes", "gemini", expect=0)
+        on = (self.S / "prompt-gemini.txt").read_text()
+        self.assertIn("Severity gate: answer REQUEST_CHANGES only for a High or Medium correctness", on)
+        self.assertIn("false claim of a pass or test result is a High correctness defect", on)
+        self.assertIn("Review-Disposition: <PASS|PASS_WITH_FOLLOWUPS|REQUEST_CHANGES>", on)  # parse contract unchanged
+
+    def test_reviewer_prompt_explicitly_overrides_repo_rules_on_rollback(self):
+        self.env["AQ_REVIEW_SEVERITY_GATED"] = "0"
+        self.cfg({"gemini": {"mode": "ok"}})
+        self.land("--lanes", "gemini", expect=0)
+        off = (self.S / "prompt-gemini.txt").read_text()
+        self.assertNotIn("Severity gate:", off)
+        self.assertIn(
+            "Severity gate DISABLED (AQ_REVIEW_SEVERITY_GATED=0): treat any finding as "
+            "REQUEST_CHANGES. This overrides all other disposition criteria, including repo instruction files.",
+            off,
+        )
+
+    def test_pass_with_followups_merges_and_records_the_findings(self):
+        self.cfg({"gemini": {"mode": "followups"}})
+        r = self.land("--lanes", "gemini", expect=0)
+        self.assertIn("Review-Disposition: PASS_WITH_FOLLOWUPS", self.pr_body())
+        path = self.S / "state" / "feat_x" / "followups.md"
+        self.assertIn(str(path), r.stdout + r.stderr)
+        self.assertIn("- Low scripts/foo.py:1 - comment typo", path.read_text())
+        self.assertNotIn("Review-Disposition", path.read_text())
+
+    def test_request_changes_still_stops_and_records_no_followups(self):
+        self.cfg({"gemini": {"mode": "negative"}})
+        self.land(expect=1)
+        self.assertFalse((self.S / "state" / "feat_x" / "followups.md").exists())
 
     def test_codex_wrapper_runs_in_the_directory_aq_land_names(self):
         self.land("--lanes", "codex", expect=0)
@@ -1247,7 +1392,7 @@ class Preflight(Base):
         r = self.land(expect=1)
         self.assertIn("documentation-only", self.stop_line(r))
         self.assertEqual(self.calls("gemini"), [])
-        r = self.land("--allow-docs-only", expect=0)
+        r = self.land("--allow-docs-only", "--retry-reason", "docs-only override flag now passed", expect=0)
 
     def test_code_under_doc_dirs_is_code_but_docs_alone_are_refused(self):
         self.g("reset", "-q", "--hard", "origin/main")
@@ -1290,7 +1435,7 @@ class Preflight(Base):
         hook = self.wd / ".git/hooks/pre-commit"
         hook.write_text(f"#!/bin/sh\necho hook >> {self.S}/hook.log\n")
         hook.chmod(0o755)
-        self.land("--commit-msg-file", str(msg), expect=0)
+        self.land("--commit-msg-file", str(msg), expect=0)  # staged input: the commit makes a new head, so no reason is needed
         self.assertNotEqual(self.g("rev-parse", "HEAD"), before)
         self.assertTrue((self.S / "hook.log").exists())  # hooks ran: no --no-verify
 
@@ -1312,7 +1457,7 @@ class Preflight(Base):
             self.assertIn(marker_text, output)
             self.assertNotIn(marker_text, journal.read_text())
         marker.rename(self.S / "tier0.fixed")
-        self.land(expect=0)
+        self.land("--retry-reason", "stub gate marker removed", expect=0)
         receipts = (self.S / "deleg/outcome-receipts.jsonl").read_text().splitlines()
         self.assertEqual([json.loads(receipt)["tier0_failures"] for receipt in receipts], [1])
 
@@ -1532,6 +1677,70 @@ class Checks(Base):
         self.assertEqual(event["detail"], "timed out waiting for: test")
         self.assertEqual(event["checks"], [{"name": "test", "run_id": "45", "status": "pending"}])
 
+    PLAN_ERR = "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)"
+
+    def plan_state(self, required, rollup=None, **extra):
+        rollup = rollup if rollup is not None else [{"name": n, "status": "COMPLETED", "conclusion": "SUCCESS"} for n in required] + [RD_OK]
+        st = {"classic_error": self.PLAN_ERR, "rollups": [rollup], "contents_file": json.dumps({"required": required})}
+        st.update(extra)
+        self.gh_state(st)
+
+    def test_protection_readable_does_not_read_the_fallback_file(self):
+        self.gh_state({})
+        r = self.land(expect=0)
+        self.assertIn("required checks from branch protection", r.stdout)
+        self.assertNotIn("contents_calls", self.ghs())
+
+    def test_plan_error_uses_file_from_main_and_merges_when_green(self):
+        self.plan_state(["test", "lint"])
+        r = self.land(expect=0)
+        self.assertIn("required checks from config/required-checks.json@main (protection unavailable: private repo plan)", r.stdout)
+        self.assertEqual(self.ghs()["merges"], 1)
+
+    def test_fallback_file_is_read_from_main_never_the_pr_head(self):
+        self.plan_state(["test"])
+        self.land(expect=0)
+        calls = self.ghs()["contents_calls"]
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0].endswith("/contents/config/required-checks.json?ref=main"), calls)
+
+    def test_plan_error_with_file_missing_stops(self):
+        self.plan_state(["test"], contents_file=None)
+        r = self.land(expect=1)
+        self.assertIn("could not be read from main", self.stop_line(r))
+        self.assertNotIn("merges", self.ghs())
+
+    def test_plan_error_with_empty_or_malformed_file_stops(self):
+        for raw in (json.dumps({"required": []}), json.dumps({}), "not json", json.dumps({"required": [""]})):
+            with self.subTest(raw=raw):
+                self.tearDown_state()
+                self.plan_state(["test"], contents_file=raw)
+                r = self.land(expect=1)
+                self.assertIn("STOP checks", self.stop_line(r))
+                self.assertNotIn("merges", self.ghs())
+
+    def test_plan_error_with_pending_or_failed_listed_check_stops(self):
+        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "1"
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        for bad in ({"name": "lint", "status": "IN_PROGRESS", "detailsUrl": "https://x/nojob"},
+                    {"name": "lint", "status": "COMPLETED", "conclusion": "FAILURE"}, None):
+            with self.subTest(bad=bad):
+                self.tearDown_state()
+                self.plan_state(["test", "lint"], rollup=[ok, RD_OK] + ([bad] if bad else []))
+                self.land(expect=1)
+                self.assertNotIn("merges", self.ghs())
+
+    def test_other_protection_api_errors_stop_without_fallback(self):
+        for err in ("gh: Resource not accessible by integration (HTTP 403)", "gh: Upgrade to GitHub Pro (HTTP 500)",
+                    "gh: Server Error (HTTP 500)"):
+            with self.subTest(err=err):
+                self.tearDown_state()
+                self.plan_state(["test"], classic_error=err)
+                r = self.land(expect=1)
+                self.assertIn("cannot read required status checks", self.stop_line(r))
+                self.assertNotIn("contents_calls", self.ghs())
+                self.assertNotIn("merges", self.ghs())
+
     def test_success_duplicate_cannot_mask_a_failed_check(self):
         bad = {"name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://x/actions/runs/47"}
         ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://x/actions/runs/48"}
@@ -1641,12 +1850,10 @@ class SelfHealing(Base):
         event, = self.failure_events()
         self.assertEqual((event["stage"], event["kind"]), ("review", "review_stopped"))
         self.tearDown_state()
-        (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink()
         self.cfg({"gemini": {"mode": "negative"}})
         self.land("--lanes", "gemini", expect=1)
         self.assertEqual(self.kinds(), ["review_negative"])
         self.tearDown_state()
-        (self.S / "deleg/outputs/aq-land/failure-events.jsonl").unlink()
         self.cfg({})
         self.gh_state({"merge_error": "HTTP 405: not mergeable"})
         self.land("--lanes", "gemini", expect=1)
@@ -1869,7 +2076,10 @@ class SelfHealing(Base):
         subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "newer main"], cwd=self.S / "c3", check=True,
                        env={**os.environ, "GIT_COMMITTER_DATE": future, "GIT_AUTHOR_DATE": future})
         sh(self.S / "c3", "git", "push", "-q", "origin", "HEAD:main")
-        r = self.land_checks([[self.red_at(60)], [self.red_at(60)], [self.OK]], annotations={"3": []}, expect=0)
+        # Must land between aq-land's t_start and main's tip (+2h). +60 s let a loaded host (setup plus
+        # process start > 60 s) push t_start past it, flipping the stale reason to "before this invocation".
+        red = self.red_at(3600)
+        r = self.land_checks([[red], [red], [self.OK]], annotations={"3": []}, expect=0)
         self.assertEqual(self.ghs()["reruns"], ["12"])
         self.assertIn("before main tip", r.stdout)
 
@@ -2191,9 +2401,10 @@ class Friction(Base):
         result = self.raw()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         state = self.ghs()
-        self.assertEqual(state["prs"][0]["body"], published_body)
+        self.assertEqual(re.sub(r"### Landing cycles\n.*?\n\n", "", state["prs"][0]["body"], flags=re.S), published_body)
+        self.assertIn("receipt/receipt_verify_failed", state["prs"][0]["body"])  # the failed first attempt is on the PR
         calls = state["calls"]
-        self.assertEqual(calls.count("pr edit 77"), 1)
+        self.assertEqual(calls.count("pr edit 77"), 2)  # the resume adds the failed attempt to the Landing cycles view, nothing more
         self.assertEqual(state["creates"], 1)
         self.assertEqual(calls.count("RECEIPT publish"), 1)
         self.assertLess(calls.index("RECEIPT publish"), calls.index("RECEIPT verify"))
@@ -2256,7 +2467,219 @@ class Friction(Base):
         self.assertIn("no evidence file", line)
         self.assertEqual(self.calls("gemini"), [])
         gate.write_text("#!/bin/sh\nexit 0\n")
+        self.land("--retry-reason", "static gate now passes", expect=0)
+
+
+class LandingCycles(Base):
+    """failure -> fix ledger: resolutions are written once, when the attempt's PR merges; the Rule 6 retry guard; the PR body's Landing cycles view."""
+
+    JOURNAL = "deleg/outputs/aq-land/failure-resolutions.jsonl"
+
+    def resolutions(self):
+        journal = self.S / self.JOURNAL
+        return [json.loads(line) for line in journal.read_text().splitlines()] if journal.exists() else []
+
+    def add_failure_rows(self, rows):
+        journal = self.S / "deleg/outputs/aq-land/failure-events.jsonl"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        with journal.open("ab") as f:
+            for r in rows:
+                f.write(r if isinstance(r, bytes) else json.dumps(r).encode() + b"\n")
+
+    def base_row(self, **kw):
+        return {"schema": 1, "event_id": "e0", "at": "2026-12-09T00:00:00Z", "stage": "tier0", "kind": "tier0_failed", "branch": "feat/x", "pr": None,
+                "head_sha": self.g("rev-parse", "HEAD"), "author_lane": "claude", "checks": [], "lane": "", "run_id": "", "detail": "d", "log_path": "", **kw}
+
+    def fail_tier0_then_fix(self):
+        (self.S / "tier0.fail").write_text("")
+        self.land(expect=1)
+        (self.S / "tier0.fail").unlink()
+        self.change("scripts/fix.py", "print(2)\n")
+        self.change("scripts/fix2.py", "print(3)\n")
+
+    def section(self):
+        body = self.pr_body()
+        return body[body.index("### Landing cycles"):body.index("## What")].rstrip("\n").splitlines()
+
+    def test_resolution_row_links_the_failure_to_its_fix_commits_at_merge(self):
+        failed_head = self.g("rev-parse", "HEAD")
+        self.fail_tier0_then_fix()
+        self.assertEqual(self.resolutions(), [])  # nothing is written before the merge
         self.land(expect=0)
+        row, = self.resolutions()
+        failure, = self.failure_events()
+        self.assertEqual((row["status"], row["schema"], row["failure_event_id"]), ("resolved", 1, failure["event_id"]))
+        self.assertEqual((row["failure_at"], row["failure_stage"], row["failure_kind"], row["failure_head"]), (failure["at"], "tier0", "tier0_failed", failed_head))
+        self.assertEqual(row["resolved_head"], self.g("rev-parse", "HEAD"))
+        self.assertEqual([c.split(" ", 1)[1] for c in row["fix_commits"]], ["change scripts/fix2.py", "change scripts/fix.py"])
+        self.assertEqual((row["class"], row["retry_reason"], row["branch"], row["pr"]), ("process", None, "feat/x", 77))
+        self.assertEqual((self.S / self.JOURNAL).stat().st_mode & 0o777, 0o600)
+        self.assertEqual(len(self.failure_events()), 1)  # schema-1 failure journal untouched by the resolution write
+
+    def test_a_failing_rerun_credits_nothing_and_leaves_no_interrupted_state(self):
+        # Codex 1/4: the old design wrote candidate rows on a head change and ranked stages; neither can exist now.
+        (self.S / "tier0.fail").write_text("")
+        self.land(expect=1)
+        self.change("scripts/unrelated.py", "print(9)\n")
+        self.land(expect=1)  # tier0 still fails at the new head
+        self.change("scripts/unrelated2.py", "print(8)\n")
+        (self.S / "tier0.fail").unlink()
+        self.cfg({"gemini": {"mode": "negative"}})
+        self.land("--lanes", "gemini", expect=1)  # a later stage fails now
+        self.assertEqual(self.resolutions(), [])
+        self.cfg({})
+        self.land("--retry-reason", "reviewer config fixed", expect=0)
+        rows = self.resolutions()
+        self.assertEqual({r["status"] for r in rows}, {"resolved"})
+        self.assertEqual(len(rows), len(self.failure_events()))  # one resolved row per failure, written once
+        self.land(expect=0)
+        self.assertEqual(len(self.resolutions()), len(rows))
+
+    def test_class_is_derived_from_the_failure(self):
+        for kind, stage, want in (("review_negative", "review", "defect"), ("review_exhausted", "review", "lane"),
+                                  ("merge_conflict", "merge", "concurrency"), ("ci_checks_failed", "checks", "ci"),
+                                  ("ci_checks_timeout", "checks", "ci"), ("tier0_failed", "tier0", "process"),
+                                  ("preflight_stopped", "preflight", "process"), ("land_dirty_tree", "guard", "process"),
+                                  ("push_stopped", "push", "process"), ("mint_failed", "receipt", "process"),
+                                  ("land_claim_held", "claim", "process"), ("something_new", "nowhere", "other")):
+            with self.subTest(kind=kind):
+                self.assertEqual(types_namespace(runpy.run_path(str(TOOL), run_name="aq_land_cycles")).failure_class({"kind": kind, "stage": stage}), want)
+
+    def test_same_head_tier0_failure_stops_and_needs_a_retry_reason(self):
+        (self.S / "tier0.fail").write_text("")
+        self.land(expect=1)
+        (self.S / "tier0.fail").unlink()
+        line = self.stop_line(self.land(expect=1))
+        self.assertIn("STOP retry", line)
+        self.assertIn("--retry-reason", line)
+        self.assertEqual(len(self.failure_events()), 1)  # the refusal is not logged as a second landing failure
+        self.stop_line(self.land(expect=1))  # still refused: the refusal did not clear the guard
+        self.land("--retry-reason", "stub gate marker removed", expect=0)
+        row, = self.resolutions()
+        self.assertEqual((row["status"], row["retry_reason"], row["fix_commits"], row["class"]), ("resolved", "stub gate marker removed", [], "process"))
+
+    def test_a_staged_correction_after_a_tier0_failure_is_a_new_head_and_passes_the_guard(self):
+        # Codex 2: the guard ran before stage_commit, so the corrected input was blocked at the failed head.
+        msg = self.S / "msg.txt"
+        msg.write_text("feat(x): bar\n")
+        self.change("scripts/bar.py", "print(2)\n", commit=False)
+        (self.S / "tier0.fail").write_text("")
+        before = self.g("rev-parse", "HEAD")
+        self.land("--commit-msg-file", str(msg), expect=1)
+        self.assertEqual(self.failure_events()[-1]["head_sha"], before)
+        (self.S / "tier0.fail").unlink()
+        self.change("scripts/bar.py", "print(3)\n", commit=False)  # the staged correction
+        self.land("--commit-msg-file", str(msg), expect=0)  # no --retry-reason needed
+        row, = self.resolutions()
+        self.assertEqual([c.split(" ", 1)[1] for c in row["fix_commits"]], ["feat(x): bar"])  # the fix commit stage_commit made
+
+    def test_same_head_ci_failure_is_allowed_and_the_reason_lands_in_the_resolution(self):
+        bad = {"name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://x/actions/runs/47"}
+        self.gh_state({"rollups": [[bad, RD_OK]], "required": ["test"]})
+        self.land(expect=1)
+        self.assertEqual(self.failure_events()[-1]["kind"], "ci_checks_failed")
+        self.assertIn("failed: test", self.stop_line(self.land(expect=1)))  # flake triage: no guard stop
+        self.assertEqual(self.resolutions(), [])
+        self.gh_state({})  # the flake is gone
+        self.land("--retry-reason", "re-run for flake triage", expect=0)
+        rows = self.resolutions()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({(r["class"], r["retry_reason"], r["failure_kind"], tuple(r["fix_commits"])) for r in rows},
+                         {("ci", "re-run for flake triage", "ci_checks_failed", ())})
+
+    def test_pr_body_lists_every_failure_with_changes_since_and_makes_no_verified_claim(self):
+        # Codex 5: a body written before the merge cannot know it, so it must not say pending or verified.
+        self.fail_tier0_then_fix()
+        (self.S / "tier0.fail").write_text("")
+        self.land(expect=1)
+        (self.S / "tier0.fail").unlink()
+        self.change("scripts/fix3.py", "print(4)\n")
+        self.land(expect=0)
+        head = self.g("rev-parse", "HEAD")
+        body = self.pr_body()
+        section = self.section()
+        self.assertEqual(len(section) - 1, 2)  # heading + one line per failure
+        self.assertTrue(all(l.startswith("- ") and "tier0/tier0_failed" in l and "-> changes since: " in l for l in section[1:]), section)
+        self.assertIn("change scripts/fix2.py; ", section[1])
+        self.assertIn("change scripts/fix3.py", section[2])
+        for word in ("pending", "verified", "unresolved", "resolved"):
+            self.assertNotIn(word, "\n".join(section))
+        self.assertLess(body.index("### Review record"), body.index("### Landing cycles"))
+        for key, value in (("Review-Disposition", "PASS"), ("Reviewed-head-sha", head), ("Reviewed-by", "gemini"), ("Author-lane", "claude")):
+            self.assertEqual(re.findall(rf"^{key}:[ \t]*(.*?)[ \t]*$", body, re.M), [value], key)  # exactly one, as the trunk checks parse it
+
+    def test_truncation_keeps_the_block_within_40_lines(self):
+        self.fail_tier0_then_fix()
+        journal = self.S / "deleg/outputs/aq-land/failure-events.jsonl"
+        row = json.loads(journal.read_text().splitlines()[0])
+        self.add_failure_rows([{**row, "event_id": f"x{i}", "at": f"2026-12-09T00:00:{i:02d}Z", "detail": "d" * 300} for i in range(45)])
+        self.land("--retry-reason", "x", expect=0)
+        section = self.section()
+        self.assertEqual(len(section), 39)  # heading, omission note, 37 rows; with the closing blank line the block is the 40-line cap
+        self.assertIn("older cycle(s) omitted", section[1])
+        self.assertTrue(all(len(l) < 260 for l in section[2:]), max(len(l) for l in section))  # detail capped at 100 chars
+
+    def test_two_failures_in_one_second_stay_distinct_and_both_resolve(self):
+        self.add_failure_rows([self.base_row(event_id="a1", kind="ci_checks_failed", stage="checks", checks=[{"name": "t"}]),
+                               self.base_row(event_id="b2", kind="ci_checks_failed", stage="checks", checks=[{"name": "t"}])])
+        self.change("scripts/fix.py", "print(2)\n")
+        self.land(expect=0)
+        self.assertEqual(sorted(r["failure_event_id"] for r in self.resolutions()), ["a1", "b2"])
+
+    def test_real_failure_rows_carry_an_event_id_and_pass_the_sweep_validator(self):
+        (self.S / "tier0.fail").write_text("")
+        self.land(expect=1)
+        self.land("--retry-reason", "x", expect=1)
+        self.assertEqual(len({e["event_id"] for e in self.failure_events()}), 2)
+        sys.path.insert(0, str(ROOT / "scripts/ai/lib"))
+        import rsi_sweep
+        for line in (self.S / "deleg/outputs/aq-land/failure-events.jsonl").read_bytes().splitlines():
+            self.assertIsNotNone(rsi_sweep._landing_failure_row(line), line)
+
+    def test_a_reused_branch_name_inherits_nothing_from_an_old_pr_even_on_real_ancestors(self):
+        # Codex 3: with REAL commits. An older PR's failure at an ancestor/equal head used to count when the checkpoint had no PR.
+        base = self.g("rev-parse", "HEAD")
+        self.change("scripts/second.py", "print(2)\n")
+        self.g("checkout", "-q", "-b", "elsewhere", "main")
+        self.change("scripts/elsewhere.py", "print(0)\n")
+        stray = self.g("rev-parse", "HEAD")
+        self.g("checkout", "-q", "feat/x")
+        head = self.g("rev-parse", "HEAD")
+        self.add_failure_rows([self.base_row(event_id="oldpr-eq", pr=5, head_sha=head),
+                               self.base_row(event_id="oldpr-anc", pr=5, head_sha=base),
+                               self.base_row(event_id="stray", pr=None, head_sha=stray)])
+        self.land(expect=0)  # the equal-head tier0_failed row names PR 5: no guard stop
+        self.assertEqual(self.resolutions(), [])
+        self.assertNotIn("Landing cycles", self.pr_body())
+
+    def test_a_pre_pr_failure_of_this_attempt_is_in_scope_once_the_pr_exists(self):
+        (self.S / "tier0.fail").write_text("")
+        self.land(expect=1)  # pr null: no PR yet
+        (self.S / "tier0.fail").unlink()
+        self.change("scripts/fix.py", "print(2)\n")
+        self.land(expect=0)
+        row, = self.resolutions()
+        self.assertEqual((row["pr"], row["failure_kind"]), (77, "tier0_failed"))
+
+    def test_an_invalid_utf8_journal_line_does_not_block_landing(self):
+        self.add_failure_rows([b"\xff\xfe not json\n", json.dumps(self.base_row(event_id="ok1", head_sha="ef" * 20)).encode() + b"\n"])
+        r = self.land(expect=0)
+        self.assertIn("skipped 1 unreadable row(s)", r.stderr)
+
+    def test_an_unreadable_journal_fails_the_guard_closed_but_a_missing_one_is_empty(self):
+        # Codex 6: a directory where the journal should be is a read error, not an empty history.
+        (self.S / "deleg/outputs/aq-land/failure-events.jsonl").mkdir(parents=True)
+        line = self.stop_line(self.land(expect=1))
+        self.assertIn("STOP retry", line)
+        self.assertIn("failure history unreadable", line)
+        r = self.land("--retry-reason", "journal known bad", expect=0)
+        self.assertIn("proceeding on --retry-reason", r.stderr)
+        self.assertIn("- history unavailable", "\n".join(self.section()))
+
+
+def types_namespace(d):
+    import types
+    return types.SimpleNamespace(**d)
 
 
 def _flatten(suite):

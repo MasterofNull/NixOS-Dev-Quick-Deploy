@@ -1,0 +1,56 @@
+[
+  {
+    "checkout": "main",
+    "original_path": ".agents/delegation/outputs/tool-eval-20261209/B-system-security.md",
+    "snapshot": "main/B-system-security.md",
+    "sha256": "d19ed70762b74df3491933ce28959e46b4d3841c786efc04c9debc3dc4a749ee"
+  },
+  {
+    "checkout": "main",
+    "original_path": ".agents/delegation/outputs/tool-eval-20261209/D-general-samples.md",
+    "snapshot": "main/D-general-samples.md",
+    "sha256": "36367d01fc8ed2feb48ae6cbc998d32344ffacc7c30661883bd8ac63e57005ba"
+  },
+  {
+    "checkout": "main",
+    "original_path": ".agents/delegation/outputs/tool-eval-20261209/E-mcp-plugins.md",
+    "snapshot": "main/E-mcp-plugins.md",
+    "sha256": "d5815fe36333ac5b12d3ce273fdd2dc59c1528afccaebf88a42fe02e7de60d12"
+  },
+  {
+    "checkout": "main",
+    "original_path": ".agents/delegation/outputs/tool-eval-20261209/F-commands.md",
+    "snapshot": "main/F-commands.md",
+    "sha256": "3e1028b7950e3e9548970a127eb1b3f3872fb89307fc65daa37a242beae8a64a"
+  },
+  {
+    "checkout": "tool-parity",
+    "original_path": ".agents/delegation/outputs/tool-eval-20261209/A-coordination.md",
+    "snapshot": "tool-parity/A-coordination.md",
+    "sha256": "9d9da8a771819510c3f58d5199e3e7dd961a5d64de82357decdb15203ec659e1"
+  },
+  {
+    "checkout": "tool-parity",
+    "original_path": ".agents/delegation/outputs/tool-eval-20261209/B-system-security.md",
+    "snapshot": "tool-parity/B-system-security.md",
+    "sha256": "d19ed70762b74df3491933ce28959e46b4d3841c786efc04c9debc3dc4a749ee"
+  },
+  {
+    "checkout": "tool-parity",
+    "original_path": ".agents/delegation/outputs/tool-eval-20261209/C-knowledge-dev.md",
+    "snapshot": "tool-parity/C-knowledge-dev.md",
+    "sha256": "937bd0e2ba489d504539e04f718d22eec7ed5c4918dc4e449e2d23cdf0fa5178"
+  },
+  {
+    "checkout": "tool-parity",
+    "original_path": ".agents/delegation/outputs/tool-eval-20261209/G-cross-lane-parity.md",
+    "snapshot": "tool-parity/G-cross-lane-parity.md",
+    "sha256": "4d60708abdb5ad95c2ef5ab7b9504bceb6045cda9a9e8d98b531eb2969275697"
+  },
+  {
+    "checkout": "tool-parity",
+    "original_path": ".agents/delegation/outputs/tool-eval-20261209/H-config-payload-parity.md",
+    "snapshot": "tool-parity/H-config-payload-parity.md",
+    "sha256": "98e7cdd9d084c4d9567cf2f688be404c1c324746899bf52c7a25f63cf06f47e0"
+  }
+]
