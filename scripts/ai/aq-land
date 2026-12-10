@@ -1687,7 +1687,7 @@ class Land:
         Bytes are decoded per line: a bad line is skipped and counted in one WARN."""
         try:
             data = (self.journal_dir() / name).read_bytes()
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):  # no journal can exist at that path: empty history, not a read error
             return []
         except (OSError, SystemExit) as e:
             raise JournalUnreadable(f"{name}: {type(e).__name__}") from e

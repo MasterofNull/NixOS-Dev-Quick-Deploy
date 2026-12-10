@@ -140,3 +140,8 @@ Ran 14 tests; FAILED (failures=8, errors=2)
 - Attempt scope: a failure row belongs to the attempt when its head is HEAD or an ancestor of it and its PR is the checkpoint's PR or null (it predates PR creation). A row naming any other PR, or any PR when the attempt has none, is excluded. A rewritten head is excluded, not credited.
 - Failure rows carry an `event_id` (uuid4 hex); resolutions key on it. rsi_sweep reads named keys only, so schema 1 is unchanged (test-rsi-sweep.py passes; a test feeds real rows to its validator).
 - Journals are read as bytes and decoded per line; an undecodable line is skipped and counted in one WARN.
+
+### CI follow-up
+
+- `test-aq-update.py` drives the real `Land.body()` with a stub `self`; the stub now provides `cycles_block`. Consumer tests run after the change: test-aq-update (41/41), test-aq-land-outcome (4/4), test-aq-land-claim (23/23), test-aq-land-pre-review-gate (4/4), test-aq-ledger-sync (pass), test-aq-land (204/204), test-rsi-sweep (61/61).
+- A journal path under a regular file (`NotADirectoryError`) means no journal can exist there, so it reads as an empty history; other read errors still fail the guard closed. `test-aq-land-outcome` (unwritable delegation dir must not block a landing) is the regression.
