@@ -408,6 +408,15 @@ def pins_setup(sb, with_pins, py_ok=True):
     return {"path_prefix": stub}
 
 
+def required_checks_parity(sb, listed, policy):
+    sb.put("config/required-checks.json", json.dumps({"required": listed}))
+    sb.commit()
+    stub = sb.root / "_stubbin"
+    stub.mkdir()
+    sb.put("_stubbin/gh", '#!/usr/bin/env bash\ncase "$*" in\n  "repo view"*) echo o/r;;\n  *required_status_checks*) echo \'' + json.dumps(policy) + '\';;\n  *) exit 1;;\nesac\n', 0o755)
+    return {"path_prefix": stub}
+
+
 def auth_policy(sb, mutate):
     pol = json.loads((REPO / "config/agent-auth-policy.json").read_text())
     mutate(pol)
@@ -512,6 +521,10 @@ CASES = [
     Case("check-tool-pins-skew.sh", "bad: config/tool-pins.json missing", lambda sb: pins_setup(sb, False), "fail", r"missing config/tool-pins\.json"),
     Case("check-tool-pins-skew.sh", "bad: python below the 3.11 floor", lambda sb: pins_setup(sb, True, py_ok=False), "fail", r"below minimum floor",
          copy=["config/tool-pins.json"]),
+
+    Case("check-required-checks-parity.sh", "good: file equals the readable policy", lambda sb: required_checks_parity(sb, ["a", "b"], ["a", "b"]), "pass", r"file matches effective policy"),
+    Case("check-required-checks-parity.sh", "bad: file lists a check the policy lacks", lambda sb: required_checks_parity(sb, ["a", "b"], ["a"]), "fail", r"only in file \['b'\]"),
+    Case("check-required-checks-parity.sh", "bad: empty required list", lambda sb: required_checks_parity(sb, [], ["a"]), "fail", r"non-empty unique"),
 
     Case("check-agent-auth-policy.sh", "good: shipped policy passes the lint", lambda sb: {}, "pass", r"", in_place=True),
     Case("check-agent-auth-policy.sh", "bad: class grants an undeclared scope", lambda sb: auth_policy(sb, _ungranted_scope), "fail", r"FAIL", in_place=True),
