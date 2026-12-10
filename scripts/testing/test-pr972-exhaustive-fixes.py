@@ -183,7 +183,7 @@ class GenerateReviewUrlFlush(unittest.TestCase):
 class _Recorder:
     """Loopback HTTP server that records the Authorization header of every request."""
 
-    def __init__(self, post_status: int = 200):
+    def __init__(self, post_status: int = 200, location: str | None = None):
         import http.server
         import threading
         seen: list[str | None] = []
@@ -203,6 +203,8 @@ class _Recorder:
                 body = b'{"status": "ok"}'
                 self.send_response(post_status if self.command == "POST" else 200)
                 self.send_header("Content-Type", "application/json")
+                if location and self.command == "POST":
+                    self.send_header("Location", location)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -786,8 +788,9 @@ class SyncDocsTransport(unittest.TestCase):
 
     SECRET = "argv-canary-token"
 
-    def _sync(self, files: dict[str, str], *, post_status: int = 200, stub_curl: bool = False):
-        rec = _Recorder(post_status=post_status)
+    def _sync(self, files: dict[str, str], *, post_status: int = 200, stub_curl: bool = False,
+              stub_body: str | None = None, home: Path | None = None, location: str | None = None):
+        rec = _Recorder(post_status=post_status, location=location)
         argv_text = ""
         try:
             with tempfile.TemporaryDirectory() as raw:
@@ -807,9 +810,12 @@ class SyncDocsTransport(unittest.TestCase):
                     bindir = tmp / "bin"
                     bindir.mkdir()
                     stub = bindir / "curl"
-                    stub.write_text(f'#!/usr/bin/env bash\nprintf \'%s\\n\' "$@" >> "{argv_log}"\nexec "{real}" "$@"\n')
+                    tail = stub_body if stub_body is not None else f'exec "{real}" "$@"'
+                    stub.write_text(f'#!/usr/bin/env bash\nprintf \'%s\\n\' "$@" "---" >> "{argv_log}"\n{tail}\n')
                     stub.chmod(0o755)
                     env["PATH"] = f"{bindir}:{env['PATH']}"
+                if home is not None:
+                    env["HOME"] = str(home)
                 proc = subprocess.run(["bash", str(SYNC_SH)], env=env, capture_output=True, text=True, timeout=120)
                 if argv_log.exists():
                     argv_text = argv_log.read_text()
@@ -848,6 +854,45 @@ class SyncDocsTransport(unittest.TestCase):
         proc, _, _ = self._sync({"a.md": "# a\n"}, post_status=204)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("0 failed", proc.stdout + proc.stderr)
+
+    def test_every_curl_call_ignores_user_curlrc(self):
+        # ~/.curlrc can enable redirects; --disable must be curl's first argument on every call.
+        _, _, argv = self._sync({"a.md": "# a\n"}, stub_curl=True)
+        calls = [c.strip().splitlines() for c in argv.split("---") if c.strip()]
+        self.assertGreaterEqual(len(calls), 2, "expected the health probe and one upload")
+        for call in calls:
+            self.assertEqual(call[0], "--disable", call)
+
+    def test_curlrc_location_does_not_follow_redirect(self):
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            (home / ".curlrc").write_text("location\n")
+            other = _Recorder()
+            try:
+                proc, rec, _ = self._sync({"a.md": "# a\n"}, post_status=307, home=home,
+                                          location=f"http://127.0.0.1:{other.port}/steal")
+            finally:
+                other.close()
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(other.methods, [], "the redirect target must receive nothing")
+
+    def test_transfer_error_after_2xx_status_is_a_failure(self):
+        # The stub reports HTTP 200 but exits 18 (partial transfer), like a connection dropped mid-body.
+        body = 'case " $* " in *" -w "*) printf 200; exit 18 ;; *) exit 0 ;; esac'
+        proc, _, _ = self._sync({"a.md": "# a\n"}, stub_curl=True, stub_body=body)
+        out = proc.stdout + proc.stderr
+        self.assertNotEqual(proc.returncode, 0, out)
+        self.assertIn("1 failed", out)
+
+
+class AqTradingCurlConfig(unittest.TestCase):
+    def test_aq_trading_curl_calls_start_with_disable(self):
+        import re
+        text = AQ_TRADING.read_text()
+        calls = re.findall(r"(?m)^[^#\n]*\bcurl\s+(\S+)", text)
+        self.assertTrue(calls, "no curl call found")
+        for first in calls:
+            self.assertEqual(first, "--disable", calls)
 
 
 if __name__ == "__main__":

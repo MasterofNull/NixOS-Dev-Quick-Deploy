@@ -75,7 +75,7 @@ api_get() {
   fi
   out="$(
     { [[ -n "$key" ]] && printf 'X-API-Key: %s\n' "$key"; true; } |
-      curl -s --get --header @- "${q[@]}" -w '\n%{http_code}' -- "$url" 2>/dev/null
+      curl --disable -s --max-redirs 0 --get --header @- "${q[@]}" -w '\n%{http_code}' -- "$url" 2>/dev/null
   )" || out=$'\n000'
   code="${out##*$'\n'}"
   body="${out%$'\n'*}"

@@ -112,7 +112,7 @@ else
 fi
 
 log_info "Verifying AI-Optimizer availability at ${AIDB_BASE_URL}"
-if ! curl -fs --max-time 5 "${AIDB_BASE_URL}/health" >/dev/null 2>&1; then
+if ! curl --disable -fs --max-time 5 --max-redirs 0 "${AIDB_BASE_URL}/health" >/dev/null 2>&1; then
     log_error "Unable to reach AI-Optimizer at ${AIDB_BASE_URL}/health"
     exit 1
 fi
@@ -169,15 +169,18 @@ while IFS= read -r -d '' doc_file; do
             content: $content
         }' > "$payload_file"
 
-    # No -f and no -L: the status code is judged here, and redirects (which would carry the
-    # credential to another location) are never followed.
-    http_code=$(curl -sS --max-time 10 --connect-timeout 3 -X POST "${AIDB_BASE_URL}/documents" \
+    # --disable (must be first) ignores ~/.curlrc, which could otherwise enable redirects and
+    # send the credential or document to another host. No -f and no -L: the status is judged
+    # here. A transfer error after a 2xx status line (dropped connection) still fails.
+    curl_rc=0
+    http_code=$(curl --disable -sS --max-time 10 --connect-timeout 3 --max-redirs 0 \
+        -X POST "${AIDB_BASE_URL}/documents" \
         -H "@${header_file}" \
         --data-binary "@${payload_file}" \
-        -o "$response_file" -w '%{http_code}' || true)
+        -o "$response_file" -w '%{http_code}') || curl_rc=$?
 
-    if [[ ! "$http_code" =~ ^2[0-9][0-9]$ ]]; then
-        log_warning "Upload failed for ${relative_path} (HTTP ${http_code:-000})"
+    if [[ "$curl_rc" -ne 0 || ! "$http_code" =~ ^2[0-9][0-9]$ ]]; then
+        log_warning "Upload failed for ${relative_path} (HTTP ${http_code:-000}, curl exit ${curl_rc})"
         ((failed++)) || true
         continue
     fi
