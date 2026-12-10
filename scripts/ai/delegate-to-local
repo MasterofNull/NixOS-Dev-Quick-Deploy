@@ -441,16 +441,18 @@ sys.exit(1)
         # Compact skill projection (max 2 skills, 900 chars each; lib/local_skill_projection.py).
         # Agent mode already receives it from aq-agent-loop, so only direct/hybrid dispatches get it
         # here. Fail-open and degraded results add nothing. Kill switch AQ_LOCAL_SKILLS=0.
-        if [[ "${AQ_LOCAL_SKILLS:-1}" != "0" ]]; then
-            _SK_MODE="$MODE"
-            if [[ "$_SK_MODE" == "auto" ]]; then
-                _SK_MODE="$(PYTHONPATH="$LIB_DIR" python3 -c '
+        # Resolve the automatic mode once, from the user's own prompt, before any enrichment:
+        # appended skill text must never re-route an informational task into agent/edit mode.
+        _RESOLVED_MODE="$MODE"
+        if [[ "$_RESOLVED_MODE" == "auto" ]]; then
+            _RESOLVED_MODE="$(PYTHONPATH="$LIB_DIR" python3 -c '
 import sys
 from dispatch import classify_mode
 print(classify_mode(sys.argv[1]))
 ' "$PROMPT" 2>/dev/null || echo "auto")"
-            fi
-            if [[ "$_SK_MODE" != "agent" ]]; then
+        fi
+        if [[ "${AQ_LOCAL_SKILLS:-1}" != "0" ]]; then
+            if [[ "$_RESOLVED_MODE" != "agent" ]]; then
                 _SK_OUT="$(PYTHONPATH="$LIB_DIR" python3 -c '
 import sys
 from pathlib import Path
@@ -458,7 +460,9 @@ from local_skill_projection import select_local_skills
 p = select_local_skills(sys.argv[1], repo_root=Path(sys.argv[2]))
 if p.status == "selected" and p.prompt:
     sys.stdout.write(p.prompt)
-' "$PROMPT" "$REPO_ROOT" 2>/dev/null || true)"
+elif p.status == "degraded":
+    sys.stderr.write("skill projection degraded: %s\n" % (p.reason or "unknown"))
+' "$PROMPT" "$REPO_ROOT" || true)"
                 if [[ -n "$_SK_OUT" ]]; then
                     PROMPT="${PROMPT}${_SK_OUT}"
                     info "Skill projection attached (<=2 skills, <=900 chars each)"
@@ -516,14 +520,7 @@ if p.status == "selected" and p.prompt:
         EFFECTIVE_SCRIPT_DIR="$SCRIPT_DIR"
         WT_PATH=""
         WT_BRANCH=""
-        _EFFECTIVE_MODE="$MODE"
-        if [[ "$_EFFECTIVE_MODE" == "auto" ]]; then
-            _EFFECTIVE_MODE="$(PYTHONPATH="$LIB_DIR" python3 -c '
-import sys
-from dispatch import classify_mode
-print(classify_mode(sys.argv[1]))
-' "$PROMPT" 2>/dev/null || echo "auto")"
-        fi
+        _EFFECTIVE_MODE="$_RESOLVED_MODE"
         if [[ "$SHARED_MODE" == "true" && "$_EFFECTIVE_MODE" == "agent" ]]; then
             die "shared editing is not authorized; isolation is required"
         fi
@@ -551,7 +548,7 @@ print(classify_mode(sys.argv[1]))
             python3 "$DISPATCH" delegate
             --task-id        "$ID"
             --output         "$OUTPUT_FILE"
-            --mode           "$MODE"
+            --mode           "$_RESOLVED_MODE"
             --role           "$ROLE"
             --prompt         "$PROMPT"
             --timeout        "$TIMEOUT"
