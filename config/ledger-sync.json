@@ -1,0 +1,11 @@
+{
+  "comment": "Tracked ledgers that agents append to in the live main checkout by rule (Rule 11 etc.). aq-ledger-sync copies them into one PR and never modifies the checkout; the dirty-checkout health alert ignores them. merge: union = 3-way git merge-file --union (append-only text/JSONL); verbatim-if-base-unchanged = whole-document or tool-rewritten file, take the local version only when origin/main still has the base it derived from, else report a conflict (nothing dropped).",
+  "files": [
+    {"path": ".agent/memory/issues-backlog.md", "merge": "union"},
+    {"path": ".agent/collaboration/AGENT-CATCHUP-QUEUE.md", "merge": "union"},
+    {"path": ".agents/plans/frontier-evidence-intake/BACKLOG.jsonl", "merge": "union"},
+    {"path": ".agent/collaboration/rsi-incidents.json", "merge": "verbatim-if-base-unchanged"},
+    {"path": ".agent/skills/lean-ctx/SKILL.md", "merge": "verbatim-if-base-unchanged"}
+  ],
+  "dirty_alert_after_hours": 24
+}

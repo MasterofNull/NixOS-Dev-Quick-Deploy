@@ -1,0 +1,67 @@
+name: contracts-boundaries
+
+# Required check (control-plane consolidation S1, D-R5-3), interim unprivileged form (owner decision B,
+# 2026-12-02). This is a plain `pull_request` job: `contents: read`, no secrets, no write token, no
+# `pull_request_target`. The privileged variant is slice S1e in the plan, not here.
+#
+# Shape: the checker is built from the exact BASE sha in one directory; the exact HEAD sha is fetched
+# as DATA into another (git hooks and smudge/clean filters disabled); only the base-built binary runs
+# over the candidate tree. Candidate code is never built or executed by this job. The candidate's own
+# checker is judged on the trusted known-bad corpus by contracts-candidate.yml.
+#
+# RESIDUAL (documented, not solved in S1): for a same-repo `pull_request`, GitHub runs the PR's own
+# copy of this workflow file, so a PR that edits this file can skip the checker and still report
+# success under the required name. Closing that needs the fixed, hash-pinned privileged workflow
+# (S1e) and review-gate verification of workflow changes. Until then a human reviewer must read any
+# diff that touches .github/workflows.
+on:
+  pull_request:
+    # No `paths:` filter: a required check that is skipped never reports, so it would block unrelated PRs.
+
+permissions:
+  contents: read
+
+jobs:
+  contracts-boundaries:
+    name: contracts-boundaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          fetch-depth: 0
+          persist-credentials: false
+      # Keep in step with rust-toolchain.toml and the flake's rustc
+      # (tier0.d/check-rust-toolchain-pin.sh); bump all together.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc  # master; the toolchain input is honored only on master
+        with:
+          toolchain: 1.95.0
+      - name: Build the checker from the base sha (the candidate is not on disk yet)
+        run: cargo build --release --locked --manifest-path base/Cargo.toml -p harness-contracts
+      - name: Fetch the candidate head sha as data (hooks and filters disabled)
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git -C base fetch --no-tags origin "$HEAD_SHA"
+          if [[ "$(git -C base rev-parse FETCH_HEAD)" != "$HEAD_SHA" ]]; then
+            echo "::error::fetched object is not the event head ${HEAD_SHA}"
+            exit 1
+          fi
+          git -C base -c core.hooksPath=/dev/null -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false \
+            worktree add --detach "$RUNNER_TEMP/candidate" "$HEAD_SHA"
+      - name: Run the base-built checker over the candidate tree
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          BIN="$PWD/base/target/release/harness-contracts"
+          if ! "$BIN" --guard-version >/dev/null 2>&1; then
+            echo "::warning::base checker predates the contract guard subcommands (bootstrap PR); nothing to enforce yet"
+            exit 0
+          fi
+          rc=0
+          "$BIN" --root "$RUNNER_TEMP/candidate" contracts --base-ref "$BASE_SHA" || rc=1
+          "$BIN" --root "$RUNNER_TEMP/candidate" boundaries || rc=1
+          exit "$rc"

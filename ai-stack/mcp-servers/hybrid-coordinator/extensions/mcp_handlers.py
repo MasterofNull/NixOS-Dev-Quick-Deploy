@@ -42,11 +42,13 @@ if _LOCAL_AGENTS_PATH not in sys.path:
 import json
 import logging
 import pwd
+import re
 import shutil
 import subprocess
 import time as _time
 from typing import Any, Callable, Dict, List, Optional
 import asyncio
+from urllib.parse import urlsplit
 
 # Bridge with local-agents tool registry
 try:
@@ -1562,18 +1564,35 @@ async def dispatch_tool(name: str, arguments: Any) -> List[TextContent]:
             return [TextContent(type="text", text=json.dumps(payload, sort_keys=True))]
 
         if name == "local_surface_scan":
-            urls = arguments.get("urls")
+            if arguments.keys() - {"urls", "timeout", "max_bytes"}:
+                raise ValueError("Unsupported local surface scan option")
+            urls = arguments.get("urls", [])
+            if not isinstance(urls, list):
+                raise ValueError("Local surface scan URLs must be a list")
+            for url in urls:
+                if not isinstance(url, str) or not re.fullmatch(
+                    r"https?://[A-Za-z0-9._~:/?#%+=,@&\[\]-]+", url, re.IGNORECASE
+                ):
+                    raise ValueError("Invalid local surface scan URL")
+                parsed = urlsplit(url)
+                if not parsed.hostname or parsed.username is not None or parsed.port == 0:
+                    raise ValueError("Invalid local surface scan URL authority")
             cmd = [
                 sys.executable,
                 str(_REPO_ROOT / "scripts/ai/aq-local-surface-scan"),
                 "--json",
             ]
-            if isinstance(arguments.get("timeout"), (int, float)):
-                cmd.extend(["--timeout", str(arguments["timeout"])])
-            if isinstance(arguments.get("max_bytes"), int):
-                cmd.extend(["--max-bytes", str(arguments["max_bytes"])])
-            if isinstance(urls, list):
-                cmd.extend(str(url) for url in urls)
+            if "timeout" in arguments:
+                timeout = arguments["timeout"]
+                if type(timeout) not in (int, float) or not 0 < timeout < float("inf"):
+                    raise ValueError("Local surface scan timeout must be finite and positive")
+                cmd.extend(["--timeout", str(timeout)])
+            if "max_bytes" in arguments:
+                max_bytes = arguments["max_bytes"]
+                if type(max_bytes) is not int or not 0 < max_bytes <= sys.maxsize:
+                    raise ValueError("Local surface scan byte limit must be a positive integer")
+                cmd.extend(["--max-bytes", str(max_bytes)])
+            cmd.extend(["--", *urls])
             proc = subprocess.run(
                 cmd,
                 cwd=_REPO_ROOT,
@@ -1582,6 +1601,7 @@ async def dispatch_tool(name: str, arguments: Any) -> List[TextContent]:
                 stderr=subprocess.PIPE,
                 timeout=15,
                 check=False,
+                shell=False,
             )
             try:
                 payload = json.loads(proc.stdout)

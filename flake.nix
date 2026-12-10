@@ -33,6 +33,21 @@
       # Upstream declares this as a relative path input, which consumers cannot lock.
       inputs.enable-container-tests.url = "github:nixified-ai/flake?dir=flags/container-tests/disabled";
     };
+    # Host-local overrides (gitignored nix/hosts/<host>/deploy-options.local.nix). The default is an
+    # already-locked nixpkgs rev (same store path as `nixpkgs`, never contains a host override or a `rev` file);
+    # a relative path: default cannot be locked in a git flake. scripts/maintenance/aq-deploy-current overrides
+    # it with a path: dir so a git-rev-pinned build still applies them. See nix/lib/host-local-modules.nix.
+    hostLocal = {
+      url = "github:NixOS/nixpkgs/8c3cede7ddc26bd659d2d383b5610efbd2c7a16e";
+      flake = false;
+    };
+    # Deployed git revision, supplied by scripts/maintenance/aq-deploy-current via --override-input as
+    # path:<dir containing file `rev`>. Any --override-input makes Nix drop self.rev/self.dirtyRev (the lock
+    # no longer matches the pinned commit), so system.configurationRevision would read "unknown" without it.
+    deployRev = {
+      url = "github:NixOS/nixpkgs/8c3cede7ddc26bd659d2d383b5610efbd2c7a16e";
+      flake = false;
+    };
     nixos-rocm = {
       url = "github:nixos-rocm/nixos-rocm";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -162,7 +177,13 @@
             nixpkgs.hostPlatform = lib.mkDefault system';
             # Record the deployed git revision (nixos-version --json -> configurationRevision);
             # read by aq-health-spider to detect deploys from a stale/non-main source.
-            system.configurationRevision = lib.mkDefault (self.rev or self.dirtyRev or "unknown");
+            system.configurationRevision = lib.mkDefault (
+              self.rev or self.dirtyRev or (
+                let revFile = "${inputs.deployRev}/rev";
+                    explicitRev = if builtins.pathExists revFile then lib.removeSuffix "\n" (builtins.readFile revFile) else "";
+                in if builtins.match "[0-9a-f]{40}" explicitRev != null then explicitRev else "unknown"
+              )
+            );
             warnings =
               lib.optional (nixpkgsTrack == "unstable" && !hasUnstableInput)
               "Host '${hostName}' requested mySystem.nixpkgsTrack=unstable, but flake input 'nixpkgs-unstable' is unavailable; falling back to stable nixpkgs.";
@@ -271,7 +292,11 @@
             imports = lib.optionals (builtins.pathExists (hostDeployOptionsPath hostName)) [(hostDeployOptionsPath hostName)];
           })
           ({lib, ...}: {
-            imports = lib.optionals (builtins.pathExists (hostDeployOptionsLocalPath hostName)) [(hostDeployOptionsLocalPath hostName)];
+            imports = import ./nix/lib/host-local-modules.nix {
+              hostLocalSrc = inputs.hostLocal;
+              inherit hostName;
+              inTreeLocalPath = hostDeployOptionsLocalPath hostName;
+            };
           })
         ]
         ++ extraModules;
@@ -470,6 +495,82 @@
           echo "rust shell: cargo, rustc, clippy, rustfmt"
         '';
       };
+      # ── Polyglot Tier-2 language shells (docs/agent-guides/49-POLYGLOT-TOOLCHAIN.md) ──
+      polyglot-java = pkgs'.mkShell {
+        packages = with pkgs'; [
+          jdk
+          gradle
+          maven
+          jdt-language-server
+          kotlin
+          kotlin-language-server
+          ktlint
+        ];
+        shellHook = ''
+          echo "polyglot-java shell: jdk, gradle, maven, jdtls, kotlin, kotlin-language-server, ktlint"
+        '';
+      };
+      polyglot-dotnet = pkgs'.mkShell {
+        packages = with pkgs'; [
+          dotnet-sdk
+          csharp-ls
+          netcoredbg
+        ];
+        shellHook = ''
+          echo "polyglot-dotnet shell: dotnet-sdk, csharp-ls, netcoredbg (dotnet format = formatter/analyzers)"
+        '';
+      };
+      polyglot-lua = pkgs'.mkShell {
+        packages = with pkgs'; [
+          lua
+          lua-language-server
+          stylua
+        ];
+        shellHook = ''
+          echo "polyglot-lua shell: lua, lua-language-server, stylua (no luacheck in nixpkgs)"
+        '';
+      };
+      polyglot-php = pkgs'.mkShell {
+        packages = with pkgs'; [
+          php
+          phpPackages.composer
+          phpactor
+          phpPackages.php-codesniffer
+        ];
+        shellHook = ''
+          echo "polyglot-php shell: php, composer, phpactor (intelephense is unfree, not shipped), phpcs"
+        '';
+      };
+      polyglot-ruby = pkgs'.mkShell {
+        packages = with pkgs'; [
+          ruby
+          solargraph
+          rubocop
+        ];
+        shellHook = ''
+          echo "polyglot-ruby shell: ruby, solargraph, rubocop"
+        '';
+      };
+      polyglot-terraform = pkgs'.mkShell {
+        packages = with pkgs'; [
+          opentofu
+          terraform-ls
+          tflint
+        ];
+        shellHook = ''
+          echo "polyglot-terraform shell: opentofu (tofu), terraform-ls, tflint; HashiCorp binary: aq-tool terraform"
+        '';
+      };
+      polyglot-sql = pkgs'.mkShell {
+        packages = with pkgs'; [
+          sqls
+          sqlfluff
+        ];
+        shellHook = ''
+          echo "polyglot-sql shell: sqls, sqlfluff"
+        '';
+      };
+
       bitnet-benchmark = pkgs'.mkShell {
         packages = with pkgs'; [
           python312

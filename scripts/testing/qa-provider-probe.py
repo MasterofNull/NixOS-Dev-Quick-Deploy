@@ -657,11 +657,15 @@ def run_provider_probe(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--machine", action="store_true")
-    parser.parse_args(argv)
+    # Canonical mode lets the QA harness own the invocation identity while this process
+    # owns the main thread that the lifecycle's signal controller requires.
+    parser.add_argument("--qa-invocation-id")
+    args = parser.parse_args(argv)
     results = run_provider_probe(
+        qa_invocation_id=args.qa_invocation_id,
         executable_path=os.environ.get("PATH", os.defpath),
         primary_home=os.environ.get("HOME", str(Path.home())),
-        canonical=False,
+        canonical=args.qa_invocation_id is not None,
     )
     print(json.dumps({"schema_version": "qa.provider-probe-aggregate.v1", "results": results}, sort_keys=True))
     return 0 if all(item["result"] == "pass" for item in results) else 1

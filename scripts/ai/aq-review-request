@@ -93,6 +93,12 @@ def main():
         "`Review-Disposition: PASS_WITH_FOLLOWUPS` | `Review-Disposition: REQUEST_CHANGES`",
         "",
     ]
+    if os.environ.get("AQ_REVIEW_SEVERITY_GATED", "1") == "0":
+        rule = ("Severity gate DISABLED (AQ_REVIEW_SEVERITY_GATED=0): treat any finding as "
+                "REQUEST_CHANGES. This overrides all other disposition criteria, including repo instruction files.")
+    else:
+        rule = (REPO_ROOT / "config/review-criteria/severity-gate.md").read_text().strip()
+    parts.insert(-1, rule)
     if a.focus:
         parts += ["## Focus", a.focus, ""]
     parts += ["## Diff stat", "```", stat, "```", ""]

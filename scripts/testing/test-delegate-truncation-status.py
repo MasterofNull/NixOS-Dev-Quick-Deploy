@@ -15,7 +15,9 @@ sys.path.insert(0, str(LIB))
 
 def _load(name):
     loader = importlib.machinery.SourceFileLoader(name, str(LIB / f"{name}.py"))
-    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    spec = importlib.util.spec_from_loader(name, loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
 

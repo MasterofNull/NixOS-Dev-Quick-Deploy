@@ -1,0 +1,5 @@
+{
+  "classification": "durable_plan",
+  "tracking_route": "tracker.json",
+  "evidence": "tracker.json declares plan.id=rsi-landing-failure-intake with RLF items and goal: Expose repeated landing failures to the scheduled sweep with bounded read-only observations."
+}
