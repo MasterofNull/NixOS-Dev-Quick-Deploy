@@ -11,6 +11,11 @@ on:
     - cron: '0 9 * * *'
   workflow_dispatch:
 
+# Unique non-PR groups allow every push and scheduled scan to run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -74,8 +79,7 @@ jobs:
   closure-changes:
     name: Detect closure-affecting changes
     # The closure scan builds ~577 derivations and fetches ~31 GiB; run it only when a
-    # changed path can alter the hyperd-ai-dev closure.  Always succeeds, so the
-    # downstream job is either run or skipped, never blocked.
+    # changed path can alter the hyperd-ai-dev closure.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -103,15 +107,34 @@ jobs:
           # Paths = everything flake.nix / nix/** import or readFile from outside nix/
           # (rg for '\.\./' in nix/**/*.nix).  A path missed here is still scanned on
           # push to main and by the daily schedule.
-          pattern='^(nix/|flake\.nix$|flake\.lock$|Cargo\.(toml|lock)$|crates/|config/|data/|patches/|pins/|templates/|scripts/(agent-tools|deploy/|services/|ai/lib/|ai/aq-herdr$|ai/aq-network-policy$|maintenance/aq-auto-update$|security/publish-credential-status\.py$)|ai-stack/(mcp-servers/shared/audit_sidecar\.py|switchboard/(capability_lease_gate|execution_cell_runner|execution_cell_validator)\.py)$|\.github/workflows/security\.yml$|scripts/security/aq-closure-scan$|\.grype\.yaml$)'
-          changed="$(git diff --no-renames --name-only HEAD^1 HEAD)"
-          echo "changed files:"; echo "$changed"
-          if grep -Eq "$pattern" <<< "$changed"; then
-            echo "scan=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "scan=false" >> "$GITHUB_OUTPUT"
-            echo "no closure-affecting paths changed: skipping closure scan"
-          fi
+          pattern='^(nix/|flake\.nix$|flake\.lock$|Cargo\.(toml|lock)$|crates/|config/|data/|patches/|pins/|templates/|scripts/(agent-tools|deploy/|services/|ai/aq-herdr$|ai/aq-network-policy$|maintenance/aq-auto-update$|security/publish-credential-status\.py$)|ai-stack/(mcp-servers/shared/audit_sidecar\.py|switchboard/(capability_lease_gate|execution_cell_runner|execution_cell_validator)\.py)$|\.github/workflows/security\.yml$|scripts/security/aq-closure-scan$|\.grype\.yaml$)'
+          changed_paths="$RUNNER_TEMP/closure-changes"
+          git diff --no-renames --name-only -z HEAD^1 HEAD > "$changed_paths"
+          while IFS= read -r -d '' path; do
+            scan=false
+            if [[ "$path" =~ $pattern ]]; then
+              scan=true
+            elif [[ "$path" == scripts/ai/lib/*.py ]]; then
+              # Scan Python sources named directly by a Nix expression, such as packaged scripts.
+              if git grep -qF -e "$path" HEAD -- flake.nix nix/; then
+                scan=true
+              else
+                status=$?
+                if [ "$status" -ne 1 ]; then
+                  exit "$status"
+                fi
+              fi
+            elif [[ "$path" == scripts/ai/lib/* ]]; then
+              scan=true
+            fi
+            if [ "$scan" = true ]; then
+              printf 'Closure-affecting change: %q\n' "$path"
+              echo "scan=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done < "$changed_paths"
+          echo "scan=false" >> "$GITHUB_OUTPUT"
+          echo "no closure-affecting paths changed: skipping closure scan"
 
   nix-closure-vuln-scan:
     name: Nix Closure Vulnerability Scan
@@ -155,6 +178,12 @@ jobs:
             experimental-features = nix-command flakes
             substituters = https://cache.nixos.org https://nix-community.cachix.org https://cosmic.cachix.org
             trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cosmic.cachix.org-1:Dya9IyXD4xdBehWjrkPv6rtxpmMdRel02smYzA85dPE=
+
+      - name: Enable Nix build caching
+        uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7  # v15
+        with:
+          use-gha-cache: "enabled"
+          use-flakehub: "disabled"
 
       - name: Add swap and pre-build llama-cpp alone
         # llama-cpp's vulkan-shaders-gen spawns its own compiler processes regardless of

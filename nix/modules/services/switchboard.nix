@@ -409,12 +409,26 @@ let
   switchboardProfileCatalogFile = pkgs.writeText "ai-switchboard-profile-catalog.json" switchboardProfileCatalogJson;
 
   switchboardPy = pkgs.python3.withPackages (ps:
+    let
+      pyAttrOrNull = names: let
+        found = builtins.filter (n: builtins.hasAttr n ps) names;
+      in
+        if found == []
+        then null
+        else builtins.getAttr (builtins.head found) ps;
+      otelPkgs = builtins.filter (x: x != null) [
+        (pyAttrOrNull ["opentelemetry-api" "opentelemetry_api"])
+        (pyAttrOrNull ["opentelemetry-sdk" "opentelemetry_sdk"])
+        (pyAttrOrNull ["opentelemetry-exporter-otlp" "opentelemetry_exporter_otlp"])
+        (pyAttrOrNull ["opentelemetry-exporter-otlp-proto-grpc" "opentelemetry_exporter_otlp_proto_grpc"])
+      ];
+    in
     with ps; [
       fastapi
       uvicorn
       httpx
       pyyaml
-    ]);
+    ] ++ otelPkgs);
 in {
   config = lib.mkIf (cfg.roles.aiStack.enable && swb.enable) {
     systemd.services.ai-switchboard = {
@@ -433,6 +447,8 @@ in {
           "${repoPath}/ai-stack/switchboard/switchboard.py"
         ];
         Environment = [
+          "OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:${toString cfg.ports.otlpGrpc}"
+          "OTEL_SERVICE_NAME=ai-switchboard"
           # Foundation C — C2 ACTIVATION (owner-authorized 2026-07-30). Turns tool-lease
           # enforcement ON in the running switchboard. C2 is codex-depth-reviewed
           # (codex-20260729-043758 REVISE -> -163121 PASS); first-party tool leases admit the

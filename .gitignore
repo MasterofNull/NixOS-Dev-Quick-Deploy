@@ -412,3 +412,17 @@ config/frontier-radar-state.json
 # F3 S5 verified-trajectory collector output (raw, per-user, local); archive with mv, never rm
 .agents/delegation/trajectories.jsonl
 .agents/delegation/trajectories.quarantine.jsonl
+
+# Local archive snapshots, delegation records, and research caches.
+/.agents/archive/compressed/
+/.agents/archive/20261119-103938-aq-update-sync/
+/.agents/archive/20261204-codex-cooldown/
+/.agents/archive/archive-index.jsonl
+/.agents/delegation/briefs/
+/.agents/delegation/findings/
+/.agents/delegation/review-receipts/
+/.agents/delegation/review-revocations/
+/.agents/delegation/brief-caps.jsonl
+/.agent/skills/.trash/
+/.agent/research/videos/
+/.agent/research/articles/
