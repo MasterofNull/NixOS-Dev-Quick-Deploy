@@ -180,6 +180,10 @@ nix/hosts/*/.sops.yaml
 .agent/collaboration/a2a-events-fallback.jsonl
 .agent/collaboration/a2a-events.jsonl
 .agent/collaboration/RESUME.json
+.agent/collaboration/session-usage.json
+.agent/collaboration/session-start.marker
+.agent/collaboration/stop-gate.blocked
+.agent/collaboration/memory-seed-pending.json
 # Foundation C1 shadow admission->issuance log (aq-capability-shadow): runtime
 # observability spool, not history — never committed.
 .agent/collaboration/capability-lease-shadow.jsonl

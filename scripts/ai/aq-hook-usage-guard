@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""PostToolUse / UserPromptSubmit hook: measure live context and enforce the budget (Rule 22).
+
+Tail-reads the session transcript, writes .agent/collaboration/session-usage.json (the input
+`aq-session-compact --verify-usage` reads) and, when the last request's total input exceeds
+min(AQ_CONTEXT_BUDGET_TOKENS|50000, 80% of AQ_CONTEXT_WINDOW_TOKENS|200000), injects
+additionalContext telling the agent to /compact or hand off. Fails open; AQ_USAGE_GUARD=0 disables.
+"""
+try:  # aq-usage-hook
+    import importlib.util as _aqu, os as _aqo
+    _aqs = _aqu.spec_from_file_location("aq_usage", _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"))  # contract: D20
+    _aqm = _aqu.module_from_spec(_aqs); _aqs.loader.exec_module(_aqm); _aqm.record(__file__, __name__)
+except Exception:
+    pass
+import importlib.util
+import json
+import os
+import sys
+import time
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+WARN_INTERVAL_S = 300
+
+
+def _int_env(name, default):
+    try:
+        value = int(os.environ.get(name, ""))
+        return value if value > 0 else default
+    except ValueError:
+        return default
+
+
+def _load_compact():
+    path = Path(__file__).resolve().parent / "aq-session-compact"
+    loader = SourceFileLoader("aq_session_compact", str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def evaluate(payload, repo_root, now=None):
+    """Return (additional_context_or_None). Writes session-usage.json."""
+    now = time.time() if now is None else now
+    window = _int_env("AQ_CONTEXT_WINDOW_TOKENS", 200000)
+    budget = min(_int_env("AQ_CONTEXT_BUDGET_TOKENS", 50000), window * 4 // 5)
+    session_id = str(payload.get("session_id") or "unknown-session")
+    transcript = payload.get("transcript_path")
+    usage_file = repo_root / ".agent" / "collaboration" / "session-usage.json"
+    try:
+        prior = json.loads(usage_file.read_text(encoding="utf-8"))
+        if not isinstance(prior, dict) or prior.get("session_id") != session_id:
+            prior = {}
+    except (OSError, ValueError):
+        prior = {}
+    current = None
+    if transcript:
+        try:
+            current = _load_compact().scan_claude_usage(Path(transcript))
+        except Exception:
+            current = None
+    record = {"session_id": session_id, "input_tokens": current, "context_window_tokens": window,
+              "budget_tokens": budget, "request_sequence": int(now * 1000), "measured_at": int(now),
+              "last_warned_at": prior.get("last_warned_at", 0)}
+    if current is not None:
+        previous = prior.get("input_tokens")
+        if prior.get("compaction_observed") and type(prior.get("before_input_tokens")) is int:
+            record.update(compaction_observed=True, before_input_tokens=prior["before_input_tokens"],
+                          before_request_sequence=prior.get("before_request_sequence"))
+        if type(previous) is int and previous > budget and current < previous // 2:
+            record.update(compaction_observed=True, before_input_tokens=previous,
+                          before_request_sequence=prior.get("request_sequence"))
+    note = None
+    due = now - float(record["last_warned_at"] or 0) >= WARN_INTERVAL_S
+    if current is None:
+        if due:
+            note = "[Context Budget] usage unknown (transcript unreadable or has no usage yet); not verified clean."
+    elif current > budget and due:
+        note = (f"[Context Budget] last request used {current} input tokens, over the {budget} budget "
+                f"(Rule 22). Run /compact now, or checkpoint RESUME.json/PULSE.log and hand off to a fresh session.")
+    if note:
+        record["last_warned_at"] = int(now)
+    try:
+        usage_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = usage_file.with_name(usage_file.name + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, usage_file)
+    except OSError:
+        pass
+    return note
+
+
+def main():
+    if os.environ.get("AQ_USAGE_GUARD") == "0":
+        return 0
+    try:
+        raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+        payload = json.loads(raw) if raw.strip() else {}
+        if not isinstance(payload, dict):
+            payload = {}
+        repo_root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().parent.parent.parent)
+        note = evaluate(payload, repo_root)
+        if note:
+            event = payload.get("hook_event_name") or "PostToolUse"
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": note}}))
+    except Exception:
+        pass  # fail open
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

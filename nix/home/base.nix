@@ -882,10 +882,19 @@ in {
     # Claude Code defaults its temp root to os.tmpdir() (/tmp, tmpfs here), which
     # wipes subagent transcripts and task outputs on reboot.
     CLAUDE_CODE_TMPDIR = claudeCodeTmpDir;
+    # Parity with Codex model_auto_compact_token_limit = 50000 (Rule 22): auto-compact at
+    # 25% of a 200k window. Env names read from the installed claude binary; not in the
+    # public settings schema, so verify with session-usage.json after the next rebuild.
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW = "200000";
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = "25";
   };
 
   # Same value for GUI terminals and user units (environment.d), not only login shells.
-  systemd.user.sessionVariables.CLAUDE_CODE_TMPDIR = claudeCodeTmpDir;
+  systemd.user.sessionVariables = {
+    CLAUDE_CODE_TMPDIR = claudeCodeTmpDir;
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW = "200000";
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = "25";
+  };
 
   # Durable Claude Code state dirs. No age field: retention archives before removal
   # (S0b), so tmpfiles must never delete here.

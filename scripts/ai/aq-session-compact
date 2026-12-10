@@ -90,6 +90,49 @@ def scan_claude(home: Path, repo_root: Path, threshold_bytes: int) -> List[Dict[
     return results
 
 
+def claude_usage_series(path: Path, tail_bytes: int = 262144) -> Optional[List[int]]:
+    """Total input (input + cache creation + cache read) per request, oldest first.
+
+    Tail-read only. Returns None when the transcript is unreadable; [] when no
+    request in the tail carries usage. Streamed duplicates of one message id keep
+    the last record; all-zero usage records are placeholders and are skipped.
+    """
+    try:
+        with path.open("rb") as stream:
+            size = stream.seek(0, 2)
+            start = max(0, size - tail_bytes)
+            stream.seek(start)
+            data = stream.read()
+    except OSError:
+        return None
+    lines = data.split(b"\n")
+    if start:
+        lines = lines[1:]  # first line is cut mid-record
+    by_key: Dict[Any, int] = {}
+    for n, raw in enumerate(lines):
+        try:
+            record = json.loads(raw)
+        except ValueError:
+            continue
+        message = record.get("message") if isinstance(record, dict) else None
+        usage = message.get("usage") if isinstance(message, dict) else None
+        if not isinstance(usage, dict):
+            continue
+        parts = [usage.get(k) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")]
+        total = sum(p for p in parts if type(p) is int and p > 0)
+        if total > 0:
+            key = message.get("id") or ("line", n)
+            by_key.pop(key, None)  # re-insert so order follows last occurrence
+            by_key[key] = total
+    return list(by_key.values())
+
+
+def scan_claude_usage(path: Path, tail_bytes: int = 262144) -> Optional[int]:
+    """Last request's total input tokens from a Claude transcript; None = unknown."""
+    series = claude_usage_series(path, tail_bytes)
+    return series[-1] if series else None
+
+
 def scan_codex(home: Path, repo_root: Path, threshold_bytes: int) -> List[Dict[str, Any]]:
     """Report oversized Codex rollouts whose metadata names this repository."""
     sessions_dir = home / ".codex" / "sessions"
