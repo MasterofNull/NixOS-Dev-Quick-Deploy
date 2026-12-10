@@ -33,18 +33,46 @@ def _has_id_token_write(perms: object) -> bool:
     return isinstance(perms, dict) and perms.get("id-token") == "write"
 
 
-_IDENT = set("abcdefghijklmnopqrstuvwxyz0123456789_-")
+_IDENT_START = set("abcdefghijklmnopqrstuvwxyz_")
+_IDENT = _IDENT_START | set("0123456789-")
 
 
 def _has_token(text: str, start: int, end: int) -> bool:
+    """True if the `secrets` context is named at an expression root inside text[start:end].
+
+    Single-quoted literals (`''` is an escaped quote) are skipped, so `contains(title, 'secrets')` is not a read.
+    A name is a context root only when it is not a property (`github.event.secrets`, preceded by a dot) and not
+    a function call (`secrets(...)`); `secrets.X`, `secrets['X']`, `toJSON(secrets)` and `format('{0}', secrets)` all count.
+    """
     low = text[start:end].lower()
-    pos = low.find("secrets")
-    while pos != -1:
-        before = low[pos - 1] if pos > 0 else ""
-        after = low[pos + 7] if pos + 7 < len(low) else ""
-        if before not in _IDENT and after not in _IDENT:
-            return True
-        pos = low.find("secrets", pos + 1)
+    n = len(low)
+    i = 0
+    quoted = False
+    prev = ""  # last significant character outside literals
+    while i < n:
+        c = low[i]
+        if c == "'":
+            quoted = not quoted
+            prev = c
+            i += 1
+            continue
+        if quoted:
+            i += 1
+            continue
+        if c in _IDENT_START:
+            j = i
+            while j < n and low[j] in _IDENT:
+                j += 1
+            word = low[i:j]
+            rest = low[j:].lstrip()
+            if word == "secrets" and prev != "." and not rest.startswith("("):
+                return True
+            prev = "a"
+            i = j
+            continue
+        if not c.isspace():
+            prev = c
+        i += 1
     return False
 
 
@@ -158,10 +186,20 @@ def _self_check() -> list[str]:
     ):
         expect(f"bypass form {form}", lambda d, f=form: d["jobs"]["validate"].update({"env": {"T": f}}),
                "job validate needs environment")
-    clean = _synthetic()
-    clean["jobs"]["validate"]["env"] = {"T": "${{ github.ref }}", "U": "my-secrets-dir ${{ vars.secretsfoo }}"}
-    if findings(clean):
-        fails.append(f"non-secret expressions must not trigger: {findings(clean)}")
+    for form in (
+        "${{ github.ref }}",
+        "my-secrets-dir ${{ vars.secretsfoo }}",
+        "${{ contains(github.event.pull_request.title, 'secrets') }}",
+        "${{ contains(github.event.pull_request.title, 'it''s secrets }}') }}",
+        "${{ github.event.secrets }}",
+        "${{ github.event['secrets'] }}",
+        "${{ vars.secrets }}",
+        "the secrets are in the vault ${{ github.sha }}",
+    ):
+        clean = _synthetic()
+        clean["jobs"]["validate"]["env"] = {"T": form}
+        if findings(clean):
+            fails.append(f"non-secret expression {form!r} must not trigger: {findings(clean)}")
     return fails
 
 

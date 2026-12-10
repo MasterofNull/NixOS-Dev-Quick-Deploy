@@ -104,8 +104,9 @@ the `if:` conditions alone, which is the state the secrets audit flagged.
 
 ## Residual Risk
 
-- NPM_TOKEN does not exist anywhere yet: the secret-listing probes above returned zero secrets for both the
-  repository and the `release` environment. The npm job skips
+- NPM_TOKEN was not found in what was probed: the secret-listing probes above returned zero secrets for this
+  repository and for its `release` environment. Organization-level secrets and other environments were not probed,
+  so absence there is unverified. The npm job skips
   publishing when it is empty. If a token is ever added, it must be created as an environment secret on `release`,
   not a repository secret, so the binding actually protects it.
 - The `release` environment's settings are verified only by the dated probe above, not by the static test; the test
@@ -123,3 +124,33 @@ No hints were consulted for this slice. No hint feedback to report.
 
 ## Manifest merge defect (2026-12-10)
 The original ci-checks.json hunk added id/cmd/paths for release-workflow-environment-test without an opening brace, so the keys landed inside the contracts-ci-trust-test object (JSON last-key-wins clobbered that check and the new id never registered; CI: check-ci-test-coverage FAIL, which was the parity-scorecard-gate failure). Fixed as a separate object; guard added: test-ci-checks-manifest.py test_no_duplicate_json_keys (rejects duplicate keys). After the fix: run-ci-checks --only release-workflow-environment-test and --only contracts-ci-trust-test both PASS; tier0.d/check-ci-test-coverage PASS.
+
+Duplicate-key guard evidence (2026-12-10): a fixture reproducing the defect (the new check's keys inside the
+contracts-ci-trust-test object, no opening brace) is silently accepted by plain `json.loads` (only the last `id`
+survives) and rejected by the guard's `object_pairs_hook`:
+
+```
+$ python3 -I .agents/tmp/dupkey_fixture.py
+plain json.loads (silent): ['release-workflow-environment-test']
+guard hook rejects fixture: duplicate JSON key 'id'
+```
+
+## Secrets-context false positive (2026-12-10)
+
+The first guard flagged any standalone `secrets` token, so `${{ contains(github.event.pull_request.title, 'secrets') }}`
+failed CI. `_has_token` now matches `secrets` only as an expression-root name (not inside single-quoted literals, not
+after a dot, not as a function call); `}}` inside a quoted literal does not end the expression. Real reads
+(`secrets.X`, `secrets['X']`, `toJSON(secrets)`, `format('{0}', secrets)`) are still detected by the self-check.
+
+New clean cases run against the OLD guard (`git show 67696a164:scripts/testing/test-release-workflow-environment.py`)
+all FAIL, i.e. are wrongly flagged:
+
+```
+"${{ contains(github.event.pull_request.title, 'secrets') }}" -> ['job validate needs environment: release (secrets or id-token: write, or a publish job)']
+"${{ contains(github.event.pull_request.title, 'it''s secrets }}') }}" -> ['job validate needs environment: release (secrets or id-token: write, or a publish job)']
+'${{ github.event.secrets }}' -> ['job validate needs environment: release (secrets or id-token: write, or a publish job)']
+'${{ vars.secrets }}' -> ['job validate needs environment: release (secrets or id-token: write, or a publish job)']
+```
+
+The same cases against the new guard return `[]` for all four, and
+`python3 scripts/testing/test-release-workflow-environment.py` prints `PASS`.
