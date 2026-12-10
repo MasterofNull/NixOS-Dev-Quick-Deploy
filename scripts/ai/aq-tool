@@ -19,7 +19,8 @@ flake-registry lookup and never nixpkgs-unstable.
 Usage:
   aq-tool <pkg> [args...]   Resolve <pkg> from the pinned nixpkgs and run it
                             live (`nix run <pinned-ref>#<pkg> -- args...`),
-                            forwarding stdout/stderr and the exit code.
+                            streaming stdin/stdout/stderr live (no capture, so
+                            stdio servers such as LSPs work) and the exit code.
   aq-tool --list            Print a short, curated list of commonly-needed
                             tools (not an enumeration of all of nixpkgs).
   aq-tool --help            Show this usage.
@@ -45,13 +46,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FLAKE_LOCK = REPO_ROOT / "flake.lock"
 
-TIMEOUT_ENV = "AQ_TOOL_TIMEOUT"
-DEFAULT_TIMEOUT_SECONDS = 120
 
 EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_UNAVAILABLE = 4
-EXIT_TIMEOUT = 5
 EXIT_LOCK_ERROR = 6
 
 # Curated shortlist for `--list` — a hint, not an enumeration of nixpkgs.
@@ -72,6 +70,16 @@ CURATED_TOOLS: list[tuple[str, str]] = [
     ("k6", "load testing"),
     ("terraform", "infra as code"),
     ("gdal", "geospatial data abstraction (ogrinfo, gdalinfo, ...)"),
+    # Polyglot Tier 3 (docs/agent-guides/49-POLYGLOT-TOOLCHAIN.md): rare-language
+    # toolchains/LSPs, on demand. One-shot stdio only (stdout is buffered until exit).
+    ("zig", "Zig compiler"),
+    ("zls", "Zig language server"),
+    ("haskell-language-server", "Haskell language server"),
+    ("ocamlPackages.ocaml-lsp", "OCaml language server (ocamllsp)"),
+    ("elixir-ls", "Elixir language server"),
+    ("dart", "Dart SDK"),
+    ("sourcekit-lsp", "Swift language server"),
+    ("solc", "Solidity compiler"),
 ]
 
 # Substrings nix's own attribute-resolution failure includes on stderr,
@@ -111,18 +119,6 @@ def _resolve_pinned_nixpkgs_ref() -> tuple[str | None, str]:
     if not (owner and repo and rev):
         return None, "locked nixpkgs input missing owner/repo/rev"
     return f"github:{owner}/{repo}/{rev}", ""
-
-
-def _timeout_seconds() -> int:
-    raw = os.environ.get(TIMEOUT_ENV, "")
-    if raw:
-        try:
-            val = int(raw)
-            if val > 0:
-                return val
-        except ValueError:
-            pass
-    return DEFAULT_TIMEOUT_SECONDS
 
 
 def cmd_list() -> int:
@@ -167,35 +163,26 @@ def cmd_run(pkg: str, args: list[str]) -> int:
         target, "--",
         *args,
     ]
-    timeout = _timeout_seconds()
+    # stdin/stdout are inherited (never captured) so long-lived stdio servers
+    # (LSPs) work live; stderr is tee'd so resolution failures stay detectable.
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(REPO_ROOT),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=timeout,
-        )
+        proc = subprocess.Popen(cmd, stderr=subprocess.PIPE)  # caller cwd preserved
     except FileNotFoundError:
         print("aq-tool: 'nix' is not on PATH — cannot reach any tool live", file=sys.stderr)
         return EXIT_UNAVAILABLE
-    except subprocess.TimeoutExpired:
-        print(
-            f"aq-tool: resolving/running '{pkg}' from the pinned nixpkgs timed out after "
-            f"{timeout}s (set {TIMEOUT_ENV}=<seconds> to extend)",
-            file=sys.stderr,
-        )
-        return EXIT_TIMEOUT
-
-    stderr_text = proc.stderr.decode("utf-8", errors="replace")
-    if proc.returncode != 0 and any(p in stderr_text for p in RESOLUTION_FAILURE_PATTERNS):
-        sys.stderr.buffer.write(proc.stderr)
+    err_chunks: list[bytes] = []
+    assert proc.stderr is not None
+    for chunk in iter(lambda: proc.stderr.read1(65536), b""):
+        err_chunks.append(chunk)
+        sys.stderr.buffer.write(chunk)
+        sys.stderr.buffer.flush()
+    proc.wait()
+    returncode = proc.returncode
+    stderr_text = b"".join(err_chunks).decode("utf-8", errors="replace")
+    if returncode != 0 and any(p in stderr_text for p in RESOLUTION_FAILURE_PATTERNS):
         print(f"tool unavailable: {pkg} (not in pinned nixpkgs)", file=sys.stderr)
         return EXIT_UNAVAILABLE
-
-    sys.stdout.buffer.write(proc.stdout)
-    sys.stderr.buffer.write(proc.stderr)
-    return proc.returncode
+    return returncode
 
 
 def main(argv: list[str] | None = None) -> int:
