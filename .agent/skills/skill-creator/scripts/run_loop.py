@@ -142,6 +142,7 @@ def run_loop(
         else:
             test_results = None
             test_summary = None
+            test_incomplete = []
 
         history.append({
             "iteration": iteration,
@@ -150,6 +151,8 @@ def run_loop(
             "train_failed": train_summary["failed"],
             "train_total": train_summary["total"],
             "train_incomplete": train_summary["incomplete"],
+            "train_incomplete_cases": train_incomplete,
+            "test_incomplete_cases": test_incomplete if test_set else None,
             "train_results": train_results["results"],
             "test_passed": test_summary["passed"] if test_summary else None,
             "test_failed": test_summary["failed"] if test_summary else None,

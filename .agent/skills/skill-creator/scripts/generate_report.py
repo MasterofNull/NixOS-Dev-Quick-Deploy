@@ -44,6 +44,24 @@ def _validate_results(results: object, where: str) -> list[dict]:
     return results
 
 
+def case_key(r: dict) -> str:
+    """Stable identity of an eval case: the evaluator's case id, else (legacy data) the query text."""
+    return str(r.get("id") or r["query"])
+
+
+def _union_cases(history: list[dict], results_keys: tuple[str, ...], incomplete_key: str) -> list[dict]:
+    """Columns: every case seen in any iteration (scored or incomplete), in first-seen order, by case id."""
+    seen: dict[str, dict] = {}
+    for h in history:
+        rows: list[dict] = []
+        for key in results_keys:
+            rows.extend(h.get(key) or [])
+        rows.extend(h.get(incomplete_key) or [])
+        for r in rows:
+            seen.setdefault(case_key(r), {"query": r["query"], "should_trigger": r.get("should_trigger", True)})
+    return [{"key": k, **v} for k, v in seen.items()]
+
+
 def validate_report_data(data: object) -> dict:
     """Schema-check run_loop output before rendering; raises ValueError on any violation."""
     if not isinstance(data, dict):
@@ -58,6 +76,9 @@ def validate_report_data(data: object) -> dict:
         _validate_results(h.get("train_results", h.get("results", [])), f"{at}.train_results")
         if h.get("test_results") is not None:
             _validate_results(h["test_results"], f"{at}.test_results")
+        for inc_key in ("train_incomplete_cases", "test_incomplete_cases"):
+            if h.get(inc_key) is not None:
+                _validate_results(h[inc_key], f"{at}.{inc_key}")
         for key in ("train_passed", "test_passed", "passed", "train_incomplete", "test_incomplete"):
             _opt_int(h.get(key), f"{at}.{key}")
     for key in ("iterations_run", "train_size", "test_size"):
@@ -76,14 +97,10 @@ def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") 
     title_prefix = esc(str(skill_name) + " \u2014 ") if skill_name else ""
 
     # Get all unique queries from train and test sets, with should_trigger info
-    train_queries: list[dict] = []
-    test_queries: list[dict] = []
-    if history:
-        for r in history[0].get("train_results", history[0].get("results", [])):
-            train_queries.append({"query": r["query"], "should_trigger": r.get("should_trigger", True)})
-        if history[0].get("test_results"):
-            for r in history[0].get("test_results", []):
-                test_queries.append({"query": r["query"], "should_trigger": r.get("should_trigger", True)})
+    # Columns are the union over all iterations (a case incomplete in iteration 1 must not vanish).
+    train_queries = _union_cases([{**h, "train_results": h.get("train_results", h.get("results", []))}
+                                  for h in history], ("train_results",), "train_incomplete_cases")
+    test_queries = _union_cases(history, ("test_results",), "test_incomplete_cases")
 
     refresh_tag = '    <meta http-equiv="refresh" content="5">\n' if auto_refresh else ""
 
@@ -279,9 +296,11 @@ def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") 
         train_results = h.get("train_results", h.get("results", []))
         test_results = h.get("test_results", [])
 
-        # Create lookups for results by query
-        train_by_query = {r["query"]: r for r in train_results}
-        test_by_query = {r["query"]: r for r in test_results} if test_results else {}
+        # Lookups by case identity (never by query text: duplicate texts must not overwrite each other)
+        train_by_query = {case_key(r): r for r in train_results}
+        test_by_query = {case_key(r): r for r in test_results} if test_results else {}
+        train_incomplete_keys = {case_key(r) for r in (h.get("train_incomplete_cases") or [])}
+        test_incomplete_keys = {case_key(r) for r in (h.get("test_incomplete_cases") or [])}
 
         # Compute aggregate correct/total runs across all retries
         def aggregate_runs(results: list[dict]) -> tuple[int, int]:
@@ -329,10 +348,11 @@ def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") 
 
         # Add result for each train query
         for qinfo in train_queries:
-            r = train_by_query.get(qinfo["query"])
+            r = train_by_query.get(qinfo["key"])
             if r is None:
-                # Errored/incomplete query: neither pass nor fail.
-                html_parts.append('                <td class="result">n/a<span class="rate">incomplete</span></td>\n')
+                # Errored case: neither pass nor fail. Not scheduled this iteration: n/a.
+                label = "incomplete" if qinfo["key"] in train_incomplete_keys else "not run"
+                html_parts.append(f'                <td class="result">n/a<span class="rate">{label}</span></td>\n')
                 continue
             did_pass = r.get("pass", False)
             triggers = r.get("triggers", 0)
@@ -345,10 +365,10 @@ def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") 
 
         # Add result for each test query (with different background)
         for qinfo in test_queries:
-            r = test_by_query.get(qinfo["query"])
+            r = test_by_query.get(qinfo["key"])
             if r is None:
-                # Errored/incomplete query: neither pass nor fail.
-                html_parts.append('                <td class="result test-result">n/a<span class="rate">incomplete</span></td>\n')
+                label = "incomplete" if qinfo["key"] in test_incomplete_keys else "not run"
+                html_parts.append(f'                <td class="result test-result">n/a<span class="rate">{label}</span></td>\n')
                 continue
             did_pass = r.get("pass", False)
             triggers = r.get("triggers", 0)
