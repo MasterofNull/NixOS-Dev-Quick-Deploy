@@ -16,7 +16,9 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 SKILLS = REPO / ".agent" / "skills"
-PACKAGE_SKILL = SKILLS / "skill-creator" / "scripts" / "package_skill.py"
+PACKAGE_SKILL = Path(os.environ.get("PR972_PACKAGE_SKILL", str(SKILLS / "skill-creator" / "scripts" / "package_skill.py")))
+AQ_TRADING = Path(os.environ.get("PR972_AQ_TRADING", str(REPO / "scripts" / "ai" / "aq-trading")))
+ORIGIN_LIB = REPO / "scripts" / "ai" / "lib" / "origin-bind.sh"
 SYNC_DOCS_PY = SKILLS / "project-import" / "scripts" / "sync_docs.py"
 MCP_DIRECTORY = SKILLS / "mcp-server" / "scripts" / "mcp_directory.py"
 GENERATE_REVIEW = SKILLS / "skill-creator" / "eval-viewer" / "generate_review.py"
@@ -186,10 +188,15 @@ class _Recorder:
         import threading
         seen: list[str | None] = []
         self.seen = seen
+        self.api_keys: list[str | None] = []
+        self.methods: list[str] = []
+        outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def _reply(self):
                 seen.append(self.headers.get("Authorization"))
+                outer.api_keys.append(self.headers.get("X-API-Key"))
+                outer.methods.append(self.command)
                 length = int(self.headers.get("Content-Length") or 0)
                 if length:
                     self.rfile.read(length)
@@ -277,8 +284,8 @@ class SyncDocsCredentialBinding(unittest.TestCase):
 
     def test_default_port_and_case_normalized_for_origin_compare(self):
         out = subprocess.run(
-            ["bash", "-c", 'source <(sed -n "/^_origin()/,/^}/p" "$1"); _origin "HTTP://Example.COM/x"; echo; _origin "http://example.com:80"',
-             "_", str(SYNC_SH)], capture_output=True, text=True, timeout=30).stdout.split()
+            ["bash", "-c", 'source "$1"; _origin "HTTP://Example.COM/x"; echo; _origin "http://example.com:80"',
+             "_", str(ORIGIN_LIB)], capture_output=True, text=True, timeout=30).stdout.split()
         self.assertEqual(out[0], out[1])
 
 
@@ -643,6 +650,204 @@ print(json.dumps(out))
             proc = self._run("cli_verbose", str(cases), str(self._skill(tmp)))
         self.assertIn("1/10 passed", proc.stderr)
         self.assertIn("9 incomplete", proc.stderr)
+
+
+class PackageSkillArchiveFidelity(unittest.TestCase):
+    """Codex round 2: unreadable files fail loudly, pre-1980 mtimes package, the archive honours the umask."""
+
+    def _skill(self, root: Path) -> Path:
+        skill = root / "demo-skill"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text("---\nname: demo-skill\ndescription: Demo skill for packaging tests.\n---\n\n# Demo\n")
+        return skill
+
+    def _package(self, skill: Path, out: Path, umask: int | None = None):
+        def preexec():
+            if umask is not None:
+                os.umask(umask)
+        return subprocess.run([sys.executable, str(PACKAGE_SKILL), str(skill), str(out)], capture_output=True, text=True,
+                              timeout=60, preexec_fn=preexec)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads mode-000 files")
+    def test_unreadable_file_fails_and_names_the_path(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            skill = self._skill(tmp)
+            secret = skill / "notes.txt"
+            secret.write_text("x")
+            secret.chmod(0)
+            out = tmp / "out"
+            out.mkdir()
+            try:
+                proc = self._package(skill, out)
+            finally:
+                secret.chmod(0o600)
+            self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("notes.txt", proc.stdout + proc.stderr)
+            self.assertFalse((out / "demo-skill.skill").exists())
+
+    def test_symlinked_file_is_still_an_intentional_skip(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            skill = self._skill(tmp)
+            (skill / "link.txt").symlink_to(tmp / "elsewhere")
+            out = tmp / "out"
+            out.mkdir()
+            proc = self._package(skill, out)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            names = zipfile.ZipFile(out / "demo-skill.skill").namelist()
+            self.assertNotIn("demo-skill/link.txt", names)
+
+    def test_pre_1980_mtime_is_clamped_not_fatal(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            skill = self._skill(tmp)
+            os.utime(skill / "SKILL.md", (1, 1))
+            out = tmp / "out"
+            out.mkdir()
+            proc = self._package(skill, out)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            info = zipfile.ZipFile(out / "demo-skill.skill").getinfo("demo-skill/SKILL.md")
+            self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
+
+    def test_archive_mode_respects_restrictive_umask(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            skill = self._skill(tmp)
+            out = tmp / "out"
+            out.mkdir()
+            proc = self._package(skill, out, umask=0o077)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual((out / "demo-skill.skill").stat().st_mode & 0o777, 0o600)
+
+    def test_archive_mode_follows_permissive_umask(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            skill = self._skill(tmp)
+            out = tmp / "out"
+            out.mkdir()
+            proc = self._package(skill, out, umask=0o002)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual((out / "demo-skill.skill").stat().st_mode & 0o777, 0o664)
+
+
+class AqTradingCredentialBinding(unittest.TestCase):
+    """Codex round 2: the stored coordinator key is bound to its configured origin; --tools only reads the catalog."""
+
+    SECRET = "stored-coordinator-secret"
+
+    def _run(self, rec, *, url: bool, extra_env: dict[str, str] | None = None):
+        with tempfile.TemporaryDirectory() as raw:
+            env = {k: v for k, v in os.environ.items() if not k.startswith("HYBRID_")}
+            env.update({"HYBRID_API_KEY": self.SECRET, "HYBRID_API_KEY_FILE": str(Path(raw) / "none"),
+                        "HYBRID_HOST": "127.0.0.1"})
+            if url:
+                env["HYBRID_COORDINATOR_URL"] = f"http://127.0.0.1:{rec.port}"
+                env["HYBRID_PORT"] = "9"
+            else:
+                env["HYBRID_PORT"] = str(rec.port)
+            env.update(extra_env or {})
+            proc = subprocess.run(["bash", str(AQ_TRADING), "--tools"], env=env, capture_output=True, text=True, timeout=60)
+        self.assertNotIn(self.SECRET, proc.stdout + proc.stderr)
+        return proc
+
+    def test_stored_key_not_sent_to_overridden_origin(self):
+        rec = _Recorder()
+        try:
+            self._run(rec, url=True)
+        finally:
+            rec.close()
+        self.assertTrue(rec.api_keys, "stub never contacted")
+        self.assertTrue(all(k is None for k in rec.api_keys), rec.api_keys)
+
+    def test_explicit_override_key_is_sent_to_overridden_origin(self):
+        rec = _Recorder()
+        try:
+            self._run(rec, url=True, extra_env={"HYBRID_API_KEY_OVERRIDE": "explicit-key"})
+        finally:
+            rec.close()
+        self.assertTrue(rec.api_keys)
+        self.assertEqual(set(rec.api_keys), {"explicit-key"})
+
+    def test_configured_origin_still_gets_stored_key(self):
+        rec = _Recorder()
+        try:
+            self._run(rec, url=False)
+        finally:
+            rec.close()
+        self.assertTrue(rec.api_keys)
+        self.assertEqual(set(rec.api_keys), {self.SECRET})
+
+
+class SyncDocsTransport(unittest.TestCase):
+    """Codex round 2: large documents, token-free argv, and 2xx-only success."""
+
+    SECRET = "argv-canary-token"
+
+    def _sync(self, files: dict[str, str], *, post_status: int = 200, stub_curl: bool = False):
+        rec = _Recorder(post_status=post_status)
+        argv_text = ""
+        try:
+            with tempfile.TemporaryDirectory() as raw:
+                tmp = Path(raw)
+                docs = tmp / "docs"
+                docs.mkdir()
+                for name, text in files.items():
+                    (docs / name).write_text(text, encoding="utf-8")
+                key = tmp / "key"
+                key.write_text(self.SECRET)
+                env = {**os.environ, "AIDB_BASE_URL": f"http://127.0.0.1:{rec.port}", "AIDB_HOST": "127.0.0.1",
+                       "AIDB_PORT": str(rec.port), "DOCS_DIR": str(docs), "AIDB_API_KEY_FILE": str(key)}
+                env.pop("AIDB_API_KEY", None)
+                argv_log = tmp / "argv.log"
+                if stub_curl:
+                    real = subprocess.run(["bash", "-c", "command -v curl"], capture_output=True, text=True).stdout.strip()
+                    bindir = tmp / "bin"
+                    bindir.mkdir()
+                    stub = bindir / "curl"
+                    stub.write_text(f'#!/usr/bin/env bash\nprintf \'%s\\n\' "$@" >> "{argv_log}"\nexec "{real}" "$@"\n')
+                    stub.chmod(0o755)
+                    env["PATH"] = f"{bindir}:{env['PATH']}"
+                proc = subprocess.run(["bash", str(SYNC_SH)], env=env, capture_output=True, text=True, timeout=120)
+                if argv_log.exists():
+                    argv_text = argv_log.read_text()
+        finally:
+            rec.close()
+        return proc, rec, argv_text
+
+    def test_document_over_argument_limit_is_uploaded(self):
+        # 51,200 three-byte characters: valid for AIDB (character limit) but ~150 KB, above the per-argument limit.
+        proc, rec, _ = self._sync({"big.md": "€" * 51200})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Imported big.md", proc.stdout)
+        self.assertEqual(rec.methods.count("POST"), 1)
+
+    def test_document_over_aidb_character_limit_is_skipped_and_counted(self):
+        proc, rec, _ = self._sync({"huge.md": "a" * 51201, "ok.md": "# ok\n"})
+        out = proc.stdout + proc.stderr
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertIn("too large", out)
+        self.assertIn("1 skipped (too large)", out)
+        self.assertEqual(rec.methods.count("POST"), 1, "only the in-limit document may be uploaded")
+
+    def test_bearer_token_never_appears_in_curl_argv(self):
+        proc, rec, argv = self._sync({"a.md": "# a\n"}, stub_curl=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(argv, "stub curl never ran")
+        self.assertNotIn(self.SECRET, argv)
+        self.assertIn(f"Bearer {self.SECRET}", [h for h in rec.seen if h], "the credential must still reach the origin")
+
+    def test_redirect_with_nonempty_body_is_a_failure(self):
+        proc, rec, _ = self._sync({"a.md": "# a\n"}, post_status=302)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("1 failed", proc.stdout + proc.stderr)
+
+    def test_2xx_without_a_body_counts_as_imported(self):
+        proc, _, _ = self._sync({"a.md": "# a\n"}, post_status=204)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("0 failed", proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":

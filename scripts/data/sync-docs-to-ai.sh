@@ -25,18 +25,8 @@ PROJECT_NAME="${PROJECT_NAME:-${AIDB_PROJECT_NAME:-NixOS-Dev-Quick-Deploy}}"
 AIDB_API_KEY_FILE="${AIDB_API_KEY_FILE:-/run/secrets/aidb_api_key}"
 # The stored AIDB credential is bound to the configured AIDB origin (AIDB_URL). It is resolved after
 # option parsing, once the target origin is known, and is never sent to any other origin.
-_origin() {
-    local url="${1,,}" scheme host port
-    if [[ ! "$url" =~ ^(https?)://([^/:@?#]+)(:([0-9]+))?([/?#].*)?$ ]]; then
-        printf 'invalid:%s' "$url"
-        return 0
-    fi
-    scheme="${BASH_REMATCH[1]}"; host="${BASH_REMATCH[2]}"; port="${BASH_REMATCH[4]}"
-    if [[ -z "$port" ]]; then
-        [[ "$scheme" == https ]] && port=443 || port=80
-    fi
-    printf '%s://%s:%s' "$scheme" "$host" "$port"
-}
+# shellcheck source=../ai/lib/origin-bind.sh
+source "${REPO_ROOT}/scripts/ai/lib/origin-bind.sh"
 
 usage() {
     cat <<EOF
@@ -131,48 +121,73 @@ log_info "Syncing markdown files from ${DOCS_DIR} (project: ${PROJECT_NAME})"
 synced=0
 skipped=0
 failed=0
-curl_headers=(-H "Content-Type: application/json")
+# AIDB rejects content over 51,200 characters (validate_document) and has no chunked-import
+# endpoint, so larger documents are skipped and counted, never truncated.
+MAX_DOC_CHARS=51200
+
+# Credentials and bulk data stay out of argv: headers go through a 0600 file (curl -H @file),
+# request bodies through files (jq --rawfile, curl --data-binary @file).
+work_dir="$(mktemp -d)"
+trap 'rm -rf -- "$work_dir"' EXIT
+header_file="${work_dir}/headers"
+payload_file="${work_dir}/payload.json"
+response_file="${work_dir}/response.json"
+( umask 077; : > "$header_file" )
+printf 'Content-Type: application/json\n' >> "$header_file"
 if [[ -n "$AIDB_API_KEY" ]]; then
-    curl_headers+=(-H "Authorization: Bearer ${AIDB_API_KEY}")
+    if [[ "$AIDB_API_KEY" == *$'\n'* || "$AIDB_API_KEY" == *$'\r'* ]]; then
+        log_error "API key contains a line break; refusing to send it"
+        exit 1
+    fi
+    printf 'Authorization: Bearer %s\n' "$AIDB_API_KEY" >> "$header_file"
 fi
 
 while IFS= read -r -d '' doc_file; do
     relative_path="${doc_file#${DOCS_DIR}/}"
-    content_json=$(jq -Rs . < "$doc_file")
+
+    char_count=$(jq -Rs 'length' < "$doc_file")
+    if (( char_count > MAX_DOC_CHARS )); then
+        log_warning "Skipped ${relative_path}: too large (${char_count} characters; AIDB limit ${MAX_DOC_CHARS}, no chunked import)"
+        ((skipped++)) || true
+        continue
+    fi
+
     checksum=$(sha256sum "$doc_file" | awk '{print $1}')
 
-    payload=$(jq -n \
+    jq -n \
         --arg project "$PROJECT_NAME" \
         --arg relpath "$relative_path" \
         --arg title "$(basename "$doc_file" .md)" \
         --arg checksum "$checksum" \
-        --arg content "$content_json" \
+        --rawfile content "$doc_file" \
         '{
             project: $project,
             relative_path: $relpath,
             title: $title,
             content_type: "text/markdown",
             checksum: $checksum,
-            content: ($content | fromjson)
-        }')
+            content: $content
+        }' > "$payload_file"
 
-    response=$(curl -fsS --max-time 10 --connect-timeout 3 -X POST "${AIDB_BASE_URL}/documents" \
-        "${curl_headers[@]}" \
-        -d "$payload" \
-        || true)
+    # No -f and no -L: the status code is judged here, and redirects (which would carry the
+    # credential to another location) are never followed.
+    http_code=$(curl -sS --max-time 10 --connect-timeout 3 -X POST "${AIDB_BASE_URL}/documents" \
+        -H "@${header_file}" \
+        --data-binary "@${payload_file}" \
+        -o "$response_file" -w '%{http_code}' || true)
 
-    if [[ -z "$response" ]]; then
-        log_warning "Upload failed for ${relative_path} (no response from AIDB)"
+    if [[ ! "$http_code" =~ ^2[0-9][0-9]$ ]]; then
+        log_warning "Upload failed for ${relative_path} (HTTP ${http_code:-000})"
         ((failed++)) || true
         continue
     fi
 
-    status=$(echo "$response" | jq -r '.status // .message // "ok"' 2>/dev/null || echo "ok")
+    status=$(jq -r '.status // .message // "ok"' "$response_file" 2>/dev/null || echo "ok")
     log_info "Imported ${relative_path} (${status})"
     ((synced++)) || true
 done < <(find "$DOCS_DIR" -type f -name '*.md' -print0)
 
-log_info "Documentation sync complete: ${synced} files processed, ${skipped} skipped, ${failed} failed."
+log_info "Documentation sync complete: ${synced} files processed, ${skipped} skipped (too large), ${failed} failed."
 if [[ "$failed" -gt 0 ]]; then
     log_error "${failed} document upload(s) failed"
     exit 1

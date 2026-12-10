@@ -25,17 +25,33 @@
 
 set -euo pipefail
 
-COORDINATOR_URL="${HYBRID_COORDINATOR_URL:-http://127.0.0.1:8003}"
+# shellcheck source=lib/origin-bind.sh
+. "${BASH_SOURCE[0]%/*}/lib/origin-bind.sh"
+
+DEFAULT_COORDINATOR_URL="http://${HYBRID_HOST:-127.0.0.1}:${HYBRID_PORT:-8003}"
+COORDINATOR_URL="${HYBRID_COORDINATOR_URL:-$DEFAULT_COORDINATOR_URL}"
+COORDINATOR_ORIGIN_BOUND=1
+if [[ "$(_origin "$COORDINATOR_URL")" != "$(_origin "$DEFAULT_COORDINATOR_URL")" ]]; then
+  COORDINATOR_ORIGIN_BOUND=0
+  if [[ -z "${HYBRID_API_KEY_OVERRIDE:-}" ]]; then
+    printf 'aq-trading: %s is not the configured coordinator origin; the stored key is NOT sent (set HYBRID_API_KEY_OVERRIDE to authenticate to it explicitly).\n' "$COORDINATOR_URL" >&2
+  fi
+fi
 
 # ---------------------------------------------------------------------------
 # Authenticated GET. The coordinator requires X-API-Key (same lookup as aq-hints:
-# HYBRID_API_KEY, else the file named by HYBRID_API_KEY_FILE). The key is passed to
-# curl on stdin as a config line, so it never appears in argv or output.
+# HYBRID_API_KEY, else the file named by HYBRID_API_KEY_FILE). The stored key is bound to the
+# configured coordinator origin; another origin gets only an explicit HYBRID_API_KEY_OVERRIDE.
+# The key is passed to curl on stdin as a config line, so it never appears in argv or output.
 # ---------------------------------------------------------------------------
 HYBRID_API_KEY_FILE="${HYBRID_API_KEY_FILE:-/run/secrets/hybrid_coordinator_api_key}"
 
 _api_key() {
-  if [[ -n "${HYBRID_API_KEY:-}" ]]; then
+  if [[ -n "${HYBRID_API_KEY_OVERRIDE:-}" ]]; then
+    printf '%s' "$HYBRID_API_KEY_OVERRIDE"
+  elif [[ "$COORDINATOR_ORIGIN_BOUND" -ne 1 ]]; then
+    return 0
+  elif [[ -n "${HYBRID_API_KEY:-}" ]]; then
     printf '%s' "$HYBRID_API_KEY"
   elif [[ -r "$HYBRID_API_KEY_FILE" ]]; then
     tr -d '\r\n' < "$HYBRID_API_KEY_FILE"

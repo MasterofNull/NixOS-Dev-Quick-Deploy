@@ -12,6 +12,7 @@ Example:
 
 import argparse
 import fnmatch
+import errno
 import os
 import stat
 import sys
@@ -47,6 +48,16 @@ def should_exclude(rel_path: Path) -> bool:
     if name in EXCLUDE_FILES:
         return True
     return any(fnmatch.fnmatch(name, pat) for pat in EXCLUDE_GLOBS)
+
+
+def _zip_date_time(mtime: float) -> tuple:
+    """ZipInfo only represents 1980-2107; Nix store files carry epoch-1 mtimes."""
+    stamp = time.localtime(mtime)[:6]
+    if stamp[0] < 1980:
+        return (1980, 1, 1, 0, 0, 0)
+    if stamp[0] > 2107:
+        return (2107, 12, 31, 23, 59, 58)
+    return stamp
 
 
 def package_skill(skill_path, output_dir=None):
@@ -131,20 +142,25 @@ def package_skill(skill_path, output_dir=None):
                         continue
                     try:
                         fdesc = os.open(file_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                    except OSError:
-                        print(f"  Skipped (link or unreadable): {arcname}")
-                        continue
+                    except OSError as exc:
+                        if exc.errno == errno.ELOOP:
+                            print(f"  Skipped symlink: {arcname}")
+                            continue
+                        raise OSError(f"cannot read {file_path}: {exc.strerror or exc}") from exc
                     with os.fdopen(fdesc, "rb") as fh:
                         st = os.fstat(fh.fileno())
                         if not stat.S_ISREG(st.st_mode):
                             print(f"  Skipped (not a regular file): {arcname}")
                             continue
-                        info = zipfile.ZipInfo(arcname.as_posix(), date_time=time.localtime(st.st_mtime)[:6])
+                        info = zipfile.ZipInfo(arcname.as_posix(), date_time=_zip_date_time(st.st_mtime))
                         info.external_attr = (stat.S_IMODE(st.st_mode) & 0o755 | 0o644) << 16
                         info.compress_type = zipfile.ZIP_DEFLATED
                         zipf.writestr(info, fh.read())
                     print(f"  Added: {arcname}")
-        os.chmod(staging, 0o644)
+        # mkstemp creates 0600; publish with the caller's umask, not a forced mode.
+        current_umask = os.umask(0)
+        os.umask(current_umask)
+        os.chmod(staging, 0o666 & ~current_umask)
         if skill_filename.is_symlink() or skill_filename.is_dir():
             raise OSError(f"destination changed during packaging: {skill_filename}")
         os.replace(staging, skill_filename)
