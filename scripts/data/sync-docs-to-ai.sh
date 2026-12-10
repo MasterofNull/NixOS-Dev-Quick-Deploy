@@ -130,6 +130,7 @@ fi
 log_info "Syncing markdown files from ${DOCS_DIR} (project: ${PROJECT_NAME})"
 synced=0
 skipped=0
+failed=0
 curl_headers=(-H "Content-Type: application/json")
 if [[ -n "$AIDB_API_KEY" ]]; then
     curl_headers+=(-H "Authorization: Bearer ${AIDB_API_KEY}")
@@ -161,8 +162,8 @@ while IFS= read -r -d '' doc_file; do
         || true)
 
     if [[ -z "$response" ]]; then
-        log_warning "No response for ${relative_path}; skipping"
-        ((skipped++)) || true
+        log_warning "Upload failed for ${relative_path} (no response from AIDB)"
+        ((failed++)) || true
         continue
     fi
 
@@ -171,4 +172,8 @@ while IFS= read -r -d '' doc_file; do
     ((synced++)) || true
 done < <(find "$DOCS_DIR" -type f -name '*.md' -print0)
 
-log_info "Documentation sync complete: ${synced} files processed, ${skipped} skipped."
+log_info "Documentation sync complete: ${synced} files processed, ${skipped} skipped, ${failed} failed."
+if [[ "$failed" -gt 0 ]]; then
+    log_error "${failed} document upload(s) failed"
+    exit 1
+fi

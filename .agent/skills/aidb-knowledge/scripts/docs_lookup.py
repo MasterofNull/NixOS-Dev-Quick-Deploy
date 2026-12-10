@@ -109,12 +109,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.show:
+        # Relative names resolve against the selected docs dir first, then the repo root.
         if args.show.is_absolute():
             target = args.show
-        elif (REPO_ROOT / args.show).is_file():
-            target = REPO_ROOT / args.show
-        else:
+        elif (docs_dir / args.show).is_file():
             target = docs_dir / args.show
+        else:
+            target = REPO_ROOT / args.show
         if not target.is_file():
             parser.error(f"Document not found: {target}")
         show_document(target)

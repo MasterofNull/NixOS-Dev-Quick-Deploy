@@ -15,6 +15,8 @@ No dependencies beyond the Python stdlib are required.
 
 import argparse
 import base64
+import contextlib
+import fcntl
 import json
 import mimetypes
 import os
@@ -413,6 +415,18 @@ def load_feedback_file(feedback_path: Path, root: Path) -> tuple[dict | None, st
         return None, f"feedback.json is malformed ({e}); saving will replace it"
 
 
+@contextlib.contextmanager
+def feedback_lock(workspace: Path):
+    """Exclusive workspace-scoped lock held across the revision read, check and atomic replace, so two
+    viewer processes on one workspace cannot both pass the revision check (lost update)."""
+    fd = os.open(workspace / ".viewer.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing releases the flock
+
+
 def write_feedback_atomic(feedback_path: Path, data: dict) -> None:
     """Write through a private temp file in the same directory, then atomically replace."""
     fd, tmp = tempfile.mkstemp(dir=feedback_path.parent, prefix=".feedback.", suffix=".tmp")
@@ -661,14 +675,15 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": str(e)})
             return
         clean.setdefault("status", "in_progress")
-        current, _warning = load_feedback_file(self.feedback_path, self.workspace)
-        current_rev = current["revision"] if current else 0
-        if base is not None and base != current_rev:
-            self._send_json(409, {"error": "stale revision", "revision": current_rev})
-            return
-        clean["revision"] = current_rev + 1
         try:
-            write_feedback_atomic(self.feedback_path, clean)
+            with feedback_lock(self.workspace):
+                current, _warning = load_feedback_file(self.feedback_path, self.workspace)
+                current_rev = current["revision"] if current else 0
+                if base is not None and base != current_rev:
+                    self._send_json(409, {"error": "stale revision", "revision": current_rev})
+                    return
+                clean["revision"] = current_rev + 1
+                write_feedback_atomic(self.feedback_path, clean)
         except OSError as e:
             self._send_json(500, {"error": f"could not save feedback: {e.strerror or 'I/O error'}"})
             return
