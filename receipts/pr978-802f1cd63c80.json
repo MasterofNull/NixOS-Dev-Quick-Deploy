@@ -1,0 +1,21 @@
+{
+  "schema": 2,
+  "pr": 978,
+  "reviewed_head_sha": "802f1cd63c8018ae7e099f36ac96815f89886cf5",
+  "run_id": "codex-20261210-135400-g2xi6p",
+  "reviewer_lane": "codex",
+  "author_lane": "sonnet",
+  "verdict": "PASS_WITH_FOLLOWUPS",
+  "reviewer_instance": "Simurg@codex/gpt-6.2-astra#codex-20",
+  "author_instance": "Simurg@sonnet/unknown",
+  "output_file": ".agents/delegation/outputs/codex-20261210-135400-g2xi6p.log",
+  "output_sha256": "b4b34c4f76d690b0cdacec3d565cf8cdf208d6d5cffd3ceee1beb5c61677849b",
+  "output_bytes": 61603,
+  "registry_output_sha256": "b4b34c4f76d690b0cdacec3d565cf8cdf208d6d5cffd3ceee1beb5c61677849b",
+  "created_at": "2026-12-10T21:55:59Z",
+  "repo": "MasterofNull/NixOS-Dev-Quick-Deploy",
+  "policy_version": "review-receipts/1",
+  "tree": "e1365e7a5c081d61157f2a19660a3459c690506a",
+  "base_commit": "6500cec26f19c01e4bd8976e864ed6aa3978bab7",
+  "subject_diff_sha256": "a503149f535b746a85b88ca8fbec0da6ecd19b263904295f865052d8c08d3282"
+}
