@@ -9,6 +9,6 @@ On hyperd, edit the encrypted file with `sops ~/.local/share/nixos-quick-deploy/
 After the change lands and the encrypted key exists, run `sudo nixos-rebuild switch --flake /home/hyperd/Documents/NixOS-Dev-Quick-Deploy#hyperd-ai-dev`. Check the runner is online in the repository settings. Dispatch two trusted jobs in succession and confirm each registers afresh. Inspect `journalctl -u github-runner-ouroboros` for registration or cleanup failures.
 
 ## Observability and deferrals
-aq-qa check 0.10.67 (scripts/ai/_aq-qa-bash): SKIPs with a reason when no github-runner-* unit is installed (aq.factory.runner disabled on the host); when enabled, every instance unit must be active. The dashboard runner-status panel is a dated deferral (2026-12-10, review by 2026-12-24) recorded as dashboard_panel_deferral in config/activation-manifest.json.
+aq-qa check 0.10.72 (scripts/ai/_aq-qa-bash): SKIPs with a reason when no github-runner-* unit is installed (aq.factory.runner disabled on the host); when enabled, every instance unit must be active. The dashboard runner-status panel is a dated deferral (2026-12-10, review by 2026-12-24) recorded as dashboard_panel_deferral in config/activation-manifest.json.
 
 tokenFile must be a path under /run/secrets with no empty, . or .. component; the module asserts this and declares the sops secret only for valid paths.

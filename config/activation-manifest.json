@@ -15,7 +15,7 @@
       },
       "dashboard_panel_deferral": {
         "date": "2026-12-10",
-        "reason": "Dashboard runner-status panel not built; observability is the aq-qa check 0.10.67 (unit active per instance, SKIP while disabled) until the panel lands.",
+        "reason": "Dashboard runner-status panel not built; observability is the aq-qa check 0.10.72 (unit active per instance, SKIP while disabled) until the panel lands.",
         "tracking": "docs/agent-guides/factory-ci-runner.md",
         "review_by": "2026-12-24"
       },

@@ -34,7 +34,7 @@ Toplevel dry-run: `nix build --dry-run .#nixosConfigurations.hyperd-ai-dev.confi
 tier0 --pre-commit on the staged tree: see the commit message for the summary line.
 
 ## Observability
-aq-qa check 0.10.67 (scripts/ai/_aq-qa-bash): SKIP with a reason when no github-runner-* unit is installed; when enabled, each instance unit must be active. Dashboard panel: dated deferral in config/activation-manifest.json (dashboard_panel_deferral, 2026-12-10, review by 2026-12-24).
+aq-qa check 0.10.72 (scripts/ai/_aq-qa-bash): SKIP with a reason when no github-runner-* unit is installed; when enabled, each instance unit must be active. Dashboard panel: dated deferral in config/activation-manifest.json (dashboard_panel_deferral, 2026-12-10, review by 2026-12-24).
 
 ## Module-catalog MAC re-pin
 The pinned receipt MAC in scripts/testing/test-aqos-install-execution.py changed 78c96d54...db1db -> 291e36b8...ee8c; the only cause is the role.factory-runner catalog entry (catalog bytes are a MAC input). The orchestrator probe .agents/delegation/probe-mac-repin.py reported: "main catalog -> 78c96d54...db1db == old pin / runner catalog -> 291e36b8...ee8c == new pin". Same precedent as the 2026-09-20 re-pin.

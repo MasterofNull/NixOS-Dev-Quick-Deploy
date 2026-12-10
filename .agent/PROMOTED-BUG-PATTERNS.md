@@ -204,9 +204,17 @@ AIDB's `/vector/search` → `search_vectors()` → PostgreSQL `document_embeddin
 ### `install -d -m MODE` on existing directories changes mode — do not use on managed paths (CRITICAL NixOS)
 `install -d -m 0700 /path` for an EXISTING directory silently changes its mode (GNU coreutils behavior). This bit us: `cpp-dev.nix` ran `install -d -m 700 "$(dirname "$CLAUDE_JSON")"` where `CLAUDE_JSON="/home/hyperd/.claude.json"` → `dirname` = `/home/hyperd` (the home directory). This ran AFTER the `aiStackHomeDirTraversal` activation script (`chmod o+x /home/hyperd`) and reset permissions back to 0700 on every rebuild. The three-layer home-dir fix (homeMode, activation script, tmpfiles z rule) was ALL being overridden by this one line in another script. Pattern: **never call `install -d -m` on a directory managed by another NixOS module**. For activation scripts, if the parent directory is a system-managed path (home dir, /var/lib, /etc), omit the `install -d` — it already exists with the correct ownership/mode. Only use `install -d` for subdirectories that genuinely need to be created. Root cause fixed in 1a76021e (nix/modules/roles/cpp-dev.nix line 167).
 
-## Agent-Authored Anti-Patterns
+## Agent-Authored Anti-Patterns (from review findings, 2026-12-09)
+
+Defect classes that agent implementers or orchestrators produced and review or the landing ledger caught. Implementer briefs include the entries relevant to the slice; `Guard:` records whether a deterministic check exists. AP-01..AP-12 are carried by the owner's anti-pattern slice; this slice adds AP-13 and AP-14.
+
+### AP-13 Retrying an unchanged head after the same failure (6 wasted cycles, 2026-12-09)
+Six landing attempts re-ran aq-land at a head that had already failed tier0, preflight, review or the dirty-tree guard, with no change in between, and failed identically each time. A retry with no new hypothesis cannot pass and burns review and CI quota (Rule 6). Fix: change something (commit a fix) before re-landing, or state the changed hypothesis with `aq-land --retry-reason "<what changed>"`; the retry is then recorded as class `retry` in the landing-cycle ledger. Guard: aq-land refuses a same-head retry of tier0_failed, preflight_stopped, review_negative, land_dirty_tree and merge_conflict without `--retry-reason` (test-aq-land.py LandingCycles).
+
+### AP-14 Dispatching a sandboxed implementer (Codex) into a worktree it must create itself
+A Codex implementer sandboxed away from `.git/worktrees` cannot run `git worktree add` or create its branch, so it stalls or edits the wrong checkout. Fix: the orchestrator pre-creates the worktree and branch, and the brief names the existing path; the implementer only works inside it. Guard: process; the dispatch brief template states the worktree is pre-created.
 
 ### AP-15: default-enabling a feature whose sops secret is not yet provisioned (CRITICAL NixOS)
 Default-enabling a feature whose sops secret is not yet provisioned: validateSopsFiles=false hides it at eval, and a manifest/SOPS mismatch fails setupSecrets at activation, leaving /run/secrets absent (documented: .agent/INFRASTRUCTURE-CONSTRAINTS.md:135). Rule: secret-dependent features ship default-off; enable in the same cycle the key is added.
 
-*Last updated: 2026-06-28 | Maintained by all agents | Seed to RAG after adding patterns*
+*Last updated: 2026-12-09 | Maintained by all agents | Seed to RAG after adding patterns*
