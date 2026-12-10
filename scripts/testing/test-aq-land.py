@@ -239,7 +239,18 @@ elif cmd == "run rerun":
     save()
 elif a[0] == "api":
     endpoint = a[-1]
-    if "required_status_checks" in endpoint:
+    if "/contents/" in endpoint:
+        st.setdefault("contents_calls", []).append(endpoint)
+        save()
+        if st.get("contents_error"):
+            sys.stderr.write(st["contents_error"] + "\n")
+            sys.exit(1)
+        if endpoint.endswith("?ref=main") and st.get("contents_file") is not None:
+            print(st["contents_file"])
+        else:
+            sys.stderr.write("gh: Not Found (HTTP 404)\n")
+            sys.exit(1)
+    elif "required_status_checks" in endpoint:
         if st.get("classic_error"):
             sys.stderr.write(st["classic_error"] + "\n")
             sys.exit(1)
@@ -1656,6 +1667,70 @@ class Checks(Base):
         self.assertEqual((event["stage"], event["kind"], event["pr"]), ("checks", "ci_checks_timeout", 77))
         self.assertEqual(event["detail"], "timed out waiting for: test")
         self.assertEqual(event["checks"], [{"name": "test", "run_id": "45", "status": "pending"}])
+
+    PLAN_ERR = "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)"
+
+    def plan_state(self, required, rollup=None, **extra):
+        rollup = rollup if rollup is not None else [{"name": n, "status": "COMPLETED", "conclusion": "SUCCESS"} for n in required] + [RD_OK]
+        st = {"classic_error": self.PLAN_ERR, "rollups": [rollup], "contents_file": json.dumps({"required": required})}
+        st.update(extra)
+        self.gh_state(st)
+
+    def test_protection_readable_does_not_read_the_fallback_file(self):
+        self.gh_state({})
+        r = self.land(expect=0)
+        self.assertIn("required checks from branch protection", r.stdout)
+        self.assertNotIn("contents_calls", self.ghs())
+
+    def test_plan_error_uses_file_from_main_and_merges_when_green(self):
+        self.plan_state(["test", "lint"])
+        r = self.land(expect=0)
+        self.assertIn("required checks from config/required-checks.json@main (protection unavailable: private repo plan)", r.stdout)
+        self.assertEqual(self.ghs()["merges"], 1)
+
+    def test_fallback_file_is_read_from_main_never_the_pr_head(self):
+        self.plan_state(["test"])
+        self.land(expect=0)
+        calls = self.ghs()["contents_calls"]
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0].endswith("/contents/config/required-checks.json?ref=main"), calls)
+
+    def test_plan_error_with_file_missing_stops(self):
+        self.plan_state(["test"], contents_file=None)
+        r = self.land(expect=1)
+        self.assertIn("could not be read from main", self.stop_line(r))
+        self.assertNotIn("merges", self.ghs())
+
+    def test_plan_error_with_empty_or_malformed_file_stops(self):
+        for raw in (json.dumps({"required": []}), json.dumps({}), "not json", json.dumps({"required": [""]})):
+            with self.subTest(raw=raw):
+                self.tearDown_state()
+                self.plan_state(["test"], contents_file=raw)
+                r = self.land(expect=1)
+                self.assertIn("STOP checks", self.stop_line(r))
+                self.assertNotIn("merges", self.ghs())
+
+    def test_plan_error_with_pending_or_failed_listed_check_stops(self):
+        self.env["AQ_LAND_CHECKS_TIMEOUT_S"] = "1"
+        ok = {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        for bad in ({"name": "lint", "status": "IN_PROGRESS", "detailsUrl": "https://x/nojob"},
+                    {"name": "lint", "status": "COMPLETED", "conclusion": "FAILURE"}, None):
+            with self.subTest(bad=bad):
+                self.tearDown_state()
+                self.plan_state(["test", "lint"], rollup=[ok, RD_OK] + ([bad] if bad else []))
+                self.land(expect=1)
+                self.assertNotIn("merges", self.ghs())
+
+    def test_other_protection_api_errors_stop_without_fallback(self):
+        for err in ("gh: Resource not accessible by integration (HTTP 403)", "gh: Upgrade to GitHub Pro (HTTP 500)",
+                    "gh: Server Error (HTTP 500)"):
+            with self.subTest(err=err):
+                self.tearDown_state()
+                self.plan_state(["test"], classic_error=err)
+                r = self.land(expect=1)
+                self.assertIn("cannot read required status checks", self.stop_line(r))
+                self.assertNotIn("contents_calls", self.ghs())
+                self.assertNotIn("merges", self.ghs())
 
     def test_success_duplicate_cannot_mask_a_failed_check(self):
         bad = {"name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://x/actions/runs/47"}
