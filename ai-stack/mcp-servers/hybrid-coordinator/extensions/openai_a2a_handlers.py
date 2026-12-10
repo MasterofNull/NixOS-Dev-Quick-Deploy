@@ -138,7 +138,8 @@ async def _proxy_openai_request_via_coordinator(
     payload: Dict[str, Any],
     *,
     path: str,
-) -> web.Response:
+    allow_stream: bool = True,
+) -> web.StreamResponse:
     requested_profile = _coordinator_requested_profile(request, payload)
     prefer_local = _coordinator_prefer_local(request, payload)
 
@@ -167,12 +168,47 @@ async def _proxy_openai_request_via_coordinator(
         outbound_headers["Authorization"] = request.headers["Authorization"]
 
     timeout_s = float(payload.get("timeout_s") or 120.0)
-    async with httpx.AsyncClient(timeout=timeout_s) as client:
-        upstream = await client.post(
-            f"{_switchboard_url.rstrip('/')}/v1/{path}",
-            headers=outbound_headers,
-            json=payload,
+
+    def _annotate(response: web.StreamResponse) -> None:
+        response.headers["X-AI-Profile"] = selected_profile
+        response.headers["X-Coordinator-Task-Archetype"] = str(routing.get("task_archetype") or "")
+        response.headers["X-Coordinator-Model-Class"] = str(routing.get("model_class") or "")
+        response.headers["X-Coordinator-Complexity"] = str(routing.get("complexity") or "")
+
+    upstream_url = f"{_switchboard_url.rstrip('/')}/v1/{path}"
+    if allow_stream and payload.get("stream") is True:
+        # Pass SSE through chunk-by-chunk: buffering made a ~3.7 tok/s local
+        # completion arrive as one burst after the whole generation. The
+        # timeout bounds the gap between chunks, not the total generation.
+        read_gap_s = float(
+            payload.get("timeout_s") or os.environ.get("COORDINATOR_STREAM_READ_TIMEOUT_S") or 600.0
         )
+        stream_timeout = httpx.Timeout(read_gap_s, connect=10.0)
+        async with httpx.AsyncClient(timeout=stream_timeout) as client:
+            async with client.stream("POST", upstream_url, headers=outbound_headers, json=payload) as upstream:
+                content_type = upstream.headers.get("content-type", "application/json")
+                if upstream.status_code >= 400 or "event-stream" not in content_type:
+                    body = await upstream.aread()
+                    response = web.Response(
+                        status=upstream.status_code,
+                        body=body,
+                        content_type=content_type.split(";", 1)[0] if content_type else None,
+                    )
+                    _annotate(response)
+                    return response
+                response = web.StreamResponse(status=upstream.status_code)
+                response.content_type = "text/event-stream"
+                response.headers["Cache-Control"] = "no-cache"
+                response.headers["X-Accel-Buffering"] = "no"
+                _annotate(response)
+                await response.prepare(request)
+                async for chunk in upstream.aiter_raw():
+                    await response.write(chunk)
+                await response.write_eof()
+                return response
+
+    async with httpx.AsyncClient(timeout=timeout_s) as client:
+        upstream = await client.post(upstream_url, headers=outbound_headers, json=payload)
 
     content_type = upstream.headers.get("content-type", "application/json")
     response = web.Response(
@@ -180,10 +216,7 @@ async def _proxy_openai_request_via_coordinator(
         body=upstream.content,
         content_type=content_type.split(";", 1)[0] if content_type else None,
     )
-    response.headers["X-AI-Profile"] = selected_profile
-    response.headers["X-Coordinator-Task-Archetype"] = str(routing.get("task_archetype") or "")
-    response.headers["X-Coordinator-Model-Class"] = str(routing.get("model_class") or "")
-    response.headers["X-Coordinator-Complexity"] = str(routing.get("complexity") or "")
+    _annotate(response)
     return response
 
 
@@ -1402,7 +1435,7 @@ async def handle_openai_models(_request: web.Request) -> web.Response:
         return _internal_error(exc)
 
 
-async def handle_openai_chat_completions(request: web.Request) -> web.Response:
+async def handle_openai_chat_completions(request: web.Request) -> web.StreamResponse:
     try:
         data = await request.json()
         if not isinstance(data, dict):
@@ -1412,7 +1445,7 @@ async def handle_openai_chat_completions(request: web.Request) -> web.Response:
         return _internal_error(exc)
 
 
-async def handle_openai_completions(request: web.Request) -> web.Response:
+async def handle_openai_completions(request: web.Request) -> web.StreamResponse:
     try:
         data = await request.json()
         if not isinstance(data, dict):
@@ -1462,7 +1495,13 @@ async def handle_openai_responses(request: web.Request) -> web.Response:
         chat_payload = dict(data)
         chat_payload.pop("input", None)
         chat_payload["messages"] = messages
-        upstream = await _proxy_openai_request_via_coordinator(request, chat_payload, path="chat/completions")
+        upstream = await _proxy_openai_request_via_coordinator(
+            request, chat_payload, path="chat/completions", allow_stream=False
+        )
+
+        # allow_stream=False guarantees a buffered Response; narrow for the type checker.
+        if not isinstance(upstream, web.Response):
+            return web.json_response({"error": "unexpected streaming upstream"}, status=502)
 
         # If upstream failed, preserve it exactly.
         if upstream.status >= 400:
