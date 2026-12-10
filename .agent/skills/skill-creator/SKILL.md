@@ -226,7 +226,7 @@ Once all runs are done:
 
 2. **Aggregate into benchmark** — run the aggregation script from the skill-creator directory:
    ```bash
-   python -m scripts.aggregate_benchmark <workspace>/iteration-N --skill-name <name>
+   cd <skill-creator-path> && python3 -m scripts.aggregate_benchmark <workspace>/iteration-N --skill-name <name>
    ```
    This produces `benchmark.json` and `benchmark.md` with pass_rate, time, and tokens for each configuration, with mean ± stddev and the delta. If generating benchmark.json manually, see `references/schemas.md` for the exact schema the viewer expects.
 Put each with_skill version before its baseline counterpart.
@@ -382,7 +382,7 @@ Tell the user: "This will take some time — I'll run the optimization loop in t
 Save the eval set to the workspace, then run in the background:
 
 ```bash
-python -m scripts.run_loop \
+cd <skill-creator-path> && python3 -m scripts.run_loop \
   --eval-set <path-to-trigger-eval.json> \
   --skill-path <path-to-skill> \
   --model <model-id-powering-this-session> \
@@ -413,7 +413,7 @@ Take `best_description` from the JSON output and update the skill's SKILL.md fro
 Check whether you have access to the `present_files` tool. If you don't, skip this step. If you do, package the skill and present the .skill file to the user:
 
 ```bash
-python -m scripts.package_skill <path/to/skill-folder>
+cd <skill-creator-path> && python3 -m scripts.package_skill <path/to/skill-folder>
 ```
 
 After packaging, direct the user to the resulting `.skill` file path so they can install it.
@@ -496,12 +496,12 @@ The body above is the newer official revision (claude-plugins-official). These p
 ### Scaffold a new skill with init_skill.py
 
 ```bash
-scripts/init_skill.py <skill-name> --path <output-directory>
+.agent/skills/skill-creator/scripts/init_skill.py <skill-name> --path <output-directory>
 ```
 
 It creates the skill directory, a SKILL.md with frontmatter and TODO placeholders, and example `scripts/`,
 `references/` and `assets/` files. Delete the examples you do not need. A fresh scaffold fails
-`scripts/quick_validate.py` until the TODO description is replaced with a real "what + when to use" line.
+`.agent/skills/skill-creator/scripts/quick_validate.py` until the TODO description is replaced with a real "what + when to use" line.
 A bare skeleton to copy by hand is in `assets/template-skill/SKILL.md` (former `template-skill` skill).
 
 ### Design-pattern references

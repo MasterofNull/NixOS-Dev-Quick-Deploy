@@ -1,11 +1,12 @@
 ---
 name: aq-workflow
 description: "AQ harness session workflow: resume, hints, QA/health checks, delegation, commit gate and validation."
-doc_type: skill
-id: aq-workflow
-title: AQ Workflow Skill
-status: active
-tags: [aq-resume, aq-qa, aq-health, HITL, drop-zone, delegation, session, commit-gate, validation, aq-hints]
+metadata:
+  doc_type: skill
+  id: aq-workflow
+  title: AQ Workflow Skill
+  status: active
+  tags: [aq-resume, aq-qa, aq-health, HITL, drop-zone, delegation, session, commit-gate, validation, aq-hints]
 
 ---
 

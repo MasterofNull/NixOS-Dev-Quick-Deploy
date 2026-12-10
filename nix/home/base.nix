@@ -1978,13 +1978,17 @@ if changed:
     mkdir -p "$HOME/.mcp"
     mcp_config="$HOME/.mcp/config.json"
     mcp_new="$(mktemp)"
-    mcp_managed='${builtins.toJSON { mcpServers = mcpGeneric; }}'
+    mcp_managed_file=${pkgs.writeText "mcp-managed.json" (builtins.toJSON { mcpServers = mcpGeneric; })}
     mcp_ok=1
     if [ -f "$mcp_config" ]; then
       # Merge: managed server ids win; user-added servers and other top-level keys stay.
-      if ! ${pkgs.jq}/bin/jq --argjson m "$mcp_managed" '
+      if ! ${pkgs.jq}/bin/jq --slurpfile m "$mcp_managed_file" '
+            def legacy_mcp: with_entries(select(
+        ((.value.command // "") == "npx"
+         or ((.value.command // "") == "nix" and ((.value.args // []) | index("github:utensils/mcp-nixos")))
+         or (((.value.env // {}).GITHUB_PERSONAL_ACCESS_TOKEN // "") == "set-me")) | not));
             if (type == "object") and ((.mcpServers // {}) | type == "object")
-            then .mcpServers = ((.mcpServers // {}) + $m.mcpServers)
+            then .mcpServers = (((.mcpServers // {}) | legacy_mcp) + $m[0].mcpServers)
             else error("unexpected shape")
             end
           ' "$mcp_config" > "$mcp_new" 2>/dev/null; then
@@ -1992,7 +1996,7 @@ if changed:
         mcp_ok=0
       fi
     else
-      printf '%s\n' "$mcp_managed" | ${pkgs.jq}/bin/jq . > "$mcp_new" || mcp_ok=0
+      ${pkgs.jq}/bin/jq . "$mcp_managed_file" > "$mcp_new" || mcp_ok=0
     fi
     if [ "$mcp_ok" = 1 ] && { [ ! -f "$mcp_config" ] || ! ${pkgs.diffutils}/bin/cmp -s "$mcp_new" "$mcp_config"; }; then
       if [ -f "$mcp_config" ]; then
@@ -2017,7 +2021,7 @@ if changed:
 
     mkdir -p "$HOME/.config/claude"
     ln -sfn "$HOME/.mcp/config.json" "$HOME/.config/claude/mcp.json"
-    unset mcp_config mcp_new mcp_managed mcp_ok
+    unset mcp_config mcp_new mcp_managed_file mcp_ok
   '';
 
   # Project the catalog (config/agent-mcp-catalog.json) into every lane's real
@@ -2030,8 +2034,12 @@ if changed:
       printf '{}\n' > "$claude_cfg"
     fi
     claude_tmp="$(mktemp)"
-    ${pkgs.jq}/bin/jq --argjson servers '${builtins.toJSON mcpClaude}' '
-      .mcpServers = ((.mcpServers // {}) + $servers)
+    ${pkgs.jq}/bin/jq --slurpfile servers ${pkgs.writeText "mcp-claude.json" (builtins.toJSON mcpClaude)} '
+      def legacy_mcp: with_entries(select(
+        ((.value.command // "") == "npx"
+         or ((.value.command // "") == "nix" and ((.value.args // []) | index("github:utensils/mcp-nixos")))
+         or (((.value.env // {}).GITHUB_PERSONAL_ACCESS_TOKEN // "") == "set-me")) | not));
+      .mcpServers = (((.mcpServers // {}) | legacy_mcp) + $servers[0])
     ' "$claude_cfg" > "$claude_tmp"
     chmod 600 "$claude_tmp"
     mv "$claude_tmp" "$claude_cfg"
@@ -2104,7 +2112,7 @@ if changed:
     codex_hooks="$HOME/.codex/hooks.json"
     mkdir -p "$HOME/.codex"
     if [ ! -e "$codex_hooks" ]; then
-      printf '{}\n' > "$codex_hooks" && chmod 600 "$codex_hooks" || { echo "error: cannot initialise $codex_hooks" >&2; exit 1; }
+      printf '{}\n' > "$codex_hooks" && chmod 600 "$codex_hooks" || echo "warning: cannot initialise $codex_hooks" >&2
     fi
     if ${pkgs.jq}/bin/jq -e 'type == "object"' "$codex_hooks" >/dev/null 2>&1; then
       codex_tmp="$(mktemp)" || { echo "error: mktemp failed for $codex_hooks" >&2; exit 1; }
@@ -2119,8 +2127,7 @@ if changed:
         :
       else
         rm -f "$codex_tmp"
-        echo "error: failed to register Codex hooks in $codex_hooks" >&2
-        exit 1
+        echo "warning: failed to register Codex hooks in $codex_hooks; leaving it untouched" >&2
       fi
     else
       echo "warning: $codex_hooks is not a valid JSON object; leaving it untouched (Codex hooks not registered)" >&2
@@ -2137,8 +2144,7 @@ if changed:
           :
         else
           rm -f "$gemini_tmp"
-          echo "error: failed to register Gemini hooks in $gemini_cfg" >&2
-          exit 1
+          echo "warning: failed to register Gemini hooks in $gemini_cfg; leaving it untouched" >&2
         fi
       else
         echo "warning: $gemini_cfg is not a valid JSON object; leaving it untouched (Gemini hooks not registered)" >&2

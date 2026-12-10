@@ -1,11 +1,12 @@
 ---
 name: self-improvement
 description: "Run a self-improvement slice: log issues, plan via PRD, implement, validate and record harness evolution."
-doc_type: skill
-id: self-improvement
-title: Self-Improvement Slice Workflow
-status: active
-tags: [self-improvement, harness-evolution, PRD, issues-backlog, aq-report, slice, improvement, roadmap]
+metadata:
+  doc_type: skill
+  id: self-improvement
+  title: Self-Improvement Slice Workflow
+  status: active
+  tags: [self-improvement, harness-evolution, PRD, issues-backlog, aq-report, slice, improvement, roadmap]
 
 ---
 

@@ -83,6 +83,7 @@ api_get() {
 # ---------------------------------------------------------------------------
 TICKER=""
 DATE="$(date +%Y-%m-%d)"
+DATE_SET=0
 QUICK=0
 ANALYSTS="market,fundamentals,news,sentiment"
 ROUNDS=1
@@ -94,8 +95,12 @@ while [[ $# -gt 0 ]]; do
     --quick)     QUICK=1 ; shift ;;
     --history)   SHOW_HISTORY=1 ; shift ;;
     --tools)     SHOW_TOOLS=1 ; shift ;;
-    --analysts)  ANALYSTS="$2" ; shift 2 ;;
-    --rounds)    ROUNDS="$2" ; shift 2 ;;
+    -h|--help)   sed -n '3,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ; exit 0 ;;
+    --analysts|--rounds)
+      [[ $# -ge 2 ]] || { printf 'aq-trading: %s requires a value\n' "$1" >&2; exit 1; }
+      if [[ "$1" == "--analysts" ]]; then ANALYSTS="$2"; else ROUNDS="$2"; fi
+      shift 2
+      ;;
     -*)
       printf 'aq-trading: unknown flag: %s\n' "$1" >&2
       exit 1
@@ -103,8 +108,12 @@ while [[ $# -gt 0 ]]; do
     *)
       if [[ -z "$TICKER" ]]; then
         TICKER="${1^^}"  # uppercase
-      elif [[ "$DATE" == "$(date +%Y-%m-%d)" && "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+      elif [[ "$DATE_SET" -eq 0 && "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
         DATE="$1"
+        DATE_SET=1
+      else
+        printf 'aq-trading: unexpected argument: %s\n' "$1" >&2
+        exit 1
       fi
       shift
       ;;
@@ -130,7 +139,7 @@ for t in tools:
 fi
 
 [[ -z "$TICKER" || "$TICKER" =~ ^\^?[A-Z0-9][A-Z0-9.^=-]{0,14}$ ]] || { printf 'aq-trading: invalid ticker\n' >&2; exit 1; }
-[[ "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { printf 'aq-trading: invalid date\n' >&2; exit 1; }
+[[ "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$(date -d "$DATE" +%Y-%m-%d 2>/dev/null)" == "$DATE" ]] || { printf 'aq-trading: invalid date\n' >&2; exit 1; }
 [[ "$ANALYSTS" =~ ^[a-z]+(,[a-z]+)*$ ]] || { printf 'aq-trading: invalid --analysts\n' >&2; exit 1; }
 [[ "$ROUNDS" =~ ^[0-9]{1,2}$ ]] || { printf 'aq-trading: invalid --rounds\n' >&2; exit 1; }
 

@@ -26,4 +26,4 @@ Options: `--docs DIR` (default `docs/`), `--project LABEL` (display only), `--se
 `--limit N`, `--list`, `--show PATH`. Matching is a case-insensitive substring search.
 
 ## Maintenance
-- Script: `scripts/docs_lookup.py` (moved out of SKILL.md on 2026-12-09; evaluation group C).
+- Script: `.agent/skills/aidb-knowledge/scripts/docs_lookup.py` (moved out of SKILL.md on 2026-12-09; evaluation group C).

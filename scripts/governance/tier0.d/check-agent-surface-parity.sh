@@ -9,7 +9,7 @@
 #   AGENT_SURFACE_HOME  home dir for host checks (default: $HOME); AGENT_SURFACE_SKIP_HOST=1 skips them
 set -uo pipefail
 
-ROOT="${AGENT_SURFACE_ROOT:-$(git rev-parse --show-toplevel)}"
+ROOT="${AGENT_SURFACE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 HOME_DIR="${AGENT_SURFACE_HOME:-${HOME:-}}"
 export ROOT HOME_DIR
 

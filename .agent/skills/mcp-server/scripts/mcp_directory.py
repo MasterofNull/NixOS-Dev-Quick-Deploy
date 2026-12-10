@@ -64,10 +64,10 @@ def fetch_remote_catalog() -> List[dict] | None:
         except json.JSONDecodeError:
             continue
 
-        if isinstance(data, dict) and "servers" in data:
-            return data["servers"]  # type: ignore[return-value]
-        if isinstance(data, list):
-            return data
+        candidate = data.get("servers") if isinstance(data, dict) else data
+        # A non-list, an empty list or non-object entries fall through to the next endpoint, then the snapshot.
+        if isinstance(candidate, list) and candidate and all(isinstance(item, dict) for item in candidate):
+            return candidate
     return None
 
 

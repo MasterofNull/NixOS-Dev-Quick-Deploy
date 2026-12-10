@@ -24,5 +24,5 @@ The AIDB URL comes from `--base-url` or `AIDB_BASE_URL`; when neither is set the
 After a sync, query the result through the coordinator (see `rag-operations`), not AIDB directly.
 
 ## Maintenance
-- Script: `scripts/sync_docs.py` (moved out of SKILL.md on 2026-12-09; the old default URL on a
+- Script: `.agent/skills/project-import/scripts/sync_docs.py` (moved out of SKILL.md on 2026-12-09; the old default URL on a
   wrong port and the `AI-Optimizer` project label were removed).

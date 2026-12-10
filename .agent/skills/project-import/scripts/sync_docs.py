@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Wrapper around scripts/sync_docs_to_ai.sh that pushes docs into the AIDB catalog.
 
-Writes to AIDB: run with --dry-run first. The AIDB URL is taken from --base-url or
-the AIDB_URL environment variable; otherwise the sync script uses
+Writes to AIDB: run with --dry-run first (it runs the sync script with --help, so a broken
+script or endpoint config fails the dry run too). The AIDB URL is taken from --base-url or
+the AIDB_BASE_URL environment variable; otherwise the sync script uses
 config/service-endpoints.sh (the SSOT). No port is hard-coded here.
 
 Examples:
@@ -29,8 +30,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--project", default="NixOS-Dev-Quick-Deploy", help="Project label used in AIDB")
     parser.add_argument(
         "--base-url",
-        default=os.environ.get("AIDB_URL"),
-        help="AIDB base URL (default: AIDB_URL env, else config/service-endpoints.sh)",
+        default=os.environ.get("AIDB_BASE_URL"),
+        help="AIDB base URL (default: AIDB_BASE_URL env, else config/service-endpoints.sh)",
     )
     parser.add_argument("--dry-run", action="store_true", help="Print the sync command without running it")
     args = parser.parse_args(argv)
@@ -45,11 +46,16 @@ def main(argv: list[str] | None = None) -> int:
     cmd = [str(SYNC_SCRIPT), "--docs", str(docs_dir), "--project", args.project]
     env = os.environ.copy()
     if args.base_url:
-        env["AIDB_URL"] = args.base_url
+        env["AIDB_BASE_URL"] = args.base_url
 
     print(f"Running: {' '.join(cmd)}")
     if args.dry_run:
-        print("Dry run enabled. No changes made.")
+        # --help parses nothing and writes nothing but still sources the endpoint config.
+        probe = subprocess.run([str(SYNC_SCRIPT), "--help"], cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False)
+        if probe.returncode != 0:
+            print(f"Dry run failed: sync script not runnable ({probe.returncode}): {probe.stderr.strip()}", file=sys.stderr)
+            return 1
+        print("Dry run enabled. Sync script resolves and runs. No changes made.")
         return 0
 
     return subprocess.run(cmd, cwd=REPO_ROOT, env=env, check=False).returncode

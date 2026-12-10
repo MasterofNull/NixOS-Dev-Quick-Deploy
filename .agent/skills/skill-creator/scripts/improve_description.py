@@ -15,6 +15,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+if not __package__:
+    sys.exit("Usage error: run this as a module from the skill directory: cd .agent/skills/skill-creator && python3 -m scripts.improve_description --help")
+
 from .utils import parse_skill_md
 
 

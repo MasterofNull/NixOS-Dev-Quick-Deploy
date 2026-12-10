@@ -3,13 +3,14 @@
 Skill Packager - Creates a distributable .skill file of a skill folder
 
 Usage:
-    python utils/package_skill.py <path/to/skill-folder> [output-directory]
+    aqd skill package <path/to/skill-folder> [output-directory]
 
 Example:
-    python utils/package_skill.py skills/public/my-skill
-    python utils/package_skill.py skills/public/my-skill ./dist
+    aqd skill package .agent/skills/my-skill
+    aqd skill package .agent/skills/my-skill ./dist
 """
 
+import argparse
 import fnmatch
 import os
 import stat
@@ -18,7 +19,12 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from scripts.quick_validate import validate_skill
+
+try:
+    from scripts.quick_validate import validate_skill
+except ImportError:  # run by path (aqd skill package): sibling modules are importable directly
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from quick_validate import validate_skill
 
 # Patterns to exclude when packaging skills.
 EXCLUDE_DIRS = {"__pycache__", "node_modules"}
@@ -155,27 +161,17 @@ def package_skill(skill_path, output_dir=None):
 
 
 def main():
-    if len(sys.argv) < 2:
-        print("Usage: python utils/package_skill.py <path/to/skill-folder> [output-directory]")
-        print("\nExample:")
-        print("  python utils/package_skill.py skills/public/my-skill")
-        print("  python utils/package_skill.py skills/public/my-skill ./dist")
-        sys.exit(1)
+    parser = argparse.ArgumentParser(description="Package a skill folder into a distributable .skill file.")
+    parser.add_argument("skill_path", help="path to the skill folder")
+    parser.add_argument("output_dir", nargs="?", default=None, help="output directory (default: current directory)")
+    args = parser.parse_args()
 
-    skill_path = sys.argv[1]
-    output_dir = sys.argv[2] if len(sys.argv) > 2 else None
-
-    print(f"📦 Packaging skill: {skill_path}")
-    if output_dir:
-        print(f"   Output directory: {output_dir}")
+    print(f"📦 Packaging skill: {args.skill_path}")
+    if args.output_dir:
+        print(f"   Output directory: {args.output_dir}")
     print()
 
-    result = package_skill(skill_path, output_dir)
-
-    if result:
-        sys.exit(0)
-    else:
-        sys.exit(1)
+    sys.exit(0 if package_skill(args.skill_path, args.output_dir) else 1)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,9 @@ import time
 import webbrowser
 from pathlib import Path
 
+if not __package__:
+    sys.exit("Usage error: run this as a module from the skill directory: cd .agent/skills/skill-creator && python3 -m scripts.run_loop --help")
+
 from .generate_report import generate_html
 from .improve_description import improve_description
 from .run_eval import find_project_root, normalize_eval_set, run_eval

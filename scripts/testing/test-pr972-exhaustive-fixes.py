@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Regression tests for the PR #972 exhaustive-review findings (High 1, Medium 2-7)."""
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO = Path(__file__).resolve().parents[2]
+SKILLS = REPO / ".agent" / "skills"
+PACKAGE_SKILL = SKILLS / "skill-creator" / "scripts" / "package_skill.py"
+SYNC_DOCS_PY = SKILLS / "project-import" / "scripts" / "sync_docs.py"
+MCP_DIRECTORY = SKILLS / "mcp-server" / "scripts" / "mcp_directory.py"
+GENERATE_REVIEW = SKILLS / "skill-creator" / "eval-viewer" / "generate_review.py"
+SYNC_SH = REPO / "scripts" / "data" / "sync-docs-to-ai.sh"
+PROJECT_INIT_MD = REPO / ".claude" / "commands" / "project-init.md"
+COLLAB_ROUND = REPO / "scripts" / "ai" / "aq-collab-round"
+BASE_NIX = REPO / "nix" / "home" / "base.nix"
+
+
+def load(path: Path, name: str):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    loader.exec_module(module)
+    return module
+
+
+class PackageSkillByPath(unittest.TestCase):
+    """High 1: `aqd skill package` runs package_skill.py by path; it must not need the scripts package."""
+
+    def _make_skill(self, root: Path) -> Path:
+        skill = root / "demo-skill"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text("---\nname: demo-skill\ndescription: Demo skill for packaging tests.\n---\n\n# Demo\n")
+        return skill
+
+    def _run(self, cwd: Path, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(PACKAGE_SKILL), *args], cwd=cwd, capture_output=True, text=True, timeout=60)
+
+    def test_package_by_path_from_repo_root(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            out = tmp / "out"
+            out.mkdir()
+            proc = self._run(REPO, str(self._make_skill(tmp)), str(out))
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            self.assertTrue((out / "demo-skill.skill").is_file())
+
+    def test_package_by_path_from_tmp_cwd(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            out = tmp / "out"
+            out.mkdir()
+            proc = self._run(tmp, str(self._make_skill(tmp)), str(out))
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            self.assertTrue((out / "demo-skill.skill").is_file())
+
+    def test_help_works(self):
+        proc = self._run(REPO, "--help")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("usage", proc.stdout.lower())
+
+
+class SyncDocsEndpoint(unittest.TestCase):
+    """Medium 2/3: AIDB_BASE_URL is honoured and the sync script resolves from any cwd."""
+
+    def test_script_honours_caller_base_url_from_other_cwd(self):
+        env = {**os.environ, "AIDB_BASE_URL": "http://127.0.0.1:9/caller"}
+        with tempfile.TemporaryDirectory() as raw:
+            proc = subprocess.run(["bash", str(SYNC_SH), "--help"], cwd=raw, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Usage", proc.stdout)
+
+    def test_script_default_docs_dir_is_repo_docs_not_cwd(self):
+        with tempfile.TemporaryDirectory() as raw:
+            proc = subprocess.run(["bash", str(SYNC_SH), "--help"], cwd=raw, capture_output=True, text=True, timeout=60)
+        self.assertIn(f"default: {REPO}/docs", proc.stdout)
+
+    def test_dry_run_runs_script_and_passes_base_url(self):
+        mod = load(SYNC_DOCS_PY, "sync_docs_mod")
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen["cmd"] = cmd
+            seen["env"] = kwargs.get("env", {})
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(mod.subprocess, "run", fake_run):
+            rc = mod.main(["--dry-run", "--base-url", "http://127.0.0.1:9/x"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen["env"].get("AIDB_BASE_URL"), "http://127.0.0.1:9/x")
+        self.assertEqual(seen["cmd"][-1], "--help")
+
+    def test_dry_run_fails_when_script_broken(self):
+        mod = load(SYNC_DOCS_PY, "sync_docs_mod2")
+
+        def fake_run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 2, "", "boom")
+
+        with mock.patch.object(mod.subprocess, "run", fake_run):
+            self.assertEqual(mod.main(["--dry-run"]), 1)
+
+
+class McpDirectoryFallback(unittest.TestCase):
+    """Medium 4: a malformed remote catalog falls back instead of crashing or returning junk."""
+
+    def _fetch(self, payload: str):
+        mod = load(MCP_DIRECTORY, "mcp_directory_mod")
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return payload.encode()
+
+        with mock.patch.object(mod.urllib.request, "urlopen", lambda *a, **k: Resp()):
+            return mod.fetch_remote_catalog()
+
+    def test_non_list_rejected(self):
+        self.assertIsNone(self._fetch(json.dumps({"servers": "nope"})))
+        self.assertIsNone(self._fetch(json.dumps(42)))
+
+    def test_empty_list_rejected(self):
+        self.assertIsNone(self._fetch(json.dumps({"servers": []})))
+
+    def test_non_dict_entries_rejected(self):
+        self.assertIsNone(self._fetch(json.dumps(["a", "b"])))
+
+    def test_valid_list_accepted(self):
+        self.assertEqual(self._fetch(json.dumps({"servers": [{"id": "x"}]})), [{"id": "x"}])
+
+
+class GenerateReviewUrlFlush(unittest.TestCase):
+    """Medium 5: the URL banner must reach a redirected log before the server blocks."""
+
+    def test_url_line_appears_in_redirected_log(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            workspace = tmp / "ws"
+            run = workspace / "eval-1" / "with_skill" / "outputs"
+            run.mkdir(parents=True)
+            (workspace / "eval-1" / "with_skill" / "transcript.md").write_text("t")
+            log = tmp / "viewer.log"
+            env = {**os.environ, "BROWSER": "true", "PYTHONUNBUFFERED": ""}
+            env.pop("PYTHONUNBUFFERED")
+            with log.open("w") as fh:
+                proc = subprocess.Popen(
+                    [sys.executable, str(GENERATE_REVIEW), str(workspace), "--port", "0", "--skill-name", "demo"],
+                    stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=tmp,
+                )
+                try:
+                    deadline = time.monotonic() + 30
+                    found = False
+                    while time.monotonic() < deadline and proc.poll() is None:
+                        if "URL:" in log.read_text():
+                            found = True
+                            break
+                        time.sleep(0.1)
+                    text = log.read_text()
+                finally:
+                    proc.terminate()
+                    proc.wait(timeout=10)
+            self.assertTrue(found, f"URL: never appeared in redirected log:\n{text}")
+
+
+class ProjectInitCommand(unittest.TestCase):
+    """Medium 6: the slash command uses the flags aqd actually accepts."""
+
+    def test_flags_match_aqd(self):
+        text = PROJECT_INIT_MD.read_text()
+        line = next(l for l in text.splitlines() if "aqd workflows project-init" in l)
+        self.assertNotIn("--objective", line)
+        self.assertIn("--name", line)
+        self.assertIn("--goal", line)
+
+    def test_aqd_rejects_objective(self):
+        with tempfile.TemporaryDirectory() as raw:
+            proc = subprocess.run(
+                [str(REPO / "scripts" / "ai" / "aqd"), "workflows", "project-init", "--target", raw, "--objective", "x"],
+                capture_output=True, text=True, timeout=60,
+            )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("unknown_option", proc.stdout + proc.stderr)
+
+
+class CollabRoundDelegationDir(unittest.TestCase):
+    """Medium 7: prompts and registry live under the shared (main-worktree) delegation dir."""
+
+    def test_delegation_dir_resolves_to_main_worktree(self):
+        mod = load(COLLAB_ROUND, "aq_collab_round_mod")
+        common = subprocess.run(
+            ["git", "-C", str(REPO), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        with mock.patch.dict(os.environ):
+            os.environ.pop("AQ_DELEGATION_DIR", None)
+            self.assertEqual(mod._resolve_delegation_dir(), Path(common).parent / ".agents" / "delegation")
+
+    def test_explicit_override_wins(self):
+        mod = load(COLLAB_ROUND, "aq_collab_round_mod2")
+        with mock.patch.dict(os.environ, {"AQ_DELEGATION_DIR": "/var/tmp/x-deleg"}):
+            self.assertEqual(mod._resolve_delegation_dir(), Path("/var/tmp/x-deleg"))
+
+    def test_prompt_files_written_under_delegation_dir(self):
+        mod = load(COLLAB_ROUND, "aq_collab_round_mod3")
+        with tempfile.TemporaryDirectory() as raw:
+            deleg = Path(raw) / "deleg"
+            rd = Path(raw) / "plans" / "r1"
+            rd.mkdir(parents=True)
+            vars(mod)["DELEGATION_DIR"] = deleg
+            pf = mod._write_prompt(rd, "r1", "task", "")
+            self.assertTrue(str(pf).startswith(str(deleg)))
+            for lane in ("local", "gemini", "codex"):
+                self.assertTrue((deleg / "collab-rounds" / "r1" / f".round-prompt-{lane}.txt").is_file())
+            self.assertTrue((rd / ".round-prompt.txt").is_file())
+
+
+class BaseNixActivation(unittest.TestCase):
+    """Low: base.nix activation hardening (legacy cleanup, file-based JSON, warn-not-abort)."""
+
+    def setUp(self):
+        self.text = BASE_NIX.read_text()
+
+    def test_no_single_quoted_json_interpolation_into_jq(self):
+        self.assertNotIn("--argjson servers '${builtins.toJSON mcpClaude}'", self.text)
+        self.assertNotIn("mcp_managed='${builtins.toJSON", self.text)
+
+    def test_legacy_cleanup_present_and_works(self):
+        self.assertEqual(self.text.count("def legacy_mcp"), 2)
+        filt = (
+            'def legacy_mcp: with_entries(select(((.value.command // "") == "npx" or '
+            '((.value.command // "") == "nix" and ((.value.args // []) | index("github:utensils/mcp-nixos"))) or '
+            '(((.value.env // {}).GITHUB_PERSONAL_ACCESS_TOKEN // "") == "set-me")) | not)); '
+            ".mcpServers = (((.mcpServers // {}) | legacy_mcp) + $m[0].mcpServers)"
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            (tmp / "in.json").write_text(json.dumps({"mcpServers": {
+                "a": {"command": "npx"},
+                "b": {"command": "nix", "args": ["run", "github:utensils/mcp-nixos"]},
+                "c": {"command": "x", "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "set-me"}},
+                "keep": {"command": "foo"}}, "other": 1}))
+            (tmp / "m.json").write_text(json.dumps({"mcpServers": {"new": {"command": "n"}}}))
+            proc = subprocess.run(["jq", "-c", "--slurpfile", "m", str(tmp / "m.json"), filt, str(tmp / "in.json")],
+                                  capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual(sorted(out["mcpServers"]), ["keep", "new"])
+        self.assertEqual(out["other"], 1)
+
+    def test_hook_merge_failure_warns_not_exits(self):
+        start = self.text.index("home.activation.reconcileAgentHooks")
+        block = self.text[start:self.text.index("home.activation.linkSharedAgentSkills")]
+        self.assertNotRegex(block, r"failed to register[^\n]*\n\s*exit 1")
+        self.assertIn("warning: failed to register Codex hooks", block)
+        self.assertIn("warning: failed to register Gemini hooks", block)
+
+
+if __name__ == "__main__":
+    unittest.main()

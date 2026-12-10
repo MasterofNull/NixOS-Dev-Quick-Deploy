@@ -1,11 +1,12 @@
 ---
 name: provider-request-error-recovery
 description: "Diagnose and recover from provider/LLM request failures (empty content, 4xx/5xx, timeouts, parse errors) with one simplified retry and captured error. Use when delegate-to-* or a llama.cpp call returns empty or non-zero."
-doc_type: skill
-id: provider-request-error-recovery
-title: Provider Request Error Recovery
-status: active
-tags: [delegation, error-handling, llama-cpp, provider, retry]
+metadata:
+  doc_type: skill
+  id: provider-request-error-recovery
+  title: Provider Request Error Recovery
+  status: active
+  tags: [delegation, error-handling, llama-cpp, provider, retry]
 
 ---
 

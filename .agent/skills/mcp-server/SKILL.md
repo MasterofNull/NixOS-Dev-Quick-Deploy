@@ -38,5 +38,5 @@ pass the `capability-intake` skill before anything is installed or enabled. To b
 skill is the `.agent/skills/mcp-server` directory.
 
 ## Maintenance
-- Scripts: `scripts/mcp_directory.py`, `scripts/mcp_service.py`.
+- Scripts: `.agent/skills/mcp-server/scripts/mcp_directory.py`, `.agent/skills/mcp-server/scripts/mcp_service.py`.
 - Unit names come from `nix/modules/services/mcp-servers.nix`; recheck them there.

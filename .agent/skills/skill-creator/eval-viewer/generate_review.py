@@ -798,6 +798,8 @@ def main() -> None:
     if benchmark_path:
         print(f"  Benchmark: {benchmark_path}")
     print("\n  Press Ctrl+C to stop.\n")
+    # Redirected stdout (nohup ... > viewer.log) is block-buffered; callers poll the log for the URL line.
+    sys.stdout.flush()
 
     webbrowser.open(url)
 

@@ -17,5 +17,5 @@ Example: /project-init "New NixOS microservices cluster"
 3. Ensure rules and phase plans exist.
 4. Confirm validation and rollback expectations.
 5. Run the executable workflow (MCP `project_init_workflow`) to scaffold the project:
-   `scripts/ai/aqd workflows project-init --target . --objective "$ARGUMENTS"`
+   `scripts/ai/aqd workflows project-init --target . --name "<project-name>" --goal "$ARGUMENTS"`
 6. Pause for user confirmation before implementation.

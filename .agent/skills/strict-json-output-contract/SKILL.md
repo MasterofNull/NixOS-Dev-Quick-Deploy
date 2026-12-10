@@ -1,11 +1,12 @@
 ---
 name: strict-json-output-contract
 description: "Force and validate JSON-only model output (explicit contract, response_format, tolerant parser, exact-match probes). Use whenever model output is machine-parsed, including aq-qa probes and delegation results."
-doc_type: skill
-id: strict-json-output-contract
-title: Strict JSON Output Contract
-status: active
-tags: [json, prompt-contract, validation]
+metadata:
+  doc_type: skill
+  id: strict-json-output-contract
+  title: Strict JSON Output Contract
+  status: active
+  tags: [json, prompt-contract, validation]
 
 ---
 

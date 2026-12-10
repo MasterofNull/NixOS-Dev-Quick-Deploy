@@ -47,6 +47,7 @@ def main() -> int:
         (owned_dir / "codex.md").write_text(valid)
 
         module.REPO = repo
+        vars(module)["DELEGATION_DIR"] = repo / ".agents" / "delegation"
         module.OUTPUTS = output_dir
         module.DELEGATION_REGISTRY = registry
         assert module._import_isolated_contribution(round_dir, "codex") == "imported"

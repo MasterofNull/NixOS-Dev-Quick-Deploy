@@ -20,6 +20,9 @@ import uuid
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
+if not __package__:
+    sys.exit("Usage error: run this as a module from the skill directory: cd .agent/skills/skill-creator && python3 -m scripts.run_eval --help")
+
 from .utils import parse_skill_md
 
 

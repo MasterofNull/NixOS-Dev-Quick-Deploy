@@ -13,11 +13,13 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# shellcheck source=../config/service-endpoints.sh
-source "${SCRIPT_DIR}/config/service-endpoints.sh"
-AIDB_BASE_URL="${AIDB_BASE_URL:-${AIDB_URL}}"
-DOCS_DIR="${DOCS_DIR:-${SCRIPT_DIR}/docs}"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# service-endpoints.sh is the SSOT for AIDB_URL; keep a caller-supplied AIDB_BASE_URL across the sourcing.
+_caller_aidb_base_url="${AIDB_BASE_URL:-}"
+# shellcheck source=../../config/service-endpoints.sh
+source "${REPO_ROOT}/config/service-endpoints.sh"
+AIDB_BASE_URL="${_caller_aidb_base_url:-${AIDB_URL}}"
+DOCS_DIR="${DOCS_DIR:-${REPO_ROOT}/docs}"
 PROJECT_NAME="${PROJECT_NAME:-${AIDB_PROJECT_NAME:-NixOS-Dev-Quick-Deploy}}"
 AIDB_API_KEY_FILE="${AIDB_API_KEY_FILE:-/run/secrets/aidb_api_key}"
 AIDB_API_KEY="${AIDB_API_KEY:-}"

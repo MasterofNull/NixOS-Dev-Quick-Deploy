@@ -115,6 +115,8 @@ def main(argv: list[str] | None = None) -> int:
             target = REPO_ROOT / args.show
         else:
             target = docs_dir / args.show
+        if not target.is_file():
+            parser.error(f"Document not found: {target}")
         show_document(target)
         return 0
 
