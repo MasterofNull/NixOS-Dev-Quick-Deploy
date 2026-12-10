@@ -429,7 +429,14 @@ def _unit_display(n: int) -> str:
     return "counts_only" if n >= DISPLAY_N else "insufficient"
 
 
-def _model_known_row(data: bytes | None, window: tuple[datetime, datetime], lane_filter: str | None) -> Row:
+_MODEL_KNOWN_FILTER = "dated dispatches with model_id (or legacy model_effective) not unknown/n/a"
+# Snapshots captured before model_id was honoured recorded this filter text; verify recomputes such a row with the
+# definition it was captured under (model_effective only) so a later definition change never reads as tampering.
+_MODEL_KNOWN_LEGACY_FILTER = "dated dispatches with model_effective not unknown/n/a"
+
+
+def _model_known_row(data: bytes | None, window: tuple[datetime, datetime], lane_filter: str | None,
+                     legacy: bool = False) -> Row:
     if data is None:
         return _no_data("registry_model_known_share", "no_producer", improves_when="up", unit_label="dispatch",
                         producer="registry.jsonl", detail="registry.jsonl not found")
@@ -438,10 +445,11 @@ def _model_known_row(data: bytes | None, window: tuple[datetime, datetime], lane
         rid = str(r.get("id") or "")
         if rid and (not lane_filter or str(r.get("agent")) == lane_filter) and _in_window(_registry_ts(r), window):
             latest[rid] = r
-    known = [rid for rid, r in latest.items() if any(str(r.get(k)) not in ("None", "unknown", "n/a", "") for k in ("model_id", "model_effective"))]
+    keys = ("model_effective",) if legacy else ("model_id", "model_effective")
+    known = [rid for rid, r in latest.items() if any(str(r.get(k)) not in ("None", "unknown", "n/a", "") for k in keys)]
     n = len(latest)
     return new_row("registry_model_known_share", improves_when="up", unit_label="dispatch", time_coverage="windowed",
-                   producer="registry.jsonl", eligibility_filter="dated dispatches with model_id (or legacy model_effective) not unknown/n/a",
+                   producer="registry.jsonl", eligibility_filter=_MODEL_KNOWN_LEGACY_FILTER if legacy else _MODEL_KNOWN_FILTER,
                    numerator=len(known), denominator=n, value=(len(known) / n) if n else None, n=n,
                    unknown_n=n - len(known),
                    observations=[{"u": rid, "v": 1 if rid in known else 0} for rid in sorted(latest)],
@@ -885,6 +893,13 @@ def verify_snapshot(root: Path, snapshot_id: str) -> tuple[bool, str]:
     # a recorded row that can no longer be recomputed is a failure (the stored set is immutable).
     stored_ids = {str(r["metric_id"]) for r in stored}
     by_id = {r["metric_id"]: r for r in recomputed}
+    legacy_known = next((r for r in stored if r["metric_id"] == "registry_model_known_share"
+                         and r.get("eligibility_filter") == _MODEL_KNOWN_LEGACY_FILTER), None)
+    if legacy_known is not None and "registry_model_known_share" in by_id:
+        cohort = first["cohort"]
+        by_id["registry_model_known_share"].update(_model_known_row(
+            raw.get("registry"), (parse_ts(win["start"]), parse_ts(win["end"])),
+            cohort[5:] if cohort.startswith("lane=") else None, legacy=True))
     gone = sorted(stored_ids - by_id.keys())
     if gone:
         return False, f"stored rows can no longer be recomputed: {','.join(gone)}"
