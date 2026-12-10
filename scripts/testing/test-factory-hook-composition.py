@@ -13,6 +13,7 @@ import sys
 import shutil
 import tempfile
 import unittest
+from typing import Any
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
@@ -28,7 +29,7 @@ def snapshot(root: Path) -> dict[str, object]:
 
     def visit(path: Path) -> None:
         info = path.lstat()
-        record = [info.st_mode, info.st_mtime_ns, info.st_ctime_ns]
+        record: list[object] = [info.st_mode, info.st_mtime_ns, info.st_ctime_ns]
         if stat.S_ISLNK(info.st_mode):
             record.append(os.readlink(path))
         elif stat.S_ISREG(info.st_mode):
@@ -206,7 +207,8 @@ class CompositionAdmissionTests(unittest.TestCase):
                 with self.subTest(path=relative, error=error):
                     failing = self.target / relative
 
-                    def inspect(path: Path, *args: object, **kwargs: object) -> os.stat_result:
+                    def inspect(path: Path, *args: Any, failing: Path = failing, error: int = error,
+                                **kwargs: Any) -> os.stat_result:
                         if path == failing:
                             raise OSError(error, "injected inspection failure")
                         return original_lstat(path, *args, **kwargs)
@@ -224,14 +226,14 @@ class CompositionAdmissionTests(unittest.TestCase):
                 opened: list[int] = []
                 closed: list[int] = []
 
-                def open_file(*args: object, **kwargs: object) -> int:
+                def open_file(*args: Any, operation: str = operation, opened: list[int] = opened, **kwargs: Any) -> int:
                     if operation == "open" and len(opened) == 2:
                         raise OSError(errno.EIO, "injected open failure")
                     descriptor = original_open(*args, **kwargs)
                     opened.append(descriptor)
                     return descriptor
 
-                def close_file(descriptor: int) -> None:
+                def close_file(descriptor: int, closed: list[int] = closed) -> None:
                     closed.append(descriptor)
                     original_close(descriptor)
 

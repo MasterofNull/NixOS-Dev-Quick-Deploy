@@ -594,3 +594,7 @@ Default: no thinking. Research/PRSI profiles use `{"enable_thinking": true, "thi
 
 > **This section changes when the model changes. Everything else in this file stays.**
 > When swapping models, update these values and run through the swap checklist below.
+
+## Polyglot tooling
+
+Language servers/formatters for all languages (PATH, `nix develop .#polyglot-<lang>`, `aq-tool` shims): `docs/agent-guides/49-POLYGLOT-TOOLCHAIN.md`.

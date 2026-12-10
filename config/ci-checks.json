@@ -2,6 +2,14 @@
   "version": 1,
   "description": "SSOT for CI-hard checks that run in seconds without network/services. CI workflows call scripts/governance/run-ci-checks.sh --all --only <id>; .githooks/pre-push runs --changed. Edit here, never inline the command in a workflow. Slow checks carry paths so --changed skips them; --all (CI) always runs them.",
   "test_timeouts": {
+    "scripts/testing/test-aq-update.py": {
+      "timeout_s": 360,
+      "reason": "41 tests that each build a scratch repo plus stub tree and run the real aq-update and pre-push scripts: measured 81 s wall standalone (33 s user + 36 s sys, no sleeps or network) at load 13-20 on 16 cores; the 120 s default leaves too little headroom under load. Allow roughly 4x the measured wall; follow-up: share one fixture repo across tests."
+    },
+    "scripts/testing/test-work-ledger.py": {
+      "timeout_s": 360,
+      "reason": "WrapperLedgerTest drives the real delegate-to-{codex,gemini,claude,local} wrappers across 4 lanes x 2 modes with stub providers: 34-66 s wall unloaded to moderate and 156 s at load ~35 (no network; the flock slot race that also made it fail was fixed in the production delegate-to-claude wrapper and worker, not in the test env). Allow over twice the worst observed wall; follow-up: virtual-clock the status polling."
+    },
     "scripts/testing/test-aq-land.py": {
       "timeout_s": 450,
       "reason": "161 subprocess-heavy landing tests: 104.9 s and 112.2 s unloaded-to-moderate, and still running at the 225 s cap (killed, wall=225.4 s) in a 4-worker tests-aq run at load 21 on 16 cores. Allow twice the worst observed wall time; follow-up: split or virtual-clock the file."
@@ -1419,6 +1427,29 @@
       ]
     },
     {
+      "id": "tests-advisory-catalog",
+      "cmd": "scripts/testing/run-test-group.py tests-advisory-catalog",
+      "paths": [
+        "scripts/testing/run-test-group.py",
+        "scripts/testing/test-advisory-records.py",
+        "scripts/ai/lib/advisory_*.py",
+        "scripts/governance/tier0.d/check-advisory-catalog.sh",
+        "ai-stack/migrations/versions/20261209_01_advisory_catalog.py",
+        "config/advisory-origins.json",
+        "config/ci-test-requirements.txt"
+      ],
+      "tests": [
+        "scripts/testing/test-advisory-records.py"
+      ],
+      "needs": [
+        "python3",
+        "git",
+        "initdb",
+        "pg_ctl"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
       "id": "tests-misc-a-c",
       "cmd": "scripts/testing/run-test-group.py tests-misc-a-c",
       "paths": [
@@ -1497,6 +1528,7 @@
         "scripts/testing/test-ci-skill-bundle-smoke.py",
         "scripts/testing/test-claude-tmpdir-durable.py",
         "scripts/testing/test-cockpit-telemetry.py",
+        "scripts/testing/test-codeql-input-validation.py",
         "scripts/testing/test-collaborative-plan-persistence.py",
         "scripts/testing/test-commit-review-disposition-hook.py",
         "scripts/testing/test-complexity-lane-routing.py",
@@ -1597,6 +1629,7 @@
         "scripts/testing/test-ci-skill-bundle-smoke.py",
         "scripts/testing/test-claude-tmpdir-durable.py",
         "scripts/testing/test-cockpit-telemetry.py",
+        "scripts/testing/test-codeql-input-validation.py",
         "scripts/testing/test-collaborative-plan-persistence.py",
         "scripts/testing/test-commit-review-disposition-hook.py",
         "scripts/testing/test-complexity-lane-routing.py",
@@ -2772,6 +2805,19 @@
         "python3",
         "cargo",
         "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "merge-claude-enabled-plugins-test",
+      "cmd": "scripts/testing/test-merge-claude-enabled-plugins.sh",
+      "paths": [
+        "scripts/deploy/merge-claude-enabled-plugins.sh",
+        "scripts/testing/test-merge-claude-enabled-plugins.sh"
+      ],
+      "needs": [
+        "bash",
+        "jq"
       ],
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     }
