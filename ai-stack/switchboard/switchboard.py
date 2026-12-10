@@ -909,6 +909,8 @@ def _normalize_route_vector(vector) -> tuple[float, ...]:
 
 
 async def _route_embeddings(inputs: list[str]) -> list[tuple[float, ...]]:
+    if _embed_client is None:
+        raise RuntimeError("embedding client is not initialised")
     response = await _embed_client.post(
         f"{EMBEDDING_URL}/v1/embeddings",
         json={"model": EMBEDDING_MODEL, "input": inputs},
@@ -939,7 +941,7 @@ async def _rank_route_intents(prompt: str) -> list[tuple[str, float]]:
                 offset = 0
                 for intent, texts in _ROUTE_EXEMPLARS.items():
                     end = offset + len(texts)
-                    centroids[intent] = _normalize_route_vector(map(sum, zip(*embeddings[offset:end])))
+                    centroids[intent] = _normalize_route_vector(map(sum, zip(*embeddings[offset:end], strict=True)))
                     offset = end
                 _route_centroids[cache_key] = centroids
     if vector is None:
@@ -948,7 +950,7 @@ async def _rank_route_intents(prompt: str) -> list[tuple[str, float]]:
         _route_centroids.pop(cache_key, None)
         raise ValueError("embedding dimensions changed")
     return sorted(
-        ((intent, sum(a * b for a, b in zip(vector, centroid))) for intent, centroid in centroids.items()),
+        ((intent, sum(a * b for a, b in zip(vector, centroid, strict=True))) for intent, centroid in centroids.items()),
         key=lambda match: match[1],
         reverse=True,
     )
@@ -961,6 +963,8 @@ def _semantic_provider(intent: str) -> str | None:
 
 
 async def _break_route_tie(prompt: str, candidates: tuple[str, str]) -> str | None:
+    if _embed_client is None:
+        return None
     try:
         response = await asyncio.wait_for(
             _embed_client.post(
