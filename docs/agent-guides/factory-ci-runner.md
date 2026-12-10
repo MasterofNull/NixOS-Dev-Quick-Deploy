@@ -1,0 +1,9 @@
+# Factory CI runners
+
+The ai-dev profile gives each private repository a dedicated Unix identity and an ephemeral GitHub Actions runner. Use the workflow labels `[self-hosted, nixos, aq-factory]`. Allow only trusted workflows and contributors. A public repository or an untrusted fork PR could execute arbitrary code on the factory host. Keep workflow token permissions minimal.
+
+In the private repository, open Settings → Actions → Runners → New self-hosted runner for a one-hour registration token. For unattended service, use a fine-grained PAT limited to the one repository with Administration read/write. The upstream runner exchanges it for a fresh registration token at each restart. Rotate it before expiration.
+
+On hyperd, edit the encrypted file with `sops ~/.local/share/nixos-quick-deploy/secrets/hyperd/secrets.sops.yaml`. Set the top-level YAML key `factory-runner-ouroboros` to the token as a single-line scalar. For another private repo, declare a matching root-only sops secret and add an entry under `aq.factory.runner.instances` with its repository URL and the secret's runtime path, following ouroboros in ai-dev.nix.
+
+After the change lands and the encrypted key exists, run `sudo nixos-rebuild switch --flake /home/hyperd/Documents/NixOS-Dev-Quick-Deploy#hyperd-ai-dev`. Check the runner is online in the repository settings. Dispatch two trusted jobs in succession and confirm each registers afresh. Inspect `journalctl -u github-runner-ouroboros` for registration or cleanup failures.
