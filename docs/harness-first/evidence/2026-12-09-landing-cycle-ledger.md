@@ -13,7 +13,7 @@ This is a hand backfill; future cycles are recorded by `aq-land` itself (see "Me
 
 | Class | Stops | Share | What it means |
 |---|---|---|---|
-| Real defect caught by review | 9 | 36% | The gate working as designed: each was a genuine High/Medium bug, fixed with a test |
+| Real defect caught by review | 9 | 35% | The gate working as designed: each was a genuine High/Medium bug, fixed with a test |
 | Our own process mistake | 12 | 46% | Waste: avoidable with a guard we did not have or did not follow |
 | Reviewer lane unavailable | 2 | 8% | No independent reviewer free (quota, diff size, no verdict) |
 | Flaky CI | 1 | 4% | Failed, then passed on the same commit |
@@ -22,7 +22,7 @@ This is a hand backfill; future cycles are recorded by `aq-land` itself (see "Me
 
 **Reading:**
 - The review gate is earning its cost: nine real bugs would otherwise have reached `main`.
-- The "falling flat" is the process class. 11 of 25 stops were self-inflicted, and 6 of those were one branch retried at an unchanged commit.
+- The "falling flat" is the process class. 12 of 26 stops (46%) were self-inflicted, and 6 of those were one branch retried at an unchanged commit.
 
 ## Per PR
 
@@ -83,7 +83,7 @@ Reviewed PASS_WITH_FOLLOWUPS on the first cycle; in CI.
 ## Process causes → guards
 | Cause | Stops | Guard |
 |---|---|---|
-| Retrying an unchanged commit after the same failure | 6 | `aq-land` refuses to rerun when the branch's last failure event has the same head and stage, unless `--retry-reason` is given (Rule 6, mechanized). AP-13 |
+| Retrying an unchanged commit after the same failure | 6 | `aq-land` refuses to rerun when the attempt's last failure has the same head and a kind in {tier0_failed, preflight_stopped, review_negative, land_dirty_tree, merge_conflict}, unless `--retry-reason` is given; the check runs after the staged commit is made, so a staged correction counts as a new head (Rule 6, mechanized). AP-13 |
 | Dirty tree from post-commit writes or blanket staging | 2 | AP-01; `aq-land` guard (already stops cheaply); write backlog entries before the commit |
 | Local gate is narrower than CI (BATS suite on #972; CI manifest schema test on #973) | 2 | Follow-up: pre-land runs the same suites as the CI Unit Tests job |
 | Missing evidence | 1 | Caught in seconds by the preflight; low cost |
@@ -95,12 +95,12 @@ Reviewed PASS_WITH_FOLLOWUPS on the first cycle; in CI.
 - the class of each failure
 - a per-PR view
 
-This slice adds a resolution record written at the next land, the Rule 6 retry guard, and a "Landing cycles" section in each PR body.
+This slice adds a resolution record written once, when the attempt's PR merges (one `resolved` row per failure of the attempt, with the commits since the failed head); the Rule 6 retry guard; and a "Landing cycles" section in each PR body that lists each failure and the changes since it, with no verified or pending claim.
 
 
-## Slice verification: new tests fail on the base, pass with the change
+## Slice verification: new tests fail on the previous revision, pass with the change
 
-Commands run from the slice worktree; each test file is `scripts/testing/test-aq-land.py`.
+Commands run from the slice worktree; the test file is `scripts/testing/test-aq-land.py`.
 
 **Retry guard on the base revision (origin/main aq-land, no guard):**
 
@@ -113,29 +113,30 @@ Ran 1 test in 2.056s
 FAILED (failures=1)
 ```
 
-The same-head re-land after a tier0 failure succeeds on the base (exit 0) where the guard must stop it (exit 1).
-
-**Review round 1 regressions on the first ledger revision (c286ca3ce), the 14-test `LandingCycles` class:**
+**Review round 3 scenarios on the previous revision (4f1502ce8):**
 
 ```
-$ git checkout c286ca3ce -- scripts/ai/aq-land
+$ git show 4f1502ce8:scripts/ai/aq-land > scripts/ai/aq-land
 $ python3 scripts/testing/test-aq-land.py LandingCycles
-FAIL/ERROR (12 of 14), including:
-  test_unrelated_commit_that_still_fails_is_not_credited_as_the_fix      (finding 1: credit before the stage re-runs)
-  test_failing_at_a_later_stage_credits_the_earlier_stage_fix            (finding 1)
-  test_two_failures_in_one_second_stay_distinct                          (finding 2: at+head key collision)
-  test_real_failure_rows_carry_an_event_id_and_pass_the_sweep_validator  (finding 2)
-  test_a_reused_branch_name_does_not_inherit_an_old_prs_failures         (finding 3: branch-name-only scope)
-  test_pr_number_scopes_rows_when_the_head_was_rewritten                 (finding 3)
-  test_an_invalid_utf8_journal_line_does_not_block_landing               (finding 4: read_text raised outside the handler)
-Ran 14 tests; FAILED (failures=4, errors=8)
+FAIL/ERROR (10 of 14):
+  test_a_failing_rerun_credits_nothing_and_leaves_no_interrupted_state    (candidate rows, stage ranking, premature credit)
+  test_a_staged_correction_after_a_tier0_failure_is_a_new_head_and_passes_the_guard   (guard ran before stage_commit)
+  test_a_reused_branch_name_inherits_nothing_from_an_old_pr_even_on_real_ancestors    (older PR's failure inherited on a real ancestor)
+  test_pr_body_lists_every_failure_with_changes_since_and_makes_no_verified_claim     (stale "pending" in the merged PR body)
+  test_an_unreadable_journal_fails_the_guard_closed_but_a_missing_one_is_empty        (I/O error treated as empty history)
+  test_same_head_tier0_failure_stops_and_needs_a_retry_reason, test_same_head_ci_failure_is_allowed_and_the_reason_lands_in_the_resolution,
+  test_two_failures_in_one_second_stay_distinct_and_both_resolve, test_resolution_row_links_the_failure_to_its_fix_commits_at_merge,
+  test_a_pre_pr_failure_of_this_attempt_is_in_scope_once_the_pr_exists                (resolution timing and attempt scope)
+Ran 14 tests; FAILED (failures=8, errors=2)
 ```
 
-**With the fix:** `Ran 14 tests ... OK` for `LandingCycles`.
+**With the change:** `Ran 14 tests ... OK` for `LandingCycles`.
 
-### Design notes from review round 1
+### Design (after review round 3)
 
-- A new head records a `candidate` resolution row only. `finalize_cycle` writes `resolved` (class derived, fix commits credited) when the PR lands, or when the run fails at a strictly later stage than the one that failed (order: preflight, tier0, review, push, pr, receipt, checks). A repeat failure at the same, an earlier or an unordered stage writes `superseded` (class `none`, no fix credited). An unknown outcome stays `candidate`.
-- Failure rows gain an `event_id` (uuid4 hex). rsi_sweep's validator reads named keys only and does not reject extra keys, so schema 1 is unchanged; test-rsi-sweep.py passes and a test feeds real rows to `rsi_sweep._landing_failure_row`. Resolution rows key on `failure_event_id`.
-- Attempt scope: a failure row belongs to the current landing attempt when its PR number equals the checkpoint's PR number; when either side has no PR yet, when its head is an ancestor of (or equal to) HEAD. A PR-number mismatch always excludes it. Rows from a reused branch name, or a rewritten head with no PR link, are left out rather than credited.
-- The journals are read as bytes and decoded per line; an undecodable line is skipped and counted in one WARN.
+- `failure-resolutions.jsonl` has exactly one writer, `record_resolutions`, called when this attempt's PR has merged (or is found already merged). Each unresolved failure of the attempt gets one `resolved` row: `fix_commits` is the `failure_head..merged_head` log, `class` is derived from the kind, `retry_reason` is the `--retry-reason` given, if any. There are no candidate or superseded rows and no stage ordering, so an interrupted run leaves nothing half-credited.
+- The PR body lists each failure with the changes since its head and makes no verified or pending claim; verification lives only in the journal at merge.
+- The retry guard runs after `stage_commit`, so a staged correction is already a new head. A missing journal is an empty history; any other read error stops the landing unless `--retry-reason` is given, and the body says "history unavailable".
+- Attempt scope: a failure row belongs to the attempt when its head is HEAD or an ancestor of it and its PR is the checkpoint's PR or null (it predates PR creation). A row naming any other PR, or any PR when the attempt has none, is excluded. A rewritten head is excluded, not credited.
+- Failure rows carry an `event_id` (uuid4 hex); resolutions key on it. rsi_sweep reads named keys only, so schema 1 is unchanged (test-rsi-sweep.py passes; a test feeds real rows to its validator).
+- Journals are read as bytes and decoded per line; an undecodable line is skipped and counted in one WARN.
