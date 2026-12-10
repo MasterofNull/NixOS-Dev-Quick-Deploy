@@ -1,0 +1,14 @@
+{
+  "github-advisory": false,
+  "cisa-kev": false,
+  "nvd": false,
+  "osv": false,
+  "nixos-security": false,
+  "epss": true,
+  "exploit-db": true,
+  "vendor-advisory": false,
+  "internal-issue": false,
+  "internal-error": false,
+  "internal-review-finding": false,
+  "internal-scan": false
+}

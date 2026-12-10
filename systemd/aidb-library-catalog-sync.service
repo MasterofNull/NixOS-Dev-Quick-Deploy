@@ -3,9 +3,13 @@ Description=AIDB Library Catalog Sync Service
 Documentation=https://registry.modelcontextprotocol.io
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
 
 [Service]
 Type=oneshot
+Restart=on-failure
+RestartSec=30s
 WorkingDirectory=__PROJECT_ROOT__
 Environment=PATH=/run/current-system/sw/bin:%h/.nix-profile/bin:/usr/bin:/bin
 

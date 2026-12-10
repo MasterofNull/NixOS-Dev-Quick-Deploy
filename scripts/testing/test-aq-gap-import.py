@@ -314,5 +314,57 @@ class GapImportTest(unittest.TestCase):
         self.assertEqual(self.calls("psql"), [])
 
 
+class RuntimeUnitTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        root = SOURCE.parents[1]
+        cls.role = (root / "nix/modules/roles/ai-stack.nix").read_text()
+        cls.options = (root / "nix/modules/core/options.nix").read_text()
+        cls.catalog = (root / "systemd/aidb-library-catalog-sync.service").read_text()
+
+    def test_coordinator_reports_configured_model(self) -> None:
+        mcp_servers = (SOURCE.parents[1] / "nix/modules/services/mcp-servers.nix").read_text()
+        self.assertRegex(
+            mcp_servers,
+            r'"LLAMA_MODEL_NAME=\$\{\s*if llama\.activeModel != null\s*then llama\.activeModel',
+        )
+
+    def test_llama_reuses_prompt_cache_without_slot_persistence(self) -> None:
+        self.assertRegex(
+            self.options,
+            r"cacheReuse\s*=\s*lib\.mkOption\s*\{\s*"
+            r"type = lib\.types\.ints\.unsigned;\s*default = 256;",
+        )
+        self.assertRegex(
+            self.role,
+            r'lib\.optionals \(llamaHasCacheReuse && llama\.cacheReuse > 0\) \[\s*'
+            r'"--cache-reuse"\s*\(toString llama\.cacheReuse\)',
+        )
+        self.assertNotIn("--slot-save-path", self.role)
+
+    def test_health_monitor_runs_hourly(self) -> None:
+        timer = self.role.split("systemd.timers.ai-stack-health-monitor = {", 1)[1]
+        timer = timer.split("\n      };", 1)[0]
+        self.assertEqual(re.findall(r'OnUnitActiveSec\s*=\s*"([^"]+)"', timer), ["60min"])
+
+    def test_gap_import_writes_to_its_state_directory(self) -> None:
+        service = self.role.split("systemd.services.ai-gap-import = let", 1)[1]
+        service = service.split("\n      };", 1)[0]
+        self.assertIn("StateDirectory = stateName;", service)
+        self.assertIn("ReadWritePaths = [stateDir];", service)
+        self.assertIn('"AQ_DELEGATION_DIR=${stateDir}/.agents/delegation"', service)
+        self.assertIn('"GAP_IMPORT_LANE=local"', service)
+        for package in ("pkgs.git", "pkgs.gnused", "pkgs.postgresql"):
+            self.assertIn(package, service)
+
+    def test_catalog_sync_retries_with_a_start_limit(self) -> None:
+        unit, service = self.catalog.split("[Service]\n", 1)
+        service = service.split("\n[Install]", 1)[0]
+        self.assertIn("StartLimitIntervalSec=300", unit.splitlines())
+        self.assertIn("StartLimitBurst=3", unit.splitlines())
+        self.assertIn("Restart=on-failure", service.splitlines())
+        self.assertIn("RestartSec=30s", service.splitlines())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -8,7 +8,18 @@
       "enable": "services.aiOncalld.enable",
       "health_signal": "scripts/ai/lib/oncalld_engine.py:health_summary",
       "state": "monitoring-on, repairs-off: ai-oncalld.service enabled via services.aiOncalld.enable in nix/hosts/hyperd/default.nix (active since 2026-11-19) and records incidents; repair worktrees are gated by services.aiOncalld.repairs.enable (default false) and come from a daemon-owned clone at /var/lib/aq-oncalld/repo, never the owner checkout (owner decision 2026-11-27 after Codex+Gemini review). Unblock criteria: (1) clone created and refreshed by the unit, (2) one synthetic incident repaired in a worktree under /var/lib/aq-oncalld/worktrees, (3) no write to the owner repo (mtime/status unchanged). Review date 2026-12-11.",
-      "observed_by": "journalctl -u ai-oncalld (incident recorded, 'repairs disabled' info line; after enabling: claim-* worktree created, no ENOENT); dashboard aistack oncalld health summary (heartbeat, active_claims); scripts/testing/test-aq-oncalld.py"
+      "observed_by": "journalctl -u ai-oncalld (incident recorded, 'repairs disabled' info line; after enabling: claim-* worktree created, no ENOENT); dashboard aistack oncalld health summary (heartbeat, active_claims); scripts/testing/test-aq-oncalld.py",
+      "consumers": [
+        {
+          "path": "nix/modules/services/oncalld.nix",
+          "kind": "unit"
+        },
+        {
+          "path": "nix/hosts/hyperd/default.nix",
+          "kind": "unit",
+          "ref": "aiOncalld"
+        }
+      ]
     },
     {
       "feature": "operator steering queue (aq-agent-send -> control_channel -> agent_executor)",
@@ -21,7 +32,19 @@
         "reason": "Local lane only: agent_executor.py:2752-2775 polls .agents/delegation/control/<task_id>.jsonl via control_channel.poll between turns, and only local-agent tasks run that loop. Writers: aq-agent-send (via aq-subagent-interactive) and the dashboard POST /loop/control steer and POST /agent-runs/{run_id}/guidance routes, which enqueue only for an ACTIVE local-agent task and otherwise answer unsupported (never delivered). aq-human-intervention was archived (.agent/archive/20261127-aq-human-intervention): it had no production caller, and of its kinds only inject and cancel were read by the consumer (pause, resume, skip and edit_intent were queued but treated as plain text). live_caller is the real consumer, which references control_channel, not the entrypoint name. Owner-accepted design 2026-11-27 after Codex and Gemini review.",
         "tracking": "docs/harness-first/evidence/2026-11-27-steering-honest-delivery.md",
         "review_by": "2026-12-11"
-      }
+      },
+      "consumers": [
+        {
+          "path": "ai-stack/local-agents/agent_executor.py",
+          "kind": "caller",
+          "ref": "control_channel"
+        },
+        {
+          "path": "dashboard/backend/api/routes/aistack.py",
+          "kind": "route",
+          "ref": "control_channel"
+        }
+      ]
     },
     {
       "feature": "cross-lane live steering (codex, gemini, claude and direct-lane tasks)",
@@ -36,7 +59,11 @@
         "review_by": "2026-12-11",
         "acceptance": "A design is accepted and implemented for one non-local lane such that (1) a steer sent to an active task on that lane is read by that lane's runner and changes its next step, (2) the dashboard reports delivered only after a consumer acknowledgement is recorded, not at enqueue time, (3) _resolve_steerable_task refusals shrink accordingly and test-steering-honest-delivery.py gains a per-lane delivery case, and (4) a live end-to-end steer on that lane is attested.",
         "tracking": "docs/harness-first/evidence/2026-11-27-steering-honest-delivery.md"
-      }
+      },
+      "consumers": [],
+      "unfinished_reason": "No non-local lane runner reads a steering queue; the dashboard answers HTTP 422 unsupported instead of delivering.",
+      "owner_next_step": "wire",
+      "review_by": "2026-12-11"
     },
     {
       "feature": "durable runtime (idempotent effect ledger, aq-durable)",
@@ -48,7 +75,17 @@
         "date": "2026-10-28",
         "reason": "Merged in #505/#509. The only non-test importer is the dashboard health summary (aistack.py:7493-7506), which reads state; no production agent loop calls DurableEffectStore to record intents, so the ledger is never written outside scripts/ai/aq-durable and tests. Found in the 2026-10-28 P3 retro-review.",
         "tracking": ".agent/memory/issues-backlog.md: 2026-10-28 P3 retro-review"
-      }
+      },
+      "consumers": [
+        {
+          "path": "dashboard/backend/api/routes/aistack.py",
+          "kind": "route",
+          "ref": "/durable/reconcile"
+        }
+      ],
+      "unfinished_reason": "Partial: only the registered POST /durable/reconcile route (aistack.py:9747, instantiates DurableEffectStore) and the dashboard health read consume the store. No production agent loop creates DurableEffectStore intents, so the ledger is written only by aq-durable, the reconcile route and tests.",
+      "owner_next_step": "wire",
+      "review_by": "2026-12-11"
     },
     {
       "feature": "activation signing provisioning (aq-activation-sign signer, aq-activation-keygen oneshot, aq-activation-deployment-id oneshot, /etc/aq-activation inputs)",
@@ -57,7 +94,22 @@
       "enable": "mySystem.activation.signing.enable",
       "health_signal": "scripts/ai/aq-pm-tracker:_ACTIVATION_SIGNERS",
       "state": "enabled-but-unpinned: units and files are provisioned on rebuild, but signers.json is empty (fail closed, nothing verifies) until the owner pins signing.pub into mySystem.activation.signing.signerPublicKeys and runs sudo aq-activation-sign --init-chain",
-      "observed_by": "aq-pm-tracker reads the chain/head/signers (reports chain-invalid and grants_unverified until pinned and initialised); systemctl status aq-activation-keygen; systemctl status aq-activation-deployment-id; /var/lib/aq-activation/signing.pub; /etc/aq-activation/deployment-id"
+      "observed_by": "aq-pm-tracker reads the chain/head/signers (reports chain-invalid and grants_unverified until pinned and initialised); systemctl status aq-activation-keygen; systemctl status aq-activation-deployment-id; /var/lib/aq-activation/signing.pub; /etc/aq-activation/deployment-id",
+      "consumers": [
+        {
+          "path": "nix/modules/services/activation-signing.nix",
+          "kind": "unit",
+          "ref": "aq-activation-keygen"
+        },
+        {
+          "path": "scripts/ai/aq-pm-tracker",
+          "kind": "caller",
+          "ref": "/etc/aq-activation"
+        }
+      ],
+      "unfinished_reason": "Units run but signers.json is empty (fail closed): no grant verifies until the owner pins a key (P-F4).",
+      "owner_next_step": "wire",
+      "review_by": "2026-12-17"
     },
     {
       "feature": "aq-activation-sign owner signer (store-installed, sudo password required)",
@@ -66,7 +118,11 @@
       "enable": "mySystem.activation.signing.enable",
       "health_signal": "scripts/ai/aq-pm-tracker:_ACTIVATION_LOG_DIR",
       "state": "enabled-but-unpinned (see the provisioning entry: aq-activation-keygen); no grant can verify before the owner pins the key",
-      "observed_by": "aq-pm-tracker chain verification and activation_stale/grants_unverified counters; test scripts/testing/test-activation-signer.py"
+      "observed_by": "aq-pm-tracker chain verification and activation_stale/grants_unverified counters; test scripts/testing/test-activation-signer.py",
+      "consumers": [],
+      "unfinished_reason": "Owner-run CLI (sudo aq-activation-sign): no production caller invokes it. aq-pm-tracker only verifies the chain it writes, which is not a consumer of the signer. Installed, but no grant verifies until the owner pins the key (P-F4).",
+      "owner_next_step": "wire",
+      "review_by": "2026-12-17"
     },
     {
       "feature": "aq-land landing tool",
@@ -75,7 +131,13 @@
       "enable": null,
       "health_signal": "scripts/ai/aq-land:cp_path",
       "state": "live: landed PR #720 end to end (review lanes, merge, receipt) on 2026-11-07; aq-update runs it as its land stage",
-      "observed_by": "per-landing checkpoint.json and pr<N>-<head12>.json receipts under .agents/delegation/outputs/aq-land/ (a stuck landing leaves its checkpoint and prints one STOP line); no dashboard panel yet"
+      "observed_by": "per-landing checkpoint.json and pr<N>-<head12>.json receipts under .agents/delegation/outputs/aq-land/ (a stuck landing leaves its checkpoint and prints one STOP line); no dashboard panel yet",
+      "consumers": [
+        {
+          "path": "scripts/maintenance/aq-update",
+          "kind": "caller"
+        }
+      ]
     },
     {
       "feature": "RSI convene expert rounds (Codex, Gemini, local design-only seats)",
@@ -87,14 +149,29 @@
         "date": "2026-11-06",
         "reason": "Code default is off (RSI_CONVENE unset). The ai-prsi-rsi-dispatch unit sets RSI_CONVENE=1, the ~/.gemini write path, pkgs.nodejs on PATH and a 2G memory cap in nix/modules/roles/ai-stack.nix, so rounds run only after the next rebuild (nixos-rebuild switch). Until then no seat runs.",
         "tracking": ".agents/plans/delivery-loop-simplification/DESIGN.md S5; docs/harness-first/evidence/2026-11-06-rsi-convene-rounds.md"
-      }
+      },
+      "consumers": [
+        {
+          "path": "scripts/automation/prsi-orchestrator.py",
+          "kind": "caller"
+        },
+        {
+          "path": "nix/modules/roles/ai-stack.nix",
+          "kind": "unit",
+          "ref": "RSI_CONVENE"
+        }
+      ]
     },
     {
       "feature": "aq-baseline measurement snapshots (experience-capture S-M1)",
       "entrypoint": "scripts/ai/aq-baseline",
       "live_caller": "scripts/testing/harness_qa/phases/phase0.py",
       "enable": null,
-      "health_signal": "scripts/testing/harness_qa/phases/phase0.py:_check_baseline_snapshot"
+      "health_signal": "scripts/testing/harness_qa/phases/phase0.py:_check_baseline_snapshot",
+      "consumers": [],
+      "unfinished_reason": "Only read-only readers exist (phase0 check scripts/testing/harness_qa/phases/phase0.py, aq-report, dashboard); no scheduled or production producer takes snapshots, so they are taken by hand. Read-only health summaries are not consumers.",
+      "owner_next_step": "wire",
+      "review_by": "2026-12-17"
     },
     {
       "feature": "bash tool policy PreToolUse hook (deny shell-native cat/find/grep/ls in Bash tool calls, 2026-11-25)",
@@ -103,7 +180,13 @@
       "enable": null,
       "health_signal": "scripts/ai/lib/bash_tool_policy.py:evaluate",
       "state": "ON: enabled via the Claude Code PreToolUse Bash hook in .claude/settings.json (python3 $CLAUDE_PROJECT_DIR/scripts/ai/aq-bash-tool-policy-hook). Activation note: live after merge + main checkout sync. Intervention/kill switch: AQ_BASH_POLICY=0 set in the environment that launches the agent (owner act, environment-level only; a per-call `AQ_BASH_POLICY=0 cmd` prefix does not bypass); hook errors fail open. Dated 2026-11-25.",
-      "observed_by": "validation test scripts/testing/test-bash-tool-policy.py; telemetry .agents/telemetry/bash-tool-policy.jsonl (override path AQ_BASH_POLICY_LOG)"
+      "observed_by": "validation test scripts/testing/test-bash-tool-policy.py; telemetry .agents/telemetry/bash-tool-policy.jsonl (override path AQ_BASH_POLICY_LOG)",
+      "consumers": [
+        {
+          "path": ".claude/settings.json",
+          "kind": "caller"
+        }
+      ]
     },
     {
       "feature": "durable work ledger CLI (aq-ledger, S1 core)",
@@ -112,7 +195,13 @@
       "enable": null,
       "health_signal": "scripts/ai/aq-ledger:_run",
       "state": "live: delegate-to-{codex,gemini,local,claude} record dispatch lifecycle entries under .agents/delegation/ledger/<id>.jsonl",
-      "observed_by": "scripts/governance/tier0.d/check-work-ledger.sh; scripts/ai/aq-ledger list --json; scripts/testing/test-work-ledger.py"
+      "observed_by": "scripts/governance/tier0.d/check-work-ledger.sh; scripts/ai/aq-ledger list --json; scripts/testing/test-work-ledger.py",
+      "consumers": [
+        {
+          "path": "scripts/ai/delegate-to-codex",
+          "kind": "caller"
+        }
+      ]
     },
     {
       "feature": "aq-greenlight isolated merged-tree gates",
@@ -121,14 +210,42 @@
       "enable": null,
       "health_signal": "scripts/ai/aq-greenlight:main",
       "state": "live: .githooks/pre-commit verifies exact-tree greenlight records before focused-CI checks while always running security/structure guards",
-      "observed_by": "$XDG_STATE_HOME/aq/greenlight/audit.jsonl; scripts/ai/aq-greenlight --verify; scripts/testing/test-aq-greenlight.py"
+      "observed_by": "$XDG_STATE_HOME/aq/greenlight/audit.jsonl; scripts/ai/aq-greenlight --verify; scripts/testing/test-aq-greenlight.py",
+      "consumers": [
+        {
+          "path": ".githooks/pre-commit",
+          "kind": "caller"
+        }
+      ]
     },
     {
       "feature": "aq-main-sync live main checkout fast-forward timer",
       "entrypoint": "scripts/maintenance/aq-main-sync",
       "live_caller": "nix/modules/roles/ai-stack.nix",
       "enable": "mySystem.deployment.mainSync.enable",
-      "health_signal": "scripts/maintenance/aq-main-sync:synced"
+      "health_signal": "scripts/maintenance/aq-main-sync:synced",
+      "consumers": [
+        {
+          "path": "nix/modules/roles/ai-stack.nix",
+          "kind": "timer"
+        }
+      ]
+    },
+    {
+      "feature": "aq-ledger-sync daily main-checkout ledger sync + dirty-checkout alert + ctx-freshness single-flight",
+      "entrypoint": "scripts/ai/aq-ledger-sync",
+      "live_caller": "nix/modules/roles/ai-stack.nix",
+      "enable": "mySystem.deployment.ledgerSync.enable",
+      "health_signal": "scripts/ai/aq-ledger-sync:landed",
+      "state": "enable-on-merge via profiles/ai-dev.nix; kill switch AQ_LEDGER_SYNC=0 (disable: mySystem.deployment.ledgerSync.enable=false); dirty-checkout alert pushed by scripts/health/ai-stack-health-monitor.py (dedup key dirty-main-checkout)",
+      "observed_by": "journalctl -u aq-ledger-sync; aq-alerts --source ai-stack-health-monitor; scripts/testing/test-aq-ledger-sync.py",
+      "consumers": [
+        {
+          "path": "nix/modules/roles/ai-stack.nix",
+          "kind": "unit",
+          "ref": "scripts/ai/aq-ledger-sync"
+        }
+      ]
     },
     {
       "feature": "verified zstd archiver and worktree retirement CLI (aq-archive, S8)",
@@ -140,7 +257,81 @@
         "date": "2026-11-27",
         "reason": "The S8 CLI and tier0 archive-size guard ship first; scheduled housekeeping timer wiring (S0b/retention) follows in its home-manager activation slice.",
         "tracking": ".agents/plans/agent-work-durability-20261119/DESIGN.md S8; docs/harness-first/evidence/2026-11-27-s8-archive-compress.md"
-      }
+      },
+      "consumers": [],
+      "unfinished_reason": "No production caller: tier0 check-archive-size.sh only names it in an error message; scheduled housekeeping timer is not wired.",
+      "owner_next_step": "wire",
+      "review_by": "2026-12-11"
+    },
+    {
+      "feature": "workflow-deviation receipt broker (aq-workflow-deviation client, workflowDeviationBroker socket)",
+      "entrypoint": "scripts/ai/aq-workflow-deviation",
+      "live_caller": "nix/modules/services/workflow-deviation-broker.nix",
+      "enable": "mySystem.aiStack.workflowDeviationBroker.enable",
+      "health_signal": "scripts/ai/aq-workflow-deviation:health",
+      "deferral": {
+        "date": "2026-12-03",
+        "reason": "Default-OFF: no host or profile enables workflowDeviationBroker, and the only mention of the client in production is a hint string (static_rules.py:480).",
+        "tracking": "docs/harness-first/evidence/2026-12-03-consumer-audit.md"
+      },
+      "consumers": [
+        {
+          "path": "scripts/testing/test-workflow-deviation-broker.py",
+          "kind": "test-only",
+          "ref": "workflow_deviation"
+        }
+      ],
+      "unfinished_reason": "Nothing enables the broker and no production caller submits receipts.",
+      "owner_next_step": "wire",
+      "review_by": "2026-12-17"
+    },
+    {
+      "feature": "llama router service (nix/modules/services/llama-router.nix)",
+      "entrypoint": "nix/modules/services/llama-router.nix",
+      "live_caller": "nix/modules/services/llama-router.nix",
+      "enable": null,
+      "health_signal": "nix/modules/services/llama-router.nix:llama-router",
+      "deferral": {
+        "date": "2026-12-03",
+        "reason": "Module is not imported by nix/modules/services/default.nix and no host sets llamaRouter.enable; no client uses port 8088.",
+        "tracking": "docs/harness-first/evidence/2026-12-03-consumer-audit.md"
+      },
+      "consumers": [],
+      "unfinished_reason": "Module is not imported anywhere and nothing routes through it.",
+      "owner_next_step": "archive",
+      "review_by": "2026-12-17"
+    },
+    {
+      "feature": "aq-decide offline retraining timer (aqDecide.train.timer)",
+      "entrypoint": "nix/modules/core/options.nix",
+      "live_caller": "nix/modules/profiles/ai-dev.nix",
+      "enable": null,
+      "health_signal": "nix/modules/core/options.nix:periodic offline retraining timer",
+      "deferral": {
+        "date": "2026-12-03",
+        "reason": "Option is declared but no unit reads it (ai-dev.nix:41 notes 'no consumer'); nothing trains on a schedule.",
+        "tracking": "docs/harness-first/evidence/2026-12-03-consumer-audit.md"
+      },
+      "consumers": [],
+      "unfinished_reason": "Option declared, no timer unit implements it.",
+      "owner_next_step": "wire",
+      "review_by": "2026-12-17"
+    },
+    {
+      "feature": "SMALL_RESIDENT tier: dedicated small llama.cpp instance for SMALL_RESIDENT task classes (llama-cpp-small-resident)",
+      "entrypoint": "scripts/ai/lib/model_tier.py",
+      "live_caller": "scripts/ai/lib/dispatch.py",
+      "enable": "mySystem.aiStack.smallResident.enable",
+      "health_signal": "scripts/ai/lib/model_tier.py:small_resident_url",
+      "state": "on: enabled by mkDefault true in nix/modules/profiles/ai-dev.nix (owner 2026-12-03). llama-cpp-small-resident-model-fetch (timer-driven, sha256-pinned, safety-checked from the Nix store) downloads the GGUF once; llama-cpp-small-resident.path then starts llama-cpp-small-resident.service. dispatch.py DirectRunner routes SMALL_RESIDENT task classes to LLAMA_SMALL_RESIDENT_URL and fails open to the main model when the small server is down.",
+      "observed_by": "journalctl -u llama-cpp-small-resident-model-fetch (model ready line); systemctl status llama-cpp-small-resident; Prometheus job llama-cpp-small-resident (nix/modules/services/monitoring.nix); scripts/testing/test-small-resident-embedder-consumers.py",
+      "consumers": [
+        {
+          "path": "scripts/ai/lib/dispatch.py",
+          "kind": "caller",
+          "ref": "_model_tier.small_resident_url"
+        }
+      ]
     }
   ]
 }

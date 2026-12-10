@@ -688,6 +688,110 @@ class RunTests(unittest.TestCase):
         self.assertEqual((summary["recorded"], summary["unknown"]), (0, ["b"]))
         self.assertFalse((rsi._RUNTIME / "rsi-incidents.json").exists())
 
+    def test_archive_cli_filters_resolved_rows_and_preserves_evidence(self):
+        old = sw._iso(time.time() - 20 * 86400)
+        recent = sw._iso(time.time() - 2 * 86400)
+        incidents = {
+            "stale": {"status": "resolved", "resolved_at": old, "evidence": {"notes": ["retained"]}},
+            "recent": {"status": "resolved", "resolved_at": recent},
+            "legacy": {"status": "resolved"},
+            "open": {"status": "open", "resolved_at": old},
+        }
+        ledger = rsi._RUNTIME / "rsi-incidents.json"
+        original = json.dumps({"version": 1, "incidents": incidents})
+        ledger.write_text(original)
+
+        def run_archive(*flags):
+            out = io.StringIO()
+            with patch.object(sys, "argv", ["aq-rsi", "archive", "--json", *flags]), redirect_stdout(out):
+                with self.assertRaises(SystemExit) as exited:
+                    runpy.run_path(str(ROOT / "scripts/ai/aq-rsi"), run_name="__main__")
+            self.assertEqual(exited.exception.code, 0)
+            return json.loads(out.getvalue())
+
+        preview = run_archive("--dry-run", "--older-than-days", "1")
+        self.assertEqual((preview["archived_count"], preview["remaining_open_count"]), (2, 1))
+        self.assertTrue(preview["dry_run"])
+        self.assertEqual(Path(preview["archive_path"]).parent, rsi._RUNTIME / "archive")
+        self.assertEqual(list(rsi._RUNTIME.iterdir()), [ledger])
+        self.assertEqual(ledger.read_text(), original)
+
+        result = run_archive()
+        self.assertEqual((result["archived_count"], result["remaining_open_count"]), (1, 1))
+        self.assertFalse(result["dry_run"])
+        archive_path = Path(result["archive_path"])
+        self.assertRegex(archive_path.name, r"^rsi-incidents-\d{8}T\d{6}\.\d{6}Z-[a-f0-9]{32}\.json$")
+        self.assertEqual(json.loads(archive_path.read_text())["incidents"], {"stale": incidents["stale"]})
+        self.assertEqual(self.ledger(), {key: incidents[key] for key in ("recent", "legacy", "open")})
+
+        result = run_archive("--all-resolved")
+        self.assertEqual((result["archived_count"], result["remaining_open_count"]), (2, 1))
+        self.assertEqual(json.loads(Path(result["archive_path"]).read_text())["incidents"],
+                         {key: incidents[key] for key in ("recent", "legacy")})
+        self.assertEqual(self.ledger(), {"open": incidents["open"]})
+        self.assertIsNone(run_archive("--all-resolved")["archive_path"])
+
+    def test_sweep_archives_stale_resolved_rows_at_capacity_threshold(self):
+        finding = dict(subject="s", producer="p", path="p", authority="a", os_error="e",
+                       severity="low", root_fix="")
+        adapters = {"test": lambda: ("findings", [finding], "1")}
+        ledger = rsi._RUNTIME / "rsi-incidents.json"
+        recent = {"status": "resolved", "resolved_at": sw._iso(time.time() - 10 * 86400)}
+        stale = {"status": "resolved", "resolved_at": sw._iso(time.time() - 20 * 86400)}
+        for count in (900, 1000):
+            with self.subTest(count=count):
+                incidents = {f"open-{i}": {"status": "open"} for i in range(count - 2)}
+                incidents.update(recent=recent, stale=stale)
+                ledger.write_text(json.dumps({"version": 1, "incidents": incidents}))
+                with patch("builtins.print"):
+                    self.assertEqual(sw.run(adapters=adapters), 0)
+                active = self.ledger()
+                self.assertEqual(len(active), count)
+                self.assertEqual(active["recent"], recent)
+                self.assertNotIn("stale", active)
+                self.assertEqual(sum(row["status"] == "open" for row in active.values()), count - 1)
+        archives = list((rsi._RUNTIME / "archive").glob("*.json"))
+        self.assertEqual(len(archives), 2)
+        for archive_path in archives:
+            self.assertEqual(json.loads(archive_path.read_text())["incidents"], {"stale": stale})
+
+    def test_sweep_rejects_new_incident_when_all_1000_are_open(self):
+        finding = dict(subject="s", producer="p", path="p", authority="a", os_error="e",
+                       severity="low", root_fix="")
+        incidents = {f"open-{i}": {"status": "open"} for i in range(1000)}
+        ledger = rsi._RUNTIME / "rsi-incidents.json"
+        original = json.dumps({"version": 1, "incidents": incidents})
+        ledger.write_text(original)
+        with self.assertRaisesRegex(ValueError, r"RSI incident capacity reached \(1000\)"):
+            rsi.failure("test", **finding)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(sw.run(as_json=True, adapters={"test": lambda: ("findings", [finding], "1")}), 1)
+        summary = json.loads(out.getvalue())
+        self.assertEqual(summary["recorded"], 0)
+        self.assertIn("ValueError: RSI incident capacity reached (1000)", summary["resolve_errors"][0]["error"])
+        self.assertEqual(ledger.read_text(), original)
+        self.assertFalse((rsi._RUNTIME / "archive").exists())
+
+    def test_archive_preserves_evidence_if_ledger_replace_fails(self):
+        ledger = rsi._RUNTIME / "rsi-incidents.json"
+        incidents = {"closed": {"status": "resolved", "evidence": "retained"}}
+        original = json.dumps({"version": 1, "incidents": incidents})
+        ledger.write_text(original)
+        save = rsi._save
+
+        def fail_ledger_write(path, state):
+            if path == ledger:
+                raise OSError("simulated ledger write failure")
+            save(path, state)
+
+        with patch.object(rsi, "_save", side_effect=fail_ledger_write):
+            with self.assertRaisesRegex(OSError, "simulated ledger write failure"):
+                rsi.archive(all_resolved=True)
+        self.assertEqual(ledger.read_text(), original)
+        archive_path, = (rsi._RUNTIME / "archive").glob("*.json")
+        self.assertEqual(json.loads(archive_path.read_text())["incidents"], incidents)
+
 
 class ResolveTests(unittest.TestCase):
     """Sweep resolves open incidents only on positive re-observation, never on unknown."""

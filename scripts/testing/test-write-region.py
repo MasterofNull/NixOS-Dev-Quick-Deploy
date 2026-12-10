@@ -510,31 +510,32 @@ def test_env_flag_hides_tool():
     """(e) AQ_WRITE_REGION=0 hides the tool from the registry entirely — and
     therefore from get_tools_for_model()'s output, which is the same source
     the GBNF grammar enum (agent_executor._tool_call_grammar) derives from."""
-    with patch.dict(os.environ, {"AQ_WRITE_REGION": "0"}):
-        registry_off = ToolRegistry(db_path=Path(tempfile.mktemp(suffix=".db")))
-        file_operations.register_file_tools(registry_off)
-        check("AQ_WRITE_REGION=0: write_region absent from registry.tools",
-              "write_region" not in registry_off.tools)
-        model_tool_names_off = {t["name"] for t in registry_off.get_tools_for_model()}
-        check("AQ_WRITE_REGION=0: write_region absent from model-visible schema",
-              "write_region" not in model_tool_names_off)
+    with tempfile.TemporaryDirectory() as db_dir:
+        with patch.dict(os.environ, {"AQ_WRITE_REGION": "0"}):
+            registry_off = ToolRegistry(db_path=Path(db_dir) / "off.db")
+            file_operations.register_file_tools(registry_off)
+            check("AQ_WRITE_REGION=0: write_region absent from registry.tools",
+                  "write_region" not in registry_off.tools)
+            model_tool_names_off = {t["name"] for t in registry_off.get_tools_for_model()}
+            check("AQ_WRITE_REGION=0: write_region absent from model-visible schema",
+                  "write_region" not in model_tool_names_off)
 
-    with patch.dict(os.environ, {"AQ_WRITE_REGION": "1"}):
-        registry_on = ToolRegistry(db_path=Path(tempfile.mktemp(suffix=".db")))
-        file_operations.register_file_tools(registry_on)
-        check("AQ_WRITE_REGION=1: write_region present in registry.tools",
-              "write_region" in registry_on.tools)
-        model_tool_names_on = {t["name"] for t in registry_on.get_tools_for_model()}
-        check("AQ_WRITE_REGION=1: write_region present in model-visible schema",
-              "write_region" in model_tool_names_on)
+        with patch.dict(os.environ, {"AQ_WRITE_REGION": "1"}):
+            registry_on = ToolRegistry(db_path=Path(db_dir) / "on.db")
+            file_operations.register_file_tools(registry_on)
+            check("AQ_WRITE_REGION=1: write_region present in registry.tools",
+                  "write_region" in registry_on.tools)
+            model_tool_names_on = {t["name"] for t in registry_on.get_tools_for_model()}
+            check("AQ_WRITE_REGION=1: write_region present in model-visible schema",
+                  "write_region" in model_tool_names_on)
 
-    # Default (env var unset) is ON.
-    with patch.dict(os.environ, {}, clear=False):
-        os.environ.pop("AQ_WRITE_REGION", None)
-        registry_default = ToolRegistry(db_path=Path(tempfile.mktemp(suffix=".db")))
-        file_operations.register_file_tools(registry_default)
-        check("AQ_WRITE_REGION unset: defaults to ON",
-              "write_region" in registry_default.tools)
+        # Default (env var unset) is ON.
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AQ_WRITE_REGION", None)
+            registry_default = ToolRegistry(db_path=Path(db_dir) / "default.db")
+            file_operations.register_file_tools(registry_default)
+            check("AQ_WRITE_REGION unset: defaults to ON",
+                  "write_region" in registry_default.tools)
 
 
 async def main():

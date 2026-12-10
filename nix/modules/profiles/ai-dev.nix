@@ -20,6 +20,8 @@ in {
     # pre-fetched browsers) enabled by default for ai-dev profile per owner
     # activation direction (2026-09-26).
     mySystem.roles.agenticToolchain.enable = lib.mkDefault true;
+    # Owner 2026-12-09: polyglot Tier-1 LSPs/formatters resident for all agent lanes.
+    mySystem.roles.agenticToolchain.profiles = lib.mkDefault ["rust" "polyglot"];
     mySystem.mcpServers.enable = lib.mkDefault true;
     # Owner 2026-11-18: lean-ctx logs and compresses but never blocks harness tools.
     mySystem.leanCtx.shellSecurity = lib.mkDefault "warn";
@@ -30,6 +32,7 @@ in {
     mySystem.monitoring.commandCenter.enable = lib.mkDefault true;
     # Owner 2026-11-26: repoPath units run the live checkout; keep it ff-synced to origin/main.
     mySystem.deployment.mainSync.enable = lib.mkDefault true;
+    mySystem.deployment.ledgerSync.enable = lib.mkDefault true;
     mySystem.localhostIsolation.enable = lib.mkDefault true;
     mySystem.aiStack.switchboard.enable = lib.mkDefault true;
     # agent-auth AUTH-S2: shadow-only (never blocks); expiry is a runtime health signal.
@@ -38,7 +41,11 @@ in {
     # Dormant-feature batch B (owner 2026-11-19): aq-decide System 1 engine, SHADOW stage. T0a rules + exact cache +
     # T0.5 hashed TF-IDF run in-process and are logged beside the caller's own answer; nothing is acted on (promotion
     # to advise/enforce is gated on DEC section 4.3 data gates). Only task_profile has a live caller (dispatch.py).
-    # embedder (needs a model-fetch unit and a design-gated T1 decision) and train.timer (no consumer) stay off.
+    # embedder (superseded by the shared embeddingServer) and train.timer (no consumer) stay off.
+    # Owner 2026-12-03: SMALL_RESIDENT tier (Qwen2.5-1.5B Q6_K, CPU-only, :ports.smallResident) ON; consumer is
+    # dispatch.py DirectRunner. aq-decide shares embeddingServer (one embedding instance): the dedicated
+    # aqDecide.embedder unit stays off (asserted exclusive in ai-stack.nix).
+    mySystem.aiStack.smallResident.enable = lib.mkDefault true;
     mySystem.aiStack.aqDecide.enable = lib.mkDefault true;
     mySystem.aiStack.aqDecide.mode = lib.mkDefault "shadow";
     mySystem.aiStack.aqDecide.integrations.taskProfile.mode = lib.mkDefault "shadow";

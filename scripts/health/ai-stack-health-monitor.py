@@ -227,6 +227,87 @@ def run_payload_audit() -> dict:
     }
 
 
+def checkout_dirt(repo: Path) -> dict:
+    """Dirt in the live checkout that no tool will clear: untracked files .gitignore does not cover and tracked
+    changes outside the ledger allowlist (config/ledger-sync.json; aq-ledger-sync lands those)."""
+    env = {**os.environ, "PATH": f"{os.environ.get('PATH', '')}:{_SYSTEM_BIN}"}
+
+    def run(*args: str) -> str | None:
+        try:
+            r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+                               timeout=_GIT_TIMEOUT_S, env=env)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return r.stdout if r.returncode == 0 else None
+
+    status, untracked = run("status", "--porcelain=v1", "-z", "-uno"), run("ls-files", "-o", "--exclude-standard", "--directory", "--no-empty-directory")
+    if status is None or untracked is None:
+        return {"error": True, "tracked_other": [], "untracked": []}
+    try:
+        allow = {f["path"] for f in json.loads((repo / "config" / "ledger-sync.json").read_text())["files"]}
+    except (OSError, ValueError, KeyError):
+        allow = set()
+    toks = status.split("\0")
+    tracked = []
+    i = 0
+    while i < len(toks):
+        entry = toks[i]
+        i += 1
+        if len(entry) <= 3:
+            continue
+        code, path = entry[:2], entry[3:]
+        tracked.append(path)
+        if "R" in code or "C" in code:
+            if i < len(toks) and toks[i]:
+                tracked.append(toks[i])
+            i += 1
+    return {"error": False, "tracked_other": sorted(p for p in tracked if p not in allow),
+            "untracked": sorted(p for p in untracked.splitlines() if p)}
+
+
+def alert_checkout_dirt(repo: Path, state_path: Path, now: float | None = None, after_h: float = 24.0) -> bool:
+    """One owner-visible alert once uncleared dirt has persisted past after_h. Returns True when it alerted."""
+    now = time.time() if now is None else now
+    dirt = checkout_dirt(repo)
+    paths = dirt["tracked_other"] + dirt["untracked"]
+    if dirt["error"]:
+        return False
+    if not paths:
+        try:
+            state_path.unlink()
+        except OSError:
+            pass
+        return False
+    try:
+        since = float(json.loads(state_path.read_text())["since"])
+    except (OSError, ValueError, KeyError):
+        since = now
+        try:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            state_path.write_text(json.dumps({"since": since}))
+        except OSError:
+            pass
+    hours = (now - since) / 3600
+    if hours < after_h:
+        return False
+    top = "\n".join(f"  {p}" for p in paths[:10])
+    push_alert(
+        source=_SOURCE,
+        severity="medium",
+        autonomy_boundary="human_gate",
+        title=f"Dirty main checkout: {len(paths)} uncleared path(s) for {hours:.0f}h",
+        detail=(f"{len(dirt['untracked'])} untracked path(s) not covered by .gitignore and "
+                f"{len(dirt['tracked_other'])} tracked change(s) outside the ledger allowlist in {repo}:\n{top}"),
+        proposed_action="Commit via a slice PR, add a .gitignore rule, or archive each path (Rule 12).",
+        dedup_key="dirty-main-checkout",
+        ttl_s=_ALERT_TTL_S,
+        why="Owner directive 2026-12-03: no build-up of uncommitted changes in the local checkout.",
+        next_step="Run `aq-ledger-sync --dry-run` and `git status` in the main checkout.",
+        command="aq-ledger-sync --dry-run",
+    )
+    return True
+
+
 def alert_payload_audit(audit: dict) -> None:
     """HIGH payload findings (quota exhaustion, thinking enabled, ...) are attention-worthy but never an outage."""
     high = [f for f in audit.get("findings", []) if f.get("severity") == "high"]
@@ -418,6 +499,7 @@ def main() -> int:
 
     audit = run_payload_audit()
     alert_payload_audit(audit)
+    alert_checkout_dirt(_REPO_ROOT, _STATUS_PATH.parent / "dirty-since.json")
     write_status({
         "source": _SOURCE,
         "payload_audit": audit,
