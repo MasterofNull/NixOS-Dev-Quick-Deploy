@@ -120,3 +120,6 @@ the `if:` conditions alone, which is the state the secrets audit flagged.
 ## Hint Feedback
 
 No hints were consulted for this slice. No hint feedback to report.
+
+## Manifest merge defect (2026-12-10)
+The original ci-checks.json hunk added id/cmd/paths for release-workflow-environment-test without an opening brace, so the keys landed inside the contracts-ci-trust-test object (JSON last-key-wins clobbered that check and the new id never registered; CI: check-ci-test-coverage FAIL, which was the parity-scorecard-gate failure). Fixed as a separate object; guard added: test-ci-checks-manifest.py test_no_duplicate_json_keys (rejects duplicate keys). After the fix: run-ci-checks --only release-workflow-environment-test and --only contracts-ci-trust-test both PASS; tier0.d/check-ci-test-coverage PASS.

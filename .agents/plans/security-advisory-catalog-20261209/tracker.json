@@ -1,0 +1,86 @@
+{
+  "plan": {
+    "id": "security-advisory-catalog-20261209",
+    "title": "Security advisory catalog",
+    "prd_ref": ".agents/plans/security-advisory-catalog-20261209/PRD-rev3.md",
+    "owner": "hyperd",
+    "goal": "One origin-tagged advisory catalog (internal findings plus public feeds) with replayable evidence, visibility and gated lesson promotion",
+    "success_criteria": [
+      "Every record carries assertion provenance and a stable AQ id",
+      "Feeds are default off and fail closed",
+      "Lesson promotion is revocable and independently reviewed"
+    ]
+  },
+  "phases": [
+    {
+      "id": "plan-ready",
+      "name": "PLAN_READY_WITH_FOLLOWUPS slices 1-4",
+      "goal": "Frozen MVP slices from PRD rev3",
+      "order": 1
+    }
+  ],
+  "items": [
+    {
+      "id": "SAC-S1",
+      "name": "Records, seeds and triage",
+      "phase": "plan-ready",
+      "kind": "slice",
+      "goal": "Unified advisory records, six seeds and triage in the existing AIDB Postgres with one-transaction AQ id sequence",
+      "validation_goal": "test-advisory-records.py covers assertion provenance, ID allocation under replay and concurrency, alias conflicts, package history, expiry and reopening; execute scripts/governance/tier0.d/check-advisory-catalog.sh via TIER0D and dry-run the six-seed import against disposable Postgres",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "advisory-catalog.*SAC-S1"
+        ]
+      }
+    },
+    {
+      "id": "SAC-S2",
+      "name": "Registry adapters and sweeper",
+      "phase": "plan-ready",
+      "kind": "slice",
+      "goal": "Registry adapters, scheduling, inventory and replay; feeds default off",
+      "validation_goal": "test_advisory_collection.py covers all MVP feeds, schema rejection, cache corruption, closure changes, throttling, partial failure and concurrent ticks",
+      "deps": [
+        "SAC-S1"
+      ],
+      "detection": {
+        "commit_match": [
+          "advisory-catalog.*SAC-S2"
+        ]
+      }
+    },
+    {
+      "id": "SAC-S3",
+      "name": "Visibility on /durable/sweeper",
+      "phase": "plan-ready",
+      "kind": "slice",
+      "goal": "Extend /durable/sweeper and registered RSI CheckResult: origin filters, per-source age, closure coverage, overdue/disputed exposures, lesson states",
+      "validation_goal": "test_advisory_visibility.py traces persisted observations through RSI and the API during failure and recovery",
+      "deps": [
+        "SAC-S2"
+      ],
+      "detection": {
+        "commit_match": [
+          "advisory-catalog.*SAC-S3"
+        ]
+      }
+    },
+    {
+      "id": "SAC-S4",
+      "name": "Promotion, reconcile and revoke",
+      "phase": "plan-ready",
+      "kind": "slice",
+      "goal": "Gate export, reconcile sinks and revoke; independent Security Acceptance Reviewer",
+      "validation_goal": "test_advisory_promotion.py covers draft rejection, receipt mismatch, replay, concurrent writes, interrupted promotion, revocation and both retrieval paths",
+      "deps": [
+        "SAC-S1"
+      ],
+      "detection": {
+        "commit_match": [
+          "advisory-catalog.*SAC-S4"
+        ]
+      }
+    }
+  ]
+}

@@ -146,6 +146,7 @@ def test_budget_check_only_flag():
             OUTPUTS_DIR_ENV: str(outputs_dir),
             "AQ_ALLOW_VOLATILE_DIR": "1",
             "DELEGATE_CODEX_DAILY_TOKEN_BUDGET": "250000",
+            "DELEGATE_CODEX_ENFORCE_BUDGET": "1",
         }
 
         rc, out, err = run_cmd(f"bash {DELEGATE_SCRIPT} --budget-check-only", env=env)
@@ -182,7 +183,7 @@ def test_budget_window_and_review_reserve():
     with tempfile.TemporaryDirectory() as tmpdir:
         outputs_dir = Path(tmpdir) / "outputs"
         outputs_dir.mkdir()
-        env = {OUTPUTS_DIR_ENV: str(outputs_dir), "DELEGATE_CODEX_DAILY_TOKEN_BUDGET": "250000",
+        env = {OUTPUTS_DIR_ENV: str(outputs_dir), "DELEGATE_CODEX_DAILY_TOKEN_BUDGET": "250000", "DELEGATE_CODEX_ENFORCE_BUDGET": "1",
                "AQ_ALLOW_VOLATILE_DIR": "1",
                "DELEGATE_CODEX_REVIEW_RESERVE_PCT": "40", "DELEGATE_CODEX_BUDGET_WINDOW_HOURS": "24"}
         chk = lambda role, extra="": run_cmd(f"bash {DELEGATE_SCRIPT} --budget-check-only --role {role} {extra}", env=env)

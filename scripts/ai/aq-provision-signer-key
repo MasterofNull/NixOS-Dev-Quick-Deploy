@@ -182,18 +182,23 @@ def _self_test() -> int:
     priv, pub = gen_keypair()
     assert len(priv) == 64 and len(pub) == 64 and priv != pub
     # allowlist replace + rotate logic on a temp file
-    import tempfile as _t
-    p = _t.mktemp(suffix=".json")
-    json.dump({"schema_version": "1", "revision": 1,
-               "keys": [{"key_id": "kid-old", "ed25519_public_key": "00"*32, "status": "active"}]}, open(p, "w"))
-    update_allowlist(p, "kid-old", pub, rotate=False)
-    d = json.load(open(p)); assert d["revision"] == 2 and d["keys"][0]["ed25519_public_key"] == pub
-    update_allowlist(p, "kid-new", "aa"*32, rotate=True)
-    d = json.load(open(p))
-    assert d["revision"] == 3
-    assert [k for k in d["keys"] if k["status"] == "active"] == [{"key_id": "kid-new", "ed25519_public_key": "aa"*32, "status": "active"}]
-    assert any(k["key_id"] == "kid-old" and k["status"] == "retired" for k in d["keys"])
-    os.unlink(p)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".json") as file:
+        json.dump({"schema_version": "1", "revision": 1,
+                   "keys": [{"key_id": "kid-old", "ed25519_public_key": "00" * 32, "status": "active"}]}, file)
+        file.flush()
+        update_allowlist(file.name, "kid-old", pub, rotate=False)
+        with open(file.name, encoding="utf-8") as reader:
+            data = json.load(reader)
+        assert data["revision"] == 2 and data["keys"][0]["ed25519_public_key"] == pub
+        update_allowlist(file.name, "kid-new", "aa" * 32, rotate=True)
+        with open(file.name, encoding="utf-8") as reader:
+            data = json.load(reader)
+        assert data["revision"] == 3
+        assert [key for key in data["keys"] if key["status"] == "active"] == [
+            {"key_id": "kid-new", "ed25519_public_key": "aa" * 32, "status": "active"}
+        ]
+        assert any(key["key_id"] == "kid-old" and key["status"] == "retired" for key in data["keys"])
+        assert os.stat(file.name).st_mode & 0o777 == 0o600
     print("aq-provision-signer-key: self-test PASS (keygen + allowlist replace/rotate)")
     return 0
 

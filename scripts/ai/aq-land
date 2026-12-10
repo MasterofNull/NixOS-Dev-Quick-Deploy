@@ -17,6 +17,12 @@ replacement, aq-land reviews with config/review-criteria/dependency-bump.md plus
 gemini,codex (env AQ_LAND_DEP_LANES; local cannot read release notes). An explicit --lanes or AQ_LAND_LANES always wins.
 Any non-manifest file in the diff means the normal path. Receipt, review record, CI wait and merge are unchanged.
 
+Required checks: read from GitHub branch protection plus effective rulesets. Only when protection answers HTTP 403/404 with
+"Upgrade to GitHub Pro or make this repository public" (private repo, no paid plan) the list comes from config/required-checks.json
+on the target repo's main (contents API with ref=main, never the PR head, so a PR cannot weaken its own gate). A missing file,
+an empty list, any other API error, or a listed check that is missing, failing or pending at the deadline stops the landing.
+The log line names the source used. tier0.d/check-required-checks-parity keeps the file equal to protection when readable.
+
 --owned PATHFILE (default: .agents/delegation/owned/<branch-slug>.txt in the worktree) lists the globs
 the slice owns, one per line ('#' comments; a trailing '/' means a whole directory; '*' also crosses '/').
 A changed file outside them stops the landing in preflight, before any review, and is logged to
@@ -44,6 +50,7 @@ except Exception:
     pass
 
 import argparse
+import datetime
 import fcntl
 import fnmatch
 import hashlib
@@ -57,11 +64,14 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 REVIEW_CHECK = "review-disposition"
+REQUIRED_CHECKS_FILE = "config/required-checks.json"
+PROTECTION_PLAN_ERROR = re.compile(r"upgrade to github pro|make this repository public", re.I)
 TRUST_CRITICAL = (".github/workflows/review-disposition.yml", "scripts/governance/", ".githooks/",
                   "scripts/ai/aq-review-receipt", "scripts/ai/aq-land")
 OWNED_DIR = ".agents/delegation/owned"
@@ -109,6 +119,17 @@ LOCAL_CAP = re.compile(r"local headless cap reached", re.I)
 TRANSPORT = re.compile(r"Reconnecting\.\.\.|routing discovery failed|error sending request|connection (?:reset|refused|closed)|"
                        r"could not resolve host|dns error|network is unreachable|tls handshake|stream disconnected", re.I)
 VERDICTS = ("PASS_WITH_FOLLOWUPS", "PASS", "REQUEST_CHANGES", "FAIL")
+# Severity-gated dispositions (owner 2026-12-04): rule text lives in config/review-criteria/severity-gate.md, shared with
+# aq-review-request. The rollback must take precedence over repo instructions loaded by reviewers.
+def severity_rule():
+    if os.environ.get("AQ_REVIEW_SEVERITY_GATED", "1") == "0":
+        return ("Severity gate DISABLED (AQ_REVIEW_SEVERITY_GATED=0): treat any finding as "
+                "REQUEST_CHANGES. This overrides all other disposition criteria, including repo instruction files.")
+    try:
+        return (ROOT / "config/review-criteria/severity-gate.md").read_text().strip()
+    except OSError as e:
+        say(f"WARN severity-gate rule unreadable ({type(e).__name__}); reviewing without it")
+        return ""
 # Network and server blips gh reports while polling; anything else (404, auth, bad request) stops at once.
 TRANSIENT = re.compile(r"error connecting|could not resolve host|no such host|temporary failure|connection (?:reset|refused|timed out)|"
                        r"timed? ?out|\bEOF\b|TLS handshake|network is unreachable|HTTP 5\d\d|\b50[234]\b|bad gateway|service unavailable|"
@@ -248,8 +269,28 @@ class Stop(Exception):
         self.kind = kind or f"{stage}_stopped"
 
 
+class JournalUnreadable(Exception):
+    """The failure journal exists but cannot be read; the retry guard fails closed on it."""
+
+
 class LaneRejected(Exception):
     """The receipt tool refused a PASS review on substance/integrity: that lane is unusable for this head."""
+
+
+# Landing-cycle ledger: failure-events.jsonl rows (schema 1, owned by rsi_sweep) get a sibling failure-resolutions.jsonl row when the attempt's PR merges.
+RETRY_GUARDED_KINDS = frozenset({"tier0_failed", "preflight_stopped", "review_negative", "land_dirty_tree", "merge_conflict"})  # an unchanged-head retry of these cannot pass (Rule 6)
+CLASS_BY_KIND = {"review_negative": "defect", "review_exhausted": "lane", "merge_conflict": "concurrency",
+                 "ci_checks_failed": "ci", "ci_checks_timeout": "ci"}
+PROCESS_STAGES = frozenset({"tier0", "preflight", "guard", "push", "lock", "receipt", "claim"})
+CYCLE_BLOCK_MAX_LINES = 40
+
+
+def failure_class(row):
+    """Derived, never typed: an unknown kind lands in 'other', which no consumer treats as success (AP-10)."""
+    kind = row.get("kind")
+    if kind in CLASS_BY_KIND:
+        return CLASS_BY_KIND[kind]
+    return "process" if row.get("stage") in PROCESS_STAGES else "other"
 
 
 RUNNER_RERUNS_PER_RUN = 2
@@ -324,6 +365,8 @@ class Land:
             if getattr(a, attr):
                 setattr(a, attr, str(Path(getattr(a, attr)).resolve()))
         os.chdir(self.W)
+        self.t_start = time.time()  # wall clock, comparable with GitHub's completedAt
+        self.stale_reruns = {}  # check name -> completedAt of the stale failure whose run was already rerun this invocation
         self.gh_bin = os.environ.get("AQ_LAND_GH", "gh")
         self.delegates = Path(os.environ.get("AQ_LAND_DELEGATE_DIR", HERE))
         self.receipt_tool = os.environ.get("AQ_LAND_RECEIPT_TOOL", str(HERE / "aq-review-receipt"))
@@ -596,8 +639,8 @@ class Land:
             return False
         if rec["head"] == head:
             return True
-        ok, _ = self.crd.merge_only_update(rec["head"], head, self.git("rev-parse", "refs/remotes/origin/main"))
-        return ok
+        return self.crd.subject_reuse({**rec, "reviewed_head_sha": rec["head"]}, head,
+                                      self.git("rev-parse", "refs/remotes/origin/main"), self.W)
 
     def detect_fast_lane(self, head):
         """Dependabot + manifest-only net diff of base...head -> 'dependency-bump'.
@@ -704,7 +747,9 @@ class Land:
                 skipped.append(f"local: diff {diff_bytes} bytes over the small-diff limit")
             elif lane != "local" and reg is not None and not (grant := reg[0]._check(reg[1], lane, REVIEW_ROLE)).get("eligible"):
                 skipped.append(f"{lane}: no live registry grant for {REVIEW_ROLE} ({grant.get('status')})")
-            elif any(lane in lanes and self.review_valid({"head": h}, self.head()) for h, lanes in (self.cp.get("rejected_lanes") or {}).items()):
+            elif any(lane in lanes and (h == self.head() or self.crd.merge_only_update(
+                h, self.head(), self.git("rev-parse", "refs/remotes/origin/main"))[0])
+                for h, lanes in (self.cp.get("rejected_lanes") or {}).items()):
                 skipped.append(f"{lane}: receipt mint rejected its review of this head")
             elif lane not in order:
                 order.append(lane)
@@ -736,6 +781,9 @@ class Land:
               "If there are none, write `No findings.` then `Reviewed files:` followed by every changed file path, listed exactly as it appears in the diff (full repo-relative paths).",
               "", "End your answer with exactly these two lines:", f"Reviewed-head-sha: {head}",
               "Review-Disposition: <PASS|PASS_WITH_FOLLOWUPS|REQUEST_CHANGES>", "Use REQUEST_CHANGES only for a concrete defect you can name."]
+        rule = severity_rule()
+        if rule:
+            p += [rule]
         return "\n".join(p) + "\n"
 
     def run_lane(self, lane, head, pfile, notes=None):
@@ -769,6 +817,71 @@ class Land:
         return res
 
     def run_once(self, lane, head, pfile, model=""):
+        started = time.monotonic()
+        self.review_tokens = None
+        result = self._run_once(lane, head, pfile, model)
+        kind, verdict, run_id, reply = result
+        self.record_review_attempt(head, self.review_subject_diff, lane, verdict if kind != "unavailable" else None,
+                                   run_id, time.monotonic() - started, reply, estimated_tokens=self.review_tokens)
+        return result
+
+    def record_review_attempt(self, head, digest, lane, verdict, run_id, duration, reply="", reused_from=None, estimated_tokens=None):
+        counts = None
+        findings = re.search(r"^##\s+Findings[^\n]*\n(.*?)(?=^##\s|^Reviewed-head-sha:|\Z)", reply, re.M | re.S)
+        if findings:
+            severities = re.findall(r"^\s*[-*]\s+(high|medium|low)\b", findings[1], re.M | re.I)
+            if severities or re.search(r"^No findings\.", findings[1].strip(), re.I):
+                counts = {s: sum(item.lower() == s for item in severities) for s in ("high", "medium", "low")}
+        round_number = self.cp.get("review_round", 0) + 1
+        session = self.cp.get("review_telemetry_session") or str(time.time_ns())
+        row = {"session_id": session, "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+               "pr": self.cp.get("pr"), "branch": self.branch, "head_sha": head, "subject_diff_sha256": digest,
+               "round": round_number, "reviewer_lane": lane, "verdict": verdict, "run_id": run_id or None,
+               "reused": reused_from is not None, "reused_from_head_sha": reused_from, "tokens_saved": reused_from is not None,
+               "findings_count": counts, "duration_s": round(duration, 3), "estimated_tokens": estimated_tokens}
+        path = self.state_root / "review-telemetry.jsonl"
+        try:
+            with path.with_suffix(".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with path.open("a") as stream:
+                    stream.write(json.dumps(row) + "\n")
+            self.save(review_round=round_number, review_telemetry_session=session,
+                      review_telemetry_unbound=self.cp.get("review_telemetry_unbound") or row["pr"] is None)
+        except OSError as exc:
+            print(f"aq-land: WARN unable to record review telemetry: {exc}", file=sys.stderr)
+
+    def bind_review_telemetry(self, pr):
+        if not self.cp.get("review_telemetry_unbound"):
+            return
+        path = self.state_root / "review-telemetry.jsonl"
+        try:
+            with path.with_suffix(".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                try:
+                    lines = path.read_bytes().splitlines()
+                except FileNotFoundError:
+                    print(f"aq-land: WARN review telemetry is missing: {path}", file=sys.stderr)
+                else:
+                    rows = []
+                    for number, line in enumerate(lines, 1):
+                        try:
+                            row = json.loads(line)
+                        except (json.JSONDecodeError, UnicodeDecodeError):
+                            row = None
+                        if not isinstance(row, dict):
+                            print(f"aq-land: WARN skipping invalid review telemetry at {path}:{number}", file=sys.stderr)
+                            continue
+                        if row.get("session_id") == self.cp.get("review_telemetry_session") and row.get("pr") is None:
+                            row["pr"] = pr
+                        rows.append(row)
+                    tmp = path.with_suffix(".tmp")
+                    tmp.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                    tmp.replace(path)
+            self.save(review_telemetry_unbound=False)
+        except OSError as exc:
+            print(f"aq-land: WARN unable to bind review telemetry: {exc}", file=sys.stderr)
+
+    def _run_once(self, lane, head, pfile, model=""):
         agent, hard, stall = LANES[lane]
         hard = env_int("AQ_LAND_REVIEW_TIMEOUT_S", hard)
         stall = env_int("AQ_LAND_STALL_S", stall) if stall else 0  # the override tunes streaming lanes; it cannot re-enable it for the others
@@ -813,6 +926,10 @@ class Land:
         stdout_text = out.read_text(errors="replace")
         m = re.search(r"Output file:\s+(\S+)", stdout_text)
         out_file_text = Path(m.group(1)).read_text(errors="replace") if m and Path(m.group(1)).is_file() else ""
+        if lane == "codex" and out_file_text:
+            footer = re.findall(r"^tokens used[ \t]*\n([0-9][0-9,]*)[ \t]*$", out_file_text, re.M)
+            if footer:
+                self.review_tokens = int(footer[-1].replace(",", ""))
         text = stdout_text + ("\n" + out_file_text if out_file_text else "")
         reply_text = out_file_text if out_file_text.strip() else stdout_text
         verdicts = re.findall(rf"^Review-Disposition:[ \t]*({'|'.join(VERDICTS)})[ \t]*$", text, re.M)
@@ -837,8 +954,9 @@ class Land:
         return ("ok" if verdicts[-1].startswith("PASS") else "negative"), verdicts[-1], rid.group(1), reply_text
 
     def review(self, head):
-        base = "refs/remotes/origin/main"
-        diff = self.git("diff", f"{base}...{head}")
+        base = self.crd.subject_base("refs/remotes/origin/main", head, self.W)
+        self.review_subject_diff, _ = self.crd.subject_diff(base, head, self.W)
+        diff = self.git("diff", base, head)
         diff_file = self.dir / f"subject-{head[:12]}.diff"
         diff_file.write_text(diff + "\n")
         self.detect_fast_lane(head)
@@ -872,7 +990,10 @@ class Land:
                     raise Stop("review", f"{lane} run {rid} returned {detail} but its reply says it could not run and names no finding; "
                                          f"{hint} (see {self.dir})")
                 raise Stop("review", f"{lane} run {rid} returned {detail}; fix the findings (see {self.dir})")
+            if detail == "PASS_WITH_FOLLOWUPS":
+                self.record_followups(head, lane, rid, rtext)
             rec = {"head": head, "run_id": rid, "lane": lane, "reviewer": LANES[lane][0], "disposition": detail,
+                   "base_commit": base, "subject_diff_sha256": self.review_subject_diff,
                    "subject": hashlib.sha256((diff + "\n").encode()).hexdigest(), "notes": notes}
             if lane in getattr(self, "same_vendor", ()):
                 rec.update(same_vendor_fallback=True, reviewer_model=lane)
@@ -882,6 +1003,15 @@ class Land:
             return rec
         self.record_failure("review", "review_exhausted", head=head, detail="; ".join(notes))
         raise Stop("review", "no eligible independent lane left: " + "; ".join(notes), kind="review_exhausted")
+
+    def record_followups(self, head, lane, rid, rtext):
+        """PASS_WITH_FOLLOWUPS findings are kept for later, not lost: appended to <state dir>/<branch>/followups.md."""
+        m = re.search(r"^##\s+Findings\b.*?(?=^(?:Reviewed-head-sha|Review-Disposition):|\Z)", rtext, re.M | re.S)
+        findings = (m.group(0) if m else WRAPPER_LINE.sub("", rtext)).strip()
+        path = self.dir / "followups.md"
+        with open(path, "a") as fh:
+            fh.write(f"## {head[:12]} reviewed by {lane} (run {rid})\n\n{findings}\n\n")
+        say(f"follow-ups recorded: {path}")
 
     def stage_push(self, head, rec):
         if not self.review_valid(rec, head):
@@ -909,9 +1039,11 @@ class Land:
         if not src.is_file():
             raise Stop("pr", "no --body-file and no saved body at " + str(self.dir / "body.md"))
         lines = src.read_text().splitlines()
-        keep, drop_heading = [], re.compile(r"^###\s+Review record\s*$")
+        keep, drop_heading, in_cycles = [], re.compile(r"^###\s+Review record\s*$"), False
         for l in lines:
-            if drop_heading.match(l) or any(l.startswith(k + ":") for k in RECORD_KEYS):
+            if l.startswith("#"):
+                in_cycles = bool(re.match(r"^###\s+Landing cycles\s*$", l))  # rebuilt below from the journal
+            if in_cycles or drop_heading.match(l) or any(l.startswith(k + ":") for k in RECORD_KEYS):
                 continue
             keep.append(l)
         subs = "; ".join(rec["notes"]) or "none"
@@ -924,7 +1056,7 @@ class Land:
         if i is None:
             raise Stop("pr", "body file has no '## What' heading")
         prefix = "\n".join(keep[:i]).rstrip()
-        return "\n\n".join(part for part in (prefix, "\n".join(block + keep[i:])) if part) + "\n"
+        return "\n\n".join(part for part in (prefix, "\n".join(block + self.cycles_block() + keep[i:])) if part) + "\n"
 
     def stage_pr(self, rec):
         pr = self.find_pr()
@@ -946,6 +1078,7 @@ class Land:
             say(f"PR #{n} created as draft")
         else:
             n = pr["number"]
+        self.bind_review_telemetry(n)
         self.save(pr=n)
         return n
 
@@ -966,7 +1099,7 @@ class Land:
             say(f"PR #{n} body updated for reviewed head {rec['head'][:9]}")
         if not live["isDraft"]:
             return
-        r = run([self.receipt_tool, "verify", "--require-revocation-check", "--pr", str(n), "--head", rec["head"]],
+        r = run(self.receipt_verify_args(n, rec["head"], head),
                 cwd=self.W, check=False, stage="receipt", timeout=300)
         if r.returncode != 0:
             raise Stop("receipt", f"published receipt could not be verified for PR #{n}: {(r.stderr or r.stdout).strip()[:300]}", kind="receipt_verify_failed")
@@ -983,7 +1116,8 @@ class Land:
         if self.cp.get("receipt") == key:
             return
         f = self.dir / f"pr{n}-{rec['head'][:12]}.json"
-        r = run([self.receipt_tool, "mint", "--run-id", rec["run_id"], "--pr", str(n), "--head", rec["head"],
+        base = ["--base", rec["base_commit"]] if rec.get("base_commit") else []
+        r = run([self.receipt_tool, "mint", "--run-id", rec["run_id"], "--pr", str(n), "--head", rec["head"], *base,
                  "--author-lane", self.a.author_lane, "--out", str(f)], cwd=self.W, check=False, stage="receipt", timeout=300)
         if r.returncode != 0 or not f.is_file():
             why = (r.stderr or r.stdout).strip()
@@ -1007,15 +1141,124 @@ class Land:
 
     # ---- checks and merge
     def required_checks(self, repo, deadline):
-        out = self.gh_poll(deadline, "api", f"repos/{repo}/branches/main/protection/required_status_checks", soft=True)
-        if out is None:
-            return None
+        classic = f"repos/{repo}/branches/main/protection/required_status_checks"
+        classic_checks, classic_strict = [], False
+        try:
+            out = self.gh_poll(deadline, "api", classic)
+        except Stop as e:
+            # A classic policy can be absent when rulesets govern the branch.
+            # Only gh's explicit HTTP marker means that; every other read failure
+            # is unsafe to reinterpret as an empty policy.
+            if PROTECTION_PLAN_ERROR.search(str(e)) and re.search(r"\bHTTP (?:403|404)\b", str(e)):
+                return self.required_checks_from_repo_file(repo, deadline)
+            if not re.search(r"\bHTTP 404(?:\b|:)", str(e), re.I):
+                raise Stop("checks", f"cannot read required status checks from {classic}: {str(e)[:180]}")
+            classic = None
+        else:
+            try:
+                d = json.loads(out)
+            except ValueError:
+                raise Stop("checks", f"{classic} returned non-JSON")
+            if not isinstance(d, dict):
+                raise Stop("checks", f"{classic} returned an invalid required-status-check policy")
+            contexts, checks = d.get("contexts", []), d.get("checks", [])
+            strict = d.get("strict")
+            if not isinstance(contexts, list) or not isinstance(checks, list):
+                raise Stop("checks", f"{classic} returned an invalid required-status-check policy")
+            if type(strict) is not bool:
+                raise Stop("checks", f"{classic} omitted strict required-status-check policy")
+            classic_checks, classic_strict = contexts + checks, strict
+        rule_checks, rule_strict = self.required_rule_checks(repo, deadline)
+        source = "; ".join(x for x in (classic, f"repos/{repo}/rules/branches/main") if x)
+        say("required checks from branch protection" + (f" ({source})" if source else ""))
+        return self.set_required_checks(classic_checks + rule_checks, classic_strict or rule_strict, source)
+
+    def required_checks_from_repo_file(self, repo, deadline):
+        """Branch protection is a paid feature on private repos. Fall back to the list committed on the TARGET repo's main
+        (never the PR head, so a PR cannot weaken its own gate). Every other failure stays a STOP."""
+        path = REQUIRED_CHECKS_FILE
+        src = f"{path}@main (protection unavailable: private repo plan)"
+        try:
+            out = self.gh_poll(deadline, "api", "-H", "Accept: application/vnd.github.raw",
+                               f"repos/{repo}/contents/{path}?ref=main")
+        except Stop as e:
+            raise Stop("checks", f"branch protection is unavailable (private repo plan) and {path} could not be read from main: {str(e)[:180]}")
         try:
             d = json.loads(out)
         except ValueError:
-            return None
-        self.strict = bool(d.get("strict"))
-        return set(d.get("contexts") or []) | {c.get("context") for c in d.get("checks") or [] if c.get("context")}
+            raise Stop("checks", f"{src} is not valid JSON")
+        names = d.get("required") if isinstance(d, dict) else None
+        if not isinstance(names, list) or not names or not all(isinstance(x, str) and x.strip() for x in names):
+            raise Stop("checks", f"{src} must hold a non-empty list of check names under \"required\"")
+        try:
+            rule_checks, rule_strict = self.required_rule_checks(repo, deadline)
+        except Stop as e:
+            if not PROTECTION_PLAN_ERROR.search(str(e)):
+                raise
+            rule_checks, rule_strict = [], False
+        say(f"required checks from {src}")
+        return self.set_required_checks(list(names) + rule_checks, rule_strict, src)
+
+    def set_required_checks(self, checks, strict, source):
+        """Validate policy contexts, retaining check publishers for server-side enforcement."""
+        if not isinstance(checks, list) or not checks:
+            raise Stop("checks", f"{source} has no required status-check contexts")
+        publishers, names = {}, set()
+        for check in checks:
+            if isinstance(check, str):
+                context, integration_id = check, None
+            elif isinstance(check, dict):
+                context = check.get("context")
+                # Classic protection calls this app_id; rulesets call it
+                # integration_id. Keep either identity intact for diagnostics
+                # and leave final publisher enforcement to GitHub's merge API.
+                integration_id = check.get("integration_id") if "integration_id" in check else check.get("app_id")
+            else:
+                raise Stop("checks", f"{source} has an invalid required status-check context")
+            if not isinstance(context, str) or not context:
+                raise Stop("checks", f"{source} has a missing required status-check context")
+            if integration_id is not None and (type(integration_id) is not int or integration_id <= 0):
+                raise Stop("checks", f"{source} has an invalid integration_id for {context}")
+            names.add(context)
+            if integration_id is not None:
+                publishers.setdefault(context, set()).add(integration_id)
+        self.strict = strict
+        self.required_check_publishers = {name: frozenset(ids) for name, ids in publishers.items()}
+        return names
+
+    def required_rule_checks(self, repo, deadline):
+        source = f"repos/{repo}/rules/branches/main"
+        try:
+            out = self.gh_poll(deadline, "api", "--paginate", "--slurp", f"{source}?per_page=100")
+        except Stop as e:
+            raise Stop("checks", f"cannot read effective branch rules from {source}: {str(e)[:180]}")
+        try:
+            pages = json.loads(out)
+        except ValueError:
+            raise Stop("checks", f"{source} returned non-JSON")
+        if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+            raise Stop("checks", f"{source} returned an invalid effective-rules page")
+        rules = [rule for page in pages for rule in page]
+        for rule in rules:
+            if not isinstance(rule, dict) or not isinstance(rule.get("type"), str) or not rule["type"].strip():
+                raise Stop("checks", f"{source} returned an invalid effective branch rule")
+        policies = [r for r in rules if r["type"] == "required_status_checks"]
+        if not policies:
+            return [], False
+        checks, strict = [], False
+        for policy in policies:
+            params = policy.get("parameters")
+            if not isinstance(params, dict):
+                raise Stop("checks", f"{source} has a required-status-check rule without parameters")
+            policy_checks = params.get("required_status_checks")
+            policy_strict = params.get("strict_required_status_checks_policy")
+            if not isinstance(policy_checks, list) or not policy_checks:
+                raise Stop("checks", f"{source} has a required-status-check rule with no contexts")
+            if type(policy_strict) is not bool:
+                raise Stop("checks", f"{source} omitted strict required-status-check policy")
+            checks.extend(policy_checks)
+            strict = strict or policy_strict
+        return checks, strict
 
     def classify(self, c, repo):
         """-> (name, 'pass'|'pending'|'fail', run_id). A check stuck in progress is judged by its job's conclusion."""
@@ -1056,6 +1299,48 @@ class Land:
             self.lookup_error = self.lookup_malformed = f"annotations response is not a JSON list: {r.stdout.strip()[:120]!r}"
             return None
         return any(RUNNER_LOST.search(str(x.get("message") or "")) for x in notes if isinstance(x, dict))
+
+    def stale_failure(self, name, run_id, completed):
+        """Why a failed check is stale, "spent" while our rerun of it is still unreflected in the rollup, else "".
+        Stale = its conclusion predates this invocation or main's tip. Pull-request CI runs on the merge ref, so a red from a flake or an older main says nothing about current main.
+        Fresh, undated, run-less, or already rerun (and judged again) stays an ordinary failure."""
+        if name in self.stale_reruns:
+            return "spent" if self.stale_reruns[name] == completed else ""
+        if not run_id or not completed:
+            return ""
+        try:
+            done = datetime.datetime.fromisoformat(completed.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return ""
+        tip = self.git("log", "-1", "--format=%ct", "refs/remotes/origin/main", check=False)
+        tip_t = float(tip) if tip.isdigit() else 0.0
+        if done >= max(self.t_start, tip_t):
+            return ""
+        return "before this invocation" if done < self.t_start else "before main tip"
+
+    def rerun_stale(self, n, head, stale, unknown_runs):
+        """Rerun the failed jobs of each run holding stale failures, once per run per invocation, after the poll found no fresh failure; -> names that must now fail.
+        Like a lost runner, the run must have finished (`--failed` is refused on an active run) and share no unclassified failure."""
+        bad = []
+        for run_id, items in stale.items():
+            if run_id in unknown_runs:
+                continue
+            status, _ = self.run_attempt(n, head, items[0][0], run_id)
+            if status != "completed":
+                continue
+            for name, completed, _why in items:
+                self.stale_reruns[name] = completed
+            if run_id in self.poll_rerun_tried:
+                continue  # a lost-runner rerun of this run already restarts its failed jobs
+            self.poll_rerun_tried.add(run_id)
+            names = ", ".join(x[0] for x in items)
+            r = self.gh("run", "rerun", run_id, "--failed", check=False)
+            if r.returncode != 0:
+                say(f"{names}: stale failure ({items[0][2]}); gh run rerun {run_id} failed: {(r.stderr or r.stdout).strip()[:120]}")
+                bad.extend(x[0] for x in items)
+                continue
+            say(f"{names}: stale failure from {items[0][1]}, {items[0][2]}; re-ran failed jobs of run {run_id} once, waiting")
+        return bad
 
     def runner_lost_state(self, head, name):
         rl = self.cp.get("runner_lost") or {}
@@ -1176,13 +1461,51 @@ class Land:
     def save_runner_lost(self, rl, head, name, cs):
         self.save(runner_lost={**rl, "checks": {**rl.get("checks", {}), f"{head}:{name}": cs}})
 
+    def receipt_verify_args(self, n, reviewed, head, local=()):
+        cmd = [self.receipt_tool, "verify", "--require-revocation-check", *local, "--pr", str(n), "--head", head]
+        if reviewed != head:
+            cmd += ["--allow-subject-diff-reuse", "--reviewed-head", reviewed]
+        return cmd
+
+    def reuse_review(self, n, head):
+        started = time.monotonic()
+        cmd = [*self.receipt_verify_args(n, head, head), "--allow-subject-diff-reuse",
+               "--author-lane", self.a.author_lane, "--json"]
+        result = run(cmd, cwd=self.W, check=False, stage="receipt", timeout=300)
+        if result.returncode:
+            return None
+        try:
+            data = json.loads(result.stdout)
+        except ValueError:
+            return None
+        if (not isinstance(data, dict) or data.get("schema") != 2
+                or data.get("verdict") not in {"PASS", "PASS_WITH_FOLLOWUPS"}):
+            return None
+        reviewed, base = data["reviewed_head_sha"], data["base_commit"]
+        reviewer, run_id = data["reviewer_lane"], data["run_id"]
+        previous = self.cp.get("review") or {}
+        if (previous.get("head"), previous.get("run_id")) != (reviewed, run_id):
+            previous = {}
+        patch = self.git("diff", "--no-ext-diff", "--binary", base, reviewed) + "\n"
+        rec = {**previous, "head": reviewed, "base_commit": base, "run_id": run_id, "reviewer": reviewer,
+               "lane": previous.get("lane", reviewer), "disposition": data["verdict"],
+               "subject": previous.get("subject") or hashlib.sha256(patch.encode()).hexdigest(),
+               "subject_diff_sha256": data.get("subject_diff_sha256"), "notes": previous.get("notes", []),
+               "reused_from_head_sha": reviewed, "reused_for_head_sha": head}
+        if previous.get("reused_for_head_sha") != head:
+            self.record_review_attempt(head, rec["subject_diff_sha256"], rec["lane"], rec["disposition"],
+                                       run_id, time.monotonic() - started, reused_from=reviewed)
+        self.save(receipt=f"{n}:{reviewed}", review=rec)
+        say(f"reused review {run_id} for PR #{n} at {head[:12]}")
+        return rec
+
     def verify_receipt_before_merge(self, n, head):
         """Re-verify the receipt against its recorded run (hash, content, lanes) and the revocation list; refuse on failure."""
         rh = (self.cp.get("review") or {}).get("head") or head
         f = self.dir / f"pr{n}-{rh[:12]}.json"
         # No local receipt (resumed run): verify the published one; absent/unreadable/revoked fails closed.
-        target = [str(f)] if f.is_file() else []
-        r = run([self.receipt_tool, "verify", "--require-revocation-check", *target, "--pr", str(n), "--head", rh],
+        target = [str(f)] if rh == head and f.is_file() else []
+        r = run(self.receipt_verify_args(n, rh, head, target),
                 cwd=self.W, check=False,
                 stage="merge", timeout=300)
         if r.returncode != 0:
@@ -1195,10 +1518,14 @@ class Land:
         self.acquire_claim(ttl=env_int("AQ_LAND_CLAIM_TTL_S", 0) or env_int("AQ_LAND_CHECKS_TIMEOUT_S", 14400) + CLAIM_MARGIN_S, refresh=True)  # heartbeat: a live land never expires under itself
         repo = self.ghjson_poll(deadline, "repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
         self.strict = None
-        required = (self.required_checks(repo, deadline) or set()) | {REVIEW_CHECK}
+        required = self.required_checks(repo, deadline) | {REVIEW_CHECK}
         if not self.strict:
-            say("WARN main protection is not strict (strict=false or unreadable): main can still advance between the final freshness check and the merge; "
+            say("WARN effective required-status-check policy is not strict (strict=false): main can still advance between the final freshness check and the merge; "
                 "the full guarantee needs required_status_checks.strict=true or a merge queue")
+        if self.required_check_publishers:
+            # statusCheckRollup lacks check-suite app IDs; this local name preflight
+            # cannot replace GitHub's (context, integration_id) merge enforcement.
+            say("required-check publisher identities will be verified by GitHub during merge")
         optional = set(self.a.optional_check)
         carried = self.cp.get("expected_checks") or {}
         if carried.get("names") and self.gitrc("merge-base", "--is-ancestor", carried.get("head", ""), head) == 0:
@@ -1216,19 +1543,20 @@ class Land:
                 raise Stop("checks", f"PR #{n} is {v['state']}", kind="checks_pr_not_open")
             if v["headRefOid"] != head:
                 raise Stop("checks", f"PR head is {v['headRefOid'][:12]}, not {head[:12]}; refusing to reuse checks for another head", kind="checks_head_changed")
-            seen, job_of, cancelled = {}, {}, set()
+            seen, job_of, cancelled, completed_of = {}, {}, set(), {}
             for c in v.get("statusCheckRollup") or []:
                 self.job_cancelled = False
                 name, st, run_id = self.classify(c, repo)
                 prev = seen.get(name)
                 if prev is None or rank[st] >= rank[prev[0]]:
                     seen[name] = (st, run_id)
+                    completed_of[name] = c.get("completedAt") or ""
                     job_of[name] = (re.search(r"/job/(\d+)", c.get("detailsUrl") or "") or [None, ""])[1]
                     cancelled.discard(name)
                     if str(c.get("conclusion") or "").upper() == "CANCELLED" or self.job_cancelled:
                         cancelled.add(name)
             self.poll_views, self.poll_rerun_tried = {}, set()
-            pending, failed, lost, unknown_runs = [], [], [], set()
+            pending, failed, lost, unknown_runs, stale = [], [], [], set(), {}
             for name in sorted(set(seen) | required):
                 if name in optional and name not in required:
                     continue
@@ -1245,12 +1573,20 @@ class Land:
                     elif st == "unknown":
                         unknown_runs.add(run_id)
                         st = "pending"
+                    elif st == "fail":
+                        why = self.stale_failure(name, run_id, completed_of.get(name, ""))
+                        if why:
+                            if why != "spent":
+                                stale.setdefault(run_id, []).append((name, completed_of[name], why))
+                            st = "pending"
                 (failed if st == "fail" else pending if st == "pending" else []).append(name)
             if lost and not failed:  # `gh run rerun --failed` retries every failed job of the run: rerun only when each one is confirmed infrastructure
                 for name in lost:
                     if seen[name][1] in unknown_runs:
                         continue  # an unclassified failure shares this run; wait for its lookup to resolve or time out into an ordinary failure
                     self.handle_lost_check(repo, n, head, name, seen[name][1], job_of.get(name))
+            if stale and not failed:  # only when no check is freshly red: a rerun must not start a run we are about to stop on
+                failed = self.rerun_stale(n, head, stale, unknown_runs)
             if failed:
                 self.save(ci_failures=self.cp.get("ci_failures", 0) + 1)
                 detail = "failed: " + ", ".join(failed)
@@ -1311,13 +1647,9 @@ class Land:
     def record_failure(self, stage, kind, *, pr=None, head=None, checks=None, lane="", run_id="", detail="", log_path="", final=True):
         self.recorded = final  # main() emits a generic event for any Stop that reaches it with none recorded; final=False for events that do not stop the run
         try:
-            sys.path.insert(0, str(HERE / "lib"))
-            from delegation_dir import resolve_delegation_dir
-
-            d = resolve_delegation_dir(HERE) / "outputs" / "aq-land"
-            d.mkdir(parents=True, exist_ok=True)
             row = {
                 "schema": 1,
+                "event_id": uuid.uuid4().hex,  # extra field: rsi_sweep reads named keys only; links resolution rows without a seconds-resolution collision
                 "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "stage": stage,
                 "kind": kind,
@@ -1331,14 +1663,127 @@ class Land:
                 "detail": str(detail)[:600],
                 "log_path": str(log_path) if log_path else "",
             }
-            line = (json.dumps(row, sort_keys=True) + "\n").encode()
-            fd = os.open(d / "failure-events.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-            try:
-                os.write(fd, line)
-            finally:
-                os.close(fd)
+            self.append_journal("failure-events.jsonl", row)
         except Exception as e:
             print(f"aq-land: WARN failure-events not logged: {type(e).__name__}", file=sys.stderr)
+
+    def journal_dir(self):
+        sys.path.insert(0, str(HERE / "lib"))
+        from delegation_dir import resolve_delegation_dir
+
+        return resolve_delegation_dir(HERE) / "outputs" / "aq-land"
+
+    def append_journal(self, name, row):
+        d = self.journal_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        fd = os.open(d / name, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, (json.dumps(row, sort_keys=True) + "\n").encode())
+        finally:
+            os.close(fd)
+
+    def journal_rows(self, name):
+        """This branch's rows from a journal. A missing journal is empty; any other read error raises JournalUnreadable so callers fail closed.
+        Bytes are decoded per line: a bad line is skipped and counted in one WARN."""
+        try:
+            data = (self.journal_dir() / name).read_bytes()
+        except (FileNotFoundError, NotADirectoryError):  # no journal can exist at that path: empty history, not a read error
+            return []
+        except (OSError, SystemExit) as e:
+            raise JournalUnreadable(f"{name}: {type(e).__name__}") from e
+        rows, bad = [], 0
+        for raw in data.split(b"\n"):
+            if not raw.strip():
+                continue
+            try:
+                row = json.loads(raw.decode("utf-8"))
+            except ValueError:  # includes UnicodeDecodeError
+                bad += 1
+                continue
+            if isinstance(row, dict) and row.get("branch") == self.branch:
+                rows.append(row)
+        if bad:
+            print(f"aq-land: WARN {name}: skipped {bad} unreadable row(s)", file=sys.stderr)
+        return rows
+
+    @staticmethod
+    def event_key(row):
+        return row.get("event_id") or hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+
+    def attempt_failures(self):
+        """Failure rows of THIS landing attempt: the row's head is HEAD or an ancestor of it, and its PR is this checkpoint's PR, or null (it
+        predates PR creation). A row naming any other PR, or any PR when this attempt has none, is excluded, so a reused branch name inherits nothing."""
+        cur_pr, head = self.cp.get("pr"), self.safe_head()
+        out = []
+        for r in self.journal_rows("failure-events.jsonl"):
+            h, pr = r.get("head_sha"), r.get("pr")
+            if not h or not r.get("at") or not head or (pr is not None and pr != cur_pr):
+                continue
+            if h == head or self.gitrc("merge-base", "--is-ancestor", h, head) == 0:
+                out.append(r)
+        return out
+
+    def changes_since(self, failure_head):
+        """`%h subject` of the commits after a failed head, capped; the same list feeds the PR body and the resolution row."""
+        out = self.git("log", "--format=%h\t%s", f"{failure_head}..HEAD", check=False)
+        return [f"{h} {s[:120]}" for h, _, s in (line.partition("\t") for line in out.splitlines()[:20])]
+
+    def cycle_check(self):
+        """Rule 6 retry guard, run after stage_commit so a staged correction is already a new head. Fails closed: an unreadable failure
+        journal stops the landing unless --retry-reason is given."""
+        reason = (self.a.retry_reason or "").strip()
+        try:
+            failures = self.attempt_failures()
+            resolved = {r.get("failure_event_id") for r in self.journal_rows("failure-resolutions.jsonl")}
+        except JournalUnreadable as e:
+            if reason:
+                print(f"aq-land: WARN failure history unreadable ({e}); proceeding on --retry-reason", file=sys.stderr)
+                return
+            self.recorded = True
+            raise Stop("retry", f"failure history unreadable ({e}); cannot tell whether this head already failed; fix the journal or pass "
+                                f"--retry-reason \"<what changed in your hypothesis>\" (Rule 6)", kind="retry_history_unreadable")
+        last = failures[-1] if failures else None
+        if last and self.event_key(last) not in resolved and last["head_sha"] == self.safe_head() and not reason \
+                and last.get("kind") in RETRY_GUARDED_KINDS:
+            self.recorded = True  # a refused retry is not a new landing failure; a journal row would hide the one it refuses
+            raise Stop("retry", f"head {last['head_sha'][:12]} already failed at {last.get('stage')}/{last.get('kind')} ({last['at']}): "
+                                f"{str(last.get('detail', ''))[:160]}; commit a change, or pass --retry-reason \"<what changed in your hypothesis>\" (Rule 6)",
+                       kind="retry_unchanged_head")
+
+    def record_resolutions(self, merged_head):
+        """The only writer of failure-resolutions.jsonl: when this attempt's PR has merged, every unresolved failure of the attempt gets one
+        row linking it to the commits since its head. Nothing is credited before the merge."""
+        try:
+            resolved = {r.get("failure_event_id") for r in self.journal_rows("failure-resolutions.jsonl")}
+            for f in self.attempt_failures():
+                if self.event_key(f) in resolved:
+                    continue
+                self.append_journal("failure-resolutions.jsonl", {
+                    "schema": 1, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "branch": self.branch,
+                    "pr": self.cp.get("pr"), "status": "resolved", "failure_event_id": self.event_key(f),
+                    "failure_at": f["at"], "failure_stage": f.get("stage"), "failure_kind": f.get("kind"),
+                    "failure_head": f["head_sha"], "resolved_head": merged_head, "fix_commits": self.changes_since(f["head_sha"]),
+                    "class": failure_class(f), "retry_reason": (self.a.retry_reason or "").strip() or None})
+        except Exception as e:  # noqa: BLE001
+            print(f"aq-land: WARN failure-resolutions not logged: {type(e).__name__}", file=sys.stderr)
+
+    def cycles_block(self):
+        """Per-PR view of this attempt's failures and the changes since each: facts only, no verified/pending claim (verification is the
+        journal's resolved row at merge). One bounded line per failure, never a review-record key."""
+        try:
+            failures = self.attempt_failures()
+        except JournalUnreadable:
+            return ["### Landing cycles", "- history unavailable", ""]
+        if not failures:
+            return []
+        room = CYCLE_BLOCK_MAX_LINES - 3  # heading, a possible truncation note, and the closing blank line
+        shown, omitted = failures[-room:], max(0, len(failures) - room)
+        lines = ["### Landing cycles"] + ([f"- {omitted} older cycle(s) omitted"] if omitted else [])
+        for r in shown:
+            detail = " ".join(str(r.get("detail", "")).split())[:100]
+            since = " ".join(("; ".join(self.changes_since(r["head_sha"])) or "no new commits")[:300].split())
+            lines.append(f"- {r.get('at')} {r.get('stage')}/{r.get('kind')} {r['head_sha'][:9]}: {detail} -> changes since: {since}")
+        return lines + [""]
 
     # ---- PR-level claim (one lane lands a PR at a time) and local/remote head agreement
     def claim_ttl(self):
@@ -1498,6 +1943,8 @@ class Land:
             raise Stop("merge", f"origin/{branch} is not the PR head {new[:12]} after update-branch")
         if not self.review_valid(self.cp.get("review"), new):
             raise Stop("merge", f"updated head {new[:12]} is not a clean merge of main onto the reviewed head; it needs a fresh review (re-run aq-land)")
+        if not self.reuse_review(n, new):
+            raise Stop("merge", f"no reusable receipt for updated head {new[:12]}; re-run aq-land to review it")
         if self.gitrc("merge", "--ff-only", f"refs/remotes/origin/{branch}") != 0:
             raise Stop("merge", f"local branch cannot fast-forward to the updated PR head {new[:12]}")
         return new
@@ -1507,7 +1954,7 @@ class Land:
         h = self.head()
         r = run(["git", "-C", self.W, "ls-remote", "origin", f"refs/heads/{self.branch}"], timeout=120, check=False).stdout.split()
         rec = self.cp.get("review")
-        return bool(pr and pr["state"] == "OPEN" and r and r[0] == h and self.review_valid(rec, h)
+        return bool(pr and pr["state"] == "OPEN" and r and r[0] == h and rec and rec["head"] == h
                     and self.cp.get("receipt") == f"{pr['number']}:{rec['head']}" and not self.git("diff", "--cached", "--name-only"))
 
     def main_advanced(self):
@@ -1517,13 +1964,22 @@ class Land:
     def locked(self):
         self.check_drain()
         gated = self.stage_commit()
+        self.cycle_check()
         while True:  # a lane whose PASS the receipt mint rejects is dropped for this head and the next lane reviews it
             for _ in range(4):  # main or the branch can move during a review; re-judge the evidence each round
                 self.sync_main()
                 head = self.head()
                 self.check_owned(self.changed_paths(), recheck=True)  # HEAD may have moved since preflight; before each review and the push
                 rec = self.cp.get("review")
-                if not self.review_valid(rec, head):
+                valid = self.review_valid(rec, head)
+                n = self.cp.get("pr")
+                if n and (not valid or rec["head"] != head):
+                    reused = self.reuse_review(n, head)
+                    if reused:
+                        rec, valid = reused, True
+                    elif valid and self.cp.get("receipt") == f"{n}:{rec['head']}":
+                        valid = False
+                if not valid:
                     self.guard_tree("review")
                     if not gated:
                         self.gate_committed()
@@ -1543,6 +1999,12 @@ class Land:
                 self.stage_receipt(n, rec)  # a body edit triggers review-disposition, which needs the receipt already published
             except LaneRejected:
                 continue
+            if rec["head"] != head and rec.get("reused_for_head_sha") != head:
+                rec = self.reuse_review(n, head)
+                if rec is None:
+                    self.save(review={})
+                    gated = False
+                    continue
             break
         self.stage_ready(n, rec, head)
         return n
@@ -1569,11 +2031,15 @@ class Land:
         pr = self.find_pr()
         if pr and pr["state"] == "MERGED":
             say(f"PR #{pr['number']} already merged")
+            self.record_resolutions(self.head())
             self.close_queue_item(pr["number"])
             self.keep_claim = False
             return 0
         if pr and pr["state"] == "OPEN":
+            self.save(pr=pr["number"])
             self.adopt_remote_update()
+        elif self.cp.get("pr"):
+            self.save(pr=None)
         if self.queued_item():
             say(f"landing the queued item for {self.branch}")
         if self.settled(pr):
@@ -1584,6 +2050,7 @@ class Land:
             with Lock(self.state_root / "lock", env_int("AQ_LAND_LOCK_WAIT_S", 7200), self.branch):
                 n = self.locked()
         self.wait_and_merge(n, self.head())
+        self.record_resolutions(self.head())
         self.close_queue_item(n)
         self.keep_claim = False
         self.record_outcome(n)
@@ -1662,6 +2129,8 @@ def main():
                     help="max gh pr update-branch rounds when main moves past the PR before merge (env AQ_LAND_MAX_UPDATES)")
     ap.add_argument("--optional-check", action="append", default=[])
     ap.add_argument("--owned", default="")
+    ap.add_argument("--retry-reason", default="",
+                    help="what changed in your hypothesis; required to re-land an unchanged head after tier0/preflight/review/dirty-tree/merge-conflict failed it (Rule 6); recorded in the landing-cycle ledger")
     ap.add_argument("--cancel-queued", action="store_true",
                     help="owner cancels its queued land item and releases the kept PR claim")
     ap.add_argument("--enqueue-land", action="store_true",

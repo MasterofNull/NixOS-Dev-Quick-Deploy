@@ -16,8 +16,9 @@ log() { :; }
 print_warning() { :; }
 print_error() { :; }
 print_info() { :; }
+log_error() { :; }
 
-export -f log print_warning print_error print_info
+export -f log print_warning print_error print_info log_error
 
 # Source settings first (provides defaults for library variables)
 source "$CONFIG_DIR/settings.sh"
