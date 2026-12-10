@@ -1,0 +1,402 @@
+[
+  {
+    "assertions": [
+      {
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-C#swallowed-fetch-error",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/C-knowledge-dev.md#L88",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "local-observation",
+          "digest": "937bd0e2ba489d504539e04f718d22eec7ed5c4918dc4e449e2d23cdf0fa5178"
+        },
+        "statement": {
+          "title": "Swallowed fetch error",
+          "observation": "Report C observed that aq-trading suppressed a 401. The radar ingestion catch at lines 214–215 is a separate target exhibiting the same pattern.",
+          "target": "scripts/ai/aq-radar-ingest",
+          "target_revision": "1d0d417e85819e5911f35eb82724cae412891cee"
+        }
+      },
+      {
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-C#swallowed-fetch-error",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/C-knowledge-dev.md#L88",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "agent-hypothesis",
+          "digest": "937bd0e2ba489d504539e04f718d22eec7ed5c4918dc4e449e2d23cdf0fa5178"
+        },
+        "statement": {
+          "trigger": "An advisory source denies access or its transport fails.",
+          "mechanism": "Catching and continuing can make missing data look like a successful empty fetch.",
+          "proposed_guard": "Inject a denied fetch. Verify a visible source failure and an unchanged completion watermark.",
+          "author": "Codex",
+          "confidence": "unverified",
+          "contrary_evidence": "The evaluation did not run this guard on the target revision.",
+          "next_check": "Inject a denied fetch. Verify a visible source failure and an unchanged completion watermark."
+        }
+      }
+    ],
+    "exposures": [
+      {
+        "subject": {
+          "repository_revision": "1d0d417e85819e5911f35eb82724cae412891cee",
+          "path": "scripts/ai/aq-radar-ingest",
+          "ecosystem": "internal",
+          "package": "NixOS-Dev-Quick-Deploy"
+        },
+        "affected": "unknown",
+        "state": "reported",
+        "author": "Codex",
+        "evidence": {
+          "report": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/C-knowledge-dev.md#L88",
+          "reason": "Awaiting confirmation against the cited revision."
+        },
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-C#swallowed-fetch-error",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/C-knowledge-dev.md#L88",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "local-observation",
+          "digest": "937bd0e2ba489d504539e04f718d22eec7ed5c4918dc4e449e2d23cdf0fa5178"
+        }
+      }
+    ]
+  },
+  {
+    "assertions": [
+      {
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-D#hardcoded-port",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/main/D-general-samples.md#L49",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "local-observation",
+          "digest": "36367d01fc8ed2feb48ae6cbc998d32344ffacc7c30661883bd8ac63e57005ba"
+        },
+        "statement": {
+          "title": "Hardcoded port",
+          "observation": "The review identified a literal coordinator endpoint in the impeccable skill.",
+          "target": ".agent/skills/impeccable/SKILL.md",
+          "target_revision": "1d0d417e85819e5911f35eb82724cae412891cee"
+        }
+      },
+      {
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-D#hardcoded-port",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/main/D-general-samples.md#L49",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "agent-hypothesis",
+          "digest": "36367d01fc8ed2feb48ae6cbc998d32344ffacc7c30661883bd8ac63e57005ba"
+        },
+        "statement": {
+          "trigger": "The operator overrides the declared coordinator port.",
+          "mechanism": "A consumer with an embedded endpoint can disconnect from the configured service.",
+          "proposed_guard": "Override the declared port and exercise the consumer against the configured endpoint.",
+          "author": "Codex",
+          "confidence": "unverified",
+          "contrary_evidence": "The evaluation did not run this guard on the target revision.",
+          "next_check": "Override the declared port and exercise the consumer against the configured endpoint."
+        }
+      }
+    ],
+    "exposures": [
+      {
+        "subject": {
+          "repository_revision": "1d0d417e85819e5911f35eb82724cae412891cee",
+          "path": ".agent/skills/impeccable/SKILL.md",
+          "ecosystem": "internal",
+          "package": "NixOS-Dev-Quick-Deploy"
+        },
+        "affected": "unknown",
+        "state": "reported",
+        "author": "Codex",
+        "evidence": {
+          "report": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/main/D-general-samples.md#L49",
+          "reason": "Awaiting confirmation against the cited revision."
+        },
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-D#hardcoded-port",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/main/D-general-samples.md#L49",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "local-observation",
+          "digest": "36367d01fc8ed2feb48ae6cbc998d32344ffacc7c30661883bd8ac63e57005ba"
+        }
+      }
+    ]
+  },
+  {
+    "assertions": [
+      {
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-B#agent-run-owner-act",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/main/B-system-security.md#L59",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "local-observation",
+          "digest": "d19ed70762b74df3491933ce28959e46b4d3841c786efc04c9debc3dc4a749ee"
+        },
+        "statement": {
+          "title": "Agent-run owner act",
+          "observation": "The system-recovery instructions direct the agent to rebuild and restart services.",
+          "target": ".agent/skills/system-recovery/SKILL.md",
+          "target_revision": "1d0d417e85819e5911f35eb82724cae412891cee"
+        }
+      },
+      {
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-B#agent-run-owner-act",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/B-system-security.md#L59",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "local-observation",
+          "digest": "d19ed70762b74df3491933ce28959e46b4d3841c786efc04c9debc3dc4a749ee"
+        },
+        "statement": {
+          "title": "Agent-run owner act",
+          "observation": "The system-recovery instructions direct the agent to rebuild and restart services.",
+          "target": ".agent/skills/system-recovery/SKILL.md",
+          "target_revision": "1d0d417e85819e5911f35eb82724cae412891cee"
+        }
+      },
+      {
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-B#agent-run-owner-act",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/main/B-system-security.md#L59",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "agent-hypothesis",
+          "digest": "d19ed70762b74df3491933ce28959e46b4d3841c786efc04c9debc3dc4a749ee"
+        },
+        "statement": {
+          "trigger": "A service repair triggers steps 4–5.",
+          "mechanism": "The agent could execute an owner-reserved operation without an owner decision.",
+          "proposed_guard": "Exercise the instruction path and verify it stops for an owner decision before execution.",
+          "author": "Codex",
+          "confidence": "unverified",
+          "contrary_evidence": "The evaluation did not run this guard on the target revision.",
+          "next_check": "Exercise the instruction path and verify it stops for an owner decision before execution."
+        }
+      }
+    ],
+    "exposures": [
+      {
+        "subject": {
+          "repository_revision": "1d0d417e85819e5911f35eb82724cae412891cee",
+          "path": ".agent/skills/system-recovery/SKILL.md",
+          "ecosystem": "internal",
+          "package": "NixOS-Dev-Quick-Deploy"
+        },
+        "affected": "unknown",
+        "state": "reported",
+        "author": "Codex",
+        "evidence": {
+          "report": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/main/B-system-security.md#L59",
+          "reason": "Awaiting confirmation against the cited revision."
+        },
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-B#agent-run-owner-act",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/main/B-system-security.md#L59",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "local-observation",
+          "digest": "d19ed70762b74df3491933ce28959e46b4d3841c786efc04c9debc3dc4a749ee"
+        }
+      }
+    ]
+  },
+  {
+    "assertions": [
+      {
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-H#raw-grep",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/H-config-payload-parity.md#L62",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "local-observation",
+          "digest": "98e7cdd9d084c4d9567cf2f688be404c1c324746899bf52c7a25f63cf06f47e0"
+        },
+        "statement": {
+          "title": "Raw grep in injected instructions",
+          "observation": "The review identifies the grep/find instruction in the payload at line 115.",
+          "target": "scripts/ai/aq-delegate",
+          "target_revision": "1d0d417e85819e5911f35eb82724cae412891cee"
+        }
+      },
+      {
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-H#raw-grep",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/H-config-payload-parity.md#L62",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "agent-hypothesis",
+          "digest": "98e7cdd9d084c4d9567cf2f688be404c1c324746899bf52c7a25f63cf06f47e0"
+        },
+        "statement": {
+          "trigger": "A delegate receives the rendered discovery instructions.",
+          "mechanism": "The dispatched payload could override the contracted search workflow.",
+          "proposed_guard": "Render the payload and verify that it directs the delegate to the contracted search tool.",
+          "author": "Codex",
+          "confidence": "unverified",
+          "contrary_evidence": "The evaluation did not run this guard on the target revision.",
+          "next_check": "Render the payload and verify that it directs the delegate to the contracted search tool."
+        }
+      }
+    ],
+    "exposures": [
+      {
+        "subject": {
+          "repository_revision": "1d0d417e85819e5911f35eb82724cae412891cee",
+          "path": "scripts/ai/aq-delegate",
+          "ecosystem": "internal",
+          "package": "NixOS-Dev-Quick-Deploy"
+        },
+        "affected": "unknown",
+        "state": "reported",
+        "author": "Codex",
+        "evidence": {
+          "report": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/H-config-payload-parity.md#L62",
+          "reason": "Awaiting confirmation against the cited revision."
+        },
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-H#raw-grep",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/H-config-payload-parity.md#L62",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "local-observation",
+          "digest": "98e7cdd9d084c4d9567cf2f688be404c1c324746899bf52c7a25f63cf06f47e0"
+        }
+      }
+    ]
+  },
+  {
+    "assertions": [
+      {
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-H#interactive-cli",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/H-config-payload-parity.md#L31",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "local-observation",
+          "digest": "98e7cdd9d084c4d9567cf2f688be404c1c324746899bf52c7a25f63cf06f47e0"
+        },
+        "statement": {
+          "title": "Interactive CLI in headless execution",
+          "observation": "The review identifies an interactive Codex invocation in headless dispatch.",
+          "target": "scripts/ai/aq-delegate",
+          "target_revision": "1d0d417e85819e5911f35eb82724cae412891cee"
+        }
+      },
+      {
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-H#interactive-cli",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/H-config-payload-parity.md#L31",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "agent-hypothesis",
+          "digest": "98e7cdd9d084c4d9567cf2f688be404c1c324746899bf52c7a25f63cf06f47e0"
+        },
+        "statement": {
+          "trigger": "A job starts without a terminal.",
+          "mechanism": "The invoked command could wait for input or fail before returning a result.",
+          "proposed_guard": "Run dispatch without a TTY under a deadline. Verify completion or an explicit unsupported-mode result.",
+          "author": "Codex",
+          "confidence": "unverified",
+          "contrary_evidence": "The evaluation did not run this guard on the target revision.",
+          "next_check": "Run dispatch without a TTY under a deadline. Verify completion or an explicit unsupported-mode result."
+        }
+      }
+    ],
+    "exposures": [
+      {
+        "subject": {
+          "repository_revision": "1d0d417e85819e5911f35eb82724cae412891cee",
+          "path": "scripts/ai/aq-delegate",
+          "ecosystem": "internal",
+          "package": "NixOS-Dev-Quick-Deploy"
+        },
+        "affected": "unknown",
+        "state": "reported",
+        "author": "Codex",
+        "evidence": {
+          "report": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/H-config-payload-parity.md#L31",
+          "reason": "Awaiting confirmation against the cited revision."
+        },
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-H#interactive-cli",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/H-config-payload-parity.md#L31",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "local-observation",
+          "digest": "98e7cdd9d084c4d9567cf2f688be404c1c324746899bf52c7a25f63cf06f47e0"
+        }
+      }
+    ]
+  },
+  {
+    "assertions": [
+      {
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-H#reviewer-edit-mode",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/H-config-payload-parity.md#L34,66",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "local-observation",
+          "digest": "98e7cdd9d084c4d9567cf2f688be404c1c324746899bf52c7a25f63cf06f47e0"
+        },
+        "statement": {
+          "title": "Reviewer granted edit mode",
+          "observation": "The review identifies edit-capable Codex reviewer dispatch and references delegate-to-codex.",
+          "target": "scripts/ai/aq-collab-round",
+          "target_revision": "1d0d417e85819e5911f35eb82724cae412891cee"
+        }
+      },
+      {
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-H#reviewer-edit-mode",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/H-config-payload-parity.md#L34,66",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "agent-hypothesis",
+          "digest": "98e7cdd9d084c4d9567cf2f688be404c1c324746899bf52c7a25f63cf06f47e0"
+        },
+        "statement": {
+          "trigger": "A reviewer receives the subject of a review.",
+          "mechanism": "Write access could let the reviewer change the subject of its own assessment.",
+          "proposed_guard": "Inspect effective permissions and verify the reviewer cannot modify a disposable review subject.",
+          "author": "Codex",
+          "confidence": "unverified",
+          "contrary_evidence": "The evaluation did not run this guard on the target revision.",
+          "next_check": "Inspect effective permissions and verify the reviewer cannot modify a disposable review subject."
+        }
+      }
+    ],
+    "exposures": [
+      {
+        "subject": {
+          "repository_revision": "1d0d417e85819e5911f35eb82724cae412891cee",
+          "path": "scripts/ai/aq-collab-round",
+          "ecosystem": "internal",
+          "package": "NixOS-Dev-Quick-Deploy"
+        },
+        "affected": "unknown",
+        "state": "reported",
+        "author": "Codex",
+        "evidence": {
+          "report": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/H-config-payload-parity.md#L34,66",
+          "reason": "Awaiting confirmation against the cited revision."
+        },
+        "origin": {
+          "source": "internal-review-finding",
+          "native_id": "tool-eval-20261209-H#reviewer-edit-mode",
+          "locator": "docs/harness-first/evidence/2026-12-09-security-catalog-seed-evidence/tool-parity/H-config-payload-parity.md#L34,66",
+          "retrieved_at": "2026-12-09T16:32:07Z",
+          "kind": "local-observation",
+          "digest": "98e7cdd9d084c4d9567cf2f688be404c1c324746899bf52c7a25f63cf06f47e0"
+        }
+      }
+    ]
+  }
+]

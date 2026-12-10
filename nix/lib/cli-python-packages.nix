@@ -5,6 +5,7 @@
 # at runtime (e.g. `No module named 'fido2'`). Add shared deps HERE only.
 ps: with ps; [
   httpx
+  psycopg # aq-triage advisory catalog
   # pyyaml: governance gates (check-doc-frontmatter, env-contract) and several
   # aq-* CLIs parse YAML; without it they degrade to yaml-free/skip fallbacks.
   pyyaml
