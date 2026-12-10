@@ -112,8 +112,10 @@ else
 fi
 
 log_info "Verifying AI-Optimizer availability at ${AIDB_BASE_URL}"
-if ! curl --disable -fs --max-time 5 --max-redirs 0 "${AIDB_BASE_URL}/health" >/dev/null 2>&1; then
-    log_error "Unable to reach AI-Optimizer at ${AIDB_BASE_URL}/health"
+# Healthy means a 2xx status: with --max-redirs 0 and no -L, curl -f would also accept a 3xx.
+health_code=$(curl --disable -s --max-time 5 --max-redirs 0 -o /dev/null -w '%{http_code}' "${AIDB_BASE_URL}/health" 2>/dev/null) || health_code=""
+if [[ ! "$health_code" =~ ^2[0-9][0-9]$ ]]; then
+    log_error "Unable to reach AI-Optimizer at ${AIDB_BASE_URL}/health (HTTP ${health_code:-000}; a healthy endpoint answers 2xx)"
     exit 1
 fi
 
@@ -140,6 +142,17 @@ if [[ -n "$AIDB_API_KEY" ]]; then
         exit 1
     fi
     printf 'Authorization: Bearer %s\n' "$AIDB_API_KEY" >> "$header_file"
+fi
+
+# Collect the file list first: find inside a process substitution would hide its failures
+# (unreadable directories, a vanished DOCS_DIR) and the sync would report success on a partial list.
+list_file="${work_dir}/docs.list"
+find_err="${work_dir}/find.err"
+find_rc=0
+find "$DOCS_DIR" -type f -name '*.md' -print0 > "$list_file" 2> "$find_err" || find_rc=$?
+if [[ "$find_rc" -ne 0 ]]; then
+    log_error "Listing ${DOCS_DIR} failed (find exit ${find_rc}): $(head -c 300 "$find_err" | tr '\n' ' ')"
+    exit 1
 fi
 
 while IFS= read -r -d '' doc_file; do
@@ -188,7 +201,7 @@ while IFS= read -r -d '' doc_file; do
     status=$(jq -r '.status // .message // "ok"' "$response_file" 2>/dev/null || echo "ok")
     log_info "Imported ${relative_path} (${status})"
     ((synced++)) || true
-done < <(find "$DOCS_DIR" -type f -name '*.md' -print0)
+done < "$list_file"
 
 log_info "Documentation sync complete: ${synced} files processed, ${skipped} skipped (too large), ${failed} failed."
 if [[ "$failed" -gt 0 ]]; then

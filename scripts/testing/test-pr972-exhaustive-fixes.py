@@ -25,7 +25,8 @@ GENERATE_REVIEW = SKILLS / "skill-creator" / "eval-viewer" / "generate_review.py
 SYNC_SH = Path(os.environ.get("PR972_SYNC_SH", str(REPO / "scripts" / "data" / "sync-docs-to-ai.sh")))
 PROJECT_INIT_MD = REPO / ".claude" / "commands" / "project-init.md"
 COLLAB_ROUND = REPO / "scripts" / "ai" / "aq-collab-round"
-BASE_NIX = REPO / "nix" / "home" / "base.nix"
+BASE_NIX = Path(os.environ.get("PR972_BASE_NIX", str(REPO / "nix" / "home" / "base.nix")))
+LEGACY_MCP_JQ = Path(os.environ.get("PR972_LEGACY_MCP_JQ", str(REPO / "nix" / "home" / "legacy-mcp.jq")))
 
 
 def load(path: Path, name: str):
@@ -183,7 +184,7 @@ class GenerateReviewUrlFlush(unittest.TestCase):
 class _Recorder:
     """Loopback HTTP server that records the Authorization header of every request."""
 
-    def __init__(self, post_status: int = 200, location: str | None = None):
+    def __init__(self, post_status: int = 200, location: str | None = None, get_status: int = 200):
         import http.server
         import threading
         seen: list[str | None] = []
@@ -201,7 +202,7 @@ class _Recorder:
                 if length:
                     self.rfile.read(length)
                 body = b'{"status": "ok"}'
-                self.send_response(post_status if self.command == "POST" else 200)
+                self.send_response(post_status if self.command == "POST" else get_status)
                 self.send_header("Content-Type", "application/json")
                 if location and self.command == "POST":
                     self.send_header("Location", location)
@@ -361,6 +362,52 @@ class SyncDocsFailureStatus(unittest.TestCase):
             self.assertEqual(mod.main([]), 1)
 
 
+class SyncDocsHealthAndListing(unittest.TestCase):
+    """Medium/Low: a 3xx health answer is not healthy; a failed docs listing fails the sync with a diagnostic."""
+
+    def _run(self, docs_setup, get_status=200):
+        rec = _Recorder(get_status=get_status)
+        try:
+            with tempfile.TemporaryDirectory() as raw:
+                docs = Path(raw) / "docs"
+                docs.mkdir()
+                (docs / "a.md").write_text("# a\n")
+                undo = docs_setup(docs)
+                try:
+                    env = {**os.environ, "AIDB_BASE_URL": f"http://127.0.0.1:{rec.port}", "AIDB_HOST": "127.0.0.1",
+                           "AIDB_PORT": str(rec.port), "DOCS_DIR": str(docs), "AIDB_API_KEY_FILE": str(Path(raw) / "none")}
+                    env.pop("AIDB_API_KEY", None)
+                    return subprocess.run(["bash", str(SYNC_SH)], env=env, capture_output=True, text=True, timeout=60)
+                finally:
+                    if undo:
+                        undo()
+        finally:
+            rec.close()
+
+    def test_redirect_health_answer_is_not_healthy(self):
+        proc = self._run(lambda docs: None, get_status=302)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Unable to reach", proc.stdout + proc.stderr)
+
+    def test_2xx_health_still_syncs(self):
+        proc = self._run(lambda docs: None)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_unreadable_subdirectory_fails_the_sync_with_a_diagnostic(self):
+        def setup(docs):
+            sub = docs / "locked"
+            sub.mkdir()
+            (sub / "b.md").write_text("# b\n")
+            sub.chmod(0)
+            return lambda: sub.chmod(0o700)
+
+        if os.geteuid() == 0:
+            self.skipTest("root ignores directory permissions")
+        proc = self._run(setup)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Listing", proc.stdout + proc.stderr)
+
+
 class FeedbackLockRace(unittest.TestCase):
     """Medium: two viewers on one workspace must not both pass the revision check (lost update)."""
 
@@ -513,28 +560,78 @@ class BaseNixActivation(unittest.TestCase):
         self.assertNotIn("--argjson servers '${builtins.toJSON mcpClaude}'", self.text)
         self.assertNotIn("mcp_managed='${builtins.toJSON", self.text)
 
-    def test_legacy_cleanup_present_and_works(self):
-        self.assertEqual(self.text.count("def legacy_mcp"), 2)
-        filt = (
-            'def legacy_mcp: with_entries(select(((.value.command // "") == "npx" or '
-            '((.value.command // "") == "nix" and ((.value.args // []) | index("github:utensils/mcp-nixos"))) or '
-            '(((.value.env // {}).GITHUB_PERSONAL_ACCESS_TOKEN // "") == "set-me")) | not)); '
-            ".mcpServers = (((.mcpServers // {}) | legacy_mcp) + $m[0].mcpServers)"
-        )
+    @staticmethod
+    def _jq(program: str, doc: dict, **slurp) -> dict:
+        legacy = LEGACY_MCP_JQ.read_text()
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
-            (tmp / "in.json").write_text(json.dumps({"mcpServers": {
-                "a": {"command": "npx"},
-                "b": {"command": "nix", "args": ["run", "github:utensils/mcp-nixos"]},
-                "c": {"command": "x", "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "set-me"}},
-                "keep": {"command": "foo"}}, "other": 1}))
-            (tmp / "m.json").write_text(json.dumps({"mcpServers": {"new": {"command": "n"}}}))
-            proc = subprocess.run(["jq", "-c", "--slurpfile", "m", str(tmp / "m.json"), filt, str(tmp / "in.json")],
+            (tmp / "in.json").write_text(json.dumps(doc))
+            args = ["jq", "-c"]
+            for name, value in slurp.items():
+                (tmp / f"{name}.json").write_text(json.dumps(value))
+                args += ["--slurpfile", name, str(tmp / f"{name}.json")]
+            proc = subprocess.run([*args, legacy + "\n" + program, str(tmp / "in.json")],
                                   capture_output=True, text=True, timeout=30)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        out = json.loads(proc.stdout)
-        self.assertEqual(sorted(out["mcpServers"]), ["keep", "new"])
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout)
+
+    LEGACY = {
+        "mcp-nixos": {"command": "nix", "args": ["run", "github:utensils/mcp-nixos"]},
+        "filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/repo"]},
+        "git": {"command": "npx", "args": ["-y", "@cyanheads/git-mcp-server"]},
+        "fetch": {"command": "npx", "args": ["-y", "mcp-server-fetch-typescript"]},
+        "memory": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"]},
+        "postgres": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-postgres", "postgresql://mcp@127.0.0.1:5432/mcp"]},
+        "github": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"], "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "set-me"}},
+    }
+    USER = {
+        "my-npx-tool": {"command": "npx", "args": ["-y", "@me/my-tool"]},
+        "filesystem-docs": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/docs"]},
+        "context7": {"command": "npx", "args": ["-y", "@upstash/context7-mcp"]},
+        "plain": {"command": "/usr/bin/my-server"},
+        "remote": {"type": "http", "url": "https://example.invalid/mcp"},
+        "nix-user": {"command": "nix", "args": ["run", "github:me/other"]},
+    }
+
+    def test_only_exact_legacy_entries_are_dropped_and_user_servers_survive(self):
+        doc = {"mcpServers": {**self.LEGACY, **self.USER}, "other": 1}
+        out = self._jq(".mcpServers |= drop_legacy_mcp", doc)
+        self.assertEqual(sorted(out["mcpServers"]), sorted(self.USER))
         self.assertEqual(out["other"], 1)
+
+    def test_each_legacy_entry_is_matched_individually(self):
+        for name, entry in self.LEGACY.items():
+            out = self._jq(".mcpServers |= drop_legacy_mcp", {"mcpServers": {name: entry, "my-npx-tool": self.USER["my-npx-tool"]}})
+            self.assertEqual(sorted(out["mcpServers"]), ["my-npx-tool"], name)
+
+    def test_placeholder_token_matches_any_id_but_a_real_token_is_kept(self):
+        doc = {"mcpServers": {"gh2": {"command": "x", "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "set-me"}},
+                              "gh3": {"command": "x", "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "from-sops"}}}}
+        out = self._jq(".mcpServers |= drop_legacy_mcp", doc)
+        self.assertEqual(sorted(out["mcpServers"]), ["gh3"])
+
+    def test_malformed_entries_do_not_abort_the_filter(self):
+        doc = {"mcpServers": {"s": "string", "n": None, "a": {"command": "npx", "args": "not-a-list"}, "e": {"env": []}}}
+        out = self._jq(".mcpServers |= drop_legacy_mcp", doc)
+        self.assertEqual(sorted(out["mcpServers"]), ["a", "e", "n", "s"])
+
+    def test_migration_replaces_only_legacy_entries_and_adds_managed_ones(self):
+        managed = {"mcpServers": {"hybrid-coordinator": {"command": "py"}}}
+        doc = {"mcpServers": {**self.LEGACY, **self.USER}, "model": "x"}
+        out = self._jq(".mcpServers = ((.mcpServers | drop_legacy_mcp) + $mcp[0].mcpServers)", doc, mcp=managed)
+        self.assertEqual(sorted(out["mcpServers"]), sorted([*self.USER, "hybrid-coordinator"]))
+        self.assertEqual(out["model"], "x")
+        self.assertTrue(self._jq(".mcpServers | any_legacy_mcp", doc))
+        self.assertFalse(self._jq(".mcpServers | any_legacy_mcp", {"mcpServers": self.USER}))
+
+    def test_base_nix_uses_the_shared_exact_filter_everywhere(self):
+        self.assertEqual(self.text.count("${legacyMcpJq}"), 4, "createMcpConfig, reconcile and the two seed expressions")
+        self.assertNotIn('(.value.command // "") == "npx"', self.text)
+        self.assertNotIn("def legacy_mcp:", self.text)
+        seed = self.text[self.text.index("home.activation.seedClaudeSettings"):]
+        seed = seed[:seed.index("home.activation.configureGpt4AllModelAccess")]
+        self.assertIn("drop_legacy_mcp", seed)
+        self.assertNotIn(".mcpServers = $mcp[0].mcpServers", seed.split("elif ${pkgs.jq}/bin/jq -e '\n        ${legacyMcpJq}")[-1])
 
     def test_hook_merge_failure_warns_not_exits(self):
         start = self.text.index("home.activation.reconcileAgentHooks")
@@ -878,7 +975,7 @@ class SyncDocsTransport(unittest.TestCase):
 
     def test_transfer_error_after_2xx_status_is_a_failure(self):
         # The stub reports HTTP 200 but exits 18 (partial transfer), like a connection dropped mid-body.
-        body = 'case " $* " in *" -w "*) printf 200; exit 18 ;; *) exit 0 ;; esac'
+        body = 'case " $* " in *" -X POST "*) printf 200; exit 18 ;; *) printf 200; exit 0 ;; esac'
         proc, _, _ = self._sync({"a.md": "# a\n"}, stub_curl=True, stub_body=body)
         out = proc.stdout + proc.stderr
         self.assertNotEqual(proc.returncode, 0, out)

@@ -93,6 +93,8 @@ let
     (mcpLaneServers "opencode");
   # Generic ~/.mcp/config.json: the Claude-lane set.
   mcpGeneric = lib.mapAttrs (_: mcpDropEmptyEnv) (mcpLaneServers "claude");
+  # jq defs for the exact legacy MCP entries (see legacy-mcp.jq); user-added servers are never matched.
+  legacyMcpJq = builtins.readFile ./legacy-mcp.jq;
   # Codex/Gemini tool-policy hook: "warn" prints the contract violation but does not
   # block until the payload shape is probed live on each CLI; flip to "enforce" afterwards.
   agentBashPolicyMode = "warn";
@@ -1983,12 +1985,9 @@ if changed:
     if [ -f "$mcp_config" ]; then
       # Merge: managed server ids win; user-added servers and other top-level keys stay.
       if ! ${pkgs.jq}/bin/jq --slurpfile m "$mcp_managed_file" '
-            def legacy_mcp: with_entries(select(
-        ((.value.command // "") == "npx"
-         or ((.value.command // "") == "nix" and ((.value.args // []) | index("github:utensils/mcp-nixos")))
-         or (((.value.env // {}).GITHUB_PERSONAL_ACCESS_TOKEN // "") == "set-me")) | not));
+            ${legacyMcpJq}
             if (type == "object") and ((.mcpServers // {}) | type == "object")
-            then .mcpServers = (((.mcpServers // {}) | legacy_mcp) + $m[0].mcpServers)
+            then .mcpServers = (((.mcpServers // {}) | drop_legacy_mcp) + $m[0].mcpServers)
             else error("unexpected shape")
             end
           ' "$mcp_config" > "$mcp_new" 2>/dev/null; then
@@ -2035,11 +2034,8 @@ if changed:
     fi
     claude_tmp="$(mktemp)"
     ${pkgs.jq}/bin/jq --slurpfile servers ${pkgs.writeText "mcp-claude.json" (builtins.toJSON mcpClaude)} '
-      def legacy_mcp: with_entries(select(
-        ((.value.command // "") == "npx"
-         or ((.value.command // "") == "nix" and ((.value.args // []) | index("github:utensils/mcp-nixos")))
-         or (((.value.env // {}).GITHUB_PERSONAL_ACCESS_TOKEN // "") == "set-me")) | not));
-      .mcpServers = (((.mcpServers // {}) | legacy_mcp) + $servers[0])
+      ${legacyMcpJq}
+      .mcpServers = (((.mcpServers // {}) | drop_legacy_mcp) + $servers[0])
     ' "$claude_cfg" > "$claude_tmp"
     chmod 600 "$claude_tmp"
     mv "$claude_tmp" "$claude_cfg"
@@ -2224,17 +2220,14 @@ if changed:
           || rm -f "$tmp"
         unset tmp
       elif ${pkgs.jq}/bin/jq -e '
-        .mcpServers
-        | to_entries
-        | any(
-            (.value.command // "") == "npx"
-            or ((.value.command // "") == "nix" and ((.value.args // []) | index("github:utensils/mcp-nixos")))
-            or (((.value.env // {}).GITHUB_PERSONAL_ACCESS_TOKEN // "") == "set-me")
-          )
+        ${legacyMcpJq}
+        (.mcpServers | type == "object") and (.mcpServers | any_legacy_mcp)
       ' "$settings" > /dev/null 2>&1; then
+        # Migrate only the matched legacy entries; every other (user-added) server stays.
         tmp="$(mktemp)"
         ${pkgs.jq}/bin/jq --slurpfile mcp "$mcp_cfg" \
-          '.mcpServers = $mcp[0].mcpServers' "$settings" > "$tmp" \
+          '${legacyMcpJq}
+           .mcpServers = ((.mcpServers | drop_legacy_mcp) + $mcp[0].mcpServers)' "$settings" > "$tmp" \
           && mv "$tmp" "$settings" \
           || rm -f "$tmp"
         unset tmp
