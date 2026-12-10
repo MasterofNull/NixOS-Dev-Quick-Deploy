@@ -1,5 +1,5 @@
 ---
-name: fixture-valid-skill
+name: valid-skill
 description: Fixture skill for validate-skill-references tests.
 ---
 
