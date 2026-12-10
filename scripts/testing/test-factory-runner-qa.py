@@ -73,6 +73,8 @@ class Scenario:
                                      'echo "Listening for Jobs"',
             "error_after_reconnect": 'echo "Runner connect error: Http response code: 401"; echo "Runner reconnected."; '
                                      'echo "Runner connect error: Http response code: 401"',
+            "job_name_unauthorized": 'echo "Listening for Jobs"; echo "2026-12-10 12:00:00Z: Running job: Unauthorized-access-audit"',
+            "status_unauthorized": 'echo "Listening for Jobs"; echo "2026-12-10 12:00:00Z: Runner connect error: Unauthorized"',
             "ambiguous": 'echo "Failed to connect; retrying before Listening for Jobs"',
             "timestamped_up": 'echo "2026-12-10 12:00:00Z: Listening for Jobs"',
             "empty": "exit 0",
@@ -151,6 +153,14 @@ class FactoryRunnerQa(unittest.TestCase):
 
     def test_connect_error_after_reconnect_is_still_down(self):
         rows = Scenario(self.tmp, "ouroboros\n", journal="error_after_reconnect").evaluate(self.mod)
+        self.assertEqual(self._connected(rows)[0], "FAIL", rows)
+
+    def test_job_name_containing_error_word_is_not_a_disconnect(self):
+        rows = Scenario(self.tmp, "ouroboros\n", journal="job_name_unauthorized").evaluate(self.mod)
+        self.assertEqual(self._connected(rows)[0], "PASS", rows)
+
+    def test_runner_prefixed_unauthorized_status_line_fails(self):
+        rows = Scenario(self.tmp, "ouroboros\n", journal="status_unauthorized").evaluate(self.mod)
         self.assertEqual(self._connected(rows)[0], "FAIL", rows)
 
     def test_ambiguous_failure_line_mentioning_listening_is_never_connected(self):

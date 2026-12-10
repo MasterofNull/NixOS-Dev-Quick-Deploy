@@ -31,9 +31,12 @@ DENIED_RE = re.compile(
 # (so "Failed to connect; retrying before Listening for Jobs" is down, not up).
 CONNECTED_RE = re.compile(
     r"^(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z?: )?(?:Listening for Jobs|Runner reconnected)\.?\s*$", re.I)
+# Failure markers count only at the start of the status record (same optional timestamp prefix), never
+# inside free text such as a job name ("Running job: Unauthorized-access-audit").
 DISCONNECTED_RE = re.compile(
-    r"Runner connect error|Failed to connect|registration has been deleted|"
-    r"Http response code: (401|403|404)|Unauthorized|Session .*conflict|Runner registration failed",
+    r"^(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z?: )?(?:Runner connect error|Failed to connect|"
+    r"Runner registration (?:failed|has been deleted)|Http response code: (?:401|403|404)|Unauthorized|"
+    r"Session .*conflict)",
     re.I,
 )
 
@@ -125,7 +128,7 @@ def evaluate(instances_file: str | None = None, systemctl: str | None = None,
         # Events are read in journal order and the last one wins (connect error, then reconnected = up).
         state, line = None, ""
         for row in out.splitlines():
-            if DISCONNECTED_RE.search(row):
+            if DISCONNECTED_RE.match(row.strip()):
                 state, line = "down", row
             elif CONNECTED_RE.match(row.strip()):
                 state, line = "up", row
