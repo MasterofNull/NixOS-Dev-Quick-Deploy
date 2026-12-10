@@ -54,4 +54,13 @@
   # on them logs every DB file read (churn). REVERT: false.
   mySystem.logging.audit.enable = lib.mkDefault true;
   mySystem.logging.audit.watchPaths = lib.mkDefault ["/var/lib/aidb" "/srv/patient-data"];
+
+  # Private factory CI runner for the owner ouroboros repository (docs/agent-guides/factory-ci-runner.md).
+  # Left FALSE: the owner flips it on in the same cycle the sops key factory-runner-ouroboros is
+  # added to the encrypted secrets file; enabled earlier it fails setupSecrets at activation.
+  aq.factory.runner.enable = lib.mkDefault false;
+  aq.factory.runner.instances.ouroboros = {
+    url = "https://github.com/MasterofNull/ouroboros";
+    tokenFile = "/run/secrets/factory-runner-ouroboros";
+  };
 }

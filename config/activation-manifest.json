@@ -4,7 +4,7 @@
     {
       "feature": "Private factory CI runner for Ouroboros",
       "entrypoint": "nix/modules/roles/factory-runner.nix",
-      "live_caller": "nix/modules/profiles/ai-dev.nix",
+      "live_caller": "nix/hosts/hyperd/default.nix",
       "enable": "aq.factory.runner.enable",
       "health_signal": "nix/modules/roles/factory-runner.nix:github-runners",
       "deferral": {
@@ -15,7 +15,7 @@
       },
       "consumers": [
         {
-          "path": "nix/modules/profiles/ai-dev.nix",
+          "path": "nix/hosts/hyperd/default.nix",
           "kind": "unit",
           "ref": "aq.factory.runner"
         }

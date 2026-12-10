@@ -10,12 +10,6 @@
 in {
   config = lib.mkIf (cfg.profile == "ai-dev") {
     # ── Role Activation ─────────────────────────────────────────────────────────
-    aq.factory.runner.enable = lib.mkDefault true;
-    aq.factory.runner.instances.ouroboros = {
-      url = "https://github.com/MasterofNull/ouroboros";
-      tokenFile = config.sops.secrets.factory-runner-ouroboros.path;
-    };
-    sops.secrets.factory-runner-ouroboros = lib.mkIf config.aq.factory.runner.enable {mode = "0400";};
     mySystem.roles.aiStack.enable = lib.mkDefault true;
     mySystem.roles.cppDev.enable = lib.mkDefault true;
     mySystem.roles.virtualization.enable = lib.mkDefault true;
