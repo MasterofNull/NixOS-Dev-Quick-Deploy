@@ -662,6 +662,13 @@ in {
             metrics_path = "/metrics";
             static_configs = [{targets = ["127.0.0.1:${toString ai.embeddingServer.port}"];}];
           }
+        ]
+        ++ lib.optionals (cfg.roles.aiStack.enable && ai.smallResident.enable) [
+          {
+            job_name = "llama-cpp-small-resident";
+            metrics_path = "/metrics";
+            static_configs = [{targets = ["127.0.0.1:${toString ai.smallResident.port}"];}];
+          }
         ];
     };
 
