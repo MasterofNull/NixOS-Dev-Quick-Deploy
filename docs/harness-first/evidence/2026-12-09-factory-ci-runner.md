@@ -34,7 +34,7 @@ Toplevel dry-run: `nix build --dry-run .#nixosConfigurations.hyperd-ai-dev.confi
 tier0 --pre-commit on the staged tree: see the commit message for the summary line.
 
 ## Observability
-aq-qa check 0.10.72 (scripts/ai/_aq-qa-bash): SKIP with a reason when no github-runner-* unit is installed; when enabled, each instance unit must be active. Dashboard panel: dated deferral in config/activation-manifest.json (dashboard_panel_deferral, 2026-12-10, review by 2026-12-24).
+aq-qa check 0.10.72 (harness_qa phase 0, bash fallback delegates to scripts/ai/lib/factory_runner_qa.py): SKIP when no instance is configured in /etc/aq-factory/runner-instances; each configured instance must have an installed, active unit and a journal showing Listening for Jobs (unreadable journal = WARN unverified SKIP). Dashboard panel: dated deferral in config/activation-manifest.json (dashboard_panel_deferral, 2026-12-10, review by 2026-12-24).
 
 ## Module-catalog MAC re-pin
 The pinned receipt MAC in scripts/testing/test-aqos-install-execution.py changed 78c96d54...db1db -> 291e36b8...ee8c; the only cause is the role.factory-runner catalog entry (catalog bytes are a MAC input). The orchestrator probe .agents/delegation/probe-mac-repin.py reported: "main catalog -> 78c96d54...db1db == old pin / runner catalog -> 291e36b8...ee8c == new pin". Same precedent as the 2026-09-20 re-pin.
@@ -46,3 +46,19 @@ The pinned receipt MAC in scripts/testing/test-aqos-install-execution.py changed
 
 ## Activation status
 Not activated. Owner steps: a fine-grained PAT scoped to ouroboros only, Administration RW, 90-day expiry, stored in sops key factory-runner-ouroboros; set aq.factory.runner.enable = true in nix/hosts/hyperd/default.nix in the same cycle; rebuild; verify two consecutive jobs.
+
+## Observability review round (0.10.72 rework)
+Codex review found the first 0.10.72 only in the bash fallback, with discovery inferred from installed units. Rework: one shared implementation `scripts/ai/lib/factory_runner_qa.py` called by harness_qa phase 0 (canonical `aq-qa 0` path) and by `_aq-qa-bash`; expected runners come from `/etc/aq-factory/runner-instances` (written by the Nix module from `aq.factory.runner.instances`); discovery errors are a FAIL with the diagnostic; connectivity is read from the unit journal ("Listening for Jobs" after the last registration error), needing no token. A journal that is unreadable or inconclusive reports SKIP with "WARN unverified: <reason>" (the QA framework has PASS/FAIL/SKIP only), never PASS.
+
+Pre-fix behaviour, old block extracted from b9632818a `scripts/ai/_aq-qa-bash` lines 1758-1772 and run under `set -euo pipefail` with a stub systemctl:
+
+```
+$ PATH=/tmp/oldb:$PATH bash /tmp/old-harness.sh      # stub: list-unit-files exits 5 "Failed to list unit files"
+exit=5                                              # aborted, no result and no report line
+
+$ PATH=/tmp/oldb2:$PATH bash /tmp/old-harness.sh     # stub: list-unit-files lists nothing (instance configured, unit missing)
+SKIP 0.10.72 (aq.factory.runner disabled on this host (no github-runner-* units installed))
+report reached                                      # configured-but-missing runner read as disabled
+```
+
+Post-fix the same two stubs report FAIL (see scripts/testing/test-factory-runner-qa.py: test_discovery_error_is_reported_as_fail_with_diagnostic, test_configured_but_unit_missing_fails). Running that test file against a b9632818a export (module absent) gives `Ran 16 tests ... FAILED (failures=3, errors=13)`; on the fixed tree it gives `Ran 16 tests ... OK`.

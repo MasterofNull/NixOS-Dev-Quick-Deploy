@@ -50,6 +50,9 @@ in {
     sops.secrets = lib.mapAttrs' (_: instance:
       lib.nameValuePair (lib.removePrefix "/run/secrets/" instance.tokenFile) {mode = "0400";})
     (lib.filterAttrs (_: instance: validToken instance.tokenFile) cfg.instances);
+    # Declarative source for aq-qa check 0.10.72: the configured instance names, one per line.
+    environment.etc."aq-factory/runner-instances".text =
+      lib.concatMapStrings (name: "${name}\n") (builtins.attrNames cfg.instances);
     nix.settings.allowed-users = map identity (builtins.attrNames cfg.instances);
     users.groups = lib.mapAttrs' (name: _: lib.nameValuePair (identity name) {}) cfg.instances;
     users.users = lib.mapAttrs' (name: _:

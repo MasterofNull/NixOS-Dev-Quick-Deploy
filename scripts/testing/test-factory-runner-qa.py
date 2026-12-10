@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""aq-qa check 0.10.72 (factory CI runner): configured-instance source, discovery errors, connectivity.
+
+systemctl, journalctl and /etc are stubbed; no real service, journal or network is touched.
+"""
+from __future__ import annotations
+
+import importlib.util
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+LIB = REPO / "scripts" / "ai" / "lib" / "factory_runner_qa.py"
+QA_BASH = REPO / "scripts" / "ai" / "_aq-qa-bash"
+NIX = REPO / "nix" / "modules" / "roles" / "factory-runner.nix"
+
+
+def load_lib():
+    spec = importlib.util.spec_from_file_location("factory_runner_qa", LIB)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def stub(path: Path, body: str) -> str:
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return str(path)
+
+
+class Scenario:
+    """A tmp dir with an instances file and stub systemctl/journalctl."""
+
+    def __init__(self, tmp: Path, instances: str | None, list_unit="ok", active="active", journal="up"):
+        self.instances = tmp / "runner-instances"
+        if instances is not None:
+            self.instances.write_text(instances)
+        list_body = {
+            "ok": 'echo "$2 enabled enabled"',
+            "missing": "exit 0",
+            "error": 'echo "Failed to list unit files: Bad message" >&2; exit 5',
+            "denied": 'echo "Operation not permitted" >&2; exit 1',
+        }[list_unit]
+        active_body = {"active": "echo active", "inactive": "echo inactive; exit 3"}[active]
+        self.systemctl = stub(
+            tmp / "systemctl",
+            f'case "$1" in list-unit-files) {list_body};; is-active) {active_body};; esac',
+        )
+        journal_body = {
+            "up": 'echo "Connected to GitHub"; echo "Listening for Jobs"',
+            "down": 'echo "Listening for Jobs"; echo "Runner connect error: Http response code: 401"',
+            "empty": "exit 0",
+            "fail": 'echo "Hint: not seeing messages" >&2; exit 1',
+            "none": 'echo "starting"',
+        }[journal]
+        self.journalctl = stub(tmp / "journalctl", journal_body)
+
+    def evaluate(self, mod):
+        return mod.evaluate(str(self.instances), self.systemctl, self.journalctl)
+
+
+class FactoryRunnerQa(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_lib()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    @staticmethod
+    def statuses(rows):
+        return {rid: status for status, rid, _d, _r in rows}
+
+    def test_no_instances_file_is_disabled_skip(self):
+        rows = Scenario(self.tmp, None).evaluate(self.mod)
+        self.assertEqual([r[0] for r in rows], ["SKIP"])
+        self.assertIn("disabled", rows[0][3])
+
+    def test_zero_configured_is_skip(self):
+        rows = Scenario(self.tmp, "\n").evaluate(self.mod)
+        self.assertEqual([r[0] for r in rows], ["SKIP"])
+
+    def test_configured_but_unit_missing_fails(self):
+        rows = Scenario(self.tmp, "ouroboros\n", list_unit="missing").evaluate(self.mod)
+        self.assertEqual(self.statuses(rows), {"0.10.72:ouroboros": "FAIL"})
+        self.assertIn("no installed unit", rows[0][3])
+
+    def test_discovery_error_is_reported_as_fail_with_diagnostic(self):
+        rows = Scenario(self.tmp, "ouroboros\n", list_unit="error").evaluate(self.mod)
+        self.assertEqual(rows[0][0], "FAIL")
+        self.assertIn("unit discovery failed rc=5", rows[0][3])
+        self.assertIn("Bad message", rows[0][3])
+
+    def test_sandbox_denied_is_skip_not_fail(self):
+        rows = Scenario(self.tmp, "ouroboros\n", list_unit="denied").evaluate(self.mod)
+        self.assertEqual(rows[0][0], "SKIP")
+
+    def test_inactive_unit_fails(self):
+        rows = Scenario(self.tmp, "ouroboros\n", active="inactive").evaluate(self.mod)
+        self.assertEqual(self.statuses(rows)["0.10.72:ouroboros"], "FAIL")
+        self.assertNotIn("0.10.72:ouroboros:connected", self.statuses(rows))
+
+    def test_active_and_listening_passes_both(self):
+        rows = Scenario(self.tmp, "ouroboros\n").evaluate(self.mod)
+        self.assertEqual(self.statuses(rows), {"0.10.72:ouroboros": "PASS", "0.10.72:ouroboros:connected": "PASS"})
+
+    def test_active_but_registration_error_fails_connected(self):
+        rows = Scenario(self.tmp, "ouroboros\n", journal="down").evaluate(self.mod)
+        st = self.statuses(rows)
+        self.assertEqual(st["0.10.72:ouroboros"], "PASS")
+        self.assertEqual(st["0.10.72:ouroboros:connected"], "FAIL")
+
+    def test_unreadable_or_inconclusive_journal_is_unverified_warn_never_pass(self):
+        for journal in ("fail", "empty", "none"):
+            rows = Scenario(self.tmp, "ouroboros\n", journal=journal).evaluate(self.mod)
+            connected = [r for r in rows if r[1].endswith(":connected")][0]
+            self.assertEqual(connected[0], "SKIP", journal)
+            self.assertIn("WARN unverified", connected[3], journal)
+
+    def test_each_configured_instance_checked_independently(self):
+        rows = Scenario(self.tmp, "alpha\nbeta\n").evaluate(self.mod)
+        self.assertEqual(sum(1 for r in rows if r[0] == "PASS"), 4)
+
+    def test_invalid_instance_name_fails(self):
+        rows = Scenario(self.tmp, "../evil\n").evaluate(self.mod)
+        self.assertEqual(rows[0][0], "FAIL")
+
+    def test_cli_output_is_pipe_delimited(self):
+        sc = Scenario(self.tmp, "ouroboros\n")
+        env = {**os.environ, "AQ_FACTORY_RUNNER_INSTANCES_FILE": str(sc.instances),
+               "AQ_FACTORY_SYSTEMCTL": sc.systemctl, "AQ_FACTORY_JOURNALCTL": sc.journalctl}
+        proc = subprocess.run([sys.executable, str(LIB)], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(all(line.count("|") == 3 for line in proc.stdout.splitlines()))
+
+
+class CanonicalPhase0Path(unittest.TestCase):
+    """The python phase 0 (the normal `aq-qa 0` path) must carry the check."""
+
+    def test_phase0_reports_fail_for_configured_runner_without_unit(self):
+        sys.path.insert(0, str(REPO / "scripts" / "testing"))
+        try:
+            from harness_qa.phases import phase0  # type: ignore
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as raw:
+            sc = Scenario(Path(raw), "ouroboros\n", list_unit="missing")
+            env = {"AQ_FACTORY_RUNNER_INSTANCES_FILE": str(sc.instances),
+                   "AQ_FACTORY_SYSTEMCTL": sc.systemctl, "AQ_FACTORY_JOURNALCTL": sc.journalctl}
+            ctx = types.SimpleNamespace(repo_root=REPO)
+            old = {k: os.environ.get(k) for k in env}
+            os.environ.update(env)
+            try:
+                results = phase0._check_factory_ci_runner(ctx)  # type: ignore[arg-type]
+            finally:
+                for k, v in old.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+        self.assertEqual([r.status.value for r in results], ["FAIL"])
+        self.assertEqual(results[0].id, "0.10.72:ouroboros")
+
+    def test_phase0_plan_registers_the_check(self):
+        text = (REPO / "scripts" / "testing" / "harness_qa" / "phases" / "phase0.py").read_text()
+        self.assertIn("plan.append(_check_factory_ci_runner)", text)
+
+
+class BashFallbackParityAndNix(unittest.TestCase):
+    def test_bash_fallback_delegates_to_shared_module(self):
+        text = QA_BASH.read_text()
+        self.assertIn("scripts/ai/lib/factory_runner_qa.py", text)
+        self.assertNotIn('list-unit-files "github-runner-*.service"', text)
+
+    def test_nix_module_writes_declarative_instance_list(self):
+        text = NIX.read_text()
+        self.assertIn('environment.etc."aq-factory/runner-instances"', text)
+        self.assertIn("builtins.attrNames cfg.instances", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
