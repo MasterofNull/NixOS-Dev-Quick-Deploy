@@ -495,6 +495,82 @@
           echo "rust shell: cargo, rustc, clippy, rustfmt"
         '';
       };
+      # ── Polyglot Tier-2 language shells (docs/agent-guides/49-POLYGLOT-TOOLCHAIN.md) ──
+      polyglot-java = pkgs'.mkShell {
+        packages = with pkgs'; [
+          jdk
+          gradle
+          maven
+          jdt-language-server
+          kotlin
+          kotlin-language-server
+          ktlint
+        ];
+        shellHook = ''
+          echo "polyglot-java shell: jdk, gradle, maven, jdtls, kotlin, kotlin-language-server, ktlint"
+        '';
+      };
+      polyglot-dotnet = pkgs'.mkShell {
+        packages = with pkgs'; [
+          dotnet-sdk
+          csharp-ls
+          netcoredbg
+        ];
+        shellHook = ''
+          echo "polyglot-dotnet shell: dotnet-sdk, csharp-ls, netcoredbg (dotnet format = formatter/analyzers)"
+        '';
+      };
+      polyglot-lua = pkgs'.mkShell {
+        packages = with pkgs'; [
+          lua
+          lua-language-server
+          stylua
+        ];
+        shellHook = ''
+          echo "polyglot-lua shell: lua, lua-language-server, stylua (no luacheck in nixpkgs)"
+        '';
+      };
+      polyglot-php = pkgs'.mkShell {
+        packages = with pkgs'; [
+          php
+          phpPackages.composer
+          phpactor
+          phpPackages.php-codesniffer
+        ];
+        shellHook = ''
+          echo "polyglot-php shell: php, composer, phpactor (intelephense is unfree, not shipped), phpcs"
+        '';
+      };
+      polyglot-ruby = pkgs'.mkShell {
+        packages = with pkgs'; [
+          ruby
+          solargraph
+          rubocop
+        ];
+        shellHook = ''
+          echo "polyglot-ruby shell: ruby, solargraph, rubocop"
+        '';
+      };
+      polyglot-terraform = pkgs'.mkShell {
+        packages = with pkgs'; [
+          opentofu
+          terraform-ls
+          tflint
+        ];
+        shellHook = ''
+          echo "polyglot-terraform shell: opentofu (tofu), terraform-ls, tflint; HashiCorp binary: aq-tool terraform"
+        '';
+      };
+      polyglot-sql = pkgs'.mkShell {
+        packages = with pkgs'; [
+          sqls
+          sqlfluff
+        ];
+        shellHook = ''
+          echo "polyglot-sql shell: sqls, sqlfluff"
+        '';
+      };
+
       bitnet-benchmark = pkgs'.mkShell {
         packages = with pkgs'; [
           python312

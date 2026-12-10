@@ -17,6 +17,12 @@ replacement, aq-land reviews with config/review-criteria/dependency-bump.md plus
 gemini,codex (env AQ_LAND_DEP_LANES; local cannot read release notes). An explicit --lanes or AQ_LAND_LANES always wins.
 Any non-manifest file in the diff means the normal path. Receipt, review record, CI wait and merge are unchanged.
 
+Required checks: read from GitHub branch protection plus effective rulesets. Only when protection answers HTTP 403/404 with
+"Upgrade to GitHub Pro or make this repository public" (private repo, no paid plan) the list comes from config/required-checks.json
+on the target repo's main (contents API with ref=main, never the PR head, so a PR cannot weaken its own gate). A missing file,
+an empty list, any other API error, or a listed check that is missing, failing or pending at the deadline stops the landing.
+The log line names the source used. tier0.d/check-required-checks-parity keeps the file equal to protection when readable.
+
 --owned PATHFILE (default: .agents/delegation/owned/<branch-slug>.txt in the worktree) lists the globs
 the slice owns, one per line ('#' comments; a trailing '/' means a whole directory; '*' also crosses '/').
 A changed file outside them stops the landing in preflight, before any review, and is logged to
@@ -63,6 +69,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 REVIEW_CHECK = "review-disposition"
+REQUIRED_CHECKS_FILE = "config/required-checks.json"
+PROTECTION_PLAN_ERROR = re.compile(r"upgrade to github pro|make this repository public", re.I)
 TRUST_CRITICAL = (".github/workflows/review-disposition.yml", "scripts/governance/", ".githooks/",
                   "scripts/ai/aq-review-receipt", "scripts/ai/aq-land")
 OWNED_DIR = ".agents/delegation/owned"
@@ -1136,6 +1144,8 @@ class Land:
             # A classic policy can be absent when rulesets govern the branch.
             # Only gh's explicit HTTP marker means that; every other read failure
             # is unsafe to reinterpret as an empty policy.
+            if PROTECTION_PLAN_ERROR.search(str(e)) and re.search(r"\bHTTP (?:403|404)\b", str(e)):
+                return self.required_checks_from_repo_file(repo, deadline)
             if not re.search(r"\bHTTP 404(?:\b|:)", str(e), re.I):
                 raise Stop("checks", f"cannot read required status checks from {classic}: {str(e)[:180]}")
             classic = None
@@ -1155,7 +1165,34 @@ class Land:
             classic_checks, classic_strict = contexts + checks, strict
         rule_checks, rule_strict = self.required_rule_checks(repo, deadline)
         source = "; ".join(x for x in (classic, f"repos/{repo}/rules/branches/main") if x)
+        say("required checks from branch protection" + (f" ({source})" if source else ""))
         return self.set_required_checks(classic_checks + rule_checks, classic_strict or rule_strict, source)
+
+    def required_checks_from_repo_file(self, repo, deadline):
+        """Branch protection is a paid feature on private repos. Fall back to the list committed on the TARGET repo's main
+        (never the PR head, so a PR cannot weaken its own gate). Every other failure stays a STOP."""
+        path = REQUIRED_CHECKS_FILE
+        src = f"{path}@main (protection unavailable: private repo plan)"
+        try:
+            out = self.gh_poll(deadline, "api", "-H", "Accept: application/vnd.github.raw",
+                               f"repos/{repo}/contents/{path}?ref=main")
+        except Stop as e:
+            raise Stop("checks", f"branch protection is unavailable (private repo plan) and {path} could not be read from main: {str(e)[:180]}")
+        try:
+            d = json.loads(out)
+        except ValueError:
+            raise Stop("checks", f"{src} is not valid JSON")
+        names = d.get("required") if isinstance(d, dict) else None
+        if not isinstance(names, list) or not names or not all(isinstance(x, str) and x.strip() for x in names):
+            raise Stop("checks", f"{src} must hold a non-empty list of check names under \"required\"")
+        try:
+            rule_checks, rule_strict = self.required_rule_checks(repo, deadline)
+        except Stop as e:
+            if not PROTECTION_PLAN_ERROR.search(str(e)):
+                raise
+            rule_checks, rule_strict = [], False
+        say(f"required checks from {src}")
+        return self.set_required_checks(list(names) + rule_checks, rule_strict, src)
 
     def set_required_checks(self, checks, strict, source):
         """Validate policy contexts, retaining check publishers for server-side enforcement."""

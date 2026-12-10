@@ -77,7 +77,46 @@
       rustfmt
       rust-analyzer
     ];
+
+    # Polyglot Tier 1 (resident on PATH; docs/agent-guides/49-POLYGLOT-TOOLCHAIN.md).
+    # PATH is the one surface every lane (Claude, Codex, Gemini, opencode)
+    # reaches, so LSPs/formatters/linters for common languages live here.
+    # An idle LSP costs only disk. Tier 2 = flake devShells polyglot-<lang>,
+    # Tier 3 = aq-tool (scripts/ai/aq-tool CURATED_TOOLS). Python/C/C++/Nix/
+    # shell-lint tooling (basedpyright, ruff, nil, clangd, shellcheck) is
+    # already system-wide elsewhere and not repeated.
+    polyglot = with pkgs; [
+      gopls # Go LSP
+      delve # Go debugger
+      typescript-language-server # TS/JS LSP
+      biome # JS/TS/JSON lint+format
+      prettier # web/markdown/yaml formatter
+      bash-language-server
+      shfmt
+      taplo # TOML LSP + formatter
+      marksman # Markdown LSP
+      yaml-language-server
+      vscode-langservers-extracted # html/css/json/eslint LSPs
+      hadolint # Dockerfile linter
+      pyright # pyright-langserver, required by the Claude pyright-lsp plugin
+    ];
   };
+
+  # Polyglot Tier 3: PATH names for rare-language servers, resolved live from the
+  # pinned nixpkgs by aq-tool (streams stdio, preserves caller cwd). Selected with
+  # the `polyglot` profile. Name -> nixpkgs attr.
+  tier3Shims = {
+    zls = "zls";
+    haskell-language-server-wrapper = "haskell-language-server";
+    ocamllsp = "ocamlPackages.ocaml-lsp";
+    elixir-ls = "elixir-ls";
+    sourcekit-lsp = "sourcekit-lsp";
+    dart = "dart";
+    solc = "solc";
+  };
+  aqTool = "${config.mySystem.mcpServers.repoPath}/scripts/ai/aq-tool";
+  tier3ShimPackages = lib.mapAttrsToList (bin: attr:
+    pkgs.writeShellScriptBin bin ''exec "${aqTool}" ${attr} "$@"'') tier3Shims;
 
   knownProfileNames = builtins.attrNames toolchainProfiles;
 
@@ -131,7 +170,8 @@ in {
   };
 
   config = lib.mkIf cfg.enable {
-    environment.systemPackages = baselinePackages ++ selectedProfilePackages;
+    environment.systemPackages = baselinePackages ++ selectedProfilePackages
+      ++ lib.optionals (builtins.elem "polyglot" cfg.profiles) tier3ShimPackages;
 
     environment.sessionVariables = {
       # Same convention as nix/home/base.nix: point any project's own

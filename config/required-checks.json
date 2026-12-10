@@ -1,0 +1,19 @@
+{
+  "description": "Fallback required-check contexts for aq-land when branch protection is unreadable (private repo without a paid GitHub plan). Read from the target repo's main, never the PR head. Must match the main ruleset; tier0.d/check-required-checks-parity verifies it when the API is readable.",
+  "required": [
+    "review-disposition",
+    "Unit Tests",
+    "Security Configuration Audit",
+    "Gitleaks Secret Scan",
+    "Repo Structure Lint",
+    "Flake Validation",
+    "Integration Tests",
+    "Syntax Validation",
+    "BATS Unit Tests",
+    "Nix Static Analysis",
+    "Skill Governance Lint",
+    "CLI Smoke Tests",
+    "Analyze (python)",
+    "Nix Closure Vulnerability Scan"
+  ]
+}
