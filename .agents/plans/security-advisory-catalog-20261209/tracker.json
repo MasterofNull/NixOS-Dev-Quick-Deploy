@@ -26,7 +26,7 @@
       "phase": "plan-ready",
       "kind": "slice",
       "goal": "Unified advisory records, six seeds and triage in the existing AIDB Postgres with one-transaction AQ id sequence",
-      "validation_goal": "test_advisory_records.py covers assertion provenance, ID allocation under replay and concurrency, alias conflicts, package history, expiry and reopening",
+      "validation_goal": "test-advisory-records.py covers assertion provenance, ID allocation under replay and concurrency, alias conflicts, package history, expiry and reopening; execute scripts/governance/tier0.d/check-advisory-catalog.sh via TIER0D and dry-run the six-seed import against disposable Postgres",
       "deps": [],
       "detection": {
         "commit_match": [
