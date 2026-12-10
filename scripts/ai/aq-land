@@ -264,6 +264,22 @@ class LaneRejected(Exception):
     """The receipt tool refused a PASS review on substance/integrity: that lane is unusable for this head."""
 
 
+# Landing-cycle ledger: failure-events.jsonl rows (schema 1, owned by rsi_sweep) get a sibling failure-resolutions.jsonl row once the head moves.
+RETRY_GUARDED_KINDS = frozenset({"tier0_failed", "preflight_stopped", "review_negative", "land_dirty_tree", "merge_conflict"})  # an unchanged-head retry of these cannot pass (Rule 6)
+CLASS_BY_KIND = {"review_negative": "defect", "review_exhausted": "lane", "merge_conflict": "concurrency",
+                 "ci_checks_failed": "ci", "ci_checks_timeout": "ci"}
+PROCESS_STAGES = frozenset({"tier0", "preflight", "guard", "push", "lock", "receipt", "claim"})
+CYCLE_BLOCK_MAX_LINES = 40
+
+
+def failure_class(row):
+    """Derived, never typed: an unknown kind lands in 'other', which no consumer treats as success (AP-10)."""
+    kind = row.get("kind")
+    if kind in CLASS_BY_KIND:
+        return CLASS_BY_KIND[kind]
+    return "process" if row.get("stage") in PROCESS_STAGES else "other"
+
+
 RUNNER_RERUNS_PER_RUN = 2
 CLAIM_MARGIN_S = 300 + RUNNER_RERUNS_PER_RUN * 300  # slack over the land deadlines: a stop-and-rerun cycle plus one poll round per bounded runner rerun
 RUNNER_LOST = re.compile(r"hosted runner lost communication with the server", re.I)
@@ -1010,9 +1026,11 @@ class Land:
         if not src.is_file():
             raise Stop("pr", "no --body-file and no saved body at " + str(self.dir / "body.md"))
         lines = src.read_text().splitlines()
-        keep, drop_heading = [], re.compile(r"^###\s+Review record\s*$")
+        keep, drop_heading, in_cycles = [], re.compile(r"^###\s+Review record\s*$"), False
         for l in lines:
-            if drop_heading.match(l) or any(l.startswith(k + ":") for k in RECORD_KEYS):
+            if l.startswith("#"):
+                in_cycles = bool(re.match(r"^###\s+Landing cycles\s*$", l))  # rebuilt below from the journal
+            if in_cycles or drop_heading.match(l) or any(l.startswith(k + ":") for k in RECORD_KEYS):
                 continue
             keep.append(l)
         subs = "; ".join(rec["notes"]) or "none"
@@ -1025,7 +1043,7 @@ class Land:
         if i is None:
             raise Stop("pr", "body file has no '## What' heading")
         prefix = "\n".join(keep[:i]).rstrip()
-        return "\n\n".join(part for part in (prefix, "\n".join(block + keep[i:])) if part) + "\n"
+        return "\n\n".join(part for part in (prefix, "\n".join(block + self.cycles_block() + keep[i:])) if part) + "\n"
 
     def stage_pr(self, rec):
         pr = self.find_pr()
@@ -1587,11 +1605,6 @@ class Land:
     def record_failure(self, stage, kind, *, pr=None, head=None, checks=None, lane="", run_id="", detail="", log_path="", final=True):
         self.recorded = final  # main() emits a generic event for any Stop that reaches it with none recorded; final=False for events that do not stop the run
         try:
-            sys.path.insert(0, str(HERE / "lib"))
-            from delegation_dir import resolve_delegation_dir
-
-            d = resolve_delegation_dir(HERE) / "outputs" / "aq-land"
-            d.mkdir(parents=True, exist_ok=True)
             row = {
                 "schema": 1,
                 "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -1607,14 +1620,95 @@ class Land:
                 "detail": str(detail)[:600],
                 "log_path": str(log_path) if log_path else "",
             }
-            line = (json.dumps(row, sort_keys=True) + "\n").encode()
-            fd = os.open(d / "failure-events.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-            try:
-                os.write(fd, line)
-            finally:
-                os.close(fd)
+            self.append_journal("failure-events.jsonl", row)
         except Exception as e:
             print(f"aq-land: WARN failure-events not logged: {type(e).__name__}", file=sys.stderr)
+
+    def journal_dir(self):
+        sys.path.insert(0, str(HERE / "lib"))
+        from delegation_dir import resolve_delegation_dir
+
+        return resolve_delegation_dir(HERE) / "outputs" / "aq-land"
+
+    def append_journal(self, name, row):
+        d = self.journal_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        fd = os.open(d / name, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, (json.dumps(row, sort_keys=True) + "\n").encode())
+        finally:
+            os.close(fd)
+
+    def journal_rows(self, name):
+        """This branch's rows from a journal; unreadable or malformed lines are skipped, never fatal."""
+        try:
+            lines = (self.journal_dir() / name).read_text().splitlines()
+        except (OSError, SystemExit):
+            return []
+        rows = []
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("branch") == self.branch:
+                rows.append(row)
+        return rows
+
+    def cycle_check(self):
+        """Before the expensive stages: refuse an unchanged-head retry of a failure that cannot pass (Rule 6) and, once the head has moved,
+        record which commits resolved the branch's latest failure."""
+        failures = [r for r in self.journal_rows("failure-events.jsonl") if r.get("head_sha") and r.get("at")]
+        if not failures:
+            return
+        last = failures[-1]
+        if any(r.get("failure_at") == last["at"] and r.get("failure_head") == last["head_sha"] for r in self.journal_rows("failure-resolutions.jsonl")):
+            return
+        head, reason = self.safe_head(), (self.a.retry_reason or "").strip()
+        if not head:
+            return
+        if head == last["head_sha"]:
+            if not reason:
+                if last.get("kind") in RETRY_GUARDED_KINDS:
+                    self.recorded = True  # a refused retry is not a new landing failure; a journal row would hide the one it refuses
+                    raise Stop("retry", f"head {head[:12]} already failed at {last.get('stage')}/{last.get('kind')} ({last['at']}): {str(last.get('detail', ''))[:160]}; "
+                                        f"commit a change, or pass --retry-reason \"<what changed in your hypothesis>\" (Rule 6)", kind="retry_unchanged_head")
+                return
+            self.record_resolution(last, head, "retry", reason)
+        else:
+            self.record_resolution(last, head, failure_class(last), reason or None)
+
+    def record_resolution(self, failure, head, klass, retry_reason):
+        try:
+            out = self.git("log", "--format=%h\t%s", f"{failure['head_sha']}..HEAD", check=False)
+            fixes = []
+            for line in out.splitlines()[:20]:
+                h, _, subject = line.partition("\t")
+                fixes.append(f"{h} {subject[:120]}")
+            self.append_journal("failure-resolutions.jsonl", {
+                "schema": 1, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "branch": self.branch,
+                "pr": failure.get("pr") if failure.get("pr") is not None else self.cp.get("pr"),
+                "failure_at": failure["at"], "failure_stage": failure.get("stage"), "failure_kind": failure.get("kind"),
+                "failure_head": failure["head_sha"], "resolved_head": head, "fix_commits": fixes,
+                "class": klass, "retry_reason": retry_reason})
+        except Exception as e:  # noqa: BLE001
+            print(f"aq-land: WARN failure-resolutions not logged: {type(e).__name__}", file=sys.stderr)
+
+    def cycles_block(self):
+        """Per-PR view of this branch's failure -> fix cycles for the PR body: one bounded line per failure, never a review-record key."""
+        failures = self.journal_rows("failure-events.jsonl")
+        if not failures:
+            return []
+        resolved = {(r.get("failure_at"), r.get("failure_head")): r for r in self.journal_rows("failure-resolutions.jsonl")}
+        room = CYCLE_BLOCK_MAX_LINES - 3  # heading, a possible truncation note, and the closing blank line
+        shown, omitted = failures[-room:], max(0, len(failures) - room)
+        lines = ["### Landing cycles"] + ([f"- {omitted} older cycle(s) omitted"] if omitted else [])
+        for r in shown:
+            detail = " ".join(str(r.get("detail", "")).split())[:100]
+            res = resolved.get((r.get("at"), r.get("head_sha")))
+            outcome = "unresolved" if not res else f"{res.get('class')}: " + ("; ".join(res.get("fix_commits") or []) or "no new commits")[:300]
+            lines.append(f"- {r.get('at')} {r.get('stage')}/{r.get('kind')} {str(r.get('head_sha'))[:9]}: {detail} -> {' '.join(outcome.split())}")
+        return lines + [""]
 
     # ---- PR-level claim (one lane lands a PR at a time) and local/remote head agreement
     def claim_ttl(self):
@@ -1857,6 +1951,7 @@ class Land:
         if self.a.enqueue_land:
             self.enqueue_land()
             return 0
+        self.cycle_check()
         self.preflight()
         pr = self.find_pr()
         if pr and pr["state"] == "MERGED":
@@ -1957,6 +2052,8 @@ def main():
                     help="max gh pr update-branch rounds when main moves past the PR before merge (env AQ_LAND_MAX_UPDATES)")
     ap.add_argument("--optional-check", action="append", default=[])
     ap.add_argument("--owned", default="")
+    ap.add_argument("--retry-reason", default="",
+                    help="what changed in your hypothesis; required to re-land an unchanged head after tier0/preflight/review/dirty-tree/merge-conflict failed it (Rule 6); recorded in the landing-cycle ledger")
     ap.add_argument("--cancel-queued", action="store_true",
                     help="owner cancels its queued land item and releases the kept PR claim")
     ap.add_argument("--enqueue-land", action="store_true",
