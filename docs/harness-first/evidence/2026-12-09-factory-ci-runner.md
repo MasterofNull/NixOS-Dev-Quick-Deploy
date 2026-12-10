@@ -62,3 +62,5 @@ report reached                                      # configured-but-missing run
 ```
 
 Post-fix the same two stubs report FAIL (see scripts/testing/test-factory-runner-qa.py: test_discovery_error_is_reported_as_fail_with_diagnostic, test_configured_but_unit_missing_fails). Running that test file against a b9632818a export (module absent) gives `Ran 16 tests ... FAILED (failures=3, errors=13)`; on the fixed tree it gives `Ran 16 tests ... OK`.
+
+Second review round: the journal query is scoped to the active invocation (systemctl show -p InvocationID, journalctl _SYSTEMD_INVOCATION_ID=<id>), so a Listening for Jobs line from a previous run cannot pass a freshly restarted runner; the sandbox SKIP is reserved for explicit permission errors (EACCES/EPERM, Permission denied, Access denied, Interactive authentication required), and Failed to connect to bus is a discovery FAIL with the diagnostic. Tests: scripts/testing/test-factory-runner-qa.py (20 tests; 2 fail on a161fb38d: old-invocation PASS and bus-as-SKIP).

@@ -38,7 +38,8 @@ def stub(path: Path, body: str) -> str:
 class Scenario:
     """A tmp dir with an instances file and stub systemctl/journalctl."""
 
-    def __init__(self, tmp: Path, instances: str | None, list_unit="ok", active="active", journal="up"):
+    def __init__(self, tmp: Path, instances: str | None, list_unit="ok", active="active", journal="up",
+                 invocation="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"):
         self.instances = tmp / "runner-instances"
         if instances is not None:
             self.instances.write_text(instances)
@@ -47,11 +48,13 @@ class Scenario:
             "missing": "exit 0",
             "error": 'echo "Failed to list unit files: Bad message" >&2; exit 5',
             "denied": 'echo "Operation not permitted" >&2; exit 1',
+            "perm": 'echo "Access denied" >&2; exit 1',
+            "bus": 'echo "Failed to connect to bus: No such file or directory" >&2; exit 1',
         }[list_unit]
         active_body = {"active": "echo active", "inactive": "echo inactive; exit 3"}[active]
         self.systemctl = stub(
             tmp / "systemctl",
-            f'case "$1" in list-unit-files) {list_body};; is-active) {active_body};; esac',
+            f'case "$1" in list-unit-files) {list_body};; is-active) {active_body};; show) echo {invocation};; esac',
         )
         journal_body = {
             "up": 'echo "Connected to GitHub"; echo "Listening for Jobs"',
@@ -59,6 +62,10 @@ class Scenario:
             "empty": "exit 0",
             "fail": 'echo "Hint: not seeing messages" >&2; exit 1',
             "none": 'echo "starting"',
+            # only the OLD invocation ever listened; the active one (invocation id above) has not
+            "old_only": 'case "$*" in *_SYSTEMD_INVOCATION_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa*) echo starting;; '
+                        '*_SYSTEMD_INVOCATION_ID=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb*) echo "Listening for Jobs";; '
+                        '*) echo "Listening for Jobs"; echo "Started new invocation";; esac',
         }[journal]
         self.journalctl = stub(tmp / "journalctl", journal_body)
 
@@ -125,6 +132,28 @@ class FactoryRunnerQa(unittest.TestCase):
             self.assertEqual(connected[0], "SKIP", journal)
             self.assertIn("WARN unverified", connected[3], journal)
 
+    def test_old_invocation_listening_does_not_pass_restarted_runner(self):
+        # active invocation is "aaaa..."; a previous invocation "bbbb..." was the only one that listened.
+        rows = Scenario(self.tmp, "ouroboros\n", journal="old_only").evaluate(self.mod)
+        connected = [r for r in rows if r[1].endswith(":connected")][0]
+        self.assertNotEqual(connected[0], "PASS", connected)
+        self.assertIn("WARN unverified", connected[3])
+
+    def test_journal_query_is_scoped_to_the_active_invocation(self):
+        rows = Scenario(self.tmp, "ouroboros\n", journal="old_only", invocation="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").evaluate(self.mod)
+        connected = [r for r in rows if r[1].endswith(":connected")][0]
+        self.assertEqual(connected[0], "PASS", connected)
+
+    def test_bus_failure_is_a_discovery_fail_not_a_sandbox_skip(self):
+        rows = Scenario(self.tmp, "ouroboros\n", list_unit="bus").evaluate(self.mod)
+        self.assertEqual(rows[0][0], "FAIL")
+        self.assertIn("Failed to connect to bus", rows[0][3])
+
+    def test_explicit_permission_errors_are_sandbox_skips(self):
+        for kind in ("denied", "perm"):
+            rows = Scenario(self.tmp, "ouroboros\n", list_unit=kind).evaluate(self.mod)
+            self.assertEqual(rows[0][0], "SKIP", kind)
+
     def test_each_configured_instance_checked_independently(self):
         rows = Scenario(self.tmp, "alpha\nbeta\n").evaluate(self.mod)
         self.assertEqual(sum(1 for r in rows if r[0] == "PASS"), 4)
@@ -139,7 +168,9 @@ class FactoryRunnerQa(unittest.TestCase):
                "AQ_FACTORY_SYSTEMCTL": sc.systemctl, "AQ_FACTORY_JOURNALCTL": sc.journalctl}
         proc = subprocess.run([sys.executable, str(LIB)], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertTrue(all(line.count("|") == 3 for line in proc.stdout.splitlines()))
+        lines = proc.stdout.splitlines()
+        self.assertEqual([l.split("|")[1] for l in lines], ["0.10.72:ouroboros", "0.10.72:ouroboros:connected"])
+        self.assertTrue(all(line.count("|") == 3 for line in lines))
 
 
 class CanonicalPhase0Path(unittest.TestCase):

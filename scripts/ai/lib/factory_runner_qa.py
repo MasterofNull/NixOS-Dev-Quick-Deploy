@@ -22,7 +22,10 @@ import sys
 CHECK_ID = "0.10.72"
 DEFAULT_INSTANCES_FILE = "/etc/aq-factory/runner-instances"
 NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,24}")
-DENIED_RE = re.compile(r"operation not permitted|failed to connect|access denied|permission denied", re.I)
+# Sandbox SKIP is reserved for explicit permission errors; bus/transport failures are real discovery failures.
+DENIED_RE = re.compile(
+    r"\bEACCES\b|\bEPERM\b|permission denied|access denied|operation not permitted|"
+    r"interactive authentication required", re.I)
 CONNECTED_RE = re.compile(r"Listening for Jobs", re.I)
 DISCONNECTED_RE = re.compile(
     r"Runner connect error|Failed to connect|registration has been deleted|"
@@ -97,7 +100,14 @@ def evaluate(instances_file: str | None = None, systemctl: str | None = None,
 
         cid = f"{rid}:connected"
         cdesc = f"{desc} {name} connected to GitHub (journal shows Listening for Jobs)"
-        rc, out = _run([journalctl, "-u", unit, "-n", "300", "--no-pager", "-o", "cat"])
+        # Scope the journal to the CURRENT invocation: an old "Listening for Jobs" from a previous run
+        # must not vouch for a freshly restarted runner.
+        rc, inv = _run([systemctl, "show", "-p", "InvocationID", "--value", unit])
+        inv = inv.strip()
+        if rc != 0 or not re.fullmatch(r"[0-9a-fA-F]{32}|[A-Za-z0-9_-]{1,64}", inv):
+            results.append(("SKIP", cid, cdesc, f"WARN unverified: cannot read the active InvocationID (rc={rc}) {inv[:80]}".rstrip()))
+            continue
+        rc, out = _run([journalctl, f"_SYSTEMD_INVOCATION_ID={inv}", "-n", "300", "--no-pager", "-o", "cat"])
         if rc != 0 or not out:
             results.append(("SKIP", cid, cdesc, f"WARN unverified: journal not readable (rc={rc}) {out[:120]}".rstrip()))
             continue
