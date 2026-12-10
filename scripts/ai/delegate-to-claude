@@ -67,6 +67,8 @@ CLAUDE_BIN="${CLAUDE_BIN:-$HOME/.local/bin/claude}"
 MODEL_COORDINATOR="$REPO_ROOT/config/model-coordinator.json"
 
 # Phase 56.1/56.7 — delegation audit bridge
+# shellcheck source=lib/pgroup.sh
+source "${SCRIPT_DIR}/lib/pgroup.sh"
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/lib/audit-write.sh" 2>/dev/null || true
 # shellcheck disable=SC1091
@@ -249,11 +251,24 @@ record_terminal() {
 
 on_exit_reconcile() {
     local rc=$?
+    trap '' TERM INT HUP  # a second signal must not cut the stop/release/terminal sequence short
     # Aborted mid-run: do not leave the provider/tail/heartbeat orphaned.
     local p
-    for p in "$HEARTBEAT_PID" "$PROVIDER_PID" "$TAIL_PID"; do
+    for p in "$HEARTBEAT_PID" "$TAIL_PID"; do
         [[ -n "$p" ]] && kill "$p" 2>/dev/null || true
     done
+    # provider leads its own group (setsid): stop the whole group, verified empty, before the slot frees.
+    # Unresolved = fail closed: slot stays held (surviving group members carry its fd), row says
+    # failed/cleanup_unresolved, loud on stderr, non-zero exit.
+    if [[ -n "$PROVIDER_PID" ]] && ! pgroup_stop_verified "$PROVIDER_PID"; then
+        echo "[delegate-to-claude] CLEANUP UNRESOLVED: task ${CURRENT_TASK_ID:-?} provider group $PROVIDER_PID not empty after TERM+KILL; slot kept held" >&2
+        if [[ -n "$CURRENT_TASK_ID" && "$TERMINAL_RECORDED" != "true" ]]; then
+            record_terminal failed 70 "cleanup_unresolved"
+            reg_update "$CURRENT_TASK_ID" "cleanup_unresolved_pgid=$PROVIDER_PID" || true
+        fi
+        exit 70
+    fi
+    unlock_slot  # before the terminal row; no-op once the background parent handed the slot off
     if [[ -n "$CURRENT_TASK_ID" && "$TERMINAL_RECORDED" != "true" ]]; then
         record_terminal failed "$rc" "wrapper_aborted_exit_$rc"
     fi
@@ -284,6 +299,8 @@ acquire_slot() {
     return 1
 }
 
+# unlock_slot: explicit flock -u (drops the lock for every inherited copy) then close.
+unlock_slot() { [[ -n "${SLOT_FD:-}" ]] && { flock -u "$SLOT_FD" 2>/dev/null || true; exec {SLOT_FD}>&-; SLOT_FD=""; } || true; }
 release_slot() { [[ -n "$SLOT_FD" ]] && { exec {SLOT_FD}>&-; SLOT_FD=""; } || true; }
 
 daily_cap_value() { echo "${DELEGATE_CLAUDE_DAILY_DISPATCH_CAP:-40}"; }
@@ -508,7 +525,12 @@ ${findings_block}${prompt}"
         local exit_code=0 provider_pid tail_pid=""
         : > "$output_file"
         if source "$SCRIPT_DIR/lib/sleep-inhibit.sh" 2>/dev/null; then aq_sleep_inhibit_prefix "$id"; else AQ_INHIBIT_PREFIX=(); echo "WARN: sleep-inhibit.sh not sourceable; task runs without an idle inhibitor" >&2; fi
-        "${AQ_INHIBIT_PREFIX[@]}" "${cmd[@]}" > "$output_file" 2>&1 </dev/null &
+        # A signal before the provider pid is recorded only sets a flag (the exit traps would otherwise run
+        # with PROVIDER_PID empty and orphan the provider); it is replayed right after the pid is known.
+        CANCEL_REQUESTED=""
+        trap 'CANCEL_REQUESTED=143' TERM
+        trap 'CANCEL_REQUESTED=130' INT
+        setsid "${AQ_INHIBIT_PREFIX[@]}" "${cmd[@]}" > "$output_file" 2>&1 </dev/null &
         provider_pid=$!; PROVIDER_PID=$provider_pid
         reg_update "$id" "pid=$provider_pid" "wrapper_pid=$$" \
             "heartbeat_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" || true
@@ -516,6 +538,10 @@ ${findings_block}${prompt}"
         HEARTBEAT_PID=$!
         tail -n +1 -s 0.1 -f "$output_file" 2>/dev/null &
         tail_pid=$!; TAIL_PID=$tail_pid
+        # every helper pid is recorded: from here a signal exits and the EXIT trap stops them all
+        trap 'exit 143' TERM
+        trap 'exit 130' INT
+        [[ -z "$CANCEL_REQUESTED" ]] || exit "$CANCEL_REQUESTED"
         wait "$provider_pid" || exit_code=$?
         # tail --pid cannot be relied on (zombie/already-reaped races); give it one
         # poll interval to flush the final bytes, then stop it explicitly.
@@ -524,7 +550,12 @@ ${findings_block}${prompt}"
         wait "$tail_pid" 2>/dev/null || true
         kill "$HEARTBEAT_PID" 2>/dev/null || true
         wait "$HEARTBEAT_PID" 2>/dev/null || true
+        # unresolved: leave PROVIDER_PID set; the EXIT trap retries, records cleanup_unresolved, keeps the slot
+        pgroup_stop_verified "$provider_pid" || exit 70
         HEARTBEAT_PID=""; PROVIDER_PID=""; TAIL_PID=""
+        # Free the slot before the terminal row is visible (see worker); a slot-less
+        # --force-budget run has SLOT_FD empty and release is a no-op.
+        unlock_slot
         if [[ "$exit_code" -eq 0 ]]; then
             record_terminal "done" 0 "completed"
             audit_event_end "claude" "$id" "success" "0" "completed: ${prompt:0:100}" "$role" || true
@@ -546,7 +577,7 @@ ${findings_block}${prompt}"
         if source "$SCRIPT_DIR/lib/sleep-inhibit.sh" 2>/dev/null; then aq_sleep_inhibit_prefix "$id"; else AQ_INHIBIT_PREFIX=(); echo "WARN: sleep-inhibit.sh not sourceable; task runs without an idle inhibitor" >&2; fi
         cmd=(bash "$SCRIPT_PATH" --internal-ledger-run "$id" "${cmd[@]}")
         # own session: `aq-delegation-registry stop` signals the whole group, never the caller's
-        setsid nohup "${AQ_INHIBIT_PREFIX[@]}" bash "$SCRIPT_DIR/lib/claude-background-worker.sh" \
+        AQ_SLOT_FD="$SLOT_FD" setsid nohup "${AQ_INHIBIT_PREFIX[@]}" bash "$SCRIPT_DIR/lib/claude-background-worker.sh" \
             "$output_file" "$_audit_helper" "$_coord_url" "$REGISTRY" "$id" "$role" "$prompt" \
             "${cmd[@]}" </dev/null >> "$output_file" 2>&1 &
         local pid=$!
