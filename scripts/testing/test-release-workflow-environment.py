@@ -92,11 +92,13 @@ def _expr_end(text: str, start: int) -> int:
     return -1
 
 
-def _reads_secrets(obj: object) -> bool:
+def _reads_secrets(obj: object, job: bool = False) -> bool:
     """True if any `${{ ... }}` expression names the `secrets` context (any case, dot/bracket/whole-context form),
-    or any mapping has a `secrets` key (`secrets:` / `secrets: inherit`)."""
+    or a reusable-workflow job (`job=True`, has `uses`) has its own case-sensitive `secrets` key."""
     if isinstance(obj, dict):
-        return any(str(k).lower() == "secrets" or _reads_secrets(v) for k, v in obj.items())
+        if job and "uses" in obj and "secrets" in obj:
+            return True
+        return any(_reads_secrets(v) for v in obj.values())
     if isinstance(obj, list):
         return any(_reads_secrets(v) for v in obj)
     if not isinstance(obj, str):
@@ -107,7 +109,9 @@ def _reads_secrets(obj: object) -> bool:
         stop = len(obj) if end == -1 else end
         if _has_token(obj, pos + 3, stop):
             return True
-        pos = obj.find("${{", pos + 3)
+        if end == -1:
+            break
+        pos = obj.find("${{", end + 2)
     return False
 
 
@@ -127,7 +131,7 @@ def findings(doc: dict) -> list[str]:
             errs.append(f"job {name} is not a mapping")
             continue
         sensitive = (
-            _reads_secrets(job)
+            _reads_secrets(job, job=True)
             or _has_id_token_write(job.get("permissions"))
         )
         required = sensitive or name in PUBLISH_JOBS
@@ -170,7 +174,7 @@ def _self_check() -> list[str]:
            "top-level permissions grant id-token")
     expect("top-level secrets", lambda d: d.update({"env": {"T": "${{ secrets.X }}"}}),
            "top-level workflow config reads secrets")
-    expect("secrets: inherit key", lambda d: d["jobs"]["validate"].update({"secrets": "inherit"}),
+    expect("secrets: inherit key", lambda d: d["jobs"]["validate"].update({"uses": "o/r/.github/workflows/w.yml@v1", "secrets": "inherit"}),
            "job validate needs environment")
     for form in (
         "${{ secrets.NPM_TOKEN }}",
@@ -195,11 +199,16 @@ def _self_check() -> list[str]:
         "${{ github.event['secrets'] }}",
         "${{ vars.secrets }}",
         "the secrets are in the vault ${{ github.sha }}",
+        "${{ contains('example ${{ secrets.X }}', 'example') }}",
     ):
         clean = _synthetic()
         clean["jobs"]["validate"]["env"] = {"T": form}
         if findings(clean):
             fails.append(f"non-secret expression {form!r} must not trigger: {findings(clean)}")
+    clean = _synthetic()
+    clean["jobs"]["validate"]["env"] = {"SECRETS": "disabled"}
+    if findings(clean):
+        fails.append(f"env key SECRETS must not trigger: {findings(clean)}")
     return fails
 
 

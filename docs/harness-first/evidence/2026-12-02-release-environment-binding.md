@@ -123,15 +123,15 @@ the `if:` conditions alone, which is the state the secrets audit flagged.
 No hints were consulted for this slice. No hint feedback to report.
 
 ## Manifest merge defect (2026-12-10)
-The original ci-checks.json hunk added id/cmd/paths for release-workflow-environment-test without an opening brace, so the keys landed inside the contracts-ci-trust-test object (JSON last-key-wins clobbered that check and the new id never registered; CI: check-ci-test-coverage FAIL, which was the parity-scorecard-gate failure). Fixed as a separate object; guard added: test-ci-checks-manifest.py test_no_duplicate_json_keys (rejects duplicate keys). After the fix: run-ci-checks --only release-workflow-environment-test and --only contracts-ci-trust-test both PASS; tier0.d/check-ci-test-coverage PASS.
+The original ci-checks.json hunk added id/cmd/paths for release-workflow-environment-test without an opening brace, so the keys landed inside the contracts-ci-trust-test object (the new keys sat before the contracts-ci-trust-test keys, so JSON last-key-wins kept contracts-ci-trust-test's id and the new id never registered; CI: check-ci-test-coverage FAIL, which was the parity-scorecard-gate failure). Fixed as a separate object; guard added: test-ci-checks-manifest.py test_no_duplicate_json_keys (rejects duplicate keys). After the fix: run-ci-checks --only release-workflow-environment-test and --only contracts-ci-trust-test both PASS; tier0.d/check-ci-test-coverage PASS.
 
-Duplicate-key guard evidence (2026-12-10): a fixture reproducing the defect (the new check's keys inside the
-contracts-ci-trust-test object, no opening brace) is silently accepted by plain `json.loads` (only the last `id`
+Duplicate-key guard evidence (2026-12-10): a fixture reproducing the defect (the new check's keys ahead of the
+contracts-ci-trust-test keys in one object, no opening brace) is silently accepted by plain `json.loads` (only the last `id`
 survives) and rejected by the guard's `object_pairs_hook`:
 
 ```
 $ python3 -I .agents/tmp/dupkey_fixture.py
-plain json.loads (silent): ['release-workflow-environment-test']
+plain json.loads (silent): ['contracts-ci-trust-test']
 guard hook rejects fixture: duplicate JSON key 'id'
 ```
 
