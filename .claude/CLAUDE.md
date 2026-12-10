@@ -15,7 +15,7 @@ Owner: hyperd · Stack: NixOS flake, FastAPI/aiohttp, llama.cpp, Redis, Postgres
 ```bash
 aq-resume                         # FIRST: check for active task state after compaction
 aq-prime                          # progressive disclosure onboarding
-aq-session-start --task "<task>"  # mandatory context hydration
+aq-session-start --task "<task>"  # auto-started at session start; re-run with the specific task when it changes
 ```
 
 After compaction / 401 failure, read `aq-resume` output (objective, phase, todos, uncommitted changes) first. On a new task, immediately write/update `.agent/collaboration/RESUME.json` (compaction anchor).

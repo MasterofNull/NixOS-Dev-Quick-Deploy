@@ -74,7 +74,7 @@ Trivial single-line fixes may skip to VALIDATE, but never skip DOC-UPDATE or COM
 
 ```bash
 aq-prime                                     # orientation (available for AI tool calls)
-aq-session-start --task "<task>"             # mandatory context hydration (lessons + hints + memory)
+aq-session-start --task "<task>"             # auto-started at session start; re-run when the task changes
 aq-hints "<task summary>" --format=json      # ranked workflow guidance
 aq-qa 0                                      # health check — know what's live
 aq-context-bootstrap --task "<task>"         # minimal context + entrypoint
