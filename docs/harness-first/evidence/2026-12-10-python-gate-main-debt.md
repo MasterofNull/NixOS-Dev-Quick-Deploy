@@ -13,6 +13,25 @@ files the merging PR never touched. Clear the debt at the producer without editi
   python-type-gate line); tier0 runs it only on staged files. The baseline therefore grew unchecked until a merge commit staged the whole tree.
   Wiring it into CI needs a runner that can build basedpyright/ruff (the gate builds them from the flake pin when not on PATH); tracked as a follow-up.
 
+## Workflow/Session IDs
+
+- Implementer: `Simurg@claude/sonnet#aa34667` (Claude Sonnet 5.5, bounded implementer subagent); dispatching orchestrator: the main conversation.
+- Slice claim `main-pytype-debt` (`aq-slice-claim`), branch `fix/python-gate-main-debt` from origin/main 704f91bdd, worktree `.claude/worktrees/main-pytype-debt`.
+- No workflow run id: the slice was opened from a coordinator message after a merge-commit tier0 failure on PR #933.
+
+## Delegation Decision
+
+Bounded mechanical slice (typing/lint fixes, one test) taken by a Sonnet-tier implementer under Rule 17; the orchestrator did not self-implement. Local Qwen was not used:
+the fixes touch the switchboard runtime and several test loaders and needed the full gate loop (basedpyright, ruff, the switchboard test suites) on the real tree.
+Review by a lane other than the author is requested at landing.
+
+## Commands Executed
+
+- `scripts/governance/run-ci-checks.sh --all --only python-type-gate` on a clean origin/main worktree (fails), and `scripts/governance/check-python-types.py --all` after the fixes (passes).
+- `gh run list` / `gh run view --log` on the latest main "Test & Quality Assurance" run to confirm no workflow runs python-type-gate.
+- The touched test files run directly (`python3 scripts/testing/<file>`, pytest for test_query_quality_cache), `scripts/testing/test-local-inference-l2b.py`,
+  `scripts/governance/tier0-validation-gate.sh --pre-commit`, and `scripts/testing/check-harness-first-pr-evidence-gate.sh` for this evidence file.
+
 ## Changes (no baseline edit, no ignore comments)
 - `ai-stack/switchboard/switchboard.py`: `zip(..., strict=True)` on the centroid build and score dot product (dimensions are checked equal just before);
   `_route_embeddings` raises `RuntimeError` and `_break_route_tie` returns `None` when the embed client is not initialised.
@@ -34,3 +53,8 @@ Revert the commit; no data or config migration is involved.
 ## Residual Risk
 `zip(strict=True)` raises `ValueError` on mismatched vector lengths instead of truncating; the scoring path already rejects dimension changes first.
 The CI gap stays until the check is wired into a runner that can build the tools.
+
+## Hint Feedback
+
+No aq-hints query was made for this slice and no hint was consumed, so there is no hint feedback to record. Friction recorded instead: the staged python gate only
+bites on merge commits and CI never runs the whole-tree gate (see Root cause), so the baseline drifted silently.
