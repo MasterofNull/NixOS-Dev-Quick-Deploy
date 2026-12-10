@@ -414,7 +414,17 @@
     # restores the disko-test-only settings that trade-off loses.
     checks.x86_64-linux = let
       checkPkgs = mkPkgs nixpkgs "x86_64-linux";
-      diskoTestLib = inputs.disko.lib.testLib;
+      # disko's exported lib wires its test framework to disko's OWN nixpkgs pin.
+      # Rebuild it on OUR nixpkgs so the NixOS test driver and the pkgs/golden
+      # profile under test come from one nixpkgs (disko's newer pin made the two
+      # disagree: infinite recursion in testScriptString after the 2026-12-03 refresh).
+      diskoTestLib =
+        (import (inputs.disko + "/lib") {
+          inherit (nixpkgs) lib;
+          makeTest = import (nixpkgs + "/nixos/tests/make-test-python.nix");
+          eval-config = import (nixpkgs + "/nixos/lib/eval-config.nix");
+          qemu-common = import (nixpkgs + "/nixos/lib/qemu-common.nix");
+        }).testLib;
       diskoConfigs = {
         plain = ./nix/hosts/aqos-install-vm/disko-plain.nix;
         luks = ./nix/hosts/aqos-install-vm/disko-luks.nix;
