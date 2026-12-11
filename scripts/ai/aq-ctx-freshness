@@ -118,8 +118,11 @@ check_graph() {
     printf '[ctx-freshness] FRESH: graph scanned %s\n' "$graph_timestamp"
 }
 
+# Graph builds peg every core; git hooks fire on every checkout/merge in every worktree. One build per
+# repo (shared lock in the common git dir), debounced, at lowest CPU/IO priority.
 ensure_graph() {
-    local log_path
+    local log_path common lock stamp debounce
+    local -a prefix=() launcher=()
 
     if check_graph; then
         return 0
@@ -129,10 +132,30 @@ ensure_graph() {
     fi
 
     log_path="$(git -C "$repo_root" rev-parse --git-path lean-ctx-graph-build.log)"
+    common="$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)"
+    lock="${common}/lean-ctx-graph-build.lock"
+    stamp="${lock}.stamp"
+    debounce="${AQ_CTX_FRESHNESS_DEBOUNCE_S:-900}"
+
+    command -v nice >/dev/null 2>&1 && prefix+=(nice -n 19)
+    command -v ionice >/dev/null 2>&1 && prefix+=(ionice -c 3)
+    launcher=(bash -c '
+        stamp="$1"
+        debounce="$2"
+        shift 2
+        now="$(date +%s)"
+        mtime="$(stat -c %Y "$stamp" 2>/dev/null || echo 0)"
+        if (( now - mtime < debounce )); then
+            exit 0
+        fi
+        : >"$stamp" 2>/dev/null
+        exec "$@"
+    ' _ "$stamp" "$debounce" "$lean_ctx_bin" graph build)
+    command -v flock >/dev/null 2>&1 && launcher=(flock -n "$lock" "${launcher[@]}")
     if command -v setsid >/dev/null 2>&1; then
-        (cd "$repo_root" && nohup setsid "$lean_ctx_bin" graph build >>"$log_path" 2>&1 </dev/null &) || true
+        (cd "$repo_root" && RAYON_NUM_THREADS="${AQ_CTX_GRAPH_THREADS:-2}" nohup setsid "${prefix[@]}" "${launcher[@]}" >>"$log_path" 2>&1 </dev/null &) || true
     else
-        (cd "$repo_root" && nohup "$lean_ctx_bin" graph build >>"$log_path" 2>&1 </dev/null &) || true
+        (cd "$repo_root" && RAYON_NUM_THREADS="${AQ_CTX_GRAPH_THREADS:-2}" nohup "${prefix[@]}" "${launcher[@]}" >>"$log_path" 2>&1 </dev/null &) || true
     fi
     printf '[ctx-freshness] REFRESHING: background graph build started (log: %s)\n' "$log_path"
     return 0

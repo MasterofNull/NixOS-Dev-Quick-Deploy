@@ -21,3 +21,4 @@ prometheus_client
 qdrant-client
 rfc3987
 fido2
+psycopg[binary]

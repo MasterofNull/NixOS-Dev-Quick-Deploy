@@ -45,3 +45,20 @@ remote_profiles:
     - "remote-coding"
     - "remote-reasoning"
     - "remote-tool-calling"
+
+switchboard_semantic:
+  threshold: 0.65
+  margin_threshold: 0.08
+  exemplars:
+    local-fast:
+      - "Summarize these meeting notes in three bullets."
+      - "What does this error message mean?"
+    local-coding:
+      - "Write a Python function that groups rows by date."
+      - "Fix the failing unit test for this parser."
+    local-tool-calling:
+      - "Use the calendar tool to find my next meeting."
+      - "Call the weather tool for the current forecast."
+    remote-complex/reasoning:
+      - "Compare migration strategies across three services with conflicting constraints."
+      - "Reason through competing explanations and design experiments to distinguish them."

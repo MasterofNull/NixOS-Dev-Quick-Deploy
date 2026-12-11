@@ -9,6 +9,7 @@ import logging
 import json
 import subprocess
 import os
+import re
 from pathlib import Path
 from datetime import datetime, timedelta
 
@@ -19,7 +20,7 @@ router = APIRouter()
 # Configuration
 REPO_ROOT = os.getenv('REPO_ROOT', os.getcwd())
 SECURITY_LIB_DIR = Path(REPO_ROOT) / "lib" / "security"
-AUDIT_LOGGER_SCRIPT = SECURITY_LIB_DIR / "audit-logger.py"
+AUDIT_LOGGER_SCRIPT = Path(REPO_ROOT) / "lib" / "cross-cutting" / "security" / "audit-logger.py"
 SECURITY_SCAN_DIR = Path(REPO_ROOT) / ".agent" / "security" / "scans"
 SECURITY_REPORTS_DIR = Path(REPO_ROOT) / ".agent" / "security" / "reports"
 COMPLIANCE_REPORTS_DIR = Path(REPO_ROOT) / ".agent" / "security" / "compliance" / "reports"
@@ -61,19 +62,41 @@ def run_security_scanner(command: List[str]) -> dict:
 
 def run_audit_logger(action: str, **kwargs) -> dict:
     """Run audit logger Python script"""
+    query_flags = {
+        "event_type": "--event-type",
+        "actor": "--actor",
+        "severity": "--severity",
+        "limit": "--limit",
+        "offset": "--offset",
+    }
+    if action == "query" and kwargs.keys() <= query_flags.keys():
+        cmd = ["python3", str(AUDIT_LOGGER_SCRIPT), "--action", "query"]
+    elif action == "stats" and not kwargs:
+        cmd = ["python3", str(AUDIT_LOGGER_SCRIPT), "--action", "stats"]
+    else:
+        return {"error": "Unsupported audit logger action or option"}
+
+    for key, value in kwargs.items():
+        if value is None:
+            continue
+        if key == "limit":
+            valid = type(value) is int and 1 <= value <= 1000
+        elif key == "offset":
+            valid = type(value) is int and value >= 0
+        else:
+            valid = isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_@./:+][A-Za-z0-9_@./:+ -]*", value)
+        if not valid:
+            return {"error": f"Invalid audit logger {key}"}
+        cmd.extend([query_flags[key], str(value)])
+
     try:
-        cmd = ["python3", str(AUDIT_LOGGER_SCRIPT), "--action", action]
-
-        for key, value in kwargs.items():
-            if value is not None:
-                cmd.extend([f"--{key.replace('_', '-')}", str(value)])
-
         result = subprocess.run(
             cmd,
             capture_output=True,
             text=True,
             timeout=10,
-            cwd=REPO_ROOT
+            cwd=REPO_ROOT,
+            shell=False,
         )
 
         if result.returncode != 0:

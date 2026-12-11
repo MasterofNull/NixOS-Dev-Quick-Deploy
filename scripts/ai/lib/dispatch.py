@@ -164,6 +164,13 @@ try:
 except ImportError:
     _slot_queue = None  # type: ignore[assignment]
 
+# SMALL_RESIDENT routing (model_tier). Optional import — absence leaves every request on the main model.
+try:
+    # contract: D01
+    import model_tier as _model_tier  # type: ignore  # noqa: E402
+except ImportError:
+    _model_tier = None  # type: ignore[assignment]
+
 # Agentic auto-assignment: role/band/task_class/skill hints inferred from the
 # task itself so callers need no manual flags. AUTO_ASSIGN=0 disables.
 try:
@@ -587,8 +594,27 @@ class DirectRunner:
         progress_file = Path(str(output_file) + ".progress.json")
         _start = time.monotonic()
         _queued_run_id = None
+        messages = _prepend_grounding([], config)
+        messages.append({"role": "user", "content": prompt})
+        payload = build_llama_payload(
+            messages,
+            max_tokens=config.max_tokens,
+            stream=True,
+            role=config.role,
+            task_type=config.task_type,
+        )
+        _task_class = _auto_assign.infer_task_class(prompt) if _auto_assign is not None else None
+        prompt_chars = sum(len(message["content"]) for message in payload["messages"])
+        _small_url = (
+            _model_tier.small_resident_url(_task_class, payload["max_tokens"], prompt_chars)
+            if _model_tier is not None
+            else None
+        )
+        _llama_url = _small_url or config.llama_url
+        if _small_url:
+            print(f"[dispatch] tier=SMALL_RESIDENT task_class={_task_class} url={_small_url}", file=sys.stderr)
         try:
-            if _slot_queue is not None and _slot_queue.enabled():
+            if not _small_url and _slot_queue is not None and _slot_queue.enabled():
                 # F2.5 path: banded queue (P1/P2/P3 + aging) with typed
                 # backpressure. LOCAL_DELAYED keeps the lane queued
                 # (never-skip-local); only deadline exhaustion rejects.
@@ -604,15 +630,14 @@ class DirectRunner:
                 _slot_queue.acquire(
                     _REPO_ROOT,
                     _queued_run_id,
-                    config.llama_url,
+                    _llama_url,
                     config.timeout_secs,
-                    task_class=(_auto_assign.infer_task_class(prompt)
-                                if _auto_assign is not None else None),
+                    task_class=_task_class,
                     expected_infer_s=config.max_tokens / _LOCAL_TOK_PER_SEC,
                     on_wait=_on_wait,
                 )
             else:
-                wait_for_slot(config.llama_url, config.timeout_secs)
+                wait_for_slot(_llama_url, config.timeout_secs)
         except SlotWaitTimeout as exc:
             elapsed = time.monotonic() - _start
             output_file.parent.mkdir(parents=True, exist_ok=True)
@@ -651,15 +676,6 @@ class DirectRunner:
                 except Exception:
                     pass
 
-        messages = _prepend_grounding([], config)
-        messages.append({"role": "user", "content": prompt})
-        payload = build_llama_payload(
-            messages,
-            max_tokens=config.max_tokens,
-            stream=True,
-            role=config.role,
-            task_type=config.task_type,
-        )
         # Commit-review verdicts are machine-read (aq-land, aq-review-receipt). Opt-in only: other reviewer calls (rsi_convene) want free text.
         _verdict_schema = (
             REVIEW_VERDICT_SCHEMA
@@ -670,7 +686,7 @@ class DirectRunner:
         _constrained = "response_format" in payload
 
         req = urllib.request.Request(
-            f"{config.llama_url}/v1/chat/completions",
+            f"{_llama_url}/v1/chat/completions",
             data=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"},
             method="POST",

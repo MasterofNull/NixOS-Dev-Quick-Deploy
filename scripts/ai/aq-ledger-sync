@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""aq-ledger-sync: copy the main checkout's append-only ledger dirt into one PR. Never mutates the main checkout.
+
+Acts only when every tracked change in the live main checkout is a file listed in config/ledger-sync.json.
+Any other tracked change -> refuse and list it. Untracked files are reported, never touched.
+Flow (one flock around the whole run): fetch -> retire landed leftovers -> plan per-file merges ->
+worktree+branch from fetched origin/main -> tier0 --pre-commit && git commit -> aq-land (--allow-docs-only --lanes local,codex; no ledger fast
+lane exists and author-lane is never faked). The checkout is read-only here: it catches up when it next pulls main.
+Merge kinds: union = line-wise 3-way union (append-only text/JSONL); verbatim-if-base-unchanged = take the local
+file as-is only when origin/main still has the base the local copy derived from. A conflict alerts and stops the
+run. A leftover worktree is retired only when clean and its sync commit is verified on the fetched main branch.
+
+Usage: aq-ledger-sync [--repo DIR] [--dry-run] [--no-gate] [--no-land]
+Kill switch: AQ_LEDGER_SYNC=0. Run as the checkout owner. Merge conflicts exit nonzero.
+"""
+from __future__ import annotations
+try:  # aq-usage-hook
+    import importlib.util as _aqu, os as _aqo
+    _aqs = _aqu.spec_from_file_location("aq_usage", _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"))  # contract: D20
+    _aqm = _aqu.module_from_spec(_aqs); _aqs.loader.exec_module(_aqm); _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter
+from pathlib import Path
+
+TAG = "[aq-ledger-sync]"
+CONFIG_REL = "config/ledger-sync.json"
+OPS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG")
+
+
+def say(msg: str) -> None:
+    print(f"{TAG} {msg}", flush=True)
+
+
+def git(repo: Path, *args: str, check: bool = True, stdin: str | None = None) -> str:
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, input=stdin)
+    if check and r.returncode:
+        raise RuntimeError(f"git {' '.join(args[:3])} failed: {r.stderr.strip() or r.stdout.strip()}")
+    return r.stdout
+
+
+def git_bytes(repo: Path, *args: str) -> bytes | None:
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
+    return r.stdout if r.returncode == 0 else None
+
+
+def load_config(repo: Path, upstream: str) -> dict:
+    p = repo / CONFIG_REL
+    if not p.is_file():  # fresh checkout may lag origin/main by this very config
+        raw = git_bytes(repo, "show", f"{upstream}:{CONFIG_REL}")
+        if raw is None:
+            raise RuntimeError(f"{CONFIG_REL} missing")
+        return json.loads(raw)
+    return json.loads(p.read_text())
+
+
+def dirty_state(repo: Path) -> tuple[dict[str, str], list[str]]:
+    """Return tracked paths with their Git status and untracked paths."""
+    out = git(repo, "--no-optional-locks", "status", "--porcelain=v1", "--no-renames", "-z", "-uno")
+    tracked = {entry[3:]: entry[:2] for entry in out.split("\0") if entry}
+    untracked = [p for p in git(repo, "ls-files", "-o", "--exclude-standard", "--directory", "--no-empty-directory").splitlines() if p]
+    return dict(sorted(tracked.items())), untracked
+
+
+def _merge_file_union(base: bytes, ours: bytes, theirs: bytes) -> bytes:
+    with tempfile.TemporaryDirectory() as td:
+        paths = []
+        for name, data in (("ours", ours), ("base", base), ("theirs", theirs)):
+            p = Path(td) / name
+            p.write_bytes(data)
+            paths.append(str(p))
+        r = subprocess.run(["git", "merge-file", "-p", "--union", *paths], capture_output=True)
+        if r.returncode < 0 or r.returncode > 127:
+            raise RuntimeError("git merge-file failed")
+        return r.stdout
+
+
+def merge_content(kind: str, base: bytes | None, origin: bytes | None, local: bytes) -> bytes | None:
+    """Merged file bytes for one ledger, or None when reconciliation needs intervention."""
+    if origin is None:
+        return local if base is None else None
+    if kind == "union":
+        base = base or b""
+        if local.startswith(base) and (not base or base.endswith(b"\n")):
+            appended = Counter(local[len(base):].splitlines(keepends=True))
+            landed = Counter(origin.splitlines(keepends=True)) - Counter(base.splitlines(keepends=True))
+            if appended <= landed:
+                return origin
+        return _merge_file_union(base, origin, local)
+    if kind == "verbatim-if-base-unchanged":
+        return local if origin == base else None
+    return None
+
+
+def alert_conflict(paths: list[str]) -> None:
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+        import attention_queue as aq
+        aq.push("aq-ledger-sync", "medium", "human_gate", title=f"Ledger sync conflict: {len(paths)} file(s)",
+                detail="origin/main changed these ledgers since the local copy was made; nothing was dropped or synced: " + ", ".join(paths),
+                proposed_action="Land the ledger change by hand in a slice PR (or let the checkout pull main, then re-append).",
+                dedup_key="ledger-sync-conflict")
+    except Exception as exc:  # alert path must never fail the run
+        say(f"note: conflict alert not pushed ({type(exc).__name__})")
+
+
+def run_cmd(cmd: list[str], cwd: Path) -> int:
+    say("run: " + " ".join(cmd))
+    return subprocess.run(cmd, cwd=cwd).returncode
+
+
+def retire(repo: Path, wt: Path, branch: str) -> bool:
+    if git(wt, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal"):
+        say(f"skip: retained dirty sync worktree {wt}")
+        return False
+    try:
+        git(repo, "worktree", "remove", str(wt))
+        git(repo, "branch", "-D", branch)
+    except RuntimeError as exc:
+        say(f"note: could not retire {branch}: {exc}")
+        return False
+    return True
+
+
+def landed(repo: Path, branch: str, upstream: str) -> bool:
+    """Check the sync commit's paths or a merged PR for that exact head."""
+    tip = git(repo, "rev-parse", "--verify", f"refs/heads/{branch}", check=False).strip()
+    stamp = branch.removeprefix("chore/ledger-sync-")
+    subject = f"chore(ledger): sync agent-appended ledgers from the live checkout ({stamp})"
+    if not tip:
+        return False
+    sync_commit = git(repo, "log", "--first-parent", "--no-merges", "-1", "--format=%H", tip).strip()
+    if not sync_commit or git(repo, "show", "-s", "--format=%s", sync_commit).rstrip("\n") != subject:
+        return False
+    parents = git(repo, "show", "-s", "--format=%P", sync_commit).split()
+    if len(parents) != 1:
+        return False
+    if sync_commit == tip:
+        changed = git_bytes(repo, "diff-tree", "--no-commit-id", "-r", "--name-only", "--no-renames", "-z", parents[0], tip)
+        if not changed:
+            return False
+        paths = [os.fsdecode(path) for path in changed.split(b"\0") if path]
+        expected = git_bytes(repo, "--literal-pathspecs", "ls-tree", "-z", tip, "--", *paths)
+        actual = git_bytes(repo, "--literal-pathspecs", "ls-tree", "-z", upstream, "--", *paths)
+        if expected is not None and expected == actual:
+            return True
+    try:
+        g = subprocess.run(["gh", "pr", "view", branch, "--json", "state,baseRefName,headRefOid,mergeCommit"],
+                           capture_output=True, text=True, timeout=30, cwd=repo)
+        if g.returncode:
+            return False
+        pr = json.loads(g.stdout)
+        if pr["state"] != "MERGED" or pr["baseRefName"] != "main" or pr["headRefOid"] != tip:
+            return False
+        merge_commit = pr["mergeCommit"]["oid"]
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        return False
+    if not isinstance(merge_commit, str) or len(merge_commit) != len(upstream) or any(
+        digit not in "0123456789abcdef" for digit in merge_commit
+    ):
+        return False
+    return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", "--", merge_commit, upstream],
+                          capture_output=True).returncode == 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--repo", default=os.environ.get("AQ_LEDGER_SYNC_REPO", ""))
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-gate", action="store_true", help="skip tier0 --pre-commit (tests only)")
+    ap.add_argument("--no-land", action="store_true", help="stop after the local commit")
+    a = ap.parse_args()
+
+    if os.environ.get("AQ_LEDGER_SYNC", "1") == "0":
+        say("skip: disabled by kill switch (AQ_LEDGER_SYNC=0)")
+        return 0
+    if os.geteuid() == 0:
+        say("ERROR: refusing to run as root")
+        return 1
+    repo = Path(a.repo or git(Path(__file__).resolve().parent, "rev-parse", "--show-toplevel").strip())
+    gitdir = Path(git(repo, "rev-parse", "--absolute-git-dir").strip())
+
+    lock_fd = os.open(gitdir / "aq-ledger-sync.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            say("skip: another aq-ledger-sync run holds the lock")
+            return 0
+        return sync(a, repo, gitdir)
+    finally:
+        os.close(lock_fd)
+
+
+def sync(a: argparse.Namespace, repo: Path, gitdir: Path) -> int:
+    if git(repo, "symbolic-ref", "-q", "--short", "HEAD", check=False).strip() != "main":
+        say("skip: not on main")
+        return 0
+    for m in OPS:
+        if (gitdir / m).exists():
+            say(f"skip: operation in progress ({m})")
+            return 0
+
+    try:
+        git_fetch = subprocess.run(
+            ["git", "-C", str(repo), "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin",
+             "+refs/heads/main:refs/remotes/origin/main"],
+            capture_output=True, text=True, timeout=60, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except subprocess.TimeoutExpired:
+        say("ERROR: fetch of origin/main timed out")
+        return 1
+    if git_fetch.returncode:
+        say(f"ERROR: cannot fetch origin/main: {git_fetch.stderr.strip()}")
+        return 1
+    upstream = git(repo, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}").strip()
+    base = git(repo, "rev-parse", "--verify", "HEAD^{commit}").strip()
+
+    cfg = load_config(repo, upstream)
+    ledgers = {f["path"]: f["merge"] for f in cfg["files"]}
+    tracked, untracked = dirty_state(repo)
+    outside = [p for p in tracked if p not in ledgers]
+    if untracked:
+        say(f"note: {len(untracked)} untracked path(s) not covered by .gitignore (not touched): {', '.join(untracked[:5])}")
+    if outside:
+        say(f"refuse: tracked changes outside the ledger allowlist ({len(outside)}): {', '.join(outside[:8])}")
+        return 0
+    wt_root = repo / ".agents" / "delegation" / "worktrees"
+    pending = []
+    for old in sorted(wt_root.glob("ledger-sync-*")) if wt_root.is_dir() else []:
+        ob = f"chore/ledger-sync-{old.name[len('ledger-sync-'):]}"
+        if git(old, "symbolic-ref", "-q", "HEAD", check=False).strip() == f"refs/heads/{ob}" and landed(repo, ob, upstream):
+            if a.dry_run:
+                say(f"dry-run: would retire landed leftover {old}")
+                continue
+            if retire(repo, old, ob):
+                say(f"retired landed leftover {old}")
+                continue
+        pending.append(old)
+    if pending:
+        say(f"ERROR: previous sync still pending ({pending[0]}); inspect the retained worktree before retrying")
+        return 1
+    if not tracked:
+        say("clean: no ledger changes")
+        return 0
+
+    plan, conflicts = {}, []
+    for path, status in tracked.items():
+        fp = repo / path
+        if fp.resolve() != repo.resolve() / path:
+            say(f"refuse: ledger {path} is a symlink or resolves outside the checkout")
+            return 0
+        if not fp.is_file():
+            say(f"refuse: ledger {path} deleted locally")
+            return 0
+        relative = Path(path)
+        upstream_entries = git(repo, "ls-tree", upstream, "--", path, *(
+            str(parent) for parent in relative.parents if parent != Path(".")
+        ))
+        if any(entry.split(" ", 1)[0] not in {"040000", "100644", "100755"}
+               for entry in upstream_entries.splitlines()):
+            say(f"refuse: upstream ledger {path} has a symlink or unsupported Git entry")
+            return 1
+        base_content = git_bytes(repo, "show", f"{base}:{path}")
+        origin_content = git_bytes(repo, "show", f"{upstream}:{path}")
+        local = fp.read_bytes()
+        if status[0] != " ":
+            staged = git_bytes(repo, "show", f":{path}")
+            if staged != local and not (
+                ledgers[path] == "union" and staged is not None and local.startswith(staged)
+                and (not staged or staged.endswith(b"\n"))
+            ):
+                say(f"ERROR: ledger {path} has divergent staged and working copies; reconcile them before syncing")
+                return 1
+        if local in (base_content, origin_content):
+            continue
+        merged = merge_content(ledgers[path], base_content, origin_content, local)
+        if merged is None:
+            conflicts.append(path)
+        elif merged != origin_content:
+            plan[path] = merged
+    if conflicts:
+        say(f"conflict: origin/main changed {', '.join(conflicts)} since the local copy was made; not synced, nothing dropped")
+        if not a.dry_run:
+            alert_conflict(conflicts)
+        return 1
+    if not plan:
+        say("clean: no changes to sync against fetched origin/main")
+        return 0
+    if a.dry_run:
+        say("dry-run: would sync " + ", ".join(plan))
+        return 0
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    branch, wt = f"chore/ledger-sync-{stamp}", wt_root / f"ledger-sync-{stamp}"
+    git(repo, "worktree", "add", "-q", "-b", branch, str(wt), upstream)
+    for path, data in plan.items():
+        (wt / path).parent.mkdir(parents=True, exist_ok=True)
+        (wt / path).write_bytes(data)
+    git(wt, "add", "--", *plan)
+    if git(wt, "diff", "--cached", "--name-only").strip() == "":
+        say("clean: merged ledgers already equal origin/main; retiring worktree")
+        retire(repo, wt, branch)
+        return 0
+
+    out = wt / ".agents" / "delegation" / "outputs" / f"ledger-sync-{stamp}"
+    out.mkdir(parents=True, exist_ok=True)
+    files = "\n".join(f"- {p}" for p in plan)
+    msg = (f"chore(ledger): sync agent-appended ledgers from the live checkout ({stamp})\n\n"
+           f"Ledgers synced (config/ledger-sync.json):\n{files}\n\n"
+           "Root-cause note: agents append these tracked ledgers in the main checkout by rule and nothing\n"
+           "committed them, leaving a permanently dirty checkout; aq-ledger-sync lands them daily.\n\n"
+           "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n")
+    (out / "commit-msg.txt").write_text(msg)
+    (out / "pr-body.md").write_text(
+        "## Details\nAutomated ledger sync by aq-ledger-sync (allowlist: config/ledger-sync.json). "
+        f"Only these append-only ledgers changed:\n{files}\n\n"
+        "## What\nCopy the live checkout's uncommitted ledger appends onto origin/main.\n\n"
+        "## How\nPer-file union / verbatim-if-base-unchanged; gated by tier0 --pre-commit. The main checkout is never modified.\n\n"
+        "## Why\nOwner directive 2026-12-03: no build-up of uncommitted changes in the local checkout.\n\n"
+        "🤖 Generated with [Claude Code](https://claude.com/claude-code)\n")
+    if not a.no_gate:
+        if run_cmd(["bash", "scripts/governance/tier0-validation-gate.sh", "--pre-commit"], wt):
+            say(f"ERROR: tier0 failed; retained staged ledger changes in {wt}")
+            return 1
+    git(wt, "commit", "-q", "-F", str(out / "commit-msg.txt"))
+    say(f"committed {branch} ({len(plan)} ledger file(s))")
+    if a.no_land:
+        return 0
+    rc = run_cmd(["aq-land", "--title", f"chore(ledger): sync agent ledgers ({stamp})",
+                  "--body-file", str(out / "pr-body.md"), "--commit-msg-file", str(out / "commit-msg.txt"),
+                  "--allow-docs-only", "--lanes", "local,codex"], wt)
+    if rc:
+        say(f"ERROR: aq-land failed (rc={rc}); retained sync worktree for recovery: {wt}")
+        return 1
+    say(f"landed {branch}; local ledger edits remain in the checkout")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

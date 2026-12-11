@@ -2,6 +2,14 @@
   "version": 1,
   "description": "SSOT for CI-hard checks that run in seconds without network/services. CI workflows call scripts/governance/run-ci-checks.sh --all --only <id>; .githooks/pre-push runs --changed. Edit here, never inline the command in a workflow. Slow checks carry paths so --changed skips them; --all (CI) always runs them.",
   "test_timeouts": {
+    "scripts/testing/test-aq-update.py": {
+      "timeout_s": 360,
+      "reason": "41 tests that each build a scratch repo plus stub tree and run the real aq-update and pre-push scripts: measured 81 s wall standalone (33 s user + 36 s sys, no sleeps or network) at load 13-20 on 16 cores; the 120 s default leaves too little headroom under load. Allow roughly 4x the measured wall; follow-up: share one fixture repo across tests."
+    },
+    "scripts/testing/test-work-ledger.py": {
+      "timeout_s": 360,
+      "reason": "WrapperLedgerTest drives the real delegate-to-{codex,gemini,claude,local} wrappers across 4 lanes x 2 modes with stub providers: 34-66 s wall unloaded to moderate and 156 s at load ~35 (no network; the flock slot race that also made it fail was fixed in the production delegate-to-claude wrapper and worker, not in the test env). Allow over twice the worst observed wall; follow-up: virtual-clock the status polling."
+    },
     "scripts/testing/test-aq-land.py": {
       "timeout_s": 450,
       "reason": "161 subprocess-heavy landing tests: 104.9 s and 112.2 s unloaded-to-moderate, and still running at the 225 s cap (killed, wall=225.4 s) in a 4-worker tests-aq run at load 21 on 16 cores. Allow twice the worst observed wall time; follow-up: split or virtual-clock the file."
@@ -259,6 +267,20 @@
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },
     {
+      "id": "closure-changes-filter-test",
+      "cmd": "scripts/testing/test-closure-changes-filter.py",
+      "paths": [
+        ".github/workflows/security.yml",
+        "scripts/testing/test-closure-changes-filter.py"
+      ],
+      "needs": [
+        "python3",
+        "bash",
+        "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
       "id": "flake-validation-bounds-test",
       "cmd": "scripts/testing/test-flake-validation-bounds.py",
       "paths": [
@@ -357,6 +379,22 @@
         "python3"
       ],
       "ci_workflow": ".github/workflows/test.yml#syntax"
+    },
+    {
+      "id": "host-local-overrides",
+      "cmd": "scripts/testing/test-host-local-overrides.sh",
+      "paths": [
+        "flake.nix",
+        "flake.lock",
+        "nix/lib/host-local-modules.nix",
+        "scripts/maintenance/aq-deploy-current",
+        "scripts/testing/test-host-local-overrides.sh"
+      ],
+      "needs": [
+        "git",
+        "nix"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#flake-validation"
     },
     {
       "id": "activation-manifest-tests",
@@ -832,6 +870,8 @@
       "cmd": "scripts/testing/run-test-group.py tests-aq",
       "paths": [
         "scripts/maintenance/aq-main-sync",
+        "scripts/ai/aq-ledger-sync",
+        "config/ledger-sync.json",
         "scripts/testing/test-no-tmpfs-guard.py",
         "scripts/testing/run-test-group.py",
         "scripts/ai/lib/delegation-dir.sh",
@@ -845,6 +885,8 @@
         "scripts/ai/lib/merge_manifests.py",
         "scripts/ai/aq-context-packet",
         "scripts/ai/aq-gap-import",
+        "nix/modules/roles/ai-stack.nix",
+        "systemd/aidb-library-catalog-sync.service",
         "scripts/ai/aq-knowledge-import.sh",
         "scripts/ai/aq-ledger",
         "scripts/ai/aq-resume",
@@ -891,9 +933,13 @@
         "scripts/testing/test-aq-integrity-scan-contract.py",
         "scripts/testing/test-aq-land.py",
         "scripts/testing/test-aq-land-pre-review-gate.py",
+        "scripts/testing/test-aq-land-claim.py",
         "scripts/testing/test-aq-local-dogfood-run-guard.py",
         "scripts/testing/test-aq-local-review.py",
         "scripts/testing/test-aq-main-sync.py",
+        "scripts/testing/test-aq-ledger-sync.py",
+        "scripts/testing/test-checkout-dirt-alert.py",
+        "scripts/testing/test-ctx-freshness-single-flight.sh",
         "scripts/testing/test-aq-mcp-conformance.py",
         "scripts/testing/test-aq-model-switch-nixos.py",
         "scripts/testing/test-aq-oncalld.py",
@@ -999,9 +1045,13 @@
         "scripts/testing/test-aq-integrity-scan-contract.py",
         "scripts/testing/test-aq-land.py",
         "scripts/testing/test-aq-land-pre-review-gate.py",
+        "scripts/testing/test-aq-land-claim.py",
         "scripts/testing/test-aq-local-dogfood-run-guard.py",
         "scripts/testing/test-aq-local-review.py",
         "scripts/testing/test-aq-main-sync.py",
+        "scripts/testing/test-aq-ledger-sync.py",
+        "scripts/testing/test-checkout-dirt-alert.py",
+        "scripts/testing/test-ctx-freshness-single-flight.sh",
         "scripts/testing/test-aq-mcp-conformance.py",
         "scripts/testing/test-aq-model-switch-nixos.py",
         "scripts/testing/test-aq-oncalld.py",
@@ -1377,6 +1427,29 @@
       ]
     },
     {
+      "id": "tests-advisory-catalog",
+      "cmd": "scripts/testing/run-test-group.py tests-advisory-catalog",
+      "paths": [
+        "scripts/testing/run-test-group.py",
+        "scripts/testing/test-advisory-records.py",
+        "scripts/ai/lib/advisory_*.py",
+        "scripts/governance/tier0.d/check-advisory-catalog.sh",
+        "ai-stack/migrations/versions/20261209_01_advisory_catalog.py",
+        "config/advisory-origins.json",
+        "config/ci-test-requirements.txt"
+      ],
+      "tests": [
+        "scripts/testing/test-advisory-records.py"
+      ],
+      "needs": [
+        "python3",
+        "git",
+        "initdb",
+        "pg_ctl"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
       "id": "tests-misc-a-c",
       "cmd": "scripts/testing/run-test-group.py tests-misc-a-c",
       "paths": [
@@ -1455,6 +1528,7 @@
         "scripts/testing/test-ci-skill-bundle-smoke.py",
         "scripts/testing/test-claude-tmpdir-durable.py",
         "scripts/testing/test-cockpit-telemetry.py",
+        "scripts/testing/test-codeql-input-validation.py",
         "scripts/testing/test-collaborative-plan-persistence.py",
         "scripts/testing/test-commit-review-disposition-hook.py",
         "scripts/testing/test-complexity-lane-routing.py",
@@ -1555,6 +1629,7 @@
         "scripts/testing/test-ci-skill-bundle-smoke.py",
         "scripts/testing/test-claude-tmpdir-durable.py",
         "scripts/testing/test-cockpit-telemetry.py",
+        "scripts/testing/test-codeql-input-validation.py",
         "scripts/testing/test-collaborative-plan-persistence.py",
         "scripts/testing/test-commit-review-disposition-hook.py",
         "scripts/testing/test-complexity-lane-routing.py",
@@ -1644,6 +1719,7 @@
         "scripts/testing/test-frontier-scan-topic.py",
         "scripts/testing/test-frontier-sources.py",
         "scripts/testing/test-fs-integrity-monitor-bounded.py",
+        "scripts/testing/test-fs-integrity-false-positive.py",
         "scripts/testing/test-gate-checkout.py",
         "scripts/testing/test-gepa-prompt-compile.py",
         "scripts/testing/test-gitleaks-ci-parity.py",
@@ -1738,6 +1814,7 @@
         "scripts/testing/test-frontier-scan-topic.py",
         "scripts/testing/test-frontier-sources.py",
         "scripts/testing/test-fs-integrity-monitor-bounded.py",
+        "scripts/testing/test-fs-integrity-false-positive.py",
         "scripts/testing/test-gate-checkout.py",
         "scripts/testing/test-gepa-prompt-compile.py",
         "scripts/testing/test-gitleaks-ci-parity.py",
@@ -1821,6 +1898,7 @@
         "scripts/testing/test-model-optimization-advanced-runtime.py",
         "scripts/testing/test-model-optimization-implementation.py",
         "scripts/testing/test-model-probe-freshness.py",
+        "scripts/testing/test-model-safety-packaging.py",
         "scripts/testing/test-model-symlink-verification.sh",
         "scripts/testing/test-model-tier.py",
         "scripts/testing/test-model-tiering-health.py",
@@ -1828,7 +1906,8 @@
         "scripts/testing/test-multi-agent-collaboration.py",
         "scripts/testing/test-multi-agent-coordination.py",
         "scripts/testing/test-multi-modal-retrieval-ranking.py",
-        "scripts/testing/test-multidomain-sweeper.py"
+        "scripts/testing/test-multidomain-sweeper.py",
+        "scripts/testing/test-small-resident-embedder-consumers.py"
       ],
       "needs": [
         "python3",
@@ -1881,6 +1960,7 @@
         "scripts/testing/test-model-optimization-advanced-runtime.py",
         "scripts/testing/test-model-optimization-implementation.py",
         "scripts/testing/test-model-probe-freshness.py",
+        "scripts/testing/test-model-safety-packaging.py",
         "scripts/testing/test-model-symlink-verification.sh",
         "scripts/testing/test-model-tier.py",
         "scripts/testing/test-model-tiering-health.py",
@@ -1888,7 +1968,8 @@
         "scripts/testing/test-multi-agent-collaboration.py",
         "scripts/testing/test-multi-agent-coordination.py",
         "scripts/testing/test-multi-modal-retrieval-ranking.py",
-        "scripts/testing/test-multidomain-sweeper.py"
+        "scripts/testing/test-multidomain-sweeper.py",
+        "scripts/testing/test-small-resident-embedder-consumers.py"
       ]
     },
     {
@@ -1954,6 +2035,7 @@
         "scripts/testing/test-prsi-sync-idempotent.py",
         "scripts/testing/test-python-tooling-policy.py",
         "scripts/testing/test-qa-evidence-store.py",
+        "scripts/testing/test-qa-flagship-cli-worker-thread.py",
         "scripts/testing/test-qa-host-mode.py",
         "scripts/testing/test-qa-provider-probe-adoption.py",
         "scripts/testing/test-qa-provider-probe-observer.py",
@@ -2082,6 +2164,7 @@
         "scripts/testing/test-prsi-sync-idempotent.py",
         "scripts/testing/test-python-tooling-policy.py",
         "scripts/testing/test-qa-evidence-store.py",
+        "scripts/testing/test-qa-flagship-cli-worker-thread.py",
         "scripts/testing/test-qa-host-mode.py",
         "scripts/testing/test-qa-provider-probe-adoption.py",
         "scripts/testing/test-qa-provider-probe-observer.py",
@@ -2151,6 +2234,8 @@
       "id": "tests-misc-s-z",
       "cmd": "scripts/testing/run-test-group.py tests-misc-s-z",
       "paths": [
+        "ai-stack/switchboard/switchboard.py",
+        "config/routing-policy.yaml",
         "scripts/testing/run-test-group.py",
         "scripts/testing/test-safety-gate.py",
         "scripts/testing/test-scheduler-context-issuer.py",
@@ -2194,6 +2279,8 @@
         "scripts/testing/test-switchboard-profile-policy.py",
         "scripts/testing/test-switchboard-strict-reply-trim.py",
         "scripts/testing/test-switchboard-tool-working-set-gc.py",
+        "scripts/testing/test-switchboard-semantic-routing.py",
+        "scripts/testing/test-switchboard-tracing.py",
         "scripts/testing/test-switchboard-useful-ratio.py",
         "scripts/data/sync-knowledge-sources",
         "scripts/testing/test-sync-knowledge-sources-dry-run.py",
@@ -2309,6 +2396,8 @@
         "scripts/testing/test-switchboard-profile-policy.py",
         "scripts/testing/test-switchboard-strict-reply-trim.py",
         "scripts/testing/test-switchboard-tool-working-set-gc.py",
+        "scripts/testing/test-switchboard-semantic-routing.py",
+        "scripts/testing/test-switchboard-tracing.py",
         "scripts/testing/test-switchboard-useful-ratio.py",
         "scripts/testing/test-sync-knowledge-sources-dry-run.py",
         "scripts/testing/test-sync-knowledge-sources-retry.py",
@@ -2581,6 +2670,24 @@
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     },
     {
+      "id": "delegation-wrapper-root-fixes-tests",
+      "cmd": "scripts/testing/test-delegation-wrapper-root-fixes.py",
+      "paths": [
+        "scripts/ai/delegate-to-codex",
+        "scripts/ai/delegate-to-gemini",
+        "scripts/ai/lib/pgroup.sh",
+        "scripts/ai/lib/gemini-quota-fallback.sh",
+        "scripts/ai/lib/gemini-background-worker.sh",
+        "scripts/ai/lib/codex-background-worker.sh",
+        "scripts/testing/test-delegation-wrapper-root-fixes.py"
+      ],
+      "needs": [
+        "python3",
+        "bash"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
       "id": "gemini-model-guard-tests",
       "cmd": "scripts/testing/test-gemini-model-guard.py",
       "paths": [],
@@ -2667,6 +2774,62 @@
       "needs": [
         "python3",
         "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "release-workflow-environment-test",
+      "cmd": "scripts/testing/test-release-workflow-environment.py",
+      "paths": [
+        ".github/workflows/harness-sdk-release.yml",
+        "scripts/testing/test-release-workflow-environment.py"
+      ],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "contracts-ci-trust-test",
+      "cmd": "scripts/testing/test-contracts-ci-trust.py",
+      "paths": [],
+      "needs": [
+        "python3",
+        "cargo",
+        "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "config-schema-derived-test",
+      "cmd": "scripts/testing/test-config-schema-derived.py",
+      "paths": [],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "contracts-guard-cli-test",
+      "cmd": "scripts/testing/test-contracts-guard-cli.py",
+      "paths": [],
+      "needs": [
+        "python3",
+        "cargo",
+        "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "merge-claude-enabled-plugins-test",
+      "cmd": "scripts/testing/test-merge-claude-enabled-plugins.sh",
+      "paths": [
+        "scripts/deploy/merge-claude-enabled-plugins.sh",
+        "scripts/testing/test-merge-claude-enabled-plugins.sh"
+      ],
+      "needs": [
+        "bash",
+        "jq"
       ],
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     }
@@ -2839,6 +3002,10 @@
     {
       "script": "scripts/ai/lib/confine.py",
       "reason": "confine-tests workflow path filter only (library under test, not executed by a run step)"
+    },
+    {
+      "script": "scripts/governance/contracts-corpus.sh",
+      "reason": "Takes a checker binary and a trusted root as arguments; CI runs it from contracts-candidate.yml against the candidate-built checker, and contracts-ci-trust-test (test-contracts-ci-trust.py) exercises it locally."
     }
   ],
   "test_exempt": [

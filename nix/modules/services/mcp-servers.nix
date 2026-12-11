@@ -1137,6 +1137,11 @@ in {
                   then llama.activeModel
                   else builtins.baseNameOf llama.model
                 }"
+                "LLAMA_MODEL_NAME=${
+                  if llama.activeModel != null
+                  then llama.activeModel
+                  else lib.removeSuffix ".gguf" (builtins.baseNameOf llama.model)
+                }"
                 "AI_AGENT_NAME=local-${cfg.hardwareTier}-agent"
                 "AI_SEMANTIC_TOOLING_AUTORUN=true"
                 # P2.3 TURNED ON: GBNF repair-retry for local tool-calls. Bench-validated non-harmful
@@ -1501,6 +1506,11 @@ in {
                   if llama.activeModel != null
                   then llama.activeModel
                   else builtins.baseNameOf llama.model
+                }"
+                "LLAMA_MODEL_NAME=${
+                  if llama.activeModel != null
+                  then llama.activeModel
+                  else lib.removeSuffix ".gguf" (builtins.baseNameOf llama.model)
                 }"
                 "AI_AGENT_NAME=local-${cfg.hardwareTier}-agent"
                 "LLAMA_CPP_BASE_URL=http://127.0.0.1:${toString llama.port}"

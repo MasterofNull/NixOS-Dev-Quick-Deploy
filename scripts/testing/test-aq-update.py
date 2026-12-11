@@ -88,12 +88,15 @@ class Fake:  # the REAL argparse in mod.main() parses argv; Land (the network/re
             assert f and os.path.isfile(f) and f.startswith(os.environ["AQ_UPDATE_STATE_DIR"]), f
         assert "Co-Authored-By:" in open(a.commit_msg_file).read()
         rec = dict(disposition="PASS", subject="s", head="h" * 40, reviewer="r", notes=[], run_id="x", lane="l")
-        body = REAL.body(types.SimpleNamespace(a=a), rec)  # real body(): needs "## What", strips placeholders
+        body = REAL.body(types.SimpleNamespace(a=a, cycles_block=lambda: []), rec)  # real body() with the stub self providing every Land method it calls: needs "## What", strips placeholders
         assert body.index("### Review record") < body.index("## What"), body
         assert body.rstrip().endswith("\U0001F916 Generated with [Claude Code](https://claude.com/claude-code)"), body[-120:]
         assert body.count("Review-Disposition:") == 1 and "Reviewed-by: pending" not in body, body
         open(os.environ["STUB_DIR"] + "/land-args.json", "w").write(__import__("json").dumps(vars(a)))
         finish(a.worktree)
+
+    def release_claim(self):  # main() releases the PR claim in its finally; the stub holds none
+        pass
 
 
 REAL = mod.Land\nmod.Land = Fake

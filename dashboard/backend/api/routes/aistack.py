@@ -3321,6 +3321,7 @@ def _control_channel_module():
     """Load the same control_channel module agent_executor polls (one queue root)."""
     global _CONTROL_CHANNEL_MOD
     if _CONTROL_CHANNEL_MOD is None:
+        # contract: D20
         spec = importlib.util.spec_from_file_location(
             "control_channel",
             _repo_root() / "ai-stack" / "local-agents" / "control_channel.py",

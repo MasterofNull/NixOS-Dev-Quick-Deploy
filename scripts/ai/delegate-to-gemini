@@ -13,19 +13,19 @@
 #   delegate-to-gemini --status <task-id>                 # check running/done/failed
 #
 # Approval modes (--mode flag), mapped to the Gemini CLI --mode flag:
-#   yolo       -> --mode auto        — approve all tool calls automatically, incl. run_shell_command (DEFAULT)
+#   yolo       -> --mode auto        — approve all tool calls automatically, incl. run_shell_command (write access)
 #   auto_edit  -> --mode accept-edits — auto-approve file edits only; run_shell_command NOT available
-#   plan       -> --mode plan        — read-only, intended for reviews
+#   plan       -> --mode plan        — read-only, intended for reviews (DEFAULT)
 #
-#   DEFAULT is yolo (2026-05-18): auto_edit restricts Gemini to read_file/grep_search/
-#   replace only — any prompt telling Gemini to run aq-* or shell commands wastes a turn
-#   with "Tool run_shell_command not found". Use --mode auto_edit explicitly when you want
-#   to prevent all shell execution (pure read+edit tasks only).
+#   DEFAULT is plan (safe). yolo is chosen automatically ONLY when --role implement|implementer is
+#   given explicitly (and the prompt is not a review); pass --mode yolo to force it for any other
+#   non-reviewer role. --role reviewer|review combined with any --mode other than plan (yolo, auto_edit) is refused: a review
+#   dispatch must never hold write approval (a bare dispatch used to default to yolo + implement).
 #
 # Options:
 #   --prompt TEXT      Task prompt to send to Gemini
 #   --prompt-file FILE Read prompt from file
-#   --mode MODE        Approval mode: yolo|auto_edit|plan  [default: yolo]
+#   --mode MODE        Approval mode: yolo|auto_edit|plan  [default: plan; yolo for explicit --role implement]
 #   --model MODEL      Gemini model override
 #   --wait             Block until task completes (default: background)
 #   --check ID         Print output of a completed task
@@ -77,6 +77,8 @@ GEMINI_MAX_ARG_BYTES=131072
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/lib/audit-write.sh" 2>/dev/null || true
 source "${SCRIPT_DIR}/lib/harness-grounding.sh" 2>/dev/null || true
+# shellcheck source=lib/pgroup.sh
+source "${SCRIPT_DIR}/lib/pgroup.sh"
 
 # ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -474,9 +476,19 @@ ${findings_block}${prompt}"
         # Blocking mode: run in foreground, tee to output file
         info "Running in blocking mode..."
         # set -e/pipefail would abort here on a non-zero provider exit, skipping the failed/partial-success handling.
+        # The CLI chain runs in its own process group (pgroup.sh): a TERM/INT to this wrapper, or the
+        # caller's timeout, kills the whole group instead of orphaning the CLI's forked helpers.
         set +e
-        "${cmd[@]}" 2>&1 | tee "$output_file"
-        local exit_code="${PIPESTATUS[0]}"
+        pgroup_init
+        local _pgfd
+        exec {_pgfd}> >(tee "$output_file")
+        local _tee_pid=$!
+        pgroup_launch "${cmd[@]}" >&"$_pgfd" 2>&1 {_pgfd}>&-
+        exec {_pgfd}>&-
+        pgroup_wait_provider   # the provider, not tee: a helper holding the pipe must not stall the release below
+        local exit_code; exit_code="$(pgroup_rc)"
+        pgroup_release
+        pgroup_wait_sink "$_tee_pid"
         set -e
         python3 "$SCRIPT_DIR/lib/registry-update.py" model-report "$REGISTRY" "$id" "$model_report" || true
         local meaningful_bytes; meaningful_bytes="$(_gemini_meaningful_bytes "$output_file")"
@@ -545,13 +557,12 @@ ${findings_block}${prompt}"
 
 PROMPT=""
 PROMPT_FILE=""
-# Default: yolo mode (Gemini CLI --mode auto) — provides run_shell_command + full tool surface.
-# auto_edit (--mode accept-edits) restricts to read_file/grep_search/replace only, causing
-# run_shell_command errors. Use --mode auto_edit explicitly only when you want to prevent
-# shell execution. plan (--mode plan) is read-only, intended for reviews.
-MODE="yolo"
+# Default: plan (read-only). yolo (Gemini CLI --mode auto: run_shell_command + full tool surface) is the
+# default only for an explicit --role implement|implementer; a reviewer role refuses every mode but plan. auto_edit
+# (--mode accept-edits) restricts to read_file/grep_search/replace only (no run_shell_command).
+MODE="plan"; MODE_EXPLICIT=false   # safe default; resolved after parsing (see the "" case below)
 MODEL=""
-ROLE="implement"
+ROLE="implement"; ROLE_EXPLICIT=false
 WAIT=false
 SUBCMD=""
 SUBCMD_ARG=""
@@ -560,9 +571,9 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --prompt)    PROMPT="$2";       shift 2 ;;
         --prompt-file) PROMPT_FILE="$2"; shift 2 ;;
-        --mode)      MODE="$2";         shift 2 ;;
+        --mode)      MODE="$2"; MODE_EXPLICIT=true; shift 2 ;;
         --model)     MODEL="$2";        shift 2 ;;
-        --role)      ROLE="$2";         shift 2 ;;
+        --role)      ROLE="$2"; ROLE_EXPLICIT=true; shift 2 ;;
         --wait)      WAIT=true;         shift   ;;
         --check)     SUBCMD="check";    SUBCMD_ARG="$2"; shift 2 ;;
         --status)    SUBCMD="status";   SUBCMD_ARG="$2"; shift 2 ;;
@@ -600,6 +611,22 @@ case "${SUBCMD:-}" in
             PROMPT="$(cat "$PROMPT_FILE")"
         fi
         [[ -n "$PROMPT" ]] || die "Provide --prompt TEXT or --prompt-file FILE (or --help)"
+        case "$ROLE" in reviewer|review) _role_is_review=true ;; *) _role_is_review=false ;; esac
+        if [[ "$_role_is_review" == "true" && "$MODE" != "plan" ]]; then
+            die "Refusing --mode $MODE with --role $ROLE: a reviewer must not hold write, edit or shell approval. Use --mode plan (read-only)."
+        fi
+        if [[ "$MODE_EXPLICIT" != "true" ]]; then
+            # Safe default is plan (read-only). Write approval (yolo) needs --role implement|implementer
+            # stated explicitly, and never for a review prompt.
+            MODE="plan"
+            # The whole prompt is scanned (not a prefix): a review phrased after a long preamble must
+            # still fail closed to read-only. Review roles never reach yolo (refused/defaulted above).
+            if [[ "$ROLE_EXPLICIT" == "true" && "$ROLE" =~ ^(implement|implementer)$ ]] \
+               && ! grep -qiE '(^|[[:space:]])(\[?review\]?|please review|code review|review (the|this|pr|pull))\b' <<<"$PROMPT"; then
+                MODE="yolo"
+            fi
+            info "Approval mode defaulted to '$MODE' (role=$ROLE, explicit role: $ROLE_EXPLICIT)"
+        fi
         cmd_delegate "$PROMPT" "$MODE" "$MODEL" "$WAIT" "$ROLE"
         ;;
 esac

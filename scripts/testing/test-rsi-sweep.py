@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """rsi_sweep adapter + idempotence tests with fixtures; no systemctl, no network, no aq-qa run."""
+import io
 import json
 import os
+import runpy
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -18,6 +21,192 @@ import rsi_sweep as sw
 
 def _proc(out, rc=0):
     return SimpleNamespace(stdout=out, stderr="", returncode=rc)
+
+
+class LandingFailureObservationTests(unittest.TestCase):
+    NOW = 1767225600  # 2026-01-01T00:00:00Z
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.path = self.root / "outputs" / "aq-land" / "failure-events.jsonl"
+        self.path.parent.mkdir(parents=True)
+        env = patch.dict(os.environ, {"AQ_DELEGATION_DIR": str(self.root)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def row(self, **fields):
+        return {
+            "schema": 1, "kind": "tier0_failed", "head_sha": "a" * 40,
+            "at": sw._iso(self.NOW), "pr": 17, "branch": "ignored",
+            "detail": "private details", "log_path": "private path",
+            **fields,
+        }
+
+    def lines(self, *rows):
+        return b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+
+    def observe(self):
+        return sw.observe_landing_failures(self.NOW)
+
+    def test_cli_observation_and_lifecycle_invariance(self):
+        def cli():
+            out = io.StringIO()
+            with patch.object(sys, "argv", ["aq-rsi", "sweep", "--json"]), redirect_stdout(out):
+                with self.assertRaises(SystemExit) as exited:
+                    runpy.run_path(str(ROOT / "scripts" / "ai" / "aq-rsi"), run_name="__main__")
+            return exited.exception.code, json.loads(out.getvalue())
+
+        check = {"name": "Build (Nix) / package", "status": "failure", "run_id": 888}
+        raw = self.lines(
+            self.row(kind="ci_checks_failed", checks=[check, check, {"name": "QA"}]),
+            self.row(kind="ci_checks_failed", checks=[check], at=sw._iso(self.NOW - 1)),
+            self.row(kind="ci_checks_failed", checks=[check], head_sha="b" * 40),
+            self.row(pr=None, branch="topic/landing", at=sw._iso(self.NOW - 86400)),
+            self.row(at=sw._iso(self.NOW - 86401)),
+            self.row(at=sw._iso(self.NOW + 1)),
+            self.row(at=sw._iso(self.NOW - 86401), schema=2),
+            self.row(head_sha=""),
+        ) + b"{invalid}\n\xff\n"
+        ledger = self.root / "rsi-incidents.json"
+        ledger.write_text('{"incidents": {}}')
+        baseline_ledger = ledger.read_bytes()
+        adapters = (
+            "failed_units", "code_scanning", "qa_phase0", "payload_audit", "delegation_outcomes",
+            "service_error_rate", "capability_audit", "osi_layers", "attention_queue",
+        )
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(sw.time, "time", return_value=self.NOW))
+            stack.enter_context(patch.object(rsi, "_RUNTIME", self.root))
+            for adapter in adapters:
+                stack.enter_context(patch.object(sw, f"adapter_{adapter}", return_value=("ok", [], "fixture")))
+            before_code, before = cli()
+            self.path.write_bytes(raw)
+            original_stat = self.path.stat()
+            after_code, after = cli()
+
+        self.assertEqual((before_code, after_code), (0, 0))
+        self.assertTrue(after["healthy"])
+        self.assertEqual(before.pop("observations")["landing_failures"]["status"], "absent")
+        observation = after.pop("observations")["landing_failures"]
+        self.assertEqual(after, before)
+        self.assertEqual(ledger.read_bytes(), baseline_ledger)
+        self.assertEqual(observation["status"], "read")
+        self.assertEqual(observation["invalid_rows"], 4)
+        self.assertEqual(observation["stale_rows"], 1)
+        self.assertEqual(observation["future_rows"], 1)
+        self.assertEqual(sum(observation["per_kind"].values()), 4)
+        self.assertEqual(observation["per_kind"]["ci_checks_failed"], 3)
+        groups = observation["groups"]
+        self.assertEqual([(g["head_sha"], g["check"], g["count"]) for g in groups], [
+            ("a" * 40, check["name"], 2), ("a" * 40, "QA", 1),
+            ("b" * 40, check["name"], 1), ("a" * 40, None, 1),
+        ])
+        self.assertEqual(groups[0]["latest_at"], sw._iso(self.NOW))
+        self.assertEqual((groups[0]["pr"], groups[0]["branch"]), (17, None))
+        self.assertEqual((groups[-1]["pr"], groups[-1]["branch"]), (None, "topic/landing"))
+        serialized = json.dumps(observation)
+        for private in ("private details", "private path", "run_id", "ignored"):
+            self.assertNotIn(private, serialized)
+        current_stat = self.path.stat()
+        for attr in ("st_size", "st_mode", "st_uid", "st_gid", "st_mtime_ns"):
+            self.assertEqual(getattr(original_stat, attr), getattr(current_stat, attr))
+        self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_invalid_fields_and_missing_identifiers(self):
+        rows = [
+            {k: v for k, v in self.row().items() if k != "pr"},
+            self.row(pr=None, branch=None), self.row(kind="unexpected"),
+            self.row(schema=True), self.row(schema=1.0), self.row(pr=True), self.row(pr=0),
+            self.row(pr=2**31), self.row(head_sha="A" * 40), self.row(head_sha=None),
+            self.row(at="2026-02-30T00:00:00Z"), self.row(at="2026-01-01T00:00:00+00:00"),
+            self.row(kind="ci_checks_timeout", checks=[]),
+            self.row(kind="ci_checks_failed", checks=[{"name": "good"}, {"name": "bad "}]),
+            self.row(kind="ci_checks_failed", checks=[{"name": "bad\x7f"}]),
+            self.row(kind="ci_checks_failed", checks=[{}]),
+            self.row(kind="ci_checks_failed", checks=[1]),
+            *[self.row(pr=None, branch=branch) for branch in (
+                "HEAD", "-dash", "a@{1}", "bad..name", "p/.hidden", "p.lock/x", "p/q.",
+                "foo\\bar", "foo//bar", "/foo", "foo/", "space here", "é", "x" * 256,
+            )],
+        ]
+        raw = self.lines(*rows) + b"1\n[]\n\n" + self.lines(self.row(detail=float("nan")))
+        self.path.write_bytes(raw)
+        observation = self.observe()
+        self.assertEqual(observation["invalid_rows"], len(rows) + 4)
+        self.assertEqual(observation["groups"], [])
+
+    def test_group_limit_and_total_order(self):
+        rows = [self.row(pr=i, head_sha="a" * 40) for i in reversed(range(1, 28))]
+        rows.extend([self.row(pr=30, at=sw._iso(self.NOW - 20))] * 2)
+        self.path.write_bytes(self.lines(*rows))
+        observation = self.observe()
+        self.assertEqual(observation["per_kind"]["tier0_failed"], 29)
+        self.assertEqual(observation["omitted_groups"], 3)
+        self.assertEqual([g["pr"] for g in observation["groups"]], [30, *range(1, 25)])
+
+    def test_absent_empty_and_unreadable(self):
+        self.assertEqual(self.observe()["status"], "absent")
+        self.path.touch()
+        self.assertEqual(self.observe()["status"], "empty")
+        with patch.object(sw.os, "open", side_effect=PermissionError("private path")):
+            unreadable = self.observe()
+        self.assertEqual(unreadable["status"], "unreadable")
+        self.assertNotIn("private path", json.dumps(unreadable))
+        directory = self.path.parent / "directory"
+        directory.mkdir()
+        fifo = directory / self.path.name
+        os.mkfifo(fifo)
+        self.path.rename(directory / "original")
+        self.path.symlink_to(fifo)
+        real_open = os.open
+
+        def open_nonblocking(path, flags):
+            self.assertTrue(flags & os.O_NONBLOCK)
+            return real_open(path, flags)
+
+        with patch.object(sw.os, "open", side_effect=open_nonblocking):
+            self.assertEqual(self.observe(), unreadable)
+
+    def test_tail_starts_at_boundary_or_inside_row(self):
+        tail = self.lines(self.row()) + b"trailing private data"
+        for boundary in (b"\n", b"partial record\n"):
+            with self.subTest(boundary=boundary):
+                retained = boundary + tail
+                prefix = b"x" * sw._TAIL_BYTES
+                self.path.write_bytes(prefix + retained + b"x" * (sw._TAIL_BYTES - len(retained)))
+                observation = self.observe()
+                self.assertEqual(observation["coverage"], {
+                    "bytes_read": sw._TAIL_BYTES, "tail_limited": True,
+                    "leading_fragment": boundary != b"\n", "trailing_fragment": True, "short_read": False,
+                })
+                self.assertEqual(observation["invalid_rows"], 0)
+                self.assertEqual(observation["per_kind"]["tier0_failed"], 1)
+
+    def test_append_beyond_snapshot_and_short_read(self):
+        first = self.lines(self.row())
+        second = self.lines(self.row(pr=19))
+        self.path.write_bytes(first)
+        pread = os.pread
+
+        def append_before_read(fd, size, offset):
+            with self.path.open("ab") as journal:
+                journal.write(second)
+            return pread(fd, size, offset)
+
+        with patch.object(sw.os, "pread", side_effect=append_before_read):
+            observation = self.observe()
+        self.assertEqual(observation["coverage"]["bytes_read"], len(first))
+        self.assertEqual([g["pr"] for g in observation["groups"]], [17])
+        self.assertEqual([g["pr"] for g in self.observe()["groups"]], [17, 19])
+
+        with patch.object(sw.os, "pread", side_effect=lambda fd, size, offset: pread(fd, size - 1, offset)):
+            observation = self.observe()
+        self.assertTrue(observation["coverage"]["short_read"])
+        self.assertTrue(observation["coverage"]["trailing_fragment"])
+        self.assertEqual(observation["invalid_rows"], 0)
+        self.assertEqual([g["pr"] for g in observation["groups"]], [17])
 
 
 class AdapterTests(unittest.TestCase):
@@ -347,7 +536,7 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(inc[self.ids["setuptools"]]["status"], "open")
         self.assertEqual(inc[self.ids["ghost"]]["status"], "open")
         text = rsi._BACKLOG.read_text()
-        self.assertIn(f"[DONE", text)
+        self.assertIn("[DONE", text)
         self.assertIn(f"[OPEN] rsi-{self.ids['wheel']} ", text)  # append-only: OPEN stays
         self.assertIn(f"[DONE] rsi-{self.ids['wheel']} ", text)
         self.assertNotIn(f"[DONE] rsi-{self.ids['ghost']} ", text)
@@ -498,6 +687,110 @@ class RunTests(unittest.TestCase):
         summary = json.loads(out[0])
         self.assertEqual((summary["recorded"], summary["unknown"]), (0, ["b"]))
         self.assertFalse((rsi._RUNTIME / "rsi-incidents.json").exists())
+
+    def test_archive_cli_filters_resolved_rows_and_preserves_evidence(self):
+        old = sw._iso(time.time() - 20 * 86400)
+        recent = sw._iso(time.time() - 2 * 86400)
+        incidents = {
+            "stale": {"status": "resolved", "resolved_at": old, "evidence": {"notes": ["retained"]}},
+            "recent": {"status": "resolved", "resolved_at": recent},
+            "legacy": {"status": "resolved"},
+            "open": {"status": "open", "resolved_at": old},
+        }
+        ledger = rsi._RUNTIME / "rsi-incidents.json"
+        original = json.dumps({"version": 1, "incidents": incidents})
+        ledger.write_text(original)
+
+        def run_archive(*flags):
+            out = io.StringIO()
+            with patch.object(sys, "argv", ["aq-rsi", "archive", "--json", *flags]), redirect_stdout(out):
+                with self.assertRaises(SystemExit) as exited:
+                    runpy.run_path(str(ROOT / "scripts/ai/aq-rsi"), run_name="__main__")
+            self.assertEqual(exited.exception.code, 0)
+            return json.loads(out.getvalue())
+
+        preview = run_archive("--dry-run", "--older-than-days", "1")
+        self.assertEqual((preview["archived_count"], preview["remaining_open_count"]), (2, 1))
+        self.assertTrue(preview["dry_run"])
+        self.assertEqual(Path(preview["archive_path"]).parent, rsi._RUNTIME / "archive")
+        self.assertEqual(list(rsi._RUNTIME.iterdir()), [ledger])
+        self.assertEqual(ledger.read_text(), original)
+
+        result = run_archive()
+        self.assertEqual((result["archived_count"], result["remaining_open_count"]), (1, 1))
+        self.assertFalse(result["dry_run"])
+        archive_path = Path(result["archive_path"])
+        self.assertRegex(archive_path.name, r"^rsi-incidents-\d{8}T\d{6}\.\d{6}Z-[a-f0-9]{32}\.json$")
+        self.assertEqual(json.loads(archive_path.read_text())["incidents"], {"stale": incidents["stale"]})
+        self.assertEqual(self.ledger(), {key: incidents[key] for key in ("recent", "legacy", "open")})
+
+        result = run_archive("--all-resolved")
+        self.assertEqual((result["archived_count"], result["remaining_open_count"]), (2, 1))
+        self.assertEqual(json.loads(Path(result["archive_path"]).read_text())["incidents"],
+                         {key: incidents[key] for key in ("recent", "legacy")})
+        self.assertEqual(self.ledger(), {"open": incidents["open"]})
+        self.assertIsNone(run_archive("--all-resolved")["archive_path"])
+
+    def test_sweep_archives_stale_resolved_rows_at_capacity_threshold(self):
+        finding = dict(subject="s", producer="p", path="p", authority="a", os_error="e",
+                       severity="low", root_fix="")
+        adapters = {"test": lambda: ("findings", [finding], "1")}
+        ledger = rsi._RUNTIME / "rsi-incidents.json"
+        recent = {"status": "resolved", "resolved_at": sw._iso(time.time() - 10 * 86400)}
+        stale = {"status": "resolved", "resolved_at": sw._iso(time.time() - 20 * 86400)}
+        for count in (900, 1000):
+            with self.subTest(count=count):
+                incidents = {f"open-{i}": {"status": "open"} for i in range(count - 2)}
+                incidents.update(recent=recent, stale=stale)
+                ledger.write_text(json.dumps({"version": 1, "incidents": incidents}))
+                with patch("builtins.print"):
+                    self.assertEqual(sw.run(adapters=adapters), 0)
+                active = self.ledger()
+                self.assertEqual(len(active), count)
+                self.assertEqual(active["recent"], recent)
+                self.assertNotIn("stale", active)
+                self.assertEqual(sum(row["status"] == "open" for row in active.values()), count - 1)
+        archives = list((rsi._RUNTIME / "archive").glob("*.json"))
+        self.assertEqual(len(archives), 2)
+        for archive_path in archives:
+            self.assertEqual(json.loads(archive_path.read_text())["incidents"], {"stale": stale})
+
+    def test_sweep_rejects_new_incident_when_all_1000_are_open(self):
+        finding = dict(subject="s", producer="p", path="p", authority="a", os_error="e",
+                       severity="low", root_fix="")
+        incidents = {f"open-{i}": {"status": "open"} for i in range(1000)}
+        ledger = rsi._RUNTIME / "rsi-incidents.json"
+        original = json.dumps({"version": 1, "incidents": incidents})
+        ledger.write_text(original)
+        with self.assertRaisesRegex(ValueError, r"RSI incident capacity reached \(1000\)"):
+            rsi.failure("test", **finding)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(sw.run(as_json=True, adapters={"test": lambda: ("findings", [finding], "1")}), 1)
+        summary = json.loads(out.getvalue())
+        self.assertEqual(summary["recorded"], 0)
+        self.assertIn("ValueError: RSI incident capacity reached (1000)", summary["resolve_errors"][0]["error"])
+        self.assertEqual(ledger.read_text(), original)
+        self.assertFalse((rsi._RUNTIME / "archive").exists())
+
+    def test_archive_preserves_evidence_if_ledger_replace_fails(self):
+        ledger = rsi._RUNTIME / "rsi-incidents.json"
+        incidents = {"closed": {"status": "resolved", "evidence": "retained"}}
+        original = json.dumps({"version": 1, "incidents": incidents})
+        ledger.write_text(original)
+        save = rsi._save
+
+        def fail_ledger_write(path, state):
+            if path == ledger:
+                raise OSError("simulated ledger write failure")
+            save(path, state)
+
+        with patch.object(rsi, "_save", side_effect=fail_ledger_write):
+            with self.assertRaisesRegex(OSError, "simulated ledger write failure"):
+                rsi.archive(all_resolved=True)
+        self.assertEqual(ledger.read_text(), original)
+        archive_path, = (rsi._RUNTIME / "archive").glob("*.json")
+        self.assertEqual(json.loads(archive_path.read_text())["incidents"], incidents)
 
 
 class ResolveTests(unittest.TestCase):

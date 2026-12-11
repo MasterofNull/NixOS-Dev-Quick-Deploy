@@ -25,6 +25,24 @@ def test_schema():
     for e in m["ci_exempt"]:
         assert e.get("script") and e.get("reason")
 
+def _reject_duplicate_keys(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key {k!r}")
+        out[k] = v
+    return out
+
+def test_no_duplicate_json_keys():
+    # json.load keeps the LAST duplicate key silently: a hunk that inserts keys without an opening brace
+    # clobbers the neighbouring check (and its own id never registers).
+    json.loads(MANIFEST.read_text(), object_pairs_hook=_reject_duplicate_keys)
+    try:
+        json.loads('{"checks": [{"id": "a", "cmd": "x", "id": "b"}]}', object_pairs_hook=_reject_duplicate_keys)
+    except ValueError:
+        return
+    raise AssertionError("duplicate-key hook failed to reject a duplicate")
+
 def selected(files):
     r = run([str(RUNNER), "--list", "--changed"], CI_CHECKS_CHANGED_FILES="\n".join(files))
     assert r.returncode == 0, r.stderr

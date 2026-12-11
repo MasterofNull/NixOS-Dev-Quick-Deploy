@@ -24,6 +24,7 @@ class ClaudeModelRoutingTest(unittest.TestCase):
         (self.repo / ".agents/delegation/outputs").mkdir(parents=True)
         self.wrapper = self.repo / "scripts/ai/delegate-to-claude"
         shutil.copy2(ROOT / "scripts/ai/delegate-to-claude", self.wrapper)
+        shutil.copy2(ROOT / "scripts/ai/lib/pgroup.sh", self.repo / "scripts/ai/lib")
         shutil.copy2(ROOT / "config/model-coordinator.json", self.repo / "config")
         # Egress gate fails closed without its tool and config.
         shutil.copy2(ROOT / "config/remote-lane-egress.json", self.repo / "config")
