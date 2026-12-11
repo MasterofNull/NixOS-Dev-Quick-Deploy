@@ -1,7 +1,8 @@
 # cargo-deny supply-chain policy (.github/workflows/rust.yml).
-# Every advisories.ignore entry MUST carry a reason and an expiry <= 90 days,
-# written as: { id = "RUSTSEC-...", reason = "..." } # expiry: YYYY-MM-DD
-# (mirrors the grype-ignore-expiry convention).
+# Every advisories.ignore entry MUST be a table with a reason carrying an
+# expiry no more than 90 days out (enforced by
+# scripts/governance/check-cargo-deny-ignore-expiry.py in the deny job):
+#   { id = "RUSTSEC-...", reason = "why; expires: YYYY-MM-DD" }
 
 [graph]
 all-features = true

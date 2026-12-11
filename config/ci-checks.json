@@ -17,6 +17,18 @@
   },
   "checks": [
     {
+      "id": "cargo-deny-ignore-expiry",
+      "cmd": "scripts/governance/check-cargo-deny-ignore-expiry.py deny.toml",
+      "paths": [
+        "deny.toml",
+        "scripts/governance/check-cargo-deny-ignore-expiry.py"
+      ],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/rust.yml#deny"
+    },
+    {
       "id": "python-type-gate",
       "cmd": "scripts/governance/check-python-types.py --all",
       "paths": [
@@ -1516,6 +1528,7 @@
         "scripts/testing/test-c6c-owner-submission-service-coverage.py",
         "scripts/testing/test-cache-prewarm-effectiveness.py",
         "scripts/testing/test-candidate-lifecycle.py",
+        "scripts/testing/test-cargo-deny-ignore-expiry.py",
         "scripts/testing/test-cascade.py",
         "scripts/testing/test-check-checkout-fresh.sh",
         "scripts/testing/test-check-flake-age.sh",
@@ -1617,6 +1630,7 @@
         "scripts/testing/test-c6c-owner-submission-service-coverage.py",
         "scripts/testing/test-cache-prewarm-effectiveness.py",
         "scripts/testing/test-candidate-lifecycle.py",
+        "scripts/testing/test-cargo-deny-ignore-expiry.py",
         "scripts/testing/test-cascade.py",
         "scripts/testing/test-check-checkout-fresh.sh",
         "scripts/testing/test-check-flake-age.sh",
