@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """SessionStart hook for Claude Code / harness agents.
 
-Emits bounded resume summary from .agent/collaboration/RESUME.json.
-Latency budget: < 100 ms.
+Writes the session-start marker (read by the Stop gate), prints a bounded RESUME.json summary,
+the head of AGENT-CATCHUP-QUEUE.md and a capped `aq-session-start` hydration brief. Fails open;
+hydration is bounded by AQ_SESSION_START_TIMEOUT_S (default 6) and AQ_SESSION_START_HYDRATE=0 skips it.
 """
 try:  # aq-usage-hook
     import importlib.util as _aqu, os as _aqo
@@ -12,23 +13,77 @@ except Exception:
     pass
 import json
 import os
+import re
+import subprocess
 import sys
 from pathlib import Path
 
+HYDRATE_CAP = 1500
+CATCHUP_LINES = 10
+
+
+def hydrate(repo_root, task):
+    if os.environ.get("AQ_SESSION_START_HYDRATE") == "0":
+        return ""
+    cmd = os.environ.get("AQ_SESSION_START_BIN") or str(Path(__file__).resolve().parent / "aq-session-start")
+    try:
+        timeout = float(os.environ.get("AQ_SESSION_START_TIMEOUT_S", "6"))
+    except ValueError:
+        timeout = 6.0
+    try:
+        proc = subprocess.Popen([cmd, "--task", task, "--format", "brief", "--no-write"], cwd=repo_root,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, errors="replace", start_new_session=True)
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, 9)
+            proc.communicate()
+            return "[SessionStart] hydration timed out; run aq-session-start manually."
+    except (OSError, ValueError):
+        return ""
+    out = out.strip()
+    return out[:HYDRATE_CAP] + (" [truncated]" if len(out) > HYDRATE_CAP else "")
+
+
 def main():
     repo_root = Path(os.environ.get("CLAUDE_PROJECT_DIR", Path(__file__).resolve().parent.parent.parent))
-    resume_file = repo_root / ".agent" / "collaboration" / "RESUME.json"
-    if not resume_file.is_file():
-        return 0
+    collab = repo_root / ".agent" / "collaboration"
     try:
-        data = json.loads(resume_file.read_text(encoding="utf-8"))
-        obj = data.get("current_objective", "—")
-        phase = data.get("phase", "—")
-        hint = data.get("resume_hint", "—")
-        print(f"[SessionStart] Active Objective: {obj} | Phase: {phase} | Hint: {hint}")
+        raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+        payload = json.loads(raw) if raw.strip() else {}
+        sid = str(payload.get("session_id") or "unknown-session") if isinstance(payload, dict) else "unknown-session"
+        state = collab / "sessions" / re.sub(r"[^A-Za-z0-9_.-]", "_", sid)[:80]
+        state.mkdir(parents=True, exist_ok=True)
+        marker = state / "session-start.marker"
+        source = payload.get("source") if isinstance(payload, dict) else None
+        if source in ("startup", "clear") or not marker.exists():  # compact/resume must keep the original start time
+            marker.write_text(json.dumps({"session_id": sid}), encoding="utf-8")
     except Exception:
         pass
+    task = "claude session"
+    resume_file = collab / "RESUME.json"
+    if resume_file.is_file():
+        try:
+            data = json.loads(resume_file.read_text(encoding="utf-8"))
+            obj = data.get("current_objective", "—")
+            task = str(obj)[:200] if obj and obj != "—" else task
+            print(f"[SessionStart] Active Objective: {obj} | Phase: {data.get('phase', '—')} | Hint: {data.get('resume_hint', '—')}")
+        except Exception:
+            pass
+    queue = collab / "AGENT-CATCHUP-QUEUE.md"
+    try:
+        with open(queue, encoding="utf-8", errors="replace") as stream:
+            head = [line.rstrip() for _, line in zip(range(CATCHUP_LINES), stream)]
+        if any(head):
+            print("[SessionStart] AGENT-CATCHUP-QUEUE (head):\n" + "\n".join(head))
+    except OSError:
+        pass
+    brief = hydrate(repo_root, task)
+    if brief:
+        print(brief)
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())
