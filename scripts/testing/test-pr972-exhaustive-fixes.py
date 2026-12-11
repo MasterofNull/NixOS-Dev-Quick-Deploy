@@ -604,11 +604,25 @@ class BaseNixActivation(unittest.TestCase):
             out = self._jq(".mcpServers |= drop_legacy_mcp", {"mcpServers": {name: entry, "my-npx-tool": self.USER["my-npx-tool"]}})
             self.assertEqual(sorted(out["mcpServers"]), ["my-npx-tool"], name)
 
-    def test_placeholder_token_matches_any_id_but_a_real_token_is_kept(self):
-        doc = {"mcpServers": {"gh2": {"command": "x", "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "set-me"}},
+    def test_placeholder_token_is_scoped_to_the_github_id_and_a_real_token_is_kept(self):
+        doc = {"mcpServers": {"github": {"command": "x", "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "set-me"}},
+                              "gh2": {"command": "x", "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "set-me"}},
                               "gh3": {"command": "x", "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "from-sops"}}}}
         out = self._jq(".mcpServers |= drop_legacy_mcp", doc)
-        self.assertEqual(sorted(out["mcpServers"]), ["gh3"])
+        self.assertEqual(sorted(out["mcpServers"]), ["gh2", "gh3"])
+
+    def test_custom_server_reusing_a_legacy_id_with_another_package_is_kept(self):
+        custom = {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/work"]}
+        out = self._jq(".mcpServers |= drop_legacy_mcp", {"mcpServers": {"mcp-nixos": custom}})
+        self.assertEqual(out["mcpServers"], {"mcp-nixos": custom})
+
+    def test_each_legacy_id_with_a_foreign_legacy_package_is_kept(self):
+        for name in self.LEGACY:
+            for other, entry in self.LEGACY.items():
+                if other == name or entry["command"] != "npx":
+                    continue
+                out = self._jq(".mcpServers |= drop_legacy_mcp", {"mcpServers": {name: {k: v for k, v in entry.items() if k != "env"}}})
+                self.assertEqual(sorted(out["mcpServers"]), [name], f"{name} with {other} package")
 
     def test_malformed_entries_do_not_abort_the_filter(self):
         doc = {"mcpServers": {"s": "string", "n": None, "a": {"command": "npx", "args": "not-a-list"}, "e": {"env": []}}}

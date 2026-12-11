@@ -19,7 +19,7 @@ Validation, `python3 scripts/testing/test-pr972-exhaustive-fixes.py`:
 
 - `nix/home/base.nix` activation removed every `npx` MCP server and, in `seedClaudeSettings`, one legacy match replaced the whole `mcpServers` map, deleting user-added servers.
   Root cause: the legacy predicate keyed on `command == "npx"` rather than on the entries this repo actually wrote. The predicate now lives once in `nix/home/legacy-mcp.jq`
-  (included by all four sites): an entry is legacy only when its id AND package match what the old generator wrote (mcp-nixos via `nix run github:utensils/mcp-nixos`;
+  (included by all four sites): an entry is legacy only when its command and package match the pair the old generator wrote for that same id (mcp-nixos via `nix run github:utensils/mcp-nixos`;
   filesystem, git, fetch, memory, postgres, github via their exact npx packages), or when it carries the placeholder token `set-me`. Migration drops only those entries and adds the managed set; everything else stays.
 - `scripts/data/sync-docs-to-ai.sh`: the docs listing is collected to a file first and a failed `find` fails the sync with its diagnostic; the health probe requires a 2xx status (`-w '%{http_code}'`), not a 3xx.
 - Tests (`scripts/testing/test-pr972-exhaustive-fixes.py`, 64 tests OK): user npx/non-npx servers survive each legacy entry, malformed entries do not abort the filter, migration keeps user entries, base.nix uses the shared filter,
