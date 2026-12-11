@@ -14,6 +14,7 @@ import argparse
 import fnmatch
 import errno
 import os
+import shutil
 import stat
 import sys
 import tempfile
@@ -125,11 +126,16 @@ def package_skill(skill_path, output_dir=None):
     final = (output_path / f"{skill_name}.skill").resolve()
     try:
         with zipfile.ZipFile(staging, 'w', zipfile.ZIP_DEFLATED) as zipf:
-            for dirpath, dirnames, filenames in os.walk(skill_path, followlinks=False):
+            def _fail(exc: OSError) -> None:
+                raise OSError(f"cannot read {exc.filename}: {exc.strerror or exc}") from exc
+
+            # fwalk descends by directory fd without following links, so a parent swapped for a
+            # symlink after enumeration cannot pull in files from outside the skill tree.
+            for dirpath, dirnames, filenames, dirfd in os.fwalk(skill_path, follow_symlinks=False, onerror=_fail):
                 base = Path(dirpath)
                 kept = []
                 for d in sorted(dirnames):
-                    if (base / d).is_symlink():
+                    if stat.S_ISLNK(os.stat(d, dir_fd=dirfd, follow_symlinks=False).st_mode):
                         print(f"  Skipped symlink: {(base / d).relative_to(skill_path.parent)}")
                     else:
                         kept.append(d)
@@ -141,7 +147,7 @@ def package_skill(skill_path, output_dir=None):
                         print(f"  Skipped: {arcname}")
                         continue
                     try:
-                        fdesc = os.open(file_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                        fdesc = os.open(fname, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirfd)
                     except OSError as exc:
                         if exc.errno == errno.ELOOP:
                             print(f"  Skipped symlink: {arcname}")
@@ -155,7 +161,9 @@ def package_skill(skill_path, output_dir=None):
                         info = zipfile.ZipInfo(arcname.as_posix(), date_time=_zip_date_time(st.st_mtime))
                         info.external_attr = (stat.S_IMODE(st.st_mode) & 0o755 | 0o644) << 16
                         info.compress_type = zipfile.ZIP_DEFLATED
-                        zipf.writestr(info, fh.read())
+                        info.file_size = st.st_size  # lets zipfile pick ZIP64 when streaming
+                        with zipf.open(info, "w") as dest:
+                            shutil.copyfileobj(fh, dest, 1024 * 1024)
                     print(f"  Added: {arcname}")
         # mkstemp creates 0600; publish with the caller's umask, not a forced mode.
         current_umask = os.umask(0)

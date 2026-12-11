@@ -97,6 +97,31 @@ def test_package(tmp: Path) -> None:
     (skill4 / "SKILL.md").symlink_to(secret)
     check("package: symlinked SKILL.md is rejected", ps.package_skill(skill4, tmp / "out4") is None)
 
+    # unreadable subdirectory must fail packaging and leave the previous archive untouched
+    if os.geteuid() != 0:
+        skill5 = make_skill(tmp / "e")
+        (skill5 / "sub").mkdir()
+        (skill5 / "sub" / "f.txt").write_text("x")
+        out5 = tmp / "out5"
+        r5a = ps.package_skill(skill5, out5)
+        before = r5a.read_bytes() if r5a else b""
+        (skill5 / "sub").chmod(0)
+        try:
+            r5b = ps.package_skill(skill5, out5)
+        finally:
+            (skill5 / "sub").chmod(0o755)
+        check("package: unreadable subdirectory fails and keeps the previous archive",
+              r5a is not None and r5b is None and r5a.read_bytes() == before
+              and [p.name for p in out5.iterdir()] == ["my-skill.skill"])
+
+    # multi-chunk file streams with identical content
+    skill6 = make_skill(tmp / "f")
+    blob = os.urandom(3 * 1024 * 1024 + 17)
+    (skill6 / "big.bin").write_bytes(blob)
+    r6 = ps.package_skill(skill6, tmp / "out6")
+    check("package: 3 MiB file streams with identical content",
+          r6 is not None and zipfile.ZipFile(r6).read("my-skill/big.bin") == blob)
+
 
 def test_init(tmp: Path) -> None:
     ini = mod("init_skill")
