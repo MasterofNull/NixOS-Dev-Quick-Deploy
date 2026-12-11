@@ -3,4 +3,14 @@ target-version = "py313"
 extend-exclude = [".agent/archive", ".agents/archive", ".agents/delegation", "result*", "node_modules", "archive", "archived", ".agents/plans/*/prototypes"]
 
 [lint]
-select = ["F", "E9", "B", "PLE"]
+select = ["F", "E9", "B", "PLE", "S", "UP", "SIM", "PERF", "RUF", "ASYNC", "PLW", "C4", "I"]
+
+[lint.per-file-ignores]
+# pytest idiom: bare asserts are the assertion mechanism; tests shell out to the tools under test.
+"**/tests/**" = ["S101", "S603", "S607"]
+"**/test_*.py" = ["S101", "S603", "S607"]
+"**/*_test.py" = ["S101", "S603", "S607"]
+"**/conftest.py" = ["S101"]
+"scripts/testing/**" = ["S101", "S603", "S607"]
+# Operator scripts intentionally shell out to fixed argv lists (no shell=True); S602/S605 stay enforced.
+"scripts/**" = ["S603", "S607"]
