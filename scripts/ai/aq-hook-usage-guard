@@ -76,7 +76,7 @@ def evaluate(payload, repo_root, now=None):
         if prior.get("compaction_observed") and type(prior.get("before_input_tokens")) is int:
             record.update(compaction_observed=True, before_input_tokens=prior["before_input_tokens"],
                           before_request_sequence=prior.get("before_request_sequence"))
-        if type(previous) is int and previous > budget and current < previous // 2:
+        if type(previous) is int and previous > budget and current - (baseline or 0) < (previous - (baseline or 0)) // 2:
             record.update(compaction_observed=True, before_input_tokens=previous,
                           before_request_sequence=prior.get("request_sequence"))
     note = None

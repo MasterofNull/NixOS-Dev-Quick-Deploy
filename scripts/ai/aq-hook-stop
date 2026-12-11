@@ -112,9 +112,9 @@ def evaluate(payload, repo_root):
 
 def headless_session():
     """True when a non-interactive signal is present: Claude Code sets CLAUDE_CODE_ENTRYPOINT=sdk-* for
-    `claude -p`/SDK runs ("cli" is interactive), and a claude ancestor argv carries -p/--print."""
-    entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")
-    if entry and entry != "cli":
+    `claude -p`/SDK runs (other values such as cli/claude-vscode are interactive), and a claude ancestor
+    argv carries -p/--print."""
+    if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk-"):
         return True
     root = Path(os.environ.get("AQ_STOP_GATE_PROC_ROOT", "/proc"))
     pid = str(os.getppid())

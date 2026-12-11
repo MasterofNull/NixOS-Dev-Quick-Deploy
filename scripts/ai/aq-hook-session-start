@@ -55,7 +55,10 @@ def main():
         sid = str(payload.get("session_id") or "unknown-session") if isinstance(payload, dict) else "unknown-session"
         state = collab / "sessions" / re.sub(r"[^A-Za-z0-9_.-]", "_", sid)[:80]
         state.mkdir(parents=True, exist_ok=True)
-        (state / "session-start.marker").write_text(json.dumps({"session_id": sid}), encoding="utf-8")
+        marker = state / "session-start.marker"
+        source = payload.get("source") if isinstance(payload, dict) else None
+        if source in ("startup", "clear") or not marker.exists():  # compact/resume must keep the original start time
+            marker.write_text(json.dumps({"session_id": sid}), encoding="utf-8")
     except Exception:
         pass
     task = "claude session"

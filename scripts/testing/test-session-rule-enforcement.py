@@ -118,6 +118,18 @@ class UsageGuard(unittest.TestCase):
         r = run_hook("aq-hook-usage-guard", {"session_id": "s1", "transcript_path": str(self.transcript)}, self.repo)
         self.assertIn("above the session baseline", r.stdout)
 
+    def compaction(self, previous, current):
+        self.run_guard(previous)
+        self.run_guard(current)
+        return json.loads(Path(self.repo, self.usage_path).read_text()).get("compaction_observed", False)
+
+    def test_compaction_measured_on_growth_over_baseline(self):
+        self.assertTrue(self.compaction(140000, 70000))
+
+    def test_small_drop_is_not_compaction(self):
+        self.assertFalse(self.compaction(90000, 85000))
+        self.assertFalse(self.compaction(140000, 120000))
+
     def test_state_is_keyed_by_session(self):
         self.run_guard(80000)
         run_hook("aq-hook-usage-guard", {"session_id": "s2", "transcript_path": str(self.transcript)}, self.repo)
@@ -255,6 +267,9 @@ class StopGate(unittest.TestCase):
         for entry in ("sdk-cli", "sdk-py"):
             self.assertEqual(self.stop(env={"CLAUDE_CODE_ENTRYPOINT": entry}).stdout.strip(), "")
 
+    def test_non_sdk_entrypoint_still_blocks(self):
+        self.assertIn("block", self.stop(env={"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}).stdout)
+
     def test_interactive_entrypoint_still_blocks(self):
         self.assertIn("block", self.stop(env={"CLAUDE_CODE_ENTRYPOINT": "cli"}).stdout)
 
@@ -295,6 +310,21 @@ class SessionStart(unittest.TestCase):
         self.assertTrue((self.repo / ".agent/collaboration/sessions/s1/session-start.marker").is_file())
         self.assertLessEqual(len(r.stdout), 1700)
         self.assertIn("x" * 100, r.stdout)
+
+    def marker_after(self, source):
+        marker = self.repo / ".agent/collaboration/sessions/s1/session-start.marker"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("orig")
+        run_hook("aq-hook-session-start", {"session_id": "s1", "source": source}, self.repo, self.fake_bin("true"))
+        return marker.read_text()
+
+    def test_marker_not_overwritten_on_compact_or_resume(self):
+        for source in ("compact", "resume"):
+            self.assertEqual(self.marker_after(source), "orig")
+
+    def test_marker_rewritten_on_startup_and_clear(self):
+        for source in ("startup", "clear"):
+            self.assertNotEqual(self.marker_after(source), "orig")
 
     def test_hydration_timeout_is_bounded_and_fail_open(self):
         env = self.fake_bin("sleep 30")
