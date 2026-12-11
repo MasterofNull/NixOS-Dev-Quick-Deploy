@@ -478,7 +478,7 @@ elif p.status == "degraded":
         # Synchronous in blocking and background modes so the caller gets the
         # refusal (exit 3 + JSON on stderr) rather than a detached failure.
         _PF_ARGS=(python3 "$LIB_DIR/local_preflight.py"
-            --task-id "$ID" --output "$OUTPUT_FILE" --mode "$MODE" --role "$ROLE"
+            --task-id "$ID" --output "$OUTPUT_FILE" --mode "$_RESOLVED_MODE" --role "$ROLE"
             --prompt "$PROMPT" --timeout "$TIMEOUT" --tool-manifest "$TOOL_MANIFEST"
             --delegation-dir "$DELEGATION_DIR" --llama-url "http://127.0.0.1:${LLAMA_PORT}")
         [[ -n "$TASK_TYPE" ]] && _PF_ARGS+=(--task-type "$TASK_TYPE")

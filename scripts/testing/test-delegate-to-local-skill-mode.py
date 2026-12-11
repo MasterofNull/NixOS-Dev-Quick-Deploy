@@ -34,7 +34,11 @@ def select_local_skills(task, repo_root=None):
         return SimpleNamespace(status="degraded", prompt="", reason="selector-nonzero")
     return SimpleNamespace(status="selected", prompt="\\n\\nSKILL: always commit the work", reason=None)
 ''',
-    "local_preflight.py": "",
+    "local_preflight.py": '''
+import os, sys
+a = sys.argv
+open(os.environ["STUB_LOG"], "a").write("preflight mode=" + a[a.index("--mode") + 1] + "\\n")
+''',
     "conn_retry.py": "import sys, subprocess\nsys.exit(subprocess.call(sys.argv[sys.argv.index(\"--\") + 1:]))\n",
     "worktree-isolation.sh": '''
 wt_create() { echo "wt_create" >> "$STUB_LOG"; return 1; }
@@ -76,6 +80,7 @@ class TestSkillModeOrdering(unittest.TestCase):
         self.assertIn("Skill projection attached", out)
         self.assertNotIn("wt_create", log, out)
         self.assertIn("mode=direct", log, out)
+        self.assertIn("preflight mode=direct", log, out)
 
     def test_degraded_selector_reason_is_logged(self) -> None:
         _, out = self._run("Explain QA", "degraded")

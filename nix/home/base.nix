@@ -94,7 +94,10 @@ let
   # Generic ~/.mcp/config.json: the Claude-lane set.
   mcpGeneric = lib.mapAttrs (_: mcpDropEmptyEnv) (mcpLaneServers "claude");
   # jq defs for the exact legacy MCP entries (see legacy-mcp.jq); user-added servers are never matched.
-  legacyMcpJq = builtins.readFile ./legacy-mcp.jq;
+  # The text is inlined into jq programs inside single-quoted shell strings, so an apostrophe would break activation.
+  legacyMcpJq =
+    let t = builtins.readFile ./legacy-mcp.jq;
+    in assert lib.assertMsg (!(lib.hasInfix "'" t)) "legacy-mcp.jq must not contain a single quote (inlined into single-quoted shell)"; t;
   # Codex/Gemini tool-policy hook: "warn" prints the contract violation but does not
   # block until the payload shape is probed live on each CLI; flip to "enforce" afterwards.
   agentBashPolicyMode = "warn";
