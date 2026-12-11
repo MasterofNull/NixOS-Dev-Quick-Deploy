@@ -204,6 +204,12 @@ AIDB's `/vector/search` → `search_vectors()` → PostgreSQL `document_embeddin
 ### `install -d -m MODE` on existing directories changes mode — do not use on managed paths (CRITICAL NixOS)
 `install -d -m 0700 /path` for an EXISTING directory silently changes its mode (GNU coreutils behavior). This bit us: `cpp-dev.nix` ran `install -d -m 700 "$(dirname "$CLAUDE_JSON")"` where `CLAUDE_JSON="/home/hyperd/.claude.json"` → `dirname` = `/home/hyperd` (the home directory). This ran AFTER the `aiStackHomeDirTraversal` activation script (`chmod o+x /home/hyperd`) and reset permissions back to 0700 on every rebuild. The three-layer home-dir fix (homeMode, activation script, tmpfiles z rule) was ALL being overridden by this one line in another script. Pattern: **never call `install -d -m` on a directory managed by another NixOS module**. For activation scripts, if the parent directory is a system-managed path (home dir, /var/lib, /etc), omit the `install -d` — it already exists with the correct ownership/mode. Only use `install -d` for subdirectories that genuinely need to be created. Root cause fixed in 1a76021e (nix/modules/roles/cpp-dev.nix line 167).
 
+## Agent-Authored Anti-Patterns
+
+### AP-15: default-enabling a feature whose sops secret is not yet provisioned (CRITICAL NixOS)
+Default-enabling a feature whose sops secret is not yet provisioned: validateSopsFiles=false hides it at eval, and a manifest/SOPS mismatch fails setupSecrets at activation, leaving /run/secrets absent (documented: .agent/INFRASTRUCTURE-CONSTRAINTS.md:135). Rule: secret-dependent features ship default-off; enable in the same cycle the key is added.
+
+*Last updated: 2026-06-28 | Maintained by all agents | Seed to RAG after adding patterns*
 ## Agent-Authored Anti-Patterns (from review findings, 2026-12-09)
 
 Defect classes that agent implementers or orchestrators produced and review or the landing ledger caught. Implementer briefs include the entries relevant to the slice; `Guard:` records whether a deterministic check exists. AP-01..AP-12 are carried by the owner's anti-pattern slice; this slice adds AP-13 and AP-14.
