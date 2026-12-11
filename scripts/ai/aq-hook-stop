@@ -4,8 +4,8 @@
 Enforces Rules 8a/8b/11: blocks the stop once per session when RESUME.json or PULSE.log was not
 modified since the session-start marker (and, if the session had tool errors, when
 issues-backlog.md was not either). Never blocks when stop_hook_active is set, on AQ_STOP_GATE=0,
-or on any internal error (fail open). Headless delegates (delegate-to-claude exports AQ_STOP_GATE=0)
-skip it: a block there would replace the printed result. RESUME/PULSE/backlog are read from the main
+or on any internal error (fail open). Headless sessions (entrypoint != cli, or a claude -p/--print ancestor)
+skip it without wrapper help: a block there would replace the printed result. RESUME/PULSE/backlog are read from the main
 checkout (gitignored, absent in worktrees); per-session state lives under collaboration/sessions/<id>/. Always leaves a memory-seed pending marker (Rule 9).
 """
 try:  # aq-usage-hook
@@ -110,6 +110,25 @@ def evaluate(payload, repo_root):
             "backlog entry for errors), then finish. This gate blocks once; AQ_STOP_GATE=0 disables it.")
 
 
+def headless_session():
+    """True when a non-interactive signal is present: Claude Code sets CLAUDE_CODE_ENTRYPOINT=sdk-* for
+    `claude -p`/SDK runs ("cli" is interactive), and a claude ancestor argv carries -p/--print."""
+    entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")
+    if entry and entry != "cli":
+        return True
+    root = Path(os.environ.get("AQ_STOP_GATE_PROC_ROOT", "/proc"))
+    pid = str(os.getppid())
+    for _ in range(3):
+        try:
+            args = (root / pid / "cmdline").read_bytes().decode("utf-8", "replace").split("\0")
+            if "claude" in " ".join(args[:2]) and ("-p" in args or "--print" in args):
+                return True
+            pid = re.search(r"^PPid:\s*(\d+)", (root / pid / "status").read_text(), re.M).group(1)
+        except (OSError, AttributeError):
+            break
+    return False
+
+
 def main():
     if os.environ.get("AQ_STOP_GATE") == "0":
         return 0
@@ -119,6 +138,8 @@ def main():
         if not isinstance(payload, dict):
             payload = {}
         repo_root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().parent.parent.parent)
+        if headless_session():
+            return 0  # a block would replace the printed result of a non-interactive run
         reason = evaluate(payload, repo_root)
     except Exception:
         return 0  # fail open

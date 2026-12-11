@@ -5,7 +5,7 @@ Maintained by: hyperd | Updated: 2026-07-01
 > "The gap between models matters less than the gap between workflows."
 > — Addy Osmani, AI Coding Workflow 2026
 
-> **Hook-enforced for Claude Code (2026-12-10):** the context budget (Rule 22: `aq-hook-usage-guard` writes `session-usage.json` and warns on 50k of growth above the session's first-request baseline), RESUME/PULSE/issues closeout (Rules 8a/8b/11: `aq-hook-stop` blocks once when stale; `AQ_STOP_GATE=0` disables), and session start (marker, `aq-session-start` brief, catch-up queue head: `aq-hook-session-start`) are enforced by `.claude/settings.json` hooks, with an RSI `context-usage` detector. Rule 16 parity for Codex/Gemini/local lanes is a follow-up.
+> **Hook-enforced for Claude Code (2026-12-10):** the context budget (Rule 22: `aq-hook-usage-guard` writes `session-usage.json` and warns on 50k of growth above the session's first-request baseline), RESUME/PULSE/issues closeout (Rules 8a/8b/11: `aq-hook-stop` blocks once when stale; `AQ_STOP_GATE=0` disables; headless sessions are auto-allowed via `CLAUDE_CODE_ENTRYPOINT` != cli or a `claude -p` ancestor), and session start (marker, `aq-session-start` brief, catch-up queue head: `aq-hook-session-start`) are enforced by `.claude/settings.json` hooks, with an RSI `context-usage` detector. Rule 16 parity for Codex/Gemini/local lanes is a follow-up.
 
 ---
 

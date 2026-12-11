@@ -49,8 +49,8 @@ BASELINE = 55000  # measured first-request input (system prompt + CLAUDE.md + to
 
 
 def run_hook(name, payload, repo, extra_env=None, timeout=30):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("AQ_")}
-    env.update({"CLAUDE_PROJECT_DIR": str(repo), **(extra_env or {})})
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AQ_") and k != "CLAUDE_CODE_ENTRYPOINT"}
+    env.update({"CLAUDE_PROJECT_DIR": str(repo), "AQ_STOP_GATE_PROC_ROOT": "/nonexistent", **(extra_env or {})})
     return subprocess.run([sys.executable, str(SCRIPTS / name)], input=json.dumps(payload), capture_output=True,
                           text=True, env=env, timeout=timeout, check=False)
 
@@ -250,6 +250,21 @@ class StopGate(unittest.TestCase):
     def test_sessions_do_not_share_the_marker(self):
         r = run_hook("aq-hook-stop", {"session_id": "other"}, self.repo)
         self.assertEqual(r.stdout.strip(), "")  # no marker for that session: fail open, s1's marker untouched
+
+    def test_headless_entrypoint_allows(self):
+        for entry in ("sdk-cli", "sdk-py"):
+            self.assertEqual(self.stop(env={"CLAUDE_CODE_ENTRYPOINT": entry}).stdout.strip(), "")
+
+    def test_interactive_entrypoint_still_blocks(self):
+        self.assertIn("block", self.stop(env={"CLAUDE_CODE_ENTRYPOINT": "cli"}).stdout)
+
+    def test_parent_argv_print_flag_allows(self):
+        root = self.repo / "fakeproc"
+        for pid, argv, ppid in ((os.getpid(), "python3\0x", 77), (77, "claude\0-p\0hi", 1)):
+            (root / str(pid)).mkdir(parents=True)
+            (root / str(pid) / "cmdline").write_bytes(argv.encode())
+            (root / str(pid) / "status").write_text(f"PPid:\t{ppid}\n")
+        self.assertEqual(self.stop(env={"AQ_STOP_GATE_PROC_ROOT": str(root)}).stdout.strip(), "")
 
     def test_headless_delegate_exports_kill_switch(self):
         self.assertIn("export AQ_STOP_GATE=0", (SCRIPTS / "delegate-to-claude").read_text())
