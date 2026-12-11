@@ -499,10 +499,11 @@
           rustc
           clippy
           rustfmt
+          cargo-deny
         ];
         shellHook = ''
           export RUST_DOMAIN_SHELL=1
-          echo "rust shell: cargo, rustc, clippy, rustfmt"
+          echo "rust shell: cargo, rustc, clippy, rustfmt, cargo-deny"
         '';
       };
       # ── Polyglot Tier-2 language shells (docs/agent-guides/49-POLYGLOT-TOOLCHAIN.md) ──

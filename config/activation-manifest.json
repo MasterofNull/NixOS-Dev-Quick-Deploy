@@ -215,6 +215,21 @@
       ]
     },
     {
+      "feature": "Claude context-budget usage guard (PostToolUse/UserPromptSubmit hook, Rule 22)",
+      "entrypoint": "scripts/ai/aq-hook-usage-guard",
+      "live_caller": ".claude/settings.json",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-session-compact:scan_claude_usage",
+      "state": "ON: registered for PostToolUse and UserPromptSubmit in .claude/settings.json; writes .agent/collaboration/session-usage.json and injects a /compact-or-handoff warning when last-request input exceeds min(50000, 80% of window). Kill switch AQ_USAGE_GUARD=0; errors fail open. Companion stop gate (aq-hook-stop, AQ_STOP_GATE=0) and RSI context-usage adapter. Dated 2026-12-10.",
+      "observed_by": "aq-session-compact --verify-usage reads session-usage.json; aq-rsi sweep context-usage source; scripts/testing/test-session-rule-enforcement.py",
+      "consumers": [
+        {
+          "path": ".claude/settings.json",
+          "kind": "caller"
+        }
+      ]
+    },
+    {
       "feature": "durable work ledger CLI (aq-ledger, S1 core)",
       "entrypoint": "scripts/ai/aq-ledger",
       "live_caller": "scripts/ai/delegate-to-codex",
