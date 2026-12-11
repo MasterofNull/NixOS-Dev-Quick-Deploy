@@ -10,6 +10,8 @@ on:
       - "deny.toml"
       - ".github/workflows/rust.yml"
       - "scripts/governance/check-cargo-deny-ignore-expiry.py"
+  schedule:
+    - cron: "17 5 * * 1"  # weekly: catch deny.toml ignore expiry without Rust changes
   push:
     branches: [main]
     paths:

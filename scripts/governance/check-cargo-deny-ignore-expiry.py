@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 MAX_DAYS = 90
+MIN_JUSTIFICATION = 10
 EXPIRES = re.compile(r"expires:\s*(\d{4}-\d{2}-\d{2})")
 
 
@@ -27,6 +28,9 @@ def check(path: Path, today: date) -> list[str]:
         m = EXPIRES.search(entry["reason"])
         if not m:
             errors.append(f"{name}: reason lacks `expires: YYYY-MM-DD`")
+            continue
+        if len(re.sub(r"\s", "", EXPIRES.sub("", entry["reason"]))) < MIN_JUSTIFICATION:
+            errors.append(f"{name}: reason needs justification text besides the expiry marker")
             continue
         try:
             exp = date.fromisoformat(m.group(1))
