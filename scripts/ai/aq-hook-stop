@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Stop hook for Claude Code / harness agents.
 
-Emits closeout reminder: update RESUME.json, PULSE.log, and HANDOFF.md before terminating.
-Latency budget: < 100 ms.
+Enforces Rules 8a/8b/11: blocks the stop once per session when RESUME.json or PULSE.log was not
+modified since the session-start marker (and, if the session had tool errors, when
+issues-backlog.md was not either). Never blocks when stop_hook_active is set, on AQ_STOP_GATE=0,
+or on any internal error (fail open). Headless sessions (entrypoint != cli, or a claude -p/--print ancestor)
+skip it without wrapper help: a block there would replace the printed result. RESUME/PULSE/backlog are read from the main
+checkout (gitignored, absent in worktrees); per-session state lives under collaboration/sessions/<id>/. Always leaves a memory-seed pending marker (Rule 9).
 """
 try:  # aq-usage-hook
     import importlib.util as _aqu, os as _aqo
@@ -10,12 +14,139 @@ try:  # aq-usage-hook
     _aqm = _aqu.module_from_spec(_aqs); _aqs.loader.exec_module(_aqm); _aqm.record(__file__, __name__)
 except Exception:
     pass
+import datetime
+import json
 import os
+import re
+import subprocess
 import sys
+import time
+from pathlib import Path
+
+ERROR_SCAN_BYTES = 524288
+
+
+def _mtime(path):
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _session_had_tool_errors(transcript, since):
+    """True when the transcript tail holds a tool_result error newer than the session start."""
+    try:
+        with open(transcript, "rb") as stream:
+            size = stream.seek(0, 2)
+            stream.seek(max(0, size - ERROR_SCAN_BYTES))
+            data = stream.read()
+    except (OSError, TypeError):
+        return False
+    for raw in data.split(b"\n"):
+        if b'"is_error"' not in raw:
+            continue
+        try:
+            record = json.loads(raw)
+            content = record["message"]["content"]
+            if not any(isinstance(c, dict) and c.get("type") == "tool_result" and c.get("is_error") is True
+                       for c in content):
+                continue
+            stamp = datetime.datetime.fromisoformat(str(record.get("timestamp")).replace("Z", "+00:00")).timestamp()
+        except (ValueError, KeyError, TypeError):
+            continue
+        if stamp >= since:
+            return True
+    return False
+
+
+def main_checkout(repo_root):
+    """Main checkout root: RESUME.json/PULSE.log/issues-backlog are gitignored, so only it holds them."""
+    try:
+        out = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                             capture_output=True, text=True, timeout=5, check=False).stdout.strip()
+        common = Path(out)
+        if out and common.name == ".git":
+            return common.parent
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return repo_root
+
+
+def evaluate(payload, repo_root):
+    """Return the block reason, or None to allow the stop."""
+    collab = repo_root / ".agent" / "collaboration"
+    shared = main_checkout(repo_root) / ".agent"
+    sid = re.sub(r"[^A-Za-z0-9_.-]", "_", str(payload.get("session_id") or "unknown-session"))[:80]
+    state = collab / "sessions" / sid
+    started = _mtime(state / "session-start.marker")
+    if not started:
+        return None  # session start never ran here, so there is nothing to compare against
+    try:
+        (collab / "memory-seed-pending.json").write_text(json.dumps({
+            "session_id": payload.get("session_id"), "stopped_at": int(time.time()),
+            "action": "seed MemoryBroker + AIDB error-solutions with this session's facts (Rule 9)"}), encoding="utf-8")
+    except OSError:
+        pass
+    if payload.get("stop_hook_active"):
+        return None
+    blocked_flag = state / "stop-gate.blocked"
+    try:
+        if blocked_flag.read_text(encoding="utf-8").strip() == str(int(started)):
+            return None  # already blocked once for this session start
+    except OSError:
+        pass
+    stale = [name for name in ("RESUME.json", "PULSE.log") if _mtime(shared / "collaboration" / name) < started]
+    if _session_had_tool_errors(payload.get("transcript_path"), started) and \
+            _mtime(shared / "memory" / "issues-backlog.md") < started:
+        stale.append("issues-backlog.md (tool errors occurred; Rule 11)")
+    if not stale:
+        return None
+    try:
+        blocked_flag.write_text(str(int(started)), encoding="utf-8")
+    except OSError:
+        pass
+    return ("[Harness Stop Gate] Not modified since session start: " + ", ".join(stale) +
+            ". Update them now (RESUME.json current_objective/phase/todo_snapshot, one PULSE.log line, "
+            "backlog entry for errors), then finish. This gate blocks once; AQ_STOP_GATE=0 disables it.")
+
+
+def headless_session():
+    """True when a non-interactive signal is present: Claude Code sets CLAUDE_CODE_ENTRYPOINT=sdk-* for
+    `claude -p`/SDK runs (other values such as cli/claude-vscode are interactive), and a claude ancestor
+    argv carries -p/--print."""
+    if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk-"):
+        return True
+    root = Path(os.environ.get("AQ_STOP_GATE_PROC_ROOT", "/proc"))
+    pid = str(os.getppid())
+    for _ in range(3):
+        try:
+            args = (root / pid / "cmdline").read_bytes().decode("utf-8", "replace").split("\0")
+            if "claude" in " ".join(args[:2]) and ("-p" in args or "--print" in args):
+                return True
+            pid = re.search(r"^PPid:\s*(\d+)", (root / pid / "status").read_text(), re.M).group(1)
+        except (OSError, AttributeError):
+            break
+    return False
+
 
 def main():
-    print("[Harness Stop Gate] Reminder: Ensure Step 7/8 closeout completed (PULSE.log, RESUME.json, HANDOFF.md).")
+    if os.environ.get("AQ_STOP_GATE") == "0":
+        return 0
+    try:
+        raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+        payload = json.loads(raw) if raw.strip() else {}
+        if not isinstance(payload, dict):
+            payload = {}
+        repo_root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().parent.parent.parent)
+        if headless_session():
+            return 0  # a block would replace the printed result of a non-interactive run
+        reason = evaluate(payload, repo_root)
+    except Exception:
+        return 0  # fail open
+    if reason:
+        print(json.dumps({"decision": "block", "reason": reason}))
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())
