@@ -645,6 +645,25 @@
       "source": "nix/modules/roles/desktop.nix"
     },
     {
+      "id": "role.factory-runner",
+      "category": "role",
+      "label": "Factory CI runner role",
+      "description": "Self-hosted GitHub Actions runner, per private repo, ephemeral.",
+      "module_path": "nix/modules/roles/factory-runner.nix",
+      "support_predicate": {
+        "kind": "always",
+        "configured_by": []
+      },
+      "resource_cost": {
+        "ram_class": "light",
+        "disk_class": "moderate"
+      },
+      "deps": [],
+      "conflicts": [],
+      "projected_mysystem_fields": [],
+      "source": "nix/modules/roles/factory-runner.nix"
+    },
+    {
       "id": "role.gaming",
       "category": "role",
       "label": "Gaming role",

@@ -72,7 +72,8 @@ def artifacts() -> tuple[dict, dict, dict]:
     # entry and its one allowed installer field. Both changed input bytes flow
     # through the resolved lock and compiled projection into this receipt; the
     # MAC still binds every receipt field and is not weakened for this re-pin.
-    assert receipt["mac_hmac_sha256"] == "78c96d541dc289d645cdd05d1f39c6df4117bd0ede7ebe6559294077b11db1db"
+    # Re-pinned 2026-12-09: factory-runner role added to the module catalog.
+    assert receipt["mac_hmac_sha256"] == "291e36b8730f76753c23772130b6b861845c77fc0da8e5042d63767a8b0eee8c"
     return lock, projection, receipt
 
 

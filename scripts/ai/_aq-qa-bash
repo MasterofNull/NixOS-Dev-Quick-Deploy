@@ -1755,6 +1755,20 @@ _check 1 "0.10.5" "model catalog/profile freshness" \
     # 0.10.66 aq-confine acceptance (local runs require working bwrap + cgroup scope; CI sets its own env)
     _check 1 "0.10.66" "aq-confine acceptance: profiles, goldens, cgroup scope limits, bwrap isolation (AQ_CONFINE_REQUIRE=1 locally)" \
       env "AQ_CONFINE_REQUIRE=$([[ -n "${CI:-}" ]] && echo 0 || echo 1)" python3 "${REPO_ROOT}/scripts/testing/test-aq-confine.py"
+    # 0.10.72 Factory CI runner (aq.factory.runner): shared implementation with harness_qa phase 0
+    local runner_out runner_rc=0 runner_status runner_id runner_desc runner_reason
+    runner_out="$(python3 "${REPO_ROOT}/scripts/ai/lib/factory_runner_qa.py" 2>&1)" || runner_rc=$?
+    if [[ "$runner_rc" -ne 0 || -z "$runner_out" ]]; then
+      _fail 1 "0.10.72" "factory CI runner check" "shared implementation failed rc=${runner_rc}: ${runner_out:0:160}"
+    else
+      while IFS='|' read -r runner_status runner_id runner_desc runner_reason; do
+        case "$runner_status" in
+          PASS) _pass 1 "$runner_id" "$runner_desc" ;;
+          SKIP) _skip 1 "$runner_id" "$runner_desc" "$runner_reason" ;;
+          *) _fail 1 "$runner_id" "$runner_desc" "$runner_reason" ;;
+        esac
+      done <<<"$runner_out"
+    fi
   fi
 
   # 0.9.4 Runtime safety contract policy (Phase 39)
