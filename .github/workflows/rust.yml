@@ -7,7 +7,11 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
+      - "deny.toml"
       - ".github/workflows/rust.yml"
+      - "scripts/governance/check-cargo-deny-ignore-expiry.py"
+  schedule:
+    - cron: "17 5 * * 1"  # weekly: catch deny.toml ignore expiry without Rust changes
   push:
     branches: [main]
     paths:
@@ -15,7 +19,9 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
+      - "deny.toml"
       - ".github/workflows/rust.yml"
+      - "scripts/governance/check-cargo-deny-ignore-expiry.py"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
@@ -38,3 +44,14 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  deny:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - run: scripts/governance/run-ci-checks.sh --all --only cargo-deny-ignore-expiry
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa  # v2.1.5
+        with:
+          command: check

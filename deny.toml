@@ -1,0 +1,41 @@
+# cargo-deny supply-chain policy (.github/workflows/rust.yml).
+# Every advisories.ignore entry MUST be a table with a reason carrying an
+# expiry no more than 90 days out (enforced by
+# scripts/governance/check-cargo-deny-ignore-expiry.py in the deny job):
+#   { id = "RUSTSEC-...", reason = "why; expires: YYYY-MM-DD" }
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Allowlist = licenses currently in use (the workspace has no third-party
+# dependencies today) plus permissive licenses common in the Rust ecosystem.
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-3.0",
+]
+confidence-threshold = 0.8
+
+[licenses.private]
+# Workspace crates are publish = false and carry no license field.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
