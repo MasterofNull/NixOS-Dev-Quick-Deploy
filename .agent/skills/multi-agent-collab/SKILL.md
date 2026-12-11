@@ -1,6 +1,6 @@
 ---
 name: multi-agent-collab
-description: "Multi-Agent Collaboration Skill"
+description: "Coordinate multiple lanes: orchestrator/implementer/reviewer cycle, PRD expert-team debate passes via aq-collaborate, RESUME/HANDOFF/PULSE handoffs, drop-file queueing, conflict resolution. Use when handing work between agents or running parallel agents."
 ---
 
 # Multi-Agent Collaboration Skill
@@ -19,26 +19,22 @@ When authoring, debating, or reviewing PRDs and architectural plans (Behavioral 
 
 1. **Product / Operator UX Lead**: Workflow discovery, operator cognitive load, clear intent, zero friction.
 2. **Dashboard / Information Architect**: Visual hierarchy, Impeccable OKLCH design tokens, real-time streaming HUD, zero decorative stubs.
-3. **CLI / Terminal UX Designer**: Coherent CLI commands (), progress indicators, discoverability.
+3. **CLI / Terminal UX Designer**: Coherent CLI commands (aq-pm-tracker commands, aq-collaborate), progress indicators, discoverability.
 4. **Agent-Orchestration Architect**: Lead-agent context ownership, coordination contracts, session lifecycle, token economics.
 5. **Systems / NixOS Implementer**: Declarative configuration, systemd units, flake outputs, microarchitecture offload limits.
-6. **Security & Sandbox Reviewer**: Landlock loopback pins, AppArmor LSM, bwrap cell isolation, secret handling ().
+6. **Security & Sandbox Reviewer**: Landlock loopback pins, AppArmor LSM, bwrap cell isolation, secret handling (sops, no secrets in tracked Nix).
 7. **Observability & SRE Owner**: P95 latency, WAL SQLite concurrency, Prometheus metrics, structured health endpoints.
 8. **QA & Eval Engineer**: Binary pass/fail acceptance commands, regression tests, 6-dimensional DoD attestation.
 9. **Performance & Tokenomics Engineer**: Context window ceiling, KV-cache tiering, fast-path caching.
 
-Disagreements between perspectives must be called out and resolved in a consolidated decision record before scope is frozen as .
+Disagreements between perspectives must be called out and resolved in a consolidated decision record before scope is frozen as PLAN_READY (or PLAN_READY_WITH_FOLLOWUPS).
 
 ---
 
 ## 1. Role Matrix (summary)
 
-| Role | Can do | Cannot do |
-|------|--------|-----------|
-| `orchestrator` | Assign slices, accept work, commit integration, open/close sessions | Implement code itself without reviewer |
-| `architect` | Draft architecture, write PRDs, flag risks | Commit without orchestrator review |
-| `implementer` | Edit files within assigned slice, validate, propose commit | Self-promote to reviewer, re-scope |
-| `reviewer` | Issue pass/fail verdict against slice criteria | Review own work |
+The role table is owned by the `role-contracts` skill (authority matrix and per-wrapper `--role` values); see there.
+Roles are agent-agnostic (Rule 18): any lane may fill any role if available, eligible and independent.
 
 **Sub-agent non-orchestrator rule**: sub-agents execute only assigned slices. Do not re-scope,
 do not route other agents, do not finalize acceptance.
@@ -50,8 +46,8 @@ do not route other agents, do not finalize acceptance.
 ```
 Orchestrator (Claude)
   ├─ 1. Write PRD + assign slice to implementer
-  ├─ 2. delegate-to-gemini --role implementer --prompt-file /tmp/slice.txt
-  ├─ 3. delegate-to-gemini --role reviewer --prompt "Review commit X per criteria Y"
+  ├─ 2. delegate-to-<lane> --model <explicit> --role implement --prompt-file .agents/delegation/outputs/<id>.prompt.txt   (Rule 17: explicit lane and model)
+  ├─ 3. delegate-to-<other-lane> --role review --prompt "Review commit X per criteria Y"   (different lane from the author; gemini reviewer runs --mode plan)
   └─ 4. Record terminal disposition; issue a next scoped slice if needed
 
 Single-agent multi-role (when team not needed):
@@ -104,9 +100,8 @@ dynamic (the local model changes; currently Qwen). Invocation paths:
 - **claude** — orchestrator + participant (direct).
 - **local** (currently Qwen) — `delegate-to-local --mode agent` (headless, live).
 - **codex** — `delegate-to-codex --prompt` (headless CLI, live).
-- **gemini** — NO headless lane (switchboard remote credential unavailable under
-  current constraints); engages via file/git A2A: post the pass to `aq-collaborate` +
-  PULSE.log, the Antigravity IDE agent reads + submits its vote/contribution async.
+- **gemini** — headless CLI via `scripts/ai/delegate-to-gemini` (recorded wrapper only;
+  reviewer role runs `--mode plan`). The Antigravity IDE is retired and is not a lane.
 
 Aggregation point = `aq-collaborate` (each agent submits a `review` per pass; `decide`
 computes consensus once all available agents have voted). Do not proceed on a partial
@@ -158,7 +153,7 @@ Task completion signal (from sub-agent to orchestrator):
 1. Update PULSE.log: [timestamp] [agent] [complete]: slice-name — outcome
 2. Update RESUME.json: mark todo item as done, update resume_hint
 3. If committing: run tier0 gate first
-4. Output summary: "VERDICT: PASS|FAIL — [brief outcome]" as last line
+4. Output summary: "VERDICT: PASS|PASS_WITH_FOLLOWUPS|REQUEST_CHANGES — [brief outcome]" as last line (reviewer lanes; see `reviewer-gate`)
 ```
 
 ---
@@ -183,21 +178,7 @@ Security: DropSpec rejects `$(`, `` ` ``, `&&` in title/body. Use plain text onl
 ## 6. Context Slicing for Sub-Agents
 
 **Rule**: Sub-agents get slice-relevant context only. Never pass full session history.
-
-What to include per slice:
-```
-- slice_objective (1-2 sentences)
-- relevant_files (paths only, not content — agent reads them)
-- acceptance_criteria (explicit pass/fail conditions)
-- constraints (ports, security rules, existing patterns to follow)
-- reference_skills (list skill names to load, e.g., ["apparmor-rules", "nixos-system"])
-```
-
-What NOT to include:
-- Full HANDOFF.md (link to it, don't inline it)
-- Previous agent outputs
-- Unrelated file contents
-- Full AGENTS.md (reference specific sections)
+The include/exclude lists are owned by `slice-authoring` section 3; see there.
 
 ---
 

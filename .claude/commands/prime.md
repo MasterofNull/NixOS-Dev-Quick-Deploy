@@ -1,3 +1,7 @@
+---
+description: Load project context with progressive disclosure (hints, structure, core .agent artifacts, git state, harness tools) and summarize state and next slice. Use at session start.
+argument-hint: [task-or-query]
+---
 <!--
 Skill: prime
 Role: orchestrator
@@ -5,17 +9,15 @@ Inputs: none
 Outputs: summarized project state and suggested next steps
 Example: /prime
 -->
----
-description: Prime agent with project context using progressive disclosure
----
 
 # Prime: Load Project Context
+
+Task or query: `$ARGUMENTS` (if empty, use `current_objective` from `.agent/collaboration/RESUME.json`, else ask the user).
 
 ## Step 1: Fetch AI Stack Hints (if available)
 
 ```bash
-# Get contextual hints for current objective
-aq-hints --query "TBD" --format json 2>/dev/null || true
+aq-hints --query "<task-or-query>" --format json 2>/dev/null || true
 ```
 
 ## Step 2: Inspect Structure
@@ -38,9 +40,9 @@ Read only essential files:
 
 ## Step 5: Tool Discovery
 
-Query available tools:
+Use the MCP tools `tool_catalog` / `workflow_blueprints`, or:
 ```bash
-curl -sf http://localhost:8003/discovery/capabilities?level=overview 2>/dev/null | jq -r '.capabilities' || echo "Harness offline"
+aq-hints --query "tool discovery" --compact 2>/dev/null || echo "Harness offline"
 ```
 
 ## Step 6: Summarize
@@ -50,3 +52,5 @@ Output:
 - Active/pending tasks
 - Suggested next slice
 - Available tools (if harness online)
+
+Read-only variant: `/primer` (same context load, no repository writes).

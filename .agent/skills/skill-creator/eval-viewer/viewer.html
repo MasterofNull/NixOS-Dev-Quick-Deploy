@@ -1,0 +1,1366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Eval Review</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600&family=Lora:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #faf9f5;
+      --surface: #ffffff;
+      --border: #e8e6dc;
+      --text: #141413;
+      --text-muted: #b0aea5;
+      --accent: #d97757;
+      --accent-hover: #c4613f;
+      --green: #788c5d;
+      --green-bg: #eef2e8;
+      --red: #c44;
+      --red-bg: #fceaea;
+      --header-bg: #141413;
+      --header-text: #faf9f5;
+      --radius: 6px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Lora', Georgia, serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* ---- Header ---- */
+    .header {
+      background: var(--header-bg);
+      color: var(--header-text);
+      padding: 1rem 2rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .header h1 {
+      font-family: 'Poppins', sans-serif;
+      font-size: 1.25rem;
+      font-weight: 600;
+    }
+    .header .instructions {
+      font-size: 0.8rem;
+      opacity: 0.7;
+      margin-top: 0.25rem;
+    }
+    .header .progress {
+      font-size: 0.875rem;
+      opacity: 0.8;
+      text-align: right;
+    }
+
+    /* ---- Main content ---- */
+    .main {
+      flex: 1;
+      overflow-y: auto;
+      padding: 1.5rem 2rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+    }
+
+    /* ---- Sections ---- */
+    .section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      flex-shrink: 0;
+    }
+    .section-header {
+      font-family: 'Poppins', sans-serif;
+      padding: 0.75rem 1rem;
+      font-size: 0.75rem;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+    }
+    .section-body {
+      padding: 1rem;
+    }
+
+    /* ---- Config badge ---- */
+    .config-badge {
+      display: inline-block;
+      padding: 0.2rem 0.625rem;
+      border-radius: 9999px;
+      font-family: 'Poppins', sans-serif;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      margin-left: 0.75rem;
+      vertical-align: middle;
+    }
+    .config-badge.config-primary {
+      background: rgba(33, 150, 243, 0.12);
+      color: #1976d2;
+    }
+    .config-badge.config-baseline {
+      background: rgba(255, 193, 7, 0.15);
+      color: #f57f17;
+    }
+
+    /* ---- Prompt ---- */
+    .prompt-text {
+      white-space: pre-wrap;
+      font-size: 0.9375rem;
+      line-height: 1.6;
+    }
+
+    /* ---- Outputs ---- */
+    .output-file {
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+    .output-file + .output-file {
+      margin-top: 1rem;
+    }
+    .output-file-header {
+      padding: 0.5rem 0.75rem;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+      font-family: 'SF Mono', SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .output-file-header .dl-btn {
+      font-size: 0.7rem;
+      color: var(--accent);
+      text-decoration: none;
+      cursor: pointer;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-weight: 500;
+      opacity: 0.8;
+    }
+    .output-file-header .dl-btn:hover {
+      opacity: 1;
+      text-decoration: underline;
+    }
+    .output-file-content {
+      padding: 0.75rem;
+      overflow-x: auto;
+    }
+    .output-file-content pre {
+      font-size: 0.8125rem;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: 'SF Mono', SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+    }
+    .output-file-content img {
+      max-width: 100%;
+      height: auto;
+      border-radius: 4px;
+    }
+    .output-file-content iframe {
+      width: 100%;
+      height: 600px;
+      border: none;
+    }
+    .output-file-content table {
+      border-collapse: collapse;
+      font-size: 0.8125rem;
+      width: 100%;
+    }
+    .output-file-content table td,
+    .output-file-content table th {
+      border: 1px solid var(--border);
+      padding: 0.375rem 0.5rem;
+      text-align: left;
+    }
+    .output-file-content table th {
+      background: var(--bg);
+      font-weight: 600;
+    }
+    .output-file-content .download-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.5rem 1rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--accent);
+      text-decoration: none;
+      font-size: 0.875rem;
+      cursor: pointer;
+    }
+    .output-file-content .download-link:hover {
+      background: var(--border);
+    }
+    .empty-state {
+      color: var(--text-muted);
+      font-style: italic;
+      padding: 2rem;
+      text-align: center;
+    }
+
+    /* ---- Feedback ---- */
+    .prev-feedback {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 0.625rem 0.75rem;
+      margin-top: 0.75rem;
+      font-size: 0.8125rem;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+    .prev-feedback-label {
+      font-size: 0.7rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 0.25rem;
+      color: var(--text-muted);
+    }
+    .feedback-textarea {
+      width: 100%;
+      min-height: 100px;
+      padding: 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      font-family: inherit;
+      font-size: 0.9375rem;
+      line-height: 1.5;
+      resize: vertical;
+      color: var(--text);
+    }
+    .feedback-textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+    }
+    .feedback-status {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      margin-top: 0.5rem;
+      min-height: 1.1em;
+    }
+
+    /* ---- Grades (collapsible) ---- */
+    .grades-toggle {
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+      user-select: none;
+    }
+    .grades-toggle:hover {
+      color: var(--accent);
+    }
+    .grades-toggle .arrow {
+      margin-right: 0.5rem;
+      transition: transform 0.15s;
+      font-size: 0.75rem;
+    }
+    .grades-toggle .arrow.open {
+      transform: rotate(90deg);
+    }
+    .grades-content {
+      display: none;
+      margin-top: 0.75rem;
+    }
+    .grades-content.open {
+      display: block;
+    }
+    .grades-summary {
+      font-size: 0.875rem;
+      margin-bottom: 0.75rem;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .grade-badge {
+      display: inline-block;
+      padding: 0.125rem 0.5rem;
+      border-radius: 9999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .grade-pass { background: var(--green-bg); color: var(--green); }
+    .grade-fail { background: var(--red-bg); color: var(--red); }
+    .assertion-list {
+      list-style: none;
+    }
+    .assertion-item {
+      padding: 0.625rem 0;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.8125rem;
+    }
+    .assertion-item:last-child { border-bottom: none; }
+    .assertion-status {
+      font-weight: 600;
+      margin-right: 0.5rem;
+    }
+    .assertion-status.pass { color: var(--green); }
+    .assertion-status.fail { color: var(--red); }
+    .assertion-evidence {
+      color: var(--text-muted);
+      font-size: 0.75rem;
+      margin-top: 0.25rem;
+      padding-left: 1.5rem;
+    }
+
+    /* ---- View tabs ---- */
+    .view-tabs {
+      display: flex;
+      gap: 0;
+      padding: 0 2rem;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .view-tab {
+      font-family: 'Poppins', sans-serif;
+      padding: 0.625rem 1.25rem;
+      font-size: 0.8125rem;
+      font-weight: 500;
+      cursor: pointer;
+      border: none;
+      background: none;
+      color: var(--text-muted);
+      border-bottom: 2px solid transparent;
+      transition: all 0.15s;
+    }
+    .view-tab:hover { color: var(--text); }
+    .view-tab.active {
+      color: var(--accent);
+      border-bottom-color: var(--accent);
+    }
+    .view-panel { display: none; }
+    .view-panel.active { display: flex; flex-direction: column; flex: 1; overflow: hidden; }
+
+    /* ---- Benchmark view ---- */
+    .benchmark-view {
+      padding: 1.5rem 2rem;
+      overflow-y: auto;
+      flex: 1;
+    }
+    .benchmark-table {
+      border-collapse: collapse;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      font-size: 0.8125rem;
+      width: 100%;
+      margin-bottom: 1.5rem;
+    }
+    .benchmark-table th, .benchmark-table td {
+      padding: 0.625rem 0.75rem;
+      text-align: left;
+      border: 1px solid var(--border);
+    }
+    .benchmark-table th {
+      font-family: 'Poppins', sans-serif;
+      background: var(--header-bg);
+      color: var(--header-text);
+      font-weight: 500;
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .benchmark-table tr:hover { background: var(--bg); }
+    .benchmark-table tr.benchmark-row-with { background: rgba(33, 150, 243, 0.06); }
+    .benchmark-table tr.benchmark-row-without { background: rgba(255, 193, 7, 0.06); }
+    .benchmark-table tr.benchmark-row-with:hover { background: rgba(33, 150, 243, 0.12); }
+    .benchmark-table tr.benchmark-row-without:hover { background: rgba(255, 193, 7, 0.12); }
+    .benchmark-table tr.benchmark-row-avg { font-weight: 600; border-top: 2px solid var(--border); }
+    .benchmark-table tr.benchmark-row-avg.benchmark-row-with { background: rgba(33, 150, 243, 0.12); }
+    .benchmark-table tr.benchmark-row-avg.benchmark-row-without { background: rgba(255, 193, 7, 0.12); }
+    .benchmark-delta-positive { color: var(--green); font-weight: 600; }
+    .benchmark-delta-negative { color: var(--red); font-weight: 600; }
+    .benchmark-notes {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1rem;
+    }
+    .benchmark-notes h3 {
+      font-family: 'Poppins', sans-serif;
+      font-size: 0.875rem;
+      margin-bottom: 0.75rem;
+    }
+    .benchmark-notes ul {
+      list-style: disc;
+      padding-left: 1.25rem;
+    }
+    .benchmark-notes li {
+      font-size: 0.8125rem;
+      line-height: 1.6;
+      margin-bottom: 0.375rem;
+    }
+    .benchmark-empty {
+      color: var(--text-muted);
+      font-style: italic;
+      text-align: center;
+      padding: 3rem;
+    }
+
+    /* ---- Navigation ---- */
+    .nav {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 1rem 2rem;
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+      flex-shrink: 0;
+    }
+    .nav-btn {
+      font-family: 'Poppins', sans-serif;
+      padding: 0.5rem 1.25rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+      cursor: pointer;
+      font-size: 0.875rem;
+      font-weight: 500;
+      color: var(--text);
+      transition: all 0.15s;
+    }
+    .nav-btn:hover:not(:disabled) {
+      background: var(--bg);
+      border-color: var(--text-muted);
+    }
+    .nav-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+    .done-btn {
+      font-family: 'Poppins', sans-serif;
+      padding: 0.5rem 1.5rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      font-size: 0.875rem;
+      font-weight: 500;
+      transition: all 0.15s;
+    }
+    .done-btn:hover {
+      background: var(--bg);
+      border-color: var(--text-muted);
+    }
+    .done-btn.ready {
+      border: none;
+      background: var(--accent);
+      color: white;
+      font-weight: 600;
+    }
+    .done-btn.ready:hover {
+      background: var(--accent-hover);
+    }
+    /* ---- Done overlay ---- */
+    .done-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.5);
+      z-index: 100;
+      justify-content: center;
+      align-items: center;
+    }
+    .done-overlay.visible {
+      display: flex;
+    }
+    .done-card {
+      background: var(--surface);
+      border-radius: 12px;
+      padding: 2rem 3rem;
+      text-align: center;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+      max-width: 500px;
+    }
+    .done-card h2 {
+      font-size: 1.5rem;
+      margin-bottom: 0.5rem;
+    }
+    .done-card p {
+      color: var(--text-muted);
+      margin-bottom: 1.5rem;
+      line-height: 1.5;
+    }
+    .done-card .btn-row {
+      display: flex;
+      gap: 0.5rem;
+      justify-content: center;
+    }
+    .done-card button {
+      padding: 0.5rem 1.25rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+      cursor: pointer;
+      font-size: 0.875rem;
+    }
+    .done-card button:hover {
+      background: var(--bg);
+    }
+    /* ---- Toast ---- */
+    .toast {
+      position: fixed;
+      bottom: 5rem;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--header-bg);
+      color: var(--header-text);
+      padding: 0.625rem 1.25rem;
+      border-radius: var(--radius);
+      font-size: 0.875rem;
+      opacity: 0;
+      transition: opacity 0.3s;
+      pointer-events: none;
+      z-index: 200;
+    }
+    .toast.visible {
+      opacity: 1;
+    }
+  </style>
+</head>
+<body>
+  <div id="app" style="height:100vh; display:flex; flex-direction:column;">
+    <div class="header">
+      <div>
+        <h1>Eval Review: <span id="skill-name"></span></h1>
+        <div class="instructions">Review each output and leave feedback below. Navigate with arrow keys or buttons. When done, copy feedback and paste into Claude Code.</div>
+      </div>
+      <div class="progress" id="progress"></div>
+    </div>
+
+    <!-- View tabs (only shown when benchmark data exists) -->
+    <div class="view-tabs" id="view-tabs" style="display:none;">
+      <button class="view-tab active" onclick="switchView('outputs')">Outputs</button>
+      <button class="view-tab" onclick="switchView('benchmark')">Benchmark</button>
+    </div>
+
+    <!-- Outputs panel (qualitative review) -->
+    <div class="view-panel active" id="panel-outputs">
+    <div class="main">
+      <!-- Prompt -->
+      <div class="section">
+        <div class="section-header">Prompt <span class="config-badge" id="config-badge" style="display:none;"></span></div>
+        <div class="section-body">
+          <div class="prompt-text" id="prompt-text"></div>
+        </div>
+      </div>
+
+      <!-- Outputs -->
+      <div class="section">
+        <div class="section-header">Output</div>
+        <div class="section-body" id="outputs-body">
+          <div class="empty-state">No output files found</div>
+        </div>
+      </div>
+
+      <!-- Previous Output (collapsible) -->
+      <div class="section" id="prev-outputs-section" style="display:none;">
+        <div class="section-header">
+          <div class="grades-toggle" onclick="togglePrevOutputs()">
+            <span class="arrow" id="prev-outputs-arrow">&#9654;</span>
+            Previous Output
+          </div>
+        </div>
+        <div class="grades-content" id="prev-outputs-content"></div>
+      </div>
+
+      <!-- Grades (collapsible) -->
+      <div class="section" id="grades-section" style="display:none;">
+        <div class="section-header">
+          <div class="grades-toggle" onclick="toggleGrades()">
+            <span class="arrow" id="grades-arrow">&#9654;</span>
+            Formal Grades
+          </div>
+        </div>
+        <div class="grades-content" id="grades-content"></div>
+      </div>
+
+      <!-- Feedback -->
+      <div class="section">
+        <div class="section-header">Your Feedback</div>
+        <div class="section-body">
+          <textarea
+            class="feedback-textarea"
+            id="feedback"
+            placeholder="What do you think of this output? Any issues, suggestions, or things that look great?"
+          ></textarea>
+          <div class="feedback-status" id="feedback-status"></div>
+          <div class="prev-feedback" id="prev-feedback" style="display:none;">
+            <div class="prev-feedback-label">Previous feedback</div>
+            <div id="prev-feedback-text"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="nav" id="outputs-nav">
+      <button class="nav-btn" id="prev-btn" onclick="navigate(-1)">&#8592; Previous</button>
+      <button class="done-btn" id="done-btn" onclick="showDoneDialog()">Submit All Reviews</button>
+      <button class="nav-btn" id="next-btn" onclick="navigate(1)">Next &#8594;</button>
+    </div>
+    </div><!-- end panel-outputs -->
+
+    <!-- Benchmark panel (quantitative stats) -->
+    <div class="view-panel" id="panel-benchmark">
+      <div class="benchmark-view" id="benchmark-content">
+        <div class="benchmark-empty">No benchmark data available. Run a benchmark to see quantitative results here.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Done overlay -->
+  <div class="done-overlay" id="done-overlay">
+    <div class="done-card">
+      <h2>Review Complete</h2>
+      <p>Your feedback has been saved. Go back to your Claude Code session and tell Claude you're done reviewing.</p>
+      <div class="btn-row">
+        <button onclick="closeDoneDialog()">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ---- Embedded data (injected by generate_review.py) ----
+    /*__EMBEDDED_DATA__*/
+
+    // ---- State ----
+    let feedbackMap = {};  // run_id -> feedback text
+    let currentIndex = 0;
+    let visitedRuns = new Set();
+    let revision = 0;        // server-side feedback revision this page last saw
+    let saveTimer = null;    // pending autosave
+    let submitted = false;   // a complete review was sent; only a new user edit reopens it
+    let writeChain = Promise.resolve();  // serializes every POST
+
+    // ---- DOM helper: build nodes with textContent only (no HTML parsing) ----
+    function el(tag, opts, children) {
+      const node = document.createElement(tag);
+      const o = opts || {};
+      if (o.cls) node.className = o.cls;
+      if (o.text !== undefined) node.textContent = String(o.text);
+      if (o.title !== undefined) node.title = String(o.title);
+      if (o.style) node.style.cssText = o.style;
+      for (const c of (children || [])) node.appendChild(c);
+      return node;
+    }
+
+    // Numbers from untrusted JSON: finite number or null, never 0 or NaN stand-ins.
+    function num(v) { return typeof v === "number" && Number.isFinite(v) ? v : null; }
+    function fmtNum(v, digits, suffix) {
+      const n = num(v);
+      return n === null ? "n/a" : n.toFixed(digits) + (suffix || "");
+    }
+    function countOf(v) { return Number.isInteger(v) && v >= 0 ? String(v) : "n/a"; }
+    function safeText(v) { return v === null || v === undefined ? "" : String(v); }
+
+    // ---- Init ----
+    async function init() {
+      // Current feedback always loads from this workspace's feedback.json; previous-iteration
+      // feedback (EMBEDDED_DATA.previous_feedback) is comparison-only and never restored into the form.
+      try {
+        const resp = await fetch("/api/feedback");
+        if (resp.ok) {
+          const data = await resp.json();
+          if (Number.isInteger(data.revision) && data.revision >= 0) revision = data.revision;
+          if (Array.isArray(data.reviews)) {
+            for (const r of data.reviews) {
+              if (r && typeof r.run_id === "string" && typeof r.feedback === "string") feedbackMap[r.run_id] = r.feedback;
+            }
+          }
+          if (typeof data.warning === "string") showToast(data.warning);
+        }
+      } catch { /* static mode or first run: no server feedback */ }
+
+      document.getElementById("skill-name").textContent = String(EMBEDDED_DATA.skill_name);
+      showRun(0);
+
+      // Wire up feedback auto-save
+      const textarea = document.getElementById("feedback");
+      textarea.addEventListener("input", () => {
+        submitted = false;  // an explicit edit reopens a submitted review
+        clearTimeout(saveTimer);
+        document.getElementById("feedback-status").textContent = "";
+        saveTimer = setTimeout(() => saveCurrentFeedback(), 800);
+      });
+    }
+
+    // ---- Navigation ----
+    function navigate(delta) {
+      const newIndex = currentIndex + delta;
+      if (newIndex >= 0 && newIndex < EMBEDDED_DATA.runs.length) {
+        saveCurrentFeedback();
+        showRun(newIndex);
+      }
+    }
+
+    function updateNavButtons() {
+      document.getElementById("prev-btn").disabled = currentIndex === 0;
+      document.getElementById("next-btn").disabled =
+        currentIndex === EMBEDDED_DATA.runs.length - 1;
+    }
+
+    // ---- Show a run ----
+    function showRun(index) {
+      currentIndex = index;
+      const run = EMBEDDED_DATA.runs[index];
+
+      // Progress
+      document.getElementById("progress").textContent =
+        `${index + 1} of ${EMBEDDED_DATA.runs.length}`;
+
+      // Prompt
+      document.getElementById("prompt-text").textContent = run.prompt;
+
+      // Config badge
+      const badge = document.getElementById("config-badge");
+      const configMatch = run.id.match(/(with_skill|without_skill|new_skill|old_skill)/);
+      if (configMatch) {
+        const config = configMatch[1];
+        const isBaseline = config === "without_skill" || config === "old_skill";
+        badge.textContent = config.replace(/_/g, " ");
+        badge.className = "config-badge " + (isBaseline ? "config-baseline" : "config-primary");
+        badge.style.display = "inline-block";
+      } else {
+        badge.style.display = "none";
+      }
+
+      // Outputs
+      renderOutputs(run);
+
+      // Previous outputs
+      renderPrevOutputs(run);
+
+      // Grades
+      renderGrades(run);
+
+      // Previous feedback
+      const prevFb = (EMBEDDED_DATA.previous_feedback || {})[run.id];
+      const prevEl = document.getElementById("prev-feedback");
+      if (prevFb) {
+        document.getElementById("prev-feedback-text").textContent = prevFb;
+        prevEl.style.display = "block";
+      } else {
+        prevEl.style.display = "none";
+      }
+
+      // Feedback
+      document.getElementById("feedback").value = feedbackMap[run.id] || "";
+      document.getElementById("feedback-status").textContent = "";
+
+      updateNavButtons();
+
+      // Track visited runs and promote done button when all visited
+      visitedRuns.add(index);
+      const doneBtn = document.getElementById("done-btn");
+      if (visitedRuns.size >= EMBEDDED_DATA.runs.length) {
+        doneBtn.classList.add("ready");
+      }
+
+      // Scroll main content to top
+      document.querySelector(".main").scrollTop = 0;
+    }
+
+    // ---- Render outputs ----
+    function renderOutputs(run) {
+      const container = document.getElementById("outputs-body");
+      container.replaceChildren();
+
+      const outputs = run.outputs || [];
+      if (outputs.length === 0) {
+        container.appendChild(el("div", { cls: "empty-state", text: "No output files" }));
+        return;
+      }
+
+      for (const file of outputs) {
+        const fileDiv = document.createElement("div");
+        fileDiv.className = "output-file";
+
+        // Always show file header with download link
+        const header = document.createElement("div");
+        header.className = "output-file-header";
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = file.name;
+        header.appendChild(nameSpan);
+        const dlBtn = document.createElement("a");
+        dlBtn.className = "dl-btn";
+        dlBtn.textContent = "Download";
+        dlBtn.download = file.name;
+        dlBtn.href = getDownloadUri(file);
+        header.appendChild(dlBtn);
+        fileDiv.appendChild(header);
+
+        const content = document.createElement("div");
+        content.className = "output-file-content";
+
+        if (file.type === "text") {
+          const pre = document.createElement("pre");
+          pre.textContent = file.content;
+          content.appendChild(pre);
+        } else if (file.type === "image") {
+          const img = document.createElement("img");
+          img.src = file.data_uri;
+          img.alt = file.name;
+          content.appendChild(img);
+        } else if (file.type === "pdf") {
+          const iframe = document.createElement("iframe");
+          iframe.src = file.data_uri;
+          content.appendChild(iframe);
+        } else if (file.type === "xlsx") {
+          renderXlsx(content, file);
+        } else if (file.type === "binary") {
+          const a = document.createElement("a");
+          a.className = "download-link";
+          a.href = file.data_uri;
+          a.download = file.name;
+          a.textContent = "Download " + file.name;
+          content.appendChild(a);
+        } else if (file.type === "error") {
+          const pre = document.createElement("pre");
+          pre.textContent = file.content;
+          pre.style.color = "var(--red)";
+          content.appendChild(pre);
+        }
+
+        fileDiv.appendChild(content);
+        container.appendChild(fileDiv);
+      }
+    }
+
+    // ---- Spreadsheet files: no in-page preview. Parsing an untrusted workbook needs decompressed-size
+    // and dimension limits plus a terminable worker; without those it can exhaust the tab, so the
+    // file is offered as a download only. ----
+    function renderXlsx(container, file) {
+      container.appendChild(el("div", { cls: "empty-state", text: "Spreadsheet preview is disabled (untrusted workbook); download to inspect." }));
+      const a = el("a", { cls: "download-link", text: "Download " + safeText(file.name) });
+      a.href = getDownloadUri(file);
+      a.download = safeText(file.name);
+      container.appendChild(a);
+    }
+
+    // ---- Grades ----
+    function renderGrades(run) {
+      const section = document.getElementById("grades-section");
+      const content = document.getElementById("grades-content");
+
+      if (!run.grading) {
+        section.style.display = "none";
+        return;
+      }
+
+      const grading = run.grading;
+      section.style.display = "block";
+      // Reset to collapsed
+      content.classList.remove("open");
+      document.getElementById("grades-arrow").classList.remove("open");
+
+      const summary = (grading && typeof grading.summary === "object" && grading.summary) || {};
+      const expectations = Array.isArray(grading.expectations) ? grading.expectations : [];
+
+      const wrap = el("div", { style: "padding: 1rem;" });
+
+      // Grading JSON is untrusted: numbers are validated, text goes through textContent.
+      const rateNum = num(summary.pass_rate);
+      const passRate = rateNum !== null ? Math.round(rateNum * 100) + "%" : "n/a";
+      const badgeClass = rateNum === null ? "" : rateNum >= 0.8 ? "grade-pass" : rateNum >= 0.5 ? "" : "grade-fail";
+      wrap.appendChild(el("div", { cls: "grades-summary" }, [
+        el("span", { cls: "grade-badge " + badgeClass, text: passRate }),
+        el("span", { text: countOf(summary.passed) + " passed, " + countOf(summary.failed) + " failed of " + countOf(summary.total) }),
+      ]));
+
+      const ul = el("ul", { cls: "assertion-list" });
+      for (const exp of expectations) {
+        if (!exp || typeof exp !== "object") continue;
+        const ok = exp.passed === true;
+        const li = el("li", { cls: "assertion-item" }, [
+          el("span", { cls: "assertion-status " + (ok ? "pass" : "fail"), text: ok ? "✓" : "✗" }),
+          el("span", { text: safeText(exp.text) }),
+        ]);
+        if (exp.evidence) li.appendChild(el("div", { cls: "assertion-evidence", text: safeText(exp.evidence) }));
+        ul.appendChild(li);
+      }
+      wrap.appendChild(ul);
+      content.replaceChildren(wrap);
+    }
+
+    function toggleGrades() {
+      const content = document.getElementById("grades-content");
+      const arrow = document.getElementById("grades-arrow");
+      content.classList.toggle("open");
+      arrow.classList.toggle("open");
+    }
+
+    // ---- Previous outputs (collapsible) ----
+    function renderPrevOutputs(run) {
+      const section = document.getElementById("prev-outputs-section");
+      const content = document.getElementById("prev-outputs-content");
+      const prevOutputs = (EMBEDDED_DATA.previous_outputs || {})[run.id];
+
+      if (!prevOutputs || prevOutputs.length === 0) {
+        section.style.display = "none";
+        return;
+      }
+
+      section.style.display = "block";
+      // Reset to collapsed
+      content.classList.remove("open");
+      document.getElementById("prev-outputs-arrow").classList.remove("open");
+
+      // Render the files into the content area
+      content.replaceChildren();
+      const wrapper = document.createElement("div");
+      wrapper.style.padding = "1rem";
+
+      for (const file of prevOutputs) {
+        const fileDiv = document.createElement("div");
+        fileDiv.className = "output-file";
+
+        const header = document.createElement("div");
+        header.className = "output-file-header";
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = file.name;
+        header.appendChild(nameSpan);
+        const dlBtn = document.createElement("a");
+        dlBtn.className = "dl-btn";
+        dlBtn.textContent = "Download";
+        dlBtn.download = file.name;
+        dlBtn.href = getDownloadUri(file);
+        header.appendChild(dlBtn);
+        fileDiv.appendChild(header);
+
+        const fc = document.createElement("div");
+        fc.className = "output-file-content";
+
+        if (file.type === "text") {
+          const pre = document.createElement("pre");
+          pre.textContent = file.content;
+          fc.appendChild(pre);
+        } else if (file.type === "image") {
+          const img = document.createElement("img");
+          img.src = file.data_uri;
+          img.alt = file.name;
+          fc.appendChild(img);
+        } else if (file.type === "pdf") {
+          const iframe = document.createElement("iframe");
+          iframe.src = file.data_uri;
+          fc.appendChild(iframe);
+        } else if (file.type === "xlsx") {
+          renderXlsx(fc, file);
+        } else if (file.type === "binary") {
+          const a = document.createElement("a");
+          a.className = "download-link";
+          a.href = file.data_uri;
+          a.download = file.name;
+          a.textContent = "Download " + file.name;
+          fc.appendChild(a);
+        }
+
+        fileDiv.appendChild(fc);
+        wrapper.appendChild(fileDiv);
+      }
+
+      content.appendChild(wrapper);
+    }
+
+    function togglePrevOutputs() {
+      const content = document.getElementById("prev-outputs-content");
+      const arrow = document.getElementById("prev-outputs-arrow");
+      content.classList.toggle("open");
+      arrow.classList.toggle("open");
+    }
+
+    // ---- Feedback (saved to server -> feedback.json) ----
+    // Every write goes through writeChain (one in flight), carries the revision this page last saw,
+    // and is accepted only when the server acks {ok:true, revision}. A failed write keeps the edits
+    // in feedbackMap so the next save retries them.
+    function captureCurrentFeedback() {
+      const run = EMBEDDED_DATA.runs[currentIndex];
+      const text = document.getElementById("feedback").value;
+      if (text.trim() === "") {
+        delete feedbackMap[run.id];
+      } else {
+        feedbackMap[run.id] = text;
+      }
+    }
+
+    function postFeedback(buildPayload) {
+      const p = writeChain.then(async () => {
+        const payload = buildPayload();
+        if (payload === null) return { skipped: true };
+        payload.base_revision = revision;
+        let resp;
+        try {
+          resp = await fetch("/api/feedback", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+        } catch {
+          return { network: true, payload };
+        }
+        let ack = null;
+        try { ack = await resp.json(); } catch { /* not JSON */ }
+        if (!resp.ok || !ack || ack.ok !== true || !Number.isInteger(ack.revision)) {
+          return { error: (ack && ack.error) || ("HTTP " + resp.status), conflict: resp.status === 409 };
+        }
+        revision = ack.revision;
+        return { ok: true, payload };
+      });
+      writeChain = p.catch(() => {});
+      return p;
+    }
+
+    function saveCurrentFeedback() {
+      clearTimeout(saveTimer);
+      captureCurrentFeedback();
+      const status = document.getElementById("feedback-status");
+      return postFeedback(() => {
+        if (submitted) return null;  // never downgrade a submitted review to in_progress
+        const reviews = [];
+        const ts = new Date().toISOString();
+        for (const [run_id, feedback] of Object.entries(feedbackMap)) {
+          if (feedback.trim()) reviews.push({ run_id, feedback, timestamp: ts });
+        }
+        return { reviews, status: "in_progress" };
+      }).then((r) => {
+        if (r.skipped) return;
+        if (r.ok) status.textContent = "Saved";
+        else if (r.network) status.textContent = "Will download on submit";
+        else if (r.conflict) status.textContent = "Not saved: feedback changed elsewhere; reload the page";
+        else status.textContent = "Not saved (" + r.error + "); will retry on next edit";
+      });
+    }
+
+    // ---- Done ----
+    function showDoneDialog() {
+      clearTimeout(saveTimer);
+      captureCurrentFeedback();
+      submitted = true;  // blocks any queued autosave from persisting in_progress after this
+
+      // Include ALL runs so the model can distinguish "no feedback" (looks good) from "not reviewed"
+      const build = () => {
+        const reviews = [];
+        const ts = new Date().toISOString();
+        for (const r of EMBEDDED_DATA.runs) {
+          reviews.push({ run_id: r.id, feedback: feedbackMap[r.id] || "", timestamp: ts });
+        }
+        return { status: "complete", reviews };
+      };
+      postFeedback(build).then((r) => {
+        if (r.ok) {
+          document.getElementById("done-overlay").classList.add("visible");
+        } else if (r.network) {
+          // Server not available (static mode): download as file
+          const blob = new Blob([JSON.stringify(r.payload, null, 2)], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "feedback.json";
+          a.click();
+          URL.revokeObjectURL(url);
+          document.getElementById("done-overlay").classList.add("visible");
+        } else {
+          submitted = false;  // edits stay in feedbackMap; user can retry
+          document.getElementById("feedback-status").textContent =
+            r.conflict ? "Submit failed: feedback changed elsewhere; reload the page" : "Submit failed (" + r.error + "); try again";
+          showToast("Submit failed; your feedback is kept for retry");
+        }
+      });
+    }
+
+    function closeDoneDialog() {
+      // UI-only: the submitted review stays complete on the server.
+      document.getElementById("done-overlay").classList.remove("visible");
+    }
+
+    // ---- Toast ----
+    function showToast(message) {
+      const toast = document.getElementById("toast");
+      toast.textContent = message;
+      toast.classList.add("visible");
+      setTimeout(() => toast.classList.remove("visible"), 2000);
+    }
+
+    // ---- Keyboard nav ----
+    document.addEventListener("keydown", (e) => {
+      // Don't capture when typing in textarea
+      if (e.target.tagName === "TEXTAREA") return;
+
+      if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+        e.preventDefault();
+        navigate(-1);
+      } else if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+        e.preventDefault();
+        navigate(1);
+      }
+    });
+
+    // ---- Util ----
+    function getDownloadUri(file) {
+      if (file.data_uri) return file.data_uri;
+      if (file.data_b64) return "data:application/octet-stream;base64," + file.data_b64;
+      if (file.type === "text") return "data:text/plain;charset=utf-8," + encodeURIComponent(file.content);
+      return "#";
+    }
+
+    // ---- View switching ----
+    function switchView(view) {
+      document.querySelectorAll(".view-tab").forEach(t => t.classList.remove("active"));
+      document.querySelectorAll(".view-panel").forEach(p => p.classList.remove("active"));
+      document.querySelector(`[onclick="switchView('${view}')"]`).classList.add("active");
+      document.getElementById("panel-" + view).classList.add("active");
+    }
+
+    // ---- Benchmark rendering ----
+    // benchmark.json is untrusted. Every node is built with DOM APIs and textContent, title is a
+    // property, and numbers are validated (null renders as "n/a", never 0 or NaN).
+    function titleCase(s) { return safeText(s).replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase()); }
+    function tcell(text, cls) { return el("td", { text: text, cls: cls || undefined }); }
+    function trow(cells, cls) { return el("tr", { cls: cls || undefined }, cells); }
+    function thead(labels) { return el("thead", {}, [trow(labels.map(l => el("th", { text: l })))]); }
+
+    function renderBenchmark() {
+      const data = EMBEDDED_DATA.benchmark;
+      if (!data || typeof data !== "object") return;
+
+      // Show the tabs
+      document.getElementById("view-tabs").style.display = "flex";
+
+      const container = document.getElementById("benchmark-content");
+      const summary = (data.run_summary && typeof data.run_summary === "object") ? data.run_summary : {};
+      const metadata = (data.metadata && typeof data.metadata === "object") ? data.metadata : {};
+      const notes = Array.isArray(data.notes) ? data.notes : [];
+      const out = [];
+
+      // Header
+      out.push(el("h2", { text: "Benchmark Results", style: "font-family: Poppins, sans-serif; margin-bottom: 0.5rem;" }));
+      const sub = el("p", { style: "color: var(--text-muted); font-size: 0.875rem; margin-bottom: 1.25rem;" });
+      if (metadata.skill_name) {
+        sub.appendChild(el("strong", { text: safeText(metadata.skill_name) }));
+        sub.appendChild(document.createTextNode(" — "));
+      }
+      let subText = "";
+      if (metadata.timestamp) subText += safeText(metadata.timestamp) + " — ";
+      if (Array.isArray(metadata.evals_run)) subText += "Evals: " + metadata.evals_run.map(safeText).join(", ") + " — ";
+      subText += (metadata.runs_per_configuration ? safeText(metadata.runs_per_configuration) : "?") + " runs per configuration";
+      sub.appendChild(document.createTextNode(subText));
+      out.push(sub);
+
+      // Incomplete benchmark warning (aggregate_benchmark: missing/invalid runs, complete flag)
+      const missing = Array.isArray(metadata.missing_runs) ? metadata.missing_runs : [];
+      const invalid = Array.isArray(metadata.invalid_runs) ? metadata.invalid_runs : [];
+      if (metadata.complete === false || missing.length || invalid.length) {
+        out.push(el("div", {
+          cls: "benchmark-notes",
+          text: "INCOMPLETE benchmark: " + missing.length + " missing run(s), " + invalid.length + " invalid run(s). "
+            + "Statistics below exclude them; n/a means no data."
+            + (missing.length ? " Missing: " + missing.map(safeText).join(", ") + "." : "")
+            + (invalid.length ? " Invalid: " + invalid.map(safeText).join(", ") + "." : ""),
+        }));
+      }
+
+      function fmtStat(stat, pct) {
+        if (!stat || typeof stat !== "object") return "n/a";
+        const mean = num(stat.mean);
+        if (mean === null) return "n/a";
+        const sd = num(stat.stddev);
+        const scale = pct ? 100 : 1;
+        const digits = pct ? 0 : 1;
+        const suffix = pct ? "%" : "";
+        const n = Number.isInteger(stat.n) && stat.n >= 0 ? " (n=" + stat.n + ")" : "";
+        return (mean * scale).toFixed(digits) + suffix + " ± "
+          + (sd === null ? "n/a" : (sd * scale).toFixed(digits) + suffix) + n;
+      }
+
+      function deltaText(v, suffix) {
+        if (typeof v !== "string" && typeof v !== "number") return { text: "n/a", cls: "" };
+        const s = String(v);
+        const n = parseFloat(s);
+        if (!Number.isFinite(n)) return { text: "n/a", cls: "" };
+        return { text: s + (suffix || ""), cls: n > 0 ? "benchmark-delta-positive" : n < 0 ? "benchmark-delta-negative" : "" };
+      }
+
+      // Discover config names dynamically (everything except "delta")
+      const configs = Object.keys(summary).filter(k => k !== "delta");
+      const configA = configs[0] || "config_a";
+      const configB = configs[1] || "config_b";
+      const a = (summary[configA] && typeof summary[configA] === "object") ? summary[configA] : {};
+      const b = (summary[configB] && typeof summary[configB] === "object") ? summary[configB] : {};
+      const delta = (summary.delta && typeof summary.delta === "object") ? summary.delta : {};
+
+      const sumTable = el("table", { cls: "benchmark-table" });
+      sumTable.appendChild(thead(["Metric", titleCase(configA), titleCase(configB), "Delta"]));
+      const sumBody = el("tbody");
+      const addMetric = (label, key, pct, suffix) => {
+        const d = deltaText(delta[key], suffix);
+        sumBody.appendChild(trow([
+          el("td", {}, [el("strong", { text: label })]),
+          tcell(fmtStat(a[key], pct)), tcell(fmtStat(b[key], pct)), tcell(d.text, d.cls),
+        ]));
+      };
+      addMetric("Pass Rate", "pass_rate", true, "");
+      if (a.time_seconds || b.time_seconds) addMetric("Time (s)", "time_seconds", false, "s");
+      if (a.tokens || b.tokens) addMetric("Tokens", "tokens", false, "");
+      sumTable.appendChild(sumBody);
+      out.push(sumTable);
+
+      // Per-eval breakdown (if runs data available)
+      const runs = Array.isArray(data.runs) ? data.runs.filter(r => r && typeof r === "object") : [];
+      if (runs.length > 0) {
+        const evalIds = [...new Set(runs.map(r => r.eval_id))].sort((x, y) => {
+          const nx = num(x), ny = num(y);
+          if (nx === null && ny === null) return safeText(x).localeCompare(safeText(y));
+          if (nx === null) return 1;
+          if (ny === null) return -1;
+          return nx - ny;
+        });
+
+        out.push(el("h3", { text: "Per-Eval Breakdown", style: "font-family: Poppins, sans-serif; margin-bottom: 0.75rem;" }));
+
+        const hasTime = runs.some(r => r.result && num(r.result.time_seconds) !== null);
+        const hasErrors = runs.some(r => r.result && num(r.result.errors) !== null && r.result.errors > 0);
+        const rateClass = (rate) => rate === null ? "" : rate >= 0.8 ? "benchmark-delta-positive" : rate < 0.5 ? "benchmark-delta-negative" : "";
+
+        for (const evalId of evalIds) {
+          const evalRuns = runs.filter(r => r.eval_id === evalId);
+          const evalName = evalRuns[0] && evalRuns[0].eval_name ? safeText(evalRuns[0].eval_name) : "Eval " + safeText(evalId);
+
+          out.push(el("h4", { text: evalName, style: "font-family: Poppins, sans-serif; margin: 1rem 0 0.5rem; color: var(--text);" }));
+          const heads = ["Config", "Run", "Pass Rate"];
+          if (hasTime) heads.push("Time (s)");
+          if (hasErrors) heads.push("Crashes During Execution");
+          const table = el("table", { cls: "benchmark-table" });
+          table.appendChild(thead(heads));
+          const tbody = el("tbody");
+
+          // Group by config and render with average rows
+          const configGroups = [...new Set(evalRuns.map(r => safeText(r.configuration)))];
+          for (let ci = 0; ci < configGroups.length; ci++) {
+            const config = configGroups[ci];
+            const configRuns = evalRuns.filter(r => safeText(r.configuration) === config);
+            if (configRuns.length === 0) continue;
+
+            const rowClass = ci === 0 ? "benchmark-row-with" : "benchmark-row-without";
+            const configLabel = titleCase(config);
+
+            for (const run of configRuns) {
+              const r = (run.result && typeof run.result === "object") ? run.result : {};
+              const rate = num(r.pass_rate);
+              const cells = [
+                tcell(configLabel),
+                tcell(countOf(run.run_number)),
+                tcell(rate === null ? "n/a" : (rate * 100).toFixed(0) + "% (" + countOf(r.passed) + "/" + countOf(r.total) + ")", rateClass(rate)),
+              ];
+              if (hasTime) cells.push(tcell(fmtNum(r.time_seconds, 1)));
+              if (hasErrors) cells.push(tcell(countOf(r.errors)));
+              tbody.appendChild(trow(cells, rowClass));
+            }
+
+            // Average row: only over runs that have a rate (n/a runs are excluded, not zeroed)
+            const rates = configRuns.map(r => num((r.result || {}).pass_rate)).filter(v => v !== null);
+            const avgRate = rates.length ? rates.reduce((x, y) => x + y, 0) / rates.length : null;
+            const avgCells = [
+              tcell(configLabel), tcell("Avg"),
+              tcell(avgRate === null ? "n/a" : (avgRate * 100).toFixed(0) + "% (n=" + rates.length + "/" + configRuns.length + ")", rateClass(avgRate)),
+            ];
+            if (hasTime) {
+              const times = configRuns.map(r => num((r.result || {}).time_seconds)).filter(t => t !== null);
+              avgCells.push(tcell(times.length ? (times.reduce((x, y) => x + y, 0) / times.length).toFixed(1) : "n/a"));
+            }
+            if (hasErrors) avgCells.push(tcell(""));
+            tbody.appendChild(trow(avgCells, "benchmark-row-avg " + rowClass));
+          }
+          table.appendChild(tbody);
+          out.push(table);
+
+          // Per-assertion detail for this eval
+          const runsWithExpectations = {};
+          for (const config of configGroups) {
+            runsWithExpectations[config] = evalRuns.filter(r => safeText(r.configuration) === config && Array.isArray(r.expectations) && r.expectations.length > 0);
+          }
+          if (Object.values(runsWithExpectations).some(rs => rs.length > 0)) {
+            const allAssertions = [];
+            const seen = new Set();
+            for (const config of configGroups) {
+              for (const run of runsWithExpectations[config]) {
+                for (const exp of run.expectations) {
+                  if (!exp || typeof exp !== "object") continue;
+                  const t = safeText(exp.text);
+                  if (!seen.has(t)) { seen.add(t); allAssertions.push(t); }
+                }
+              }
+            }
+
+            const at = el("table", { cls: "benchmark-table", style: "margin-top: 0.5rem;" });
+            at.appendChild(thead(["Assertion", ...configGroups.map(titleCase)]));
+            const atb = el("tbody");
+            for (const assertionText of allAssertions) {
+              const cells = [tcell(assertionText)];
+              for (const config of configGroups) {
+                const td = el("td");
+                for (const run of runsWithExpectations[config]) {
+                  const exp = run.expectations.find(e => e && safeText(e.text) === assertionText);
+                  if (exp) {
+                    const ok = exp.passed === true;
+                    td.appendChild(el("span", {
+                      cls: ok ? "benchmark-delta-positive" : "benchmark-delta-negative",
+                      title: "Run " + countOf(run.run_number) + ": " + safeText(exp.evidence),
+                      text: ok ? "✓" : "✗",
+                    }));
+                    td.appendChild(document.createTextNode(" "));
+                  } else {
+                    td.appendChild(document.createTextNode("— "));
+                  }
+                }
+                cells.push(td);
+              }
+              atb.appendChild(trow(cells));
+            }
+            at.appendChild(atb);
+            out.push(at);
+          }
+        }
+      }
+
+      // Notes
+      if (notes.length > 0) {
+        const box = el("div", { cls: "benchmark-notes" });
+        box.appendChild(el("h3", { text: "Analysis Notes" }));
+        const ul = el("ul");
+        for (const note of notes) ul.appendChild(el("li", { text: safeText(note) }));
+        box.appendChild(ul);
+        out.push(box);
+      }
+
+      container.replaceChildren(...out);
+    }
+
+    // ---- Start ----
+    init();
+    renderBenchmark();
+  </script>
+</body>
+</html>

@@ -1,9 +1,10 @@
 ---
 name: impeccable
 description: Production-grade frontend design intelligence. Applies OKLCH color, typography scale, motion principles, and UX patterns from the impeccable framework. Anti-pattern detection, audit, critique, polish, craft, animate, colorize, typeset. Agent-agnostic — invoke via HTTP or any CLI.
-tags: [design, ui, ux, frontend, css, typography, color, animation, accessibility, impeccable]
-version: "3.0.6"
-source_url: https://github.com/pbakaus/impeccable
+metadata:
+  version: "3.0.6"
+  source_url: https://github.com/pbakaus/impeccable
+  tags: "design, ui, ux, frontend, css, typography, color, animation, accessibility, impeccable"
 ---
 
 # Skill: impeccable
@@ -22,19 +23,22 @@ Applies production-grade design principles to any frontend codebase.
 
 ## HTTP Invocation (any agent/model)
 
+`$HYBRID_URL` is the coordinator base URL (port SSOT: `nix/modules/core/options.nix`; never hardcode it).
+`/tools/auto-select` needs an `X-API-Key` (`HYBRID_API_KEY` or `HYBRID_API_KEY_FILE`).
+
 ```bash
 # Discover design tools
-GET http://127.0.0.1:8003/tools/auto-select?task=audit+frontend+design
+GET $HYBRID_URL/tools/auto-select?task=audit+frontend+design
 
 # Retrieve design reference docs from AIDB
-POST http://127.0.0.1:8003/query
+POST $HYBRID_URL/query
 Body: {"query": "typography scale line length", "project": "impeccable-design", "limit": 3}
 
 # List all registered skills including impeccable
-GET http://127.0.0.1:8003/control/ai-coordinator/skills
+GET $HYBRID_URL/control/ai-coordinator/skills
 
 # Get this skill's content
-GET http://127.0.0.1:8003/skills/impeccable/content
+GET $HYBRID_URL/skills/impeccable/content
 
 # Run anti-pattern scan (requires Node.js)
 npx impeccable detect <target-path>
@@ -79,10 +83,9 @@ Reference docs are stored in AIDB project `impeccable-design` (35 documents):
 # Ingest (run once)
 scripts/ai/ingest-impeccable-references.sh
 
-# Query from any agent
-curl -s http://127.0.0.1:8002/query \
-  -H "X-API-Key: <aidb_key>" \
-  -d '{"query":"<topic>","project":"impeccable-design","limit":3}'
+# Query from any agent: through the coordinator, not AIDB directly (see rag-operations)
+POST $HYBRID_URL/query
+Body: {"query":"<topic>","project":"impeccable-design","limit":3}
 ```
 
 Topics: typography, color-and-contrast, spatial-design, motion-design,
@@ -103,6 +106,7 @@ audit, critique, polish, craft, animate, colorize, typeset, layout
 
 ## Notes
 
+- Related: `frontend-design` (aesthetic direction while building) and the `/impeccable` slash command (same catalog, explicit invocation).
 - No Claude Code dependency — all functionality available via HTTP and CLI
 - Skill registered in AIDB and discoverable via `GET /control/ai-coordinator/skills`
 - Reference docs in AIDB project `impeccable-design` (run ingest-impeccable-references.sh)

@@ -80,6 +80,27 @@
       "ci_workflow": ".github/workflows/test.yml#skill-governance-lint"
     },
     {
+      "id": "agent-surface-parity",
+      "cmd": "scripts/governance/tier0.d/check-agent-surface-parity.sh",
+      "paths": [
+        "config/agent-mcp-catalog.json",
+        ".mcp.json",
+        ".gemini/settings.json",
+        "GEMINI.md",
+        ".agent/skills/**",
+        "canon/canon.yaml",
+        "nix/home/base.nix",
+        "scripts/ai/aq-delegate",
+        "scripts/ai/aq-collab-round",
+        "scripts/governance/tier0.d/check-agent-surface-parity.sh"
+      ],
+      "needs": [
+        "python3",
+        "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#skill-governance-lint"
+    },
+    {
       "id": "skill-external-deps",
       "cmd": "scripts/governance/lint-skill-external-deps.sh",
       "paths": [
@@ -838,8 +859,13 @@
         "scripts/testing/test-agent-quality-profiler.py",
         "scripts/testing/test-agent-registry.py",
         "scripts/testing/test-agent-run-event-envelope.py",
+        "scripts/testing/test-agent-skill-aidb-docs-lookup.py",
+        "scripts/testing/test-agent-skill-creator-hardening.py",
+        "scripts/testing/test-agent-skill-creator-scripts.py",
+        "scripts/testing/test-agent-skill-creator-viewer.py",
         "scripts/testing/test-agent-safety.sh",
         "scripts/testing/test-agent-status-reporting.py",
+        "scripts/testing/test-agent-surface-parity.py",
         "scripts/testing/test-agent-unbacked-write-guard.py"
       ],
       "needs": [
@@ -872,8 +898,13 @@
         "scripts/testing/test-agent-quality-profiler.py",
         "scripts/testing/test-agent-registry.py",
         "scripts/testing/test-agent-run-event-envelope.py",
+        "scripts/testing/test-agent-skill-aidb-docs-lookup.py",
+        "scripts/testing/test-agent-skill-creator-hardening.py",
+        "scripts/testing/test-agent-skill-creator-scripts.py",
+        "scripts/testing/test-agent-skill-creator-viewer.py",
         "scripts/testing/test-agent-safety.sh",
         "scripts/testing/test-agent-status-reporting.py",
+        "scripts/testing/test-agent-surface-parity.py",
         "scripts/testing/test-agent-unbacked-write-guard.py"
       ]
     },
@@ -961,6 +992,7 @@
         "scripts/testing/test-payload-audit-routine.py",
         "scripts/testing/test-payload-audit-tz.py",
         "scripts/testing/test-skill-frontmatter-keys.py",
+        "scripts/testing/test-pr972-exhaustive-fixes.py",
         "scripts/testing/test-aq-pin-watch.py",
         "scripts/testing/test-aq-qa-delegate-window.py",
         "scripts/testing/test-aq-qa-progress-heartbeat.py",
@@ -1004,7 +1036,10 @@
         "scripts/ai/aq-archive",
         "scripts/governance/tier0.d/check-archive-size.sh",
         "scripts/testing/test-aq-archive.py",
-        "scripts/testing/test-s2-findings.py"
+        "scripts/testing/test-s2-findings.py",
+        "scripts/testing/test-aq-delegate-lanes.py",
+        "scripts/ai/aq-delegate",
+        "scripts/ai/aq-collab-round"
       ],
       "needs": [
         "python3",
@@ -1073,6 +1108,7 @@
         "scripts/testing/test-payload-audit-routine.py",
         "scripts/testing/test-payload-audit-tz.py",
         "scripts/testing/test-skill-frontmatter-keys.py",
+        "scripts/testing/test-pr972-exhaustive-fixes.py",
         "scripts/testing/test-aq-pin-watch.py",
         "scripts/testing/test-aq-qa-delegate-window.py",
         "scripts/testing/test-aq-qa-progress-heartbeat.py",
@@ -1110,7 +1146,8 @@
         "scripts/testing/test-s4-reboot-ready.py",
         "scripts/testing/test-aq-greenlight.py",
         "scripts/testing/test-aq-archive.py",
-        "scripts/testing/test-s2-findings.py"
+        "scripts/testing/test-s2-findings.py",
+        "scripts/testing/test-aq-delegate-lanes.py"
       ]
     },
     {
@@ -1310,6 +1347,7 @@
         "scripts/testing/test-delegate-to-local-argparse.sh",
         "scripts/testing/test-delegate-to-local-launch-verification.py",
         "scripts/testing/test-delegate-to-local-status-json.py",
+        "scripts/testing/test-delegate-to-local-skill-mode.py",
         "scripts/testing/test-delegate-truncation-status.py",
         "scripts/testing/test-no-antigravity-ide-trigger.py"
       ],
@@ -1331,6 +1369,7 @@
         "scripts/testing/test-delegate-to-local-argparse.sh",
         "scripts/testing/test-delegate-to-local-launch-verification.py",
         "scripts/testing/test-delegate-to-local-status-json.py",
+        "scripts/testing/test-delegate-to-local-skill-mode.py",
         "scripts/testing/test-delegate-truncation-status.py",
         "scripts/testing/test-delegate-wrapper-shell-safety.py",
         "scripts/testing/test-no-antigravity-ide-trigger.py"

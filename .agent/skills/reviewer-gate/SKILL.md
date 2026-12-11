@@ -1,6 +1,6 @@
 ---
 name: reviewer-gate
-description: "Reviewer Gate Skill"
+description: "Reviewer role contract: criteria-based verdict and dispositions, review checklist, escalate-before-verdict triggers, no self-review. Use when acting as reviewer, writing a reviewer dispatch, or consuming a verdict."
 ---
 
 # Reviewer Gate Skill
@@ -8,7 +8,7 @@ description: "Reviewer Gate Skill"
 reviewer, review, verdict, pass, fail, revision, acceptance-criteria, gate, self-review, Gemini
 ## When to Use
 Acting as a reviewer; writing a Gemini reviewer delegation; consuming a reviewer's verdict;
-understanding the PASS/FAIL/REVISION verdict format; checking if review requirements are met.
+understanding the PASS/PASS_WITH_FOLLOWUPS/REQUEST_CHANGES verdict format; checking if review requirements are met.
 
 ---
 
@@ -31,17 +31,21 @@ Output your verdict as the **LAST LINE** of your review:
 
 ```
 VERDICT: PASS — implementation satisfies all acceptance criteria
-VERDICT: FAIL — <specific criterion that failed with file:line reference>
-VERDICT: REQUEST_REVISION — <comma-separated list of specific changes needed>
+VERDICT: PASS_WITH_FOLLOWUPS — criteria met; <low-severity or wording follow-ups listed above>
+VERDICT: REQUEST_CHANGES — <specific criterion that failed, with file:line reference>
 ```
+
+Severity-gated dispositions (owner 2026-12-04): `REQUEST_CHANGES` only for real defects, failing checks or
+false evidence; Low-severity and wording findings are `PASS_WITH_FOLLOWUPS`. Receipts are minted only by
+`aq-land` / the reviewer wrapper from a recorded wrapper-hashed run, never by hand.
 
 Examples:
 ```
-VERDICT: PASS — all 3 acceptance criteria met, aq-qa 77/77 confirmed
+VERDICT: PASS — all 3 acceptance criteria met, check command exits 0
 
-VERDICT: FAIL — GET /api/aistack/alerts/status returns 500 (missing router import in app.py:42)
+VERDICT: PASS_WITH_FOLLOWUPS — criteria met; follow-up: rename helper for clarity (Low)
 
-VERDICT: REQUEST_REVISION — (1) missing try/except around json.loads at aistack.py:156, (2) check 86.2 not registered in runner.py PHASES list
+VERDICT: REQUEST_CHANGES — GET /api/aistack/alerts/status returns 500 (missing router import in app.py:42)
 ```
 
 The orchestrator reads ONLY the last line. Everything before it is the review body.
@@ -71,7 +75,7 @@ Before issuing a verdict, work through this in order:
 [ ] 8. QA check added for the new functionality (if implementer was supposed to add one)
 ```
 
-For Gemini reviewers (auto_edit mode, no shell):
+For Gemini reviewers (`--mode plan`, read-only, no shell):
 Use `grep_search` and `read_file` to verify — do NOT try to execute scripts.
 ```
 # Verify route exists:
@@ -90,9 +94,9 @@ Stop and escalate to orchestrator (don't issue verdict) when:
 - A **destructive or irreversible action** is in the implementation
 - A **design question** requires architect input before you can evaluate correctness
 - The implementation **changes scope** beyond what the slice authorized
-- You find a **security vulnerability** (OWASP top 10) — don't just REQUEST_REVISION, escalate
+- You find a **security vulnerability** (OWASP top 10) — don't just REQUEST_CHANGES, escalate
 
-Format for escalation output:
+The stop-and-surface doctrine is owned by the `escalation-protocol` skill. Format for escalation output:
 ```
 ESCALATION: <reason> — holding verdict pending orchestrator/architect input
 File: <file:line of concern>
@@ -103,7 +107,8 @@ Question: <specific question that must be resolved>
 
 ## 5. Gemini Review-Gate Contract
 
-When Gemini is assigned as reviewer in `auto_edit` mode:
+When Gemini is assigned as reviewer it runs `--mode plan` (read-only; the wrapper refuses any other
+mode for the reviewer role). The Gemini capability matrix is owned by `task-eligibility`.
 
 ```
 # What Gemini CAN do for review:
@@ -117,7 +122,7 @@ When Gemini is assigned as reviewer in `auto_edit` mode:
 - execute validation scripts
 
 # Gemini review must state explicitly:
-"Note: shell-based checks (aq-qa, curl) not executable in auto_edit mode.
+"Note: shell-based checks (aq-qa, curl) not executable in plan mode.
 File-verifiable criteria checked. Runtime verification deferred to orchestrator."
 ```
 
@@ -131,15 +136,14 @@ When receiving a reviewed output:
 # Read last line of reviewer output:
 last_line = reviewer_output.strip().split('\n')[-1]
 
-if last_line.startswith("VERDICT: PASS"):
-    # Accept — proceed to commit
-    run_tier0_gate()
-    git_commit()
-elif last_line.startswith("VERDICT: FAIL"):
-    # Reject — do NOT commit; surface terminal disposition and next-slice descriptor
-    log_to_handoff(last_line)
-elif last_line.startswith("VERDICT: REQUEST_REVISION"):
-    # Terminate this subject: map it to a disposition and issue a next-slice descriptor.
+if last_line.startswith("VERDICT: PASS_WITH_FOLLOWUPS"):
+    # Accept; record the follow-ups as a distinct next slice or backlog entries
+    record_followups(last_line)
+elif last_line.startswith("VERDICT: PASS"):
+    # Accept: proceed through the delivery workflow (worktree, tier0 --pre-commit && commit, aq-land)
+    proceed_to_land()
+elif last_line.startswith("VERDICT: REQUEST_CHANGES"):
+    # Do NOT land; map to a terminal disposition and issue a next-slice descriptor.
     record_disposition_and_next_slice(last_line)
 elif last_line.startswith("ESCALATION:"):
     # Hold — bring to orchestrator/architect attention
@@ -157,17 +161,11 @@ Planning is bounded draft → parallel batch review → one synthesis → freeze
 ## 7. Self-Review Prohibition
 
 If you wrote the code or authored the implementation in this session, you may NOT issue a
-final PASS verdict. Acceptable exceptions:
+final verdict. The only exception is a quick syntax check (not a full acceptance review).
 
-- Quick syntax check only (not full acceptance review)
-- The orchestrator is explicitly operating solo with proxy review acknowledged in HANDOFF.md
-
-When proxy reviewing (solo operation):
-```
-[PROXY REVIEW: Same agent as implementer. Orchestrator acting as reviewer for this slice.
-Acknowledged in HANDOFF.md. Recommend independent reviewer if this change is destructive.]
-VERDICT: PASS — criteria met (proxy review)
-```
+Self-review is never allowed (Rule 18); route the review to another lane, or to the flagged
+same-vendor different-model fallback when no other lane is available. A "proxy review" by the
+author does not count and cannot mint a receipt.
 
 ## Terminal disposition SSOT
 

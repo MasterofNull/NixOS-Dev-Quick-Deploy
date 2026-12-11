@@ -9,7 +9,7 @@ drop_zones:
   - name: "Security Audit"
     watch: ["ai-stack/**/*.py"]
     trigger: ["modified"]
-    skill: ".agent/skills/security-audit/SKILL.md"
+    skill: ".agent/skills/security-scanner/SKILL.md"
     team: ["Auditor"]
     handoff_limit: 3
 

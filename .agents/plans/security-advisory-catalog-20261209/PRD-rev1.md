@@ -1,0 +1,66 @@
+<!-- Author: Codex (security architect lane), codex exec 2026-12-09; recovered verbatim from codex-architect.log lines 461-525 after sandbox write failure; shell-quote artifacts normalized. DRAFT. -->
+# Security advisory catalog MVP
+
+**Decision requested.** Extend radar, the durable sweeper and RSI so an operator can answer three questions for a particular closure revision. Which advisories apply? What evidence supports the disposition? Which reviewed defensive lessons have a working regression guard? Freeze the following implementation scope for review. All intervals, schemas and behaviors below are proposed requirements. Runtime state and release readiness have not been attested.
+
+## Verified integration points
+
+- Radar fetches GHSA and KEV, truncates each response and swallows exceptions. Its scan scores text before writing a previously unseen filename. The registry lists OSV but the fetcher has no OSV branch. Extend the advisory branch before relevance scoring so missing keywords cannot hide a package match. Preserve ordinary research ingestion. See `scripts/ai/aq-radar-ingest:178–216,254–275` and `config/frontier-radar-registry.json:14–17`.
+- The sweeper declares both system and home state paths and a cursor map. The Nix timer invokes plain tick. Extend that tick with a configurable advisory-only schedule. See `scripts/ai/aq-durable-sweeper:31–32,62–63,328` and `nix/modules/services/durable-sweeper.nix:14–20,48–56`. Effective timer state and selected state path require live verification.
+- Closure CI generates and uploads a CycloneDX SBOM for its built toplevel (`.github/workflows/security.yml:221–229,248ff`). The artifact's actual ecosystem counts and equivalence to the installed closure are unverified.
+- Triage documents revision-specific assessments. Ignore rules include scoped names, reasons and sometimes expiry (`.agents/plans/cve-triage-20261002/TRIAGE.md:1–12`, `.grype.yaml:1–15`). CI already invokes the expiry check (`.github/workflows/security.yml:157`). RSI treats stale code-scanning snapshots as unknown (`scripts/ai/lib/rsi_sweep.py:427–454`).
+- The paper seeder enumerates JSON and generates random point IDs. The facts handler writes to the broker and counts queued requests as stored (`scripts/data/seed-rag-knowledge.py:1985–1987,2012–2014,2058`, `ai-stack/mcp-servers/hybrid-coordinator/memory/memory_service.py:53–90`). Neither response counts nor a generated summary constitute review evidence.
+
+## Record and evidence contract
+
+Extend existing radar JSON with a versioned advisory record. Nullable fields require an unknown reason. Store assertions individually with an origin, evidence references and UTC observation time.
+
+| Origin | Required fields and meaning |
+|---|---|
+| Upstream assertion | Source-native ID and explicit aliases, publisher and original advisory URL, release or patch permalink, source revision or content digest, publication/modification time when supplied, local retrieval time. Keep each publisher's account, including withdrawals and disagreements. |
+| Upstream package scope | One entry per ecosystem and qualified package, affected range in its native scheme, named fixed versions or patch identifiers. Keep ranges attached to their sources. An absent range is unknown. |
+| Local observation | SBOM digest, build revision, target toplevel, exact package identity/version, dependency or configuration evidence, collection time. Distinguish tested CI closure from running closure. Record guard path, assertion, subject revision and latest run evidence. |
+| Assessment or hypothesis | Exposure per closure/package (affected, unaffected, unknown), vulnerable design or code pattern, necessary trigger conditions, failure mechanism and impact, mitigation and residual risk. Attribute upstream descriptions explicitly. Label local inferences and generated text as drafts with author, confidence (low/medium/high), rationale, contradictory evidence and next verification date. |
+| Derived identity and history | Stable internal record key, preferred display ID (CVE then GHSA then OSV-native), typed alias edges, decision author/time, prior dispositions and evidence. Preserve previous keys as redirects after merges. |
+| Lifecycle per exposure | Reported on first observation, unresolved for insufficient evidence, disputed for conflicting evidence, mitigated for verified compensating controls, false-positive for documented identity/range/reachability mismatch, fixed for evidenced remediation. Stale is an independent flag retaining the last disposition and its date. |
+
+A fixed assessment requires attributable upstream release or patch evidence **and** proof that the assessed closure contains the fixed version or backport. Keep an available upstream fix separately until that proof exists. A suppression alone proves only a triage decision. Retain reviewer reasoning for uncertainty and false positives. Link to a pinned upstream file and lines whenever possible. Quote only the smallest fragment needed to identify a defensive invariant. Summarize triggering preconditions and consequences at design level. Exclude exploit payloads, reproduction procedures, credentials and private paths from lessons.
+
+## Acquisition, identity and re-verification
+
+1. On the existing tick, service each due source with independent bounded work. Default to a daily completed sweep, marking the source stale after 48 hours without successful completion. Keep last attempt, last complete success, sanitized failure class, retry-after, page count, accepted/rejected counts and backlog. Empty success requires a valid response. Unsupported adapters, malformed payloads, timeouts, throttling and missing SBOMs must be distinguishable. Restrict fetch destinations to configured publisher endpoints, validate redirects and bound bytes, pages and runtime. Treat upstream descriptions as inert text.
+2. Reuse `cursor_tokens`, keyed by source, query scope and adapter version. GHSA checkpoints use source-supported pagination plus an overlapping modification window and stable tie-breaking. KEV compares complete snapshot digests. OSV checkpoints use SBOM digest and next package/page. Re-query unchanged packages each cycle for newly published advisories. Commit records atomically before advancing a checkpoint. Serialize concurrent ticks, safely replay interrupted pages and never advance past a failed page. A partial cycle retains its last complete watermark.
+3. Derive OSV coverage from the selected closure SBOM. Count versioned PURLs by type, unique queried identities, unsupported and ambiguous components. Proposed mappings include pypi to PyPI, npm to npm, cargo to crates.io and golang to Go **only when present and validated**. Use ecosystem-native names and exact versions. Nix derivation names alone cannot establish upstream identity. Leave unsupported Nix/generic, missing-version and ambiguous components visible as unknown. A new SBOM invalidates old package checkpoints. Acceptance requires publishing measured coverage, including zero eligible packages if observed, with no claim of complete coverage.
+4. Normalize identifiers and join only on publisher-asserted same-vulnerability aliases. Never join by title, package, similar descriptions or related-ID links. Handle late aliases by unioning evidence and preserving distinct package histories. Quarantine contradictory alias assertions and placeholder IDs. A withdrawn source cannot erase independent evidence.
+5. Import triage table and ignore entries as attributable local observations with path, revision, row or rule locator, package, rationale, expiry and source digest. Preserve unmatched rows for review. Reconcile changed inputs daily against current SBOM and upstream revisions. Mark expired, ambiguous, mismatched or undated/unverified decisions due for review. Recheck unresolved/disputed exposures at least weekly and immediately on relevant package, advisory or patch changes. Expose overdue records as stale even when feeds are healthy. No automatic edits to Grype policy.
+
+## Review, promotion and operations
+
+Store draft lessons inside advisory records. Require independent authenticated review of the exact lesson digest, evidence and passing regression guard at a pinned revision. A trusted review receipt binds all three. Source text, model output and a self-declared approval field cannot mint a receipt. Check approval at each advisory export path, including generic paper ingestion and legacy advisory-shaped documents. The collector has no promotion credentials. Material changes invalidate approval.
+
+Extend the existing facts writer and RAG seeder for advisory lessons. Use a deterministic logical lesson ID and revision digest, stable UUID-derived RAG point ID per lesson/collection and a broker-enforced unique external key with revision-aware upsert. Verify equivalent existing broker support before extending it. Retry each destination independently and verify by readback before recording success. An unchanged repeat creates zero additional facts/points. Superseded or revoked lessons must cease to be returned as current by both destinations.
+
+Extend the existing sweeper panel and `/durable/sweeper` route (dashboard backend `dashboard/backend/api/routes/aistack.py:9861`). Show last complete sweep and age per source, failures and next retry, closure identity and OSV coverage, overdue triage, unresolved/disputed counts, draft/approved/promotion-pending counts and links to evidence. Surface stale or unavailable data as unknown in RSI using its max-age convention. Keep source failure visible after a successful run of a different source. Operator intervention uses existing tick for retry and existing reviewed repository workflow for dispositions.
+
+## Slices and acceptance
+
+| Order | Accountable owner and lane | Deliverable and gate |
+|---|---|---|
+| 1 | Security data maintainer, bounded Codex implementer | Normalize local fixtures, import triage and merge aliases in existing radar records. Unit tests cover late aliases, collisions, two packages with different outcomes, changed ranges, preserved provenance, missing fix evidence, expiry and reopening. |
+| 2 | Radar/sweeper maintainer, bounded Codex implementer | Add retrieval, SBOM mapping, cursors and due scheduling. Fixture HTTP tests cover all three publishers, valid empty result, pagination, throttling, malformed data, unsupported identities, partial failure, crash/replay and concurrent ticks. Fake-clock tests distinguish fresh source from overdue record. |
+| 3 | RSI/dashboard maintainer, bounded Codex implementer | Ship operator surface and integration CheckResult with first activation of collection. Register in QA phases and ALL_PHASES (`scripts/testing/harness_qa/phases/__init__.py:6–8,57`). Trace a persisted source observation through sweeper state, RSI and dashboard response. Assert matching IDs, freshness and error state. |
+| 4 | Knowledge maintainer, bounded Codex implementer; independent security reviewer | Gate and verify both promotion sinks. Test draft, forged approval, changed evidence, missing/failed guard, revoked review, interrupted dual write and replay. Prove one current retrievable lesson per sink referencing the passing guard. |
+
+Run offline contract fixtures via the existing tier0 wrapper. At activation, retain dated evidence from two timer cycles against real publishers and the identified real SBOM, redacted fetch results, cursor progression, record/alias history and dashboard readback. Exercise controlled source failure on isolated state through the same integration path and verify recovery. Capture live aq-qa output, a rejected draft, and an independently approved defensive lesson read back twice without duplication. Independent acceptance covers one exact revision. This draft supplies no live validation results.
+
+## Boundaries and rollback
+
+Reuse existing scripts, records, state, service, dashboard, QA and promotion clients. Prefer standard-library parsing and hashing. New record files preserve evidence per advisory; small test fixtures provide deterministic publisher and failure cases. No new aq- command, scanner, database, daemon, standalone UI, broad NVD ingestion, automated remediation, exploit generation or automatic suppression. Keep historical paper readers compatible.
+
+Owner enables scheduling and promotion separately after review and performs the Nix rebuild. If collection regresses, disable advisory scheduling declaratively and rebuild while ordinary sweeps continue. Pause export first for promotion faults, invalidate mistaken approvals, reconcile current lessons by stable ID and retain the audit trail. Preserve cursors and evidence for replay. No destructive rollback.
+
+## Open questions for the reviewer
+
+- Which actual closure artifact and revision should establish first-run ecosystem coverage, and can the sweeper read it with its deployed identity?
+- Which existing authenticated review receipt can bind lesson and guard digests, and does the broker already support keyed revision updates and revocation? Verify before enabling export.
+- Do provider pagination guarantees and deployed rate limits support the proposed daily completion and 48-hour freshness targets on the measured closure?

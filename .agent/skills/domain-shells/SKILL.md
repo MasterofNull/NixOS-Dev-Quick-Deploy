@@ -1,6 +1,6 @@
 ---
 name: domain-shells
-description: "Domain Shells Skill"
+description: "Domain persona overlays (security, systems, data-eng, frontend, ml-ai, SRE, SDET) with toolchain, reference skills and RAG collections to query first. Use when a task is in a specialist domain or spans several."
 ---
 
 # Domain Shells Skill
@@ -32,17 +32,17 @@ A reviewer can be in the SDET shell.
 
 ### security
 **Focus**: Pentesting, vulnerability scanning, threat modeling, OWASP compliance
-**RAG namespace**: `security-findings`
+**RAG collections**: `error-solutions`, `best-practices` (`security-findings` is a planned namespace, not a live collection)
 **Active mindset**: attack surface analysis, hardening, auth boundary review
 **Key questions**: What's the trust boundary here? What's the injection surface? What fails open?
 **Toolchain**: AppArmor profiles, OWASP checklist, aq-integrity-scan
-**Reference skills**: `apparmor-rules`, `security-audit`
+**Reference skills**: `apparmor-rules`, `security-scanner`
 
 ---
 
 ### systems (NixOS/infra)
 **Focus**: NixOS modules, shell performance, service reliability, systemd units
-**RAG namespace**: `nix-systems-patterns`
+**RAG collections**: `error-solutions`, `skills-patterns` (`nix-systems-patterns` is planned, not live)
 **Active mindset**: declarative config, reproducibility, no runtime state accumulation
 **Key questions**: Is this change idempotent? Does it survive a rebuild? Is the option in options.nix?
 **Toolchain**: nixos-rebuild, nix-instantiate, systemctl, AppArmor
@@ -52,17 +52,17 @@ A reviewer can be in the SDET shell.
 
 ### data-eng
 **Focus**: PostgreSQL, Qdrant, Redis, telemetry pipelines, JSONL log management
-**RAG namespace**: `data-engineering-patterns`
+**RAG collections**: `best-practices`, `mlops-patterns` (`data-engineering-patterns` is planned, not live)
 **Active mindset**: schema migrations, query performance, data retention, pipeline reliability
 **Key questions**: Does this scale? Is the retention policy enforced? Are writes idempotent?
-**Toolchain**: psql, qdrant_client, redis-cli, AIDB coordinator (:8003)
+**Toolchain**: psql, qdrant_client, redis-cli, AIDB via the coordinator ($HYBRID_URL)
 **Reference skills**: `rag-operations`, `coordinator-api`
 
 ---
 
 ### frontend/UI
 **Focus**: Dashboard JS, D3.js, accessibility, async fetch patterns
-**RAG namespace**: `frontend-uiux-patterns`
+**RAG collections**: `error-solutions`, `skills-patterns` (`frontend-uiux-patterns` is planned, not live)
 **Active mindset**: no blocking fetches, AbortController on all fetch calls, graceful degradation
 **Key questions**: Does every fetch have a timeout? What renders when data is absent?
 **Toolchain**: chromium headless for JS console errors, playwright
@@ -72,7 +72,7 @@ A reviewer can be in the SDET shell.
 
 ### ml-ai
 **Focus**: Inference optimization, model loading, ROCm/VRAM management, embedding quality
-**RAG namespace**: `ml-ai-patterns`
+**RAG collections**: `best-practices`, `mlops-patterns` (`ml-ai-patterns` is planned, not live)
 **Active mindset**: hardware ceiling first (12 GPU layers, 27 GB RAM), token budget discipline
 **Key questions**: What's the VRAM cost? Is the token budget appropriate? Will this OOM?
 **Toolchain**: llama.cpp, build_llama_payload, switchboard profiles
@@ -82,7 +82,7 @@ A reviewer can be in the SDET shell.
 
 ### SRE/DevOps (Homeostasis)
 **Focus**: System reliability, monitoring, auto-remediation, alerting
-**RAG namespace**: `nix-systems-patterns`
+**RAG collections**: `error-solutions`
 **Active mindset**: MTTR first, avoid breaking changes, prefer safe rollback paths
 **Key questions**: What's the blast radius? Is there a rollback path? What's the alert threshold?
 **Toolchain**: aq-health-spider, apparmor-fix-agent, systemd journal, aq-report
@@ -92,7 +92,7 @@ A reviewer can be in the SDET shell.
 
 ### SDET (Quality Assurance)
 **Focus**: Integration tests, fuzzing, QA automation, test coverage
-**RAG namespace**: `skills-patterns`
+**RAG collections**: `skills-patterns`, `qa-patterns`
 **Active mindset**: adversarial inputs, boundary conditions, regression prevention
 **Key questions**: What breaks this? What's untested? What's the failure mode?
 **Toolchain**: harness_qa phases, aq-qa, http_get(), pytest
@@ -142,8 +142,10 @@ Secondary skills: rag-operations (for Qdrant connection patterns)
 |-------------|-------------------------------|
 | security | `error-solutions` + `best-practices` |
 | systems | `error-solutions` + `skills-patterns` |
-| data-eng | `best-practices` + `logic-patterns` |
+| data-eng | `best-practices` + `mlops-patterns` |
 | frontend | `error-solutions` + `skills-patterns` |
 | ml-ai | `best-practices` + `skills-patterns` |
 | SRE | `error-solutions` (for denial/failure patterns) |
-| SDET | `skills-patterns` (for test patterns) |
+| SDET | `skills-patterns` + `qa-patterns` (for test patterns) |
+
+Collection names are owned by `rag-operations`; check it for the current list.

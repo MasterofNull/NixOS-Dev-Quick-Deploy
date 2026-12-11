@@ -529,6 +529,10 @@ class T(unittest.TestCase):
                                      "--head", intermediate, "--author-lane", "claude",
                                      "--repo", "o/r", "--out", str(negative))
         self.assertEqual(minted.returncode, 0, minted.stderr)
+        negative_data = json.loads(negative.read_text())
+        # A timestamp tie must not turn the intermediate denial into a generic mismatch.
+        negative_data["created_at"] = json.loads(receipt.read_text())["created_at"]
+        negative.write_text(json.dumps(negative_data))
         published = self._publish(negative)
         self.assertEqual(published.returncode, 0, published.stderr)
         args = ("verify", "--pr", "7", "--head", target, "--allow-subject-diff-reuse")

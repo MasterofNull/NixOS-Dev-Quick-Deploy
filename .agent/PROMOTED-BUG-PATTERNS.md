@@ -206,7 +206,63 @@ AIDB's `/vector/search` → `search_vectors()` → PostgreSQL `document_embeddin
 
 ## Agent-Authored Anti-Patterns (from review findings, 2026-12-09)
 
-Defect classes that agent implementers or orchestrators produced and review or the landing ledger caught. Implementer briefs include the entries relevant to the slice; `Guard:` records whether a deterministic check exists. AP-01..AP-12 are carried by the owner's anti-pattern slice; this slice adds AP-13 and AP-14.
+These are defect classes that agent implementers wrote and independent review caught across 4 branches on 2026-12-09. Per RSI canon, review findings are authoring-process defects. **Implementer briefs must include the entries relevant to the slice, and implementers self-check against them before handing back.** `Guard:` records whether a deterministic check exists yet.
+
+### AP-01 Blanket staging commits runtime artifacts (HIGH, public repos)
+`git add -A`, `git add .` or `-f` staged ~85 `__pycache__/*.pyc` files, `.agents/telemetry/*.jsonl` (which may hold prompts and usage data) and a gate lock file into a public-kit commit. Fix: stage explicit paths only; runtime dirs (`__pycache__/`, `.agents/telemetry/`, `.agents/cache/`, `gate-checkouts/`, `a2a-audit.log`) are gitignored in every repo; `git diff --cached --stat` is checked before every commit. A "remove" follow-up commit still publishes the files in history; rebuild unpushed history instead. Guard: none yet (tracked: a tier0 check rejecting tracked runtime artifacts).
+
+### AP-02 Shell placeholders in non-shell files never expand (HIGH)
+A parent→kit sanitizer wrote the literal `${OUROBOROS_REPO_ROOT}` into Python defaults and JSON. Python and JSON never expand it, so the code silently looked in a directory literally named `${OUROBOROS_REPO_ROOT}`. Fix: resolve from env (`os.environ.get(...)`) or from a trusted root (`Path(__file__)` in real module files). Guard: kit regression test (test-switchboard-default-repo-path.py); generic check not yet.
+
+### AP-03 Relative launch paths = CWD hijack (HIGH, security)
+Replacing an absolute launcher path with `scripts/ai/...` in a tool config (Continue MCP entries) makes the tool run whatever same-named script exists in the current project. Fix: launch paths are absolute (Nix-generated) or bare names resolved from a Nix-managed PATH; never relative to the CWD. Guard: none yet.
+
+### AP-04 `__file__` in `python3 -c` / stdin / exec contexts
+`__file__` is undefined there, so a NameError turned every extraction into a silent "skipped". Fix: the shell passes the repo root as an env var or argument. Guard: test-aq-crystallize-extraction.py (kit).
+
+### AP-05 Process cleanup by PID snapshot (took 4 review rounds)
+Each fix closed one window and left the next:
+- TERM killed the worker but orphaned the provider.
+- A one-time descendant snapshot missed children spawned during shutdown.
+- `pgroup_stop ... || true` ignored a failed stop.
+- A signal before `child=$!`/setsid slipped through.
+
+Correct pattern:
+1. Start the child as a process-group leader (`setsid`, or a systemd scope/cgroup).
+2. Traps only set a cancel flag until the pid/pgid are recorded.
+3. Stop = TERM group, poll empty, KILL, poll empty, reap the leader.
+4. Release shared resources (slot locks, terminal rows) only after the group is verified empty; on unverified cleanup, fail closed (keep the slot, report `cleanup_unresolved`).
+
+Guard: test-delegate-to-claude-lifecycle.py; `pgroup_stop_verified` in scripts/ai/lib/pgroup.sh (gemini/codex wrappers not yet migrated, backlog PGROUP-KILL-NOT-VERIFIED-EMPTY).
+
+### AP-06 Tests synchronized by sleep timing
+A busy-slot assertion raced a fake provider's 4 s sleep, and a pidfile was read before it was written. Fix: hold fakes on a test-controlled gate (file or FIFO), write pidfiles by atomic rename, and wait for terminal state before teardown. Guard: lifecycle test fixtures.
+
+### AP-07 Relaying a sub-agent's verdict unverified (orchestrator)
+The orchestrator relayed "diff is sanitization only" to the owner, and it was false (the diff changed behavior). Fix: before relaying a claim that justifies a gate change (golden hash, baseline, deferral), verify it against the artifact (read the diff and run the code path). Guard: process only.
+
+### AP-08 Vendored third-party tooling assumed safe because unused
+skill-creator's eval tooling sat on main unreviewed: an exhaustive audit found 10 High and ~24 Medium issues (port kill, symlink exfiltration, path escape via names, XSS in 3 renderers, predictable /tmp files, unbounded parsing, failures scored as passes). Fix: vendored code gets the same review and capability contract as our own code before it lands. Guard: capability-contract requirement (contained-factory PRD).
+
+### AP-09 Local web viewers: the loopback bind is not the boundary
+Recurring set:
+- raw JSON inside `<script>` (escape `<`, `>`, `&`, U+2028/9)
+- untrusted values in `innerHTML` or attributes
+- no Host check on GET/POST (DNS rebinding)
+- cross-origin writes
+- killing whatever holds the port
+- `--port 0` URL bugs
+
+Fix: DOM APIs plus `textContent`; script-safe JSON; Host/Origin allowlist on every route; JSON-only POST; bind-then-fallback. Guard: test-agent-skill-creator-hardening.py.
+
+### AP-10 Evaluation accounting that hides failures
+Failed or timed-out runs were counted as negatives (passing), incompletes dropped out of the denominator (1 pass + 9 timeouts = "1/1"), and substring matching produced false triggers. Fix: a single decision point → triggered | not_triggered | incomplete; keep the planned N; exact identifiers. Guard: skill-creator hardening tests.
+
+### AP-11 Nix template modules setting undeclared options
+A "placeholder" host file set `remoteRouting.exampleAliases` (undeclared), breaking evaluation for any host importing it. Fix: templates are empty modules with examples in comments; prove it with `lib.evalModules` or a nix eval. Guard: kit tier0 (flake show).
+
+### AP-12 Sweep edits without per-site audit
+A repo-wide placeholder replacement fixed one bug class and introduced two others (AP-03, AP-04) at different sites. Fix: every site of a sweep is audited for its execution context (shell vs Python vs JSON config vs `-c`; who launches it and from which CWD) before commit. Guard: process; the reviewer is told to check sweep sites.
 
 ### AP-13 Retrying an unchanged head after the same failure (6 wasted cycles, 2026-12-09)
 Six landing attempts re-ran aq-land at a head that had already failed tier0, preflight, review or the dirty-tree guard, with no change in between, and failed identically each time. A retry with no new hypothesis cannot pass and burns review and CI quota (Rule 6). Fix: change something (commit a fix) before re-landing, or state the changed hypothesis with `aq-land --retry-reason "<what changed>"`; the retry is then recorded as class `retry` in the landing-cycle ledger. Guard: aq-land refuses a same-head retry of tier0_failed, preflight_stopped, review_negative, land_dirty_tree and merge_conflict without `--retry-reason` (test-aq-land.py LandingCycles).

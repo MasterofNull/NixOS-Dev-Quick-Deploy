@@ -11,13 +11,15 @@ Examples:
     init_skill.py custom-skill --path /custom/location
 """
 
+import json
+import re
 import sys
 from pathlib import Path
 
 
 SKILL_TEMPLATE = """---
 name: {skill_name}
-description: [TODO: Complete and informative explanation of what the skill does and when to use it. Include WHEN to use this skill - specific scenarios, file types, or tasks that trigger it.]
+description: "[TODO: Complete and informative explanation of what the skill does and when to use it. Include WHEN to use this skill - specific scenarios, file types, or tasks that trigger it.]"
 ---
 
 # {skill_title}
@@ -104,7 +106,7 @@ Files not intended to be loaded into context, but rather used within the output 
 
 EXAMPLE_SCRIPT = '''#!/usr/bin/env python3
 """
-Example helper script for {skill_name}
+Example helper script
 
 This is a placeholder script that can be executed directly.
 Replace with actual implementation or delete if not needed.
@@ -115,7 +117,7 @@ Example real scripts from other skills:
 """
 
 def main():
-    print("This is an example script for {skill_name}")
+    print("This is an example script for", {skill_name_literal})
     # TODO: Add actual script logic here
     # This could be data processing, file conversion, API calls, etc.
 
@@ -186,6 +188,10 @@ Note: This is a text placeholder. Actual assets can be any file type.
 """
 
 
+SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+MAX_SKILL_NAME = 40
+
+
 def title_case_skill_name(skill_name):
     """Convert hyphenated skill name to Title Case for display."""
     return ' '.join(word.capitalize() for word in skill_name.split('-'))
@@ -203,10 +209,22 @@ def init_skill(skill_name, path):
         Path to created skill directory, or None if error
     """
     # Determine skill directory path
-    skill_dir = Path(path).resolve() / skill_name
+    # The whole name is a path component and goes into generated files: validate before touching disk.
+    if not isinstance(skill_name, str) or len(skill_name) > MAX_SKILL_NAME or not SKILL_NAME_RE.fullmatch(skill_name):
+        print(f"❌ Error: invalid skill name {skill_name!r}: use lowercase letters, digits and single hyphens "
+              f"(max {MAX_SKILL_NAME} characters)")
+        return None
+    parent = Path(path).resolve()
+    if not parent.is_dir():
+        print(f"❌ Error: parent path is not a directory: {parent}")
+        return None
+    skill_dir = parent / skill_name
+    if skill_dir.parent != parent:
+        print(f"❌ Error: skill directory would escape {parent}")
+        return None
 
-    # Check if directory already exists
-    if skill_dir.exists():
+    # Check if directory already exists (including dangling symlinks)
+    if skill_dir.exists() or skill_dir.is_symlink():
         print(f"❌ Error: Skill directory already exists: {skill_dir}")
         return None
 
@@ -239,7 +257,7 @@ def init_skill(skill_name, path):
         scripts_dir = skill_dir / 'scripts'
         scripts_dir.mkdir(exist_ok=True)
         example_script = scripts_dir / 'example.py'
-        example_script.write_text(EXAMPLE_SCRIPT.format(skill_name=skill_name))
+        example_script.write_text(EXAMPLE_SCRIPT.format(skill_name_literal=json.dumps(skill_name)))
         example_script.chmod(0o755)
         print("✅ Created scripts/example.py")
 

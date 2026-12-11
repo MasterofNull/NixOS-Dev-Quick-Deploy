@@ -22,7 +22,8 @@ Use this skill **before reading raw files** when you need:
 - Change impact scoping ("what will be affected if I modify W?")
 - Architecture orientation at session start
 
-The wiki is an aggregated, pre-computed view of `knowledge-graph.json` (6,257 nodes, 1,870 edges).
+The wiki is an aggregated, pre-computed view of `knowledge-graph.json` (counts: run `aq-wiki --status`).
+To generate or refresh the graph itself, use the `understand-anything` skill; this skill reads the sections.
 Reading one wiki section costs ~200-400 tokens vs scanning 50+ source files.
 
 ## Available Sections
@@ -50,7 +51,7 @@ Load sections **on demand by path** — never embed full sections in delegation 
 aq-wiki --section hybrid-coordinator
 
 # Or read directly (same content):
-cat .understand-anything/wiki/hybrid-coordinator.md
+acat .understand-anything/wiki/hybrid-coordinator.md
 
 # Check freshness before relying on wiki:
 aq-wiki --status
@@ -87,6 +88,10 @@ aq-wiki --init --force
 Wiki staleness check: `aq-wiki --status` shows `STALE` when graph generation timestamp
 doesn't match the section's recorded `graph_generated` timestamp.
 
+## Session-start check
+
+Add `aq-wiki --status --check` to the session-start checklist so a stale wiki is noticed before it is relied on.
+
 ## Integration with Progressive Disclosure
 
 At `standard` and `full` disclosure levels, the `ai-harness` and `documentation` domain
@@ -112,6 +117,6 @@ Note: Requires `wiki-sections` to be in `ALLOWED_COLLECTIONS` in AIDB config
 
 ## Agent-Specific Notes
 
-**Claude Code**: Wiki sections are in `.understand-anything/wiki/`. Use `Read` or `cat` directly.  
+**Claude Code**: Wiki sections are in `.understand-anything/wiki/`. Use `ctx_read` or `aq-wiki --section <name>`.
 **Gemini/Codex/Local**: Use `aq-wiki --section <name>` via `run_shell_command` / `run_command`.  
 **All agents**: Reference by path in delegation prompts — never inline full section content.

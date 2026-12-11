@@ -1,0 +1,140 @@
+{
+  "$comment": "SSOT for the MCP servers every agent lane receives. Data only: no secrets, no ports, no key paths. Env URLs/ports/key files and timeouts are injected by nix/home/base.nix from nix/modules/core/options.nix. {repo} expands to the checkout path. Lanes: claude, codex, gemini, opencode. A server missing from a lane needs a documented `exception`. Projection: nix/home/base.nix (home.activation.reconcileAgentMcpClients); drift check: scripts/governance/tier0.d/check-agent-surface-parity.sh.",
+  "version": 1,
+  "servers": {
+    "hybrid-coordinator": {
+      "command": "python3",
+      "args": [
+        "{repo}/scripts/ai/mcp-bridge-hybrid.py"
+      ],
+      "lanes": [
+        "claude",
+        "codex",
+        "gemini",
+        "opencode"
+      ],
+      "nix_env": "hybrid",
+      "codex_approval": "writes"
+    },
+    "lean-ctx": {
+      "command": "/run/current-system/sw/bin/lean-ctx",
+      "args": [
+        "mcp"
+      ],
+      "lanes": [
+        "claude",
+        "codex",
+        "gemini",
+        "opencode"
+      ],
+      "externally_managed_lanes": [
+        "claude",
+        "codex",
+        "gemini"
+      ],
+      "externally_managed_note": "lean-ctx setup writes the claude/codex/gemini entries; nix only projects opencode so existing lean-ctx-owned entries are not clobbered."
+    },
+    "osint-tools": {
+      "command": "python3",
+      "args": [
+        "{repo}/ai-stack/mcp-servers/osint-tools/server.py"
+      ],
+      "lanes": [
+        "claude",
+        "codex",
+        "gemini",
+        "opencode"
+      ],
+      "codex_approval": "prompt"
+    },
+    "github": {
+      "command": "{repo}/scripts/ai/mcp-github-server",
+      "args": [],
+      "lanes": [
+        "claude",
+        "codex",
+        "gemini",
+        "opencode"
+      ],
+      "codex_approval": "prompt"
+    },
+    "semgrep": {
+      "command": "/run/current-system/sw/bin/semgrep",
+      "args": [
+        "mcp",
+        "--transport",
+        "stdio"
+      ],
+      "lanes": [
+        "claude",
+        "codex",
+        "gemini",
+        "opencode"
+      ],
+      "env": {
+        "SEMGREP_MCP_DISABLE_TRACING": "true",
+        "SEMGREP_SEND_METRICS": "off",
+        "SEMGREP_RULES": "p/python p/security-audit"
+      },
+      "codex_approval": "prompt",
+      "note": "SEMGREP_RULES is the default --config when a scan call passes none; metrics stay off, so `--config auto` (which needs metrics) is never used."
+    },
+    "openaiDeveloperDocs": {
+      "url": "https://developers.openai.com/mcp",
+      "lanes": [
+        "codex"
+      ],
+      "exception": "provider-docs: OpenAI developer docs are only meaningful to the Codex lane; no equivalent for other lanes.",
+      "codex_approval": "auto"
+    },
+    "playwright": {
+      "command": "{repo}/scripts/ai/mcp-playwright-sandboxed",
+      "args": [
+        "-y",
+        "@playwright/mcp@0.0.76",
+        "--headless",
+        "--isolated",
+        "--host",
+        "127.0.0.1",
+        "--allowed-hosts",
+        "127.0.0.1,localhost",
+        "--allowed-origins",
+        "http://127.0.0.1:*;http://localhost:*",
+        "--block-service-workers",
+        "--image-responses",
+        "omit",
+        "--timeout-action",
+        "5000",
+        "--timeout-navigation",
+        "30000"
+      ],
+      "lanes": [
+        "claude",
+        "codex",
+        "gemini",
+        "opencode"
+      ],
+      "env": {
+        "PLAYWRIGHT_MCP_ALLOWED_ORIGINS": "http://127.0.0.1:*;http://localhost:*"
+      },
+      "codex_approval": "prompt",
+      "note": "Launcher fails closed while the capability is quarantined in config/agent-capability-intake-candidates.json (confinement not verifiable); the entry stays so every lane keeps the pinned, isolated config and activates together once the intake gate passes."
+    },
+    "rea": {
+      "command": "{repo}/scripts/ai/mcp-rea-sandboxed",
+      "args": [
+        "rea",
+        "--transport",
+        "stdio"
+      ],
+      "lanes": [
+        "claude",
+        "codex",
+        "gemini",
+        "opencode"
+      ],
+      "codex_approval": "prompt",
+      "note": "Sandboxed launcher; reports missing package until a pinned rea executable is packaged (state blocked-missing-package in config/agent-capability-intake-candidates.json)."
+    }
+  }
+}

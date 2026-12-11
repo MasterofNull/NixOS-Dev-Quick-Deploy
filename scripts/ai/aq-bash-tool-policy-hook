@@ -44,6 +44,10 @@ def main() -> int:
     rule = reason if decision == "allow" else f"bare-{token}"
     _log(decision, rule, token)
     if decision == "deny":
+        if os.environ.get("AQ_BASH_POLICY_MODE") == "warn":
+            # Codex/Gemini registration runs warn-only until each CLI's payload is probed live.
+            print(f"[warn-only] {reason}", file=sys.stderr)
+            return 0
         print(reason, file=sys.stderr)
         return 2
     return 0

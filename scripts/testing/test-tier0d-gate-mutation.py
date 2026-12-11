@@ -30,6 +30,7 @@ GATE_DIR = REPO / "scripts/governance/tier0.d"
 # gate file -> test file that already runs the gate (or the entrypoint it execs) on bad input.
 COVERED_ELSEWHERE = {
     "check-advisory-catalog.sh": "scripts/testing/test-advisory-records.py",
+    "check-agent-surface-parity.sh": "scripts/testing/test-agent-surface-parity.py",
     "check-activation-manifest.sh": "scripts/testing/test-activation-manifest.py",
     "check-anti-fabrication.sh": "scripts/testing/test-anti-fabrication-lint.py",
     "check-archive-size.sh": "scripts/testing/test-aq-archive.py",

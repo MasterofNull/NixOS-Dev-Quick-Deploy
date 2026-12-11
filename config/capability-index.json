@@ -1,6 +1,6 @@
 {
  "audit_window_days": 30,
- "count": 463,
+ "count": 458,
  "entries": [
   {
    "category": "Agents, delegation and loops",
@@ -739,14 +739,6 @@
    "purpose": "Security-gated intake workflow for external plugins, skills, MCP serv\u2026"
   },
   {
-   "category": "Capability, audit and reuse",
-   "class": "UNUSED-AVAILABLE",
-   "kind": "skill",
-   "name": "security-audit",
-   "path": ".agent/skills/security-audit/SKILL.md",
-   "purpose": "Skill: security-audit"
-  },
-  {
    "category": "Git, commit and release",
    "class": "UNUSED-AVAILABLE",
    "kind": "script",
@@ -1398,14 +1390,6 @@
    "category": "MCP tools",
    "class": "UNUSED-AVAILABLE",
    "kind": "skill",
-   "name": "all-mcp-directory",
-   "path": ".agent/skills/all-mcp-directory/SKILL.md",
-   "purpose": "Instructions and workflow for the all-mcp-directory skill."
-  },
-  {
-   "category": "MCP tools",
-   "class": "UNUSED-AVAILABLE",
-   "kind": "skill",
    "name": "mcp-builder",
    "path": ".agent/skills/mcp-builder/SKILL.md",
    "purpose": "Guide for creating high-quality MCP (Model Context Protocol) servers\u2026"
@@ -1729,14 +1713,6 @@
    "name": "system-recovery",
    "path": ".agent/skills/system-recovery/SKILL.md",
    "purpose": "Skill: System Recovery"
-  },
-  {
-   "category": "NixOS, deploy and system",
-   "class": "UNUSED-AVAILABLE",
-   "kind": "skill",
-   "name": "system_bootstrap",
-   "path": ".agent/skills/system_bootstrap/SKILL.md",
-   "purpose": "Instructions and workflow for the system_bootstrap skill."
   },
   {
    "category": "Other tools",
@@ -2127,8 +2103,8 @@
    "class": "UNUSED-AVAILABLE",
    "kind": "skill",
    "name": "template-skill",
-   "path": ".agent/skills/template-skill/SKILL.md",
-   "purpose": "Replace with description of the skill and when Claude should use it."
+   "path": ".agent/skills/skill-creator/assets/template-skill/SKILL.md",
+   "purpose": "Bare SKILL.md skeleton asset of the skill-creator skill (moved from .agent/skills/template-skill on 2026-12-09)."
   },
   {
    "category": "Other tools",
@@ -2443,14 +2419,6 @@
    "purpose": "QA workflow for the NixOS-Dev-Quick-Deploy AI stack. Use when running\u2026"
   },
   {
-   "category": "QA, health and monitoring",
-   "class": "UNUSED-AVAILABLE",
-   "kind": "skill",
-   "name": "health-monitoring",
-   "path": ".agent/skills/health-monitoring/SKILL.md",
-   "purpose": "Instructions and workflow for the health-monitoring skill."
-  },
-  {
    "category": "Search, RAG and knowledge",
    "class": "UNUSED-AVAILABLE",
    "kind": "script",
@@ -2648,7 +2616,7 @@
    "kind": "skill",
    "name": "aidb-knowledge",
    "path": ".agent/skills/aidb-knowledge/SKILL.md",
-   "purpose": "Instructions and workflow for the aidb-knowledge skill."
+   "purpose": "Search or print repository docs under docs/ with a deterministic local helper (no network, no AIDB); prefer rag-operations for semantic search."
   },
   {
    "category": "Search, RAG and knowledge",
@@ -2656,15 +2624,7 @@
    "kind": "skill",
    "name": "rag-operations",
    "path": ".agent/skills/rag-operations/SKILL.md",
-   "purpose": "RAG Operations Skill"
-  },
-  {
-   "category": "Search, RAG and knowledge",
-   "class": "UNUSED-AVAILABLE",
-   "kind": "skill",
-   "name": "rag-techniques",
-   "path": ".agent/skills/rag-techniques/SKILL.md",
-   "purpose": "Instructions and workflow for the rag-techniques skill."
+   "purpose": "Query and seed the harness RAG knowledge base through the coordinator: collection names, thresholds, payloads, seeding, dedup and a retrieval quality checklist (absorbed rag-techniques)."
   },
   {
    "category": "Search, RAG and knowledge",

@@ -1,6 +1,6 @@
 ---
 name: capability-intake
-description: Security-gated intake workflow for external plugins, skills, MCP servers, and agent tools.
+description: Deny-by-default admission review for external plugins, skills, MCP servers and CLIs via aq-capability-intake list/audit. Use before adding, enabling, updating or delegating review of any external capability.
 ---
 
 # Capability Intake
@@ -46,6 +46,8 @@ Use it for:
 ## Usage
 
 Start with `scripts/ai/aq-capability-intake audit <candidate-id> --json`, review admission status and mitigations, and only promote candidates that are `low-risk` or `accepted-with-mitigations`.
+
+Caution: a registry state of `enabled` / `accepted-with-mitigations` does not prove a runnable binary exists. Check `command -v <exe>` (or the package in `nix/`) before relying on a capability; the `rea-reverse-engineering` candidate was `enabled` with no executable (see the `rea-reverse-engineering` skill). Related: `t3mp3st-intake` (offensive-security candidate), `osint-systems`.
 
 ## Files
 - Candidate registry: `config/agent-capability-intake-candidates.json`

@@ -87,6 +87,7 @@ Local inference on 35B models can take **90-120s**. Ensure your client timeouts 
   `max(explicit, ceil(max_tokens/LOCAL_TOK_PER_SEC)+60)`. At 1 tok/s:
   code tasks (1200 tok) get 1260s; reasoning tasks (1800 tok) get 1860s.
   Override rate calibration: `LOCAL_TOK_PER_SEC=1.5 delegate-to-local ...`
+- **Auto mode vs skill text**: `delegate-to-local` resolves `--mode auto` once from the caller's own prompt, before skill projection is appended, so skill wording cannot switch an informational task into agent/edit mode. The same resolved mode is passed to the context preflight, so preflight measures the payload of the mode that actually runs. A degraded skill selector logs its reason to stderr and the dispatch continues without skills.
 - **Progress sidecar**: `<output>.progress.json` updated every 10 tokens with
   status/tokens_out/max_tokens/elapsed_s/tok_per_sec/eta_s. Also readable via
   `tail -f <output_file>` (incremental writes, not all-at-end).

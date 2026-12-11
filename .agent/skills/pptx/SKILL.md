@@ -6,6 +6,8 @@ license: Proprietary. LICENSE.txt has complete terms
 
 # PPTX creation, editing, and analysis
 
+Missing Python packages or binaries come from `aq-tool <pkg>` (or a Nix shell for Python modules), never bare `pip install`, `npm install -g` or `apt-get`: needed here are markitdown, python-pptx, lxml and defusedxml (Python), libreoffice (soffice) and poppler (pdftoppm) (binaries), and pptxgenjs, playwright, react-icons and sharp (Node).
+
 ## Overview
 
 A user may ask you to create, edit, or analyze the contents of a .pptx file. A .pptx file is essentially a ZIP archive containing XML files and other resources that you can read or edit. You have different tools and workflows available for different tasks.
@@ -26,7 +28,7 @@ You need raw XML access for: comments, speaker notes, slide layouts, animations,
 #### Unpacking a file
 `python ooxml/scripts/unpack.py <office_file> <output_dir>`
 
-**Note**: The unpack.py script is located at `skills/pptx/ooxml/scripts/unpack.py` relative to the project root. If the script doesn't exist at this path, use `find . -name "unpack.py"` to locate it.
+**Note**: The unpack.py script is located at `skills/pptx/ooxml/scripts/unpack.py` relative to the project root. If the script doesn't exist at this path, use `fd unpack.py .` (add `--hidden` to include dot-directories such as `.agent/skills/pptx/ooxml/scripts/unpack.py`) to locate it.
 
 #### Key file structures
 * `ppt/presentation.xml` - Main presentation metadata and slide references
@@ -472,7 +474,7 @@ pdftoppm -jpeg -r 150 -f 2 -l 5 template.pdf slide  # Converts only pages 2-5
 
 ## Dependencies
 
-Required dependencies (should already be installed):
+Required dependencies (not on the ambient PATH on this NixOS host; the install commands below are the generic upstream ones, so on this host obtain each via `aq-tool <pkg>` or a Nix shell instead of running them):
 
 - **markitdown**: `pip install "markitdown[pptx]"` (for text extraction from presentations)
 - **pptxgenjs**: `npm install -g pptxgenjs` (for creating presentations via html2pptx)
