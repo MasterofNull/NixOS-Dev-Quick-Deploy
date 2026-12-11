@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """PostToolUse / UserPromptSubmit hook: measure live context and enforce the budget (Rule 22).
 
-Tail-reads the session transcript, writes .agent/collaboration/session-usage.json (the input
-`aq-session-compact --verify-usage` reads) and, when the last request's total input exceeds
-min(AQ_CONTEXT_BUDGET_TOKENS|50000, 80% of AQ_CONTEXT_WINDOW_TOKENS|200000), injects
+Tail-reads the session transcript, writes .agent/collaboration/sessions/<session_id>/session-usage.json
+(the input `aq-session-compact --verify-usage` reads) and, when context GROWTH over the session's
+first measured request (the fixed system-prompt/CLAUDE.md/tools baseline, ~55k here) exceeds
+min(AQ_CONTEXT_BUDGET_TOKENS|50000, 80% of (AQ_CONTEXT_WINDOW_TOKENS|200000 - baseline)), injects
 additionalContext telling the agent to /compact or hand off. Fails open; AQ_USAGE_GUARD=0 disables.
 """
 try:  # aq-usage-hook
@@ -15,6 +16,7 @@ except Exception:
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 from importlib.machinery import SourceFileLoader
@@ -43,23 +45,30 @@ def evaluate(payload, repo_root, now=None):
     """Return (additional_context_or_None). Writes session-usage.json."""
     now = time.time() if now is None else now
     window = _int_env("AQ_CONTEXT_WINDOW_TOKENS", 200000)
-    budget = min(_int_env("AQ_CONTEXT_BUDGET_TOKENS", 50000), window * 4 // 5)
     session_id = str(payload.get("session_id") or "unknown-session")
     transcript = payload.get("transcript_path")
-    usage_file = repo_root / ".agent" / "collaboration" / "session-usage.json"
+    safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:80]
+    usage_file = repo_root / ".agent" / "collaboration" / "sessions" / safe_id / "session-usage.json"
     try:
         prior = json.loads(usage_file.read_text(encoding="utf-8"))
         if not isinstance(prior, dict) or prior.get("session_id") != session_id:
             prior = {}
     except (OSError, ValueError):
         prior = {}
-    current = None
+    current, first = None, None
     if transcript:
         try:
-            current = _load_compact().scan_claude_usage(Path(transcript))
+            series = _load_compact().claude_usage_series(Path(transcript))
+            current, first = (series[-1], series[0]) if series else (None, None)
         except Exception:
             current = None
+    baseline = prior.get("baseline_input_tokens")
+    if type(baseline) is not int or baseline <= 0:
+        baseline = first if type(first) is int and first > 0 else None
+    growth_budget = min(_int_env("AQ_CONTEXT_BUDGET_TOKENS", 50000), (window - (baseline or 0)) * 4 // 5)
+    budget = (baseline or 0) + growth_budget  # absolute ceiling on one request's total input
     record = {"session_id": session_id, "input_tokens": current, "context_window_tokens": window,
+              "baseline_input_tokens": baseline, "growth_budget_tokens": growth_budget,
               "budget_tokens": budget, "request_sequence": int(now * 1000), "measured_at": int(now),
               "last_warned_at": prior.get("last_warned_at", 0)}
     if current is not None:
@@ -76,8 +85,8 @@ def evaluate(payload, repo_root, now=None):
         if due:
             note = "[Context Budget] usage unknown (transcript unreadable or has no usage yet); not verified clean."
     elif current > budget and due:
-        note = (f"[Context Budget] last request used {current} input tokens, over the {budget} budget "
-                f"(Rule 22). Run /compact now, or checkpoint RESUME.json/PULSE.log and hand off to a fresh session.")
+        note = (f"[Context Budget] last request used {current} input tokens, {current - (baseline or 0)} above the "
+                f"session baseline {baseline or 0} (growth budget {growth_budget}; Rule 22). Run /compact now, or checkpoint RESUME.json/PULSE.log and hand off to a fresh session.")
     if note:
         record["last_warned_at"] = int(now)
     try:

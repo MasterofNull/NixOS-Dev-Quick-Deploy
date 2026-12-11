@@ -4,7 +4,9 @@
 Enforces Rules 8a/8b/11: blocks the stop once per session when RESUME.json or PULSE.log was not
 modified since the session-start marker (and, if the session had tool errors, when
 issues-backlog.md was not either). Never blocks when stop_hook_active is set, on AQ_STOP_GATE=0,
-or on any internal error (fail open). Always leaves a memory-seed pending marker (Rule 9).
+or on any internal error (fail open). Headless delegates (delegate-to-claude exports AQ_STOP_GATE=0)
+skip it: a block there would replace the printed result. RESUME/PULSE/backlog are read from the main
+checkout (gitignored, absent in worktrees); per-session state lives under collaboration/sessions/<id>/. Always leaves a memory-seed pending marker (Rule 9).
 """
 try:  # aq-usage-hook
     import importlib.util as _aqu, os as _aqo
@@ -15,6 +17,8 @@ except Exception:
 import datetime
 import json
 import os
+import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -55,10 +59,26 @@ def _session_had_tool_errors(transcript, since):
     return False
 
 
+def main_checkout(repo_root):
+    """Main checkout root: RESUME.json/PULSE.log/issues-backlog are gitignored, so only it holds them."""
+    try:
+        out = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                             capture_output=True, text=True, timeout=5, check=False).stdout.strip()
+        common = Path(out)
+        if out and common.name == ".git":
+            return common.parent
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return repo_root
+
+
 def evaluate(payload, repo_root):
     """Return the block reason, or None to allow the stop."""
     collab = repo_root / ".agent" / "collaboration"
-    started = _mtime(collab / "session-start.marker")
+    shared = main_checkout(repo_root) / ".agent"
+    sid = re.sub(r"[^A-Za-z0-9_.-]", "_", str(payload.get("session_id") or "unknown-session"))[:80]
+    state = collab / "sessions" / sid
+    started = _mtime(state / "session-start.marker")
     if not started:
         return None  # session start never ran here, so there is nothing to compare against
     try:
@@ -69,15 +89,15 @@ def evaluate(payload, repo_root):
         pass
     if payload.get("stop_hook_active"):
         return None
-    blocked_flag = collab / "stop-gate.blocked"
+    blocked_flag = state / "stop-gate.blocked"
     try:
         if blocked_flag.read_text(encoding="utf-8").strip() == str(int(started)):
             return None  # already blocked once for this session start
     except OSError:
         pass
-    stale = [name for name in ("RESUME.json", "PULSE.log") if _mtime(collab / name) < started]
+    stale = [name for name in ("RESUME.json", "PULSE.log") if _mtime(shared / "collaboration" / name) < started]
     if _session_had_tool_errors(payload.get("transcript_path"), started) and \
-            _mtime(repo_root / ".agent" / "memory" / "issues-backlog.md") < started:
+            _mtime(shared / "memory" / "issues-backlog.md") < started:
         stale.append("issues-backlog.md (tool errors occurred; Rule 11)")
     if not stale:
         return None

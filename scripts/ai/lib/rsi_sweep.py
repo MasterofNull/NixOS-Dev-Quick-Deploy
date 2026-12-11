@@ -868,7 +868,7 @@ def _claude_project_dirs(projects_root=None):
 
 
 def adapter_context_usage(projects_root=None, window_s=None, now=None, budget=None, min_requests=None):
-    """Flag recent Claude transcripts (subagents included) whose median input/request exceeds the budget."""
+    """Flag recent Claude transcripts (subagents included) whose median input growth over their first request exceeds the budget."""
     import statistics
     from importlib.machinery import SourceFileLoader
     import importlib.util
@@ -894,12 +894,13 @@ def adapter_context_usage(projects_root=None, window_s=None, now=None, budget=No
             continue
         if len(series) <= min_requests:
             continue
-        median = int(statistics.median(series))
+        # growth over the stream's own first request: the fixed ~55k prompt/tools baseline is not waste
+        median = int(statistics.median(x - series[0] for x in series))
         if median > budget:
             subject = f"context-usage:{f.stem}"
             live.add(subject)
             findings.append(dict(subject=subject, producer="claude:context-usage", path=subject, authority="claude-transcript",
-                                 os_error=f"median input {median // 1000}k tokens/request over {len(series)} requests exceeds {budget // 1000}k budget (Rule 22)",
+                                 os_error=f"median input growth {median // 1000}k tokens/request over first request, {len(series)} requests, exceeds {budget // 1000}k budget (Rule 22)",
                                  severity="medium", root_fix="compact at the budget (/compact) or hand off; the usage-guard hook warns, the agent must act"))
     if unreadable and not findings:
         return "unknown", [], f"{unreadable} of {len(files)} transcript(s) unreadable"

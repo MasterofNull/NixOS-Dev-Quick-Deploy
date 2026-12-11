@@ -13,6 +13,7 @@ except Exception:
     pass
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -51,9 +52,10 @@ def main():
     try:
         raw = sys.stdin.read() if not sys.stdin.isatty() else ""
         payload = json.loads(raw) if raw.strip() else {}
-        collab.mkdir(parents=True, exist_ok=True)
-        (collab / "session-start.marker").write_text(
-            json.dumps({"session_id": payload.get("session_id") if isinstance(payload, dict) else None}), encoding="utf-8")
+        sid = str(payload.get("session_id") or "unknown-session") if isinstance(payload, dict) else "unknown-session"
+        state = collab / "sessions" / re.sub(r"[^A-Za-z0-9_.-]", "_", sid)[:80]
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "session-start.marker").write_text(json.dumps({"session_id": sid}), encoding="utf-8")
     except Exception:
         pass
     task = "claude session"

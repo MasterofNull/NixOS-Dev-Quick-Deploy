@@ -45,6 +45,9 @@ def write_transcript(path, totals, ts=None, error_at=None):
     Path(path).write_text("\n".join(lines) + "\n")
 
 
+BASELINE = 55000  # measured first-request input (system prompt + CLAUDE.md + tools)
+
+
 def run_hook(name, payload, repo, extra_env=None, timeout=30):
     env = {k: v for k, v in os.environ.items() if not k.startswith("AQ_")}
     env.update({"CLAUDE_PROJECT_DIR": str(repo), **(extra_env or {})})
@@ -78,9 +81,11 @@ class UsageGuard(unittest.TestCase):
         self.transcript = self.repo / "t.jsonl"
         self.addCleanup(self.tmp.cleanup)
 
-    def run_guard(self, total, extra_env=None):
+    usage_path = ".agent/collaboration/sessions/s1/session-usage.json"
+
+    def run_guard(self, total, extra_env=None, first=BASELINE):
         if total is not None:
-            write_transcript(self.transcript, [total])
+            write_transcript(self.transcript, [first, total])
         return run_hook("aq-hook-usage-guard", {"session_id": "s1", "transcript_path": str(self.transcript),
                                                 "hook_event_name": "PostToolUse"}, self.repo, extra_env)
 
@@ -89,19 +94,35 @@ class UsageGuard(unittest.TestCase):
         out = json.loads(r.stdout)["hookSpecificOutput"]
         self.assertIn("/compact", out["additionalContext"])
         self.assertEqual(out["hookEventName"], "PostToolUse")
-        record = json.loads((self.repo / ".agent/collaboration/session-usage.json").read_text())
-        self.assertEqual(record["input_tokens"], 245000)
+        record = json.loads(Path(self.repo, self.usage_path).read_text())
+        self.assertEqual((record["input_tokens"], record["baseline_input_tokens"]), (245000, BASELINE))
         verdict = load_script("aq-session-compact").verify_usage(record, 50000)
         self.assertEqual(verdict["status"], "handoff_required")
 
     def test_under_budget_is_silent_but_recorded(self):
-        r = self.run_guard(30000)
+        r = self.run_guard(80000)
         self.assertEqual(r.stdout.strip(), "")
-        record = json.loads((self.repo / ".agent/collaboration/session-usage.json").read_text())
+        record = json.loads(Path(self.repo, self.usage_path).read_text())
         self.assertEqual(load_script("aq-session-compact").verify_usage(record, 50000)["status"], "within_budget_unverified")
 
     def test_budget_env_override(self):
-        self.assertIn("additionalContext", self.run_guard(30000, {"AQ_CONTEXT_BUDGET_TOKENS": "20000"}).stdout)
+        self.assertIn("additionalContext", self.run_guard(80000, {"AQ_CONTEXT_BUDGET_TOKENS": "20000"}).stdout)
+
+    def test_constant_baseline_never_warns(self):
+        write_transcript(self.transcript, [BASELINE] * 40)
+        r = run_hook("aq-hook-usage-guard", {"session_id": "s1", "transcript_path": str(self.transcript)}, self.repo)
+        self.assertEqual(r.stdout.strip(), "")
+
+    def test_growth_to_120k_warns(self):
+        write_transcript(self.transcript, [BASELINE] * 3 + [120000])
+        r = run_hook("aq-hook-usage-guard", {"session_id": "s1", "transcript_path": str(self.transcript)}, self.repo)
+        self.assertIn("above the session baseline", r.stdout)
+
+    def test_state_is_keyed_by_session(self):
+        self.run_guard(80000)
+        run_hook("aq-hook-usage-guard", {"session_id": "s2", "transcript_path": str(self.transcript)}, self.repo)
+        for sid in ("s1", "s2"):
+            self.assertTrue((self.repo / ".agent/collaboration/sessions" / sid / "session-usage.json").is_file())
 
     def test_unreadable_transcript_notes_unknown_and_exits_zero(self):
         r = run_hook("aq-hook-usage-guard", {"session_id": "s1", "transcript_path": str(self.repo / "nope.jsonl")}, self.repo)
@@ -133,10 +154,11 @@ class ContextUsageAdapter(unittest.TestCase):
         self.proj = Path(self.tmp.name) / (slug + "-worktree")
         (self.proj / "sess" / "subagents").mkdir(parents=True)
 
-    def test_flags_245k_x30_stream_including_subagents(self):
-        write_transcript(self.proj / "sess" / "subagents" / "agent-a.jsonl", [245000] * 30)
+    def test_flags_growth_stream_including_subagents_not_constant_baseline(self):
+        write_transcript(self.proj / "sess" / "subagents" / "agent-a.jsonl", [55000] * 2 + [120000] * 28)
         write_transcript(self.proj / "short.jsonl", [245000] * 5)
         write_transcript(self.proj / "lean.jsonl", [20000] * 40)
+        write_transcript(self.proj / "flat55.jsonl", [BASELINE] * 40)
         state, findings, _ = self.sweep.adapter_context_usage(projects_root=self.tmp.name)
         self.assertEqual(state, "findings")
         self.assertEqual([f["subject"] for f in findings], ["context-usage:agent-a"])
@@ -163,7 +185,9 @@ class StopGate(unittest.TestCase):
         for name, age in (("RESUME.json", 600), ("PULSE.log", 600)):
             (self.collab / name).write_text("x")
             os.utime(self.collab / name, (now - age, now - age))
-        (self.collab / "session-start.marker").write_text("{}")  # started "now": both files predate it
+        self.state = self.collab / "sessions" / "s1"
+        self.state.mkdir(parents=True)
+        (self.state / "session-start.marker").write_text("{}")  # started "now": both files predate it
 
     def touch_fresh(self, *paths):
         future = time.time() + 60
@@ -205,8 +229,33 @@ class StopGate(unittest.TestCase):
         r = self.stop({"session_id": "s1", "transcript_path": str(transcript)})
         self.assertIn("issues-backlog.md", json.loads(r.stdout)["reason"])
 
+    def test_worktree_session_reads_main_checkout_files(self):
+        main = Path(self.tmp.name) / "main"
+        wt = Path(self.tmp.name) / "wt"
+        main.mkdir()
+        git = ["git", "-C", str(main), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run(git + ["init", "-q", "-b", "main"], check=True)
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        subprocess.run(git + ["worktree", "add", "-q", str(wt)], check=True)
+        mcollab = main / ".agent" / "collaboration"
+        self.touch_fresh(mcollab / "RESUME.json", mcollab / "PULSE.log")  # gitignored: only in the main checkout
+        state = wt / ".agent" / "collaboration" / "sessions" / "s1"
+        state.mkdir(parents=True)
+        (state / "session-start.marker").write_text("{}")
+        r = run_hook("aq-hook-stop", {"session_id": "s1"}, wt)
+        self.assertNotIn("block", r.stdout)
+        os.utime(mcollab / "PULSE.log", (time.time() - 600, time.time() - 600))  # now stale: the same session must block
+        self.assertIn("PULSE.log", json.loads(run_hook("aq-hook-stop", {"session_id": "s1"}, wt).stdout)["reason"])
+
+    def test_sessions_do_not_share_the_marker(self):
+        r = run_hook("aq-hook-stop", {"session_id": "other"}, self.repo)
+        self.assertEqual(r.stdout.strip(), "")  # no marker for that session: fail open, s1's marker untouched
+
+    def test_headless_delegate_exports_kill_switch(self):
+        self.assertIn("export AQ_STOP_GATE=0", (SCRIPTS / "delegate-to-claude").read_text())
+
     def test_fails_open_without_marker(self):
-        (self.collab / "session-start.marker").unlink()
+        (self.state / "session-start.marker").unlink()
         self.assertEqual(self.stop().stdout.strip(), "")
 
 
@@ -228,7 +277,7 @@ class SessionStart(unittest.TestCase):
 
     def test_writes_marker_and_caps_hydration_output(self):
         r = self.start(self.fake_bin("head -c 20000 /dev/zero | tr '\\0' 'x'"))
-        self.assertTrue((self.repo / ".agent/collaboration/session-start.marker").is_file())
+        self.assertTrue((self.repo / ".agent/collaboration/sessions/s1/session-start.marker").is_file())
         self.assertLessEqual(len(r.stdout), 1700)
         self.assertIn("x" * 100, r.stdout)
 
@@ -240,7 +289,7 @@ class SessionStart(unittest.TestCase):
         self.assertLess(time.time() - t0, 10)
         self.assertEqual(r.returncode, 0)
         self.assertIn("timed out", r.stdout)
-        self.assertTrue((self.repo / ".agent/collaboration/session-start.marker").is_file())
+        self.assertTrue((self.repo / ".agent/collaboration/sessions/s1/session-start.marker").is_file())
 
     def test_prints_catchup_queue_head_only(self):
         (self.repo / ".agent/collaboration/AGENT-CATCHUP-QUEUE.md").write_text("\n".join(f"line{i}" for i in range(40)))

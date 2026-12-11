@@ -238,7 +238,9 @@ def verify_usage(data: Any, limit: int) -> Dict[str, Any]:
     current, window = data.get("input_tokens"), data.get("context_window_tokens")
     if not isinstance(data.get("session_id"), str) or not data["session_id"].strip() or not positive(current) or not positive(window):
         return {"status": "unknown", "reason": "session and measured token counts required"}
-    ceiling = min(limit, window * 4 // 5)
+    baseline = data.get("baseline_input_tokens")
+    baseline = baseline if positive(baseline) and baseline < window else 0  # fixed prompt/tools overhead
+    ceiling = baseline + min(limit, (window - baseline) * 4 // 5)
     status = "handoff_required" if current > ceiling else "within_budget_unverified"
     prior = data.get("before_input_tokens")
     before_seq, after_seq = data.get("before_request_sequence"), data.get("request_sequence")
@@ -261,7 +263,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         nargs="?",
         type=Path,
         const=Path(".agent/collaboration/session-usage.json"),
-        help="Verify provider-neutral measured usage JSON (all models; default: .agent/collaboration/session-usage.json)",
+        help="Verify provider-neutral measured usage JSON (all models; default: newest .agent/collaboration/sessions/*/session-usage.json, else .agent/collaboration/session-usage.json)",
     )
     parser.add_argument("--token-limit", type=int, default=50000, help="Measured input ceiling (default: 50000)")
     args = parser.parse_args(argv)
@@ -270,6 +272,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.verify_usage and args.verify_rollout:
         parser.error("select one verification input")
     if args.verify_usage:
+        if args.verify_usage == Path(".agent/collaboration/session-usage.json"):  # default: newest per-session record
+            newest = sorted(Path(".agent/collaboration/sessions").glob("*/session-usage.json"),
+                            key=lambda p: p.stat().st_mtime) if Path(".agent/collaboration/sessions").is_dir() else []
+            if newest:
+                args.verify_usage = newest[-1]
         try:
             if args.verify_usage.stat().st_size > 65536:
                 raise ValueError("usage record exceeds 64 KiB")

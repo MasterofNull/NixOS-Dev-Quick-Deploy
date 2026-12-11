@@ -183,6 +183,7 @@ nix/hosts/*/.sops.yaml
 .agent/collaboration/session-usage.json
 .agent/collaboration/session-start.marker
 .agent/collaboration/stop-gate.blocked
+.agent/collaboration/sessions/
 .agent/collaboration/memory-seed-pending.json
 # Foundation C1 shadow admission->issuance log (aq-capability-shadow): runtime
 # observability spool, not history — never committed.
