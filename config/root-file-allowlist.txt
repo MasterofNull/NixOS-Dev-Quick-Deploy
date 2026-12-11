@@ -5,6 +5,7 @@ AGENTS.md
 # Allowed tracked files at repository root.
 Cargo.lock
 Cargo.toml
+deny.toml
 CLAUDE.md
 dashboard.html
 deploy
