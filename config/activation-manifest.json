@@ -2,6 +2,32 @@
   "schema_version": 1,
   "features": [
     {
+      "feature": "Private factory CI runner for Ouroboros",
+      "entrypoint": "nix/modules/roles/factory-runner.nix",
+      "live_caller": "nix/hosts/hyperd/default.nix",
+      "enable": "aq.factory.runner.enable",
+      "health_signal": "nix/modules/roles/factory-runner.nix:github-runners",
+      "deferral": {
+        "date": "2026-12-09",
+        "reason": "Owner must provision factory-runner-ouroboros in sops and rebuild. Kit workflow changes are tracked separately.",
+        "tracking": "docs/agent-guides/factory-ci-runner.md",
+        "review_by": "2026-12-16"
+      },
+      "dashboard_panel_deferral": {
+        "date": "2026-12-10",
+        "reason": "Dashboard runner-status panel not built; observability is the aq-qa check 0.10.72 (unit active per instance, SKIP while disabled) until the panel lands.",
+        "tracking": "docs/agent-guides/factory-ci-runner.md",
+        "review_by": "2026-12-24"
+      },
+      "consumers": [
+        {
+          "path": "nix/hosts/hyperd/default.nix",
+          "kind": "unit",
+          "ref": "aq.factory.runner"
+        }
+      ]
+    },
+    {
       "feature": "aq-oncalld autonomous on-call incident daemon",
       "entrypoint": "scripts/ai/aq-oncalld",
       "live_caller": "nix/modules/services/oncalld.nix",
@@ -181,6 +207,21 @@
       "health_signal": "scripts/ai/lib/bash_tool_policy.py:evaluate",
       "state": "ON: enabled via the Claude Code PreToolUse Bash hook in .claude/settings.json (python3 $CLAUDE_PROJECT_DIR/scripts/ai/aq-bash-tool-policy-hook). Activation note: live after merge + main checkout sync. Intervention/kill switch: AQ_BASH_POLICY=0 set in the environment that launches the agent (owner act, environment-level only; a per-call `AQ_BASH_POLICY=0 cmd` prefix does not bypass); hook errors fail open. Dated 2026-11-25.",
       "observed_by": "validation test scripts/testing/test-bash-tool-policy.py; telemetry .agents/telemetry/bash-tool-policy.jsonl (override path AQ_BASH_POLICY_LOG)",
+      "consumers": [
+        {
+          "path": ".claude/settings.json",
+          "kind": "caller"
+        }
+      ]
+    },
+    {
+      "feature": "Claude context-budget usage guard (PostToolUse/UserPromptSubmit hook, Rule 22)",
+      "entrypoint": "scripts/ai/aq-hook-usage-guard",
+      "live_caller": ".claude/settings.json",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-session-compact:scan_claude_usage",
+      "state": "ON: registered for PostToolUse and UserPromptSubmit in .claude/settings.json; writes .agent/collaboration/session-usage.json and injects a /compact-or-handoff warning when last-request input exceeds min(50000, 80% of window). Kill switch AQ_USAGE_GUARD=0; errors fail open. Companion stop gate (aq-hook-stop, AQ_STOP_GATE=0) and RSI context-usage adapter. Dated 2026-12-10.",
+      "observed_by": "aq-session-compact --verify-usage reads session-usage.json; aq-rsi sweep context-usage source; scripts/testing/test-session-rule-enforcement.py",
       "consumers": [
         {
           "path": ".claude/settings.json",
