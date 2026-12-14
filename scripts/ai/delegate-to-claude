@@ -61,6 +61,8 @@ source "${SCRIPT_DIR}/lib/delegation-dir.sh" 2>/dev/null || resolve_delegation_d
 DELEGATION_DIR="${AQ_DELEGATION_DIR:-$(resolve_delegation_dir "$SCRIPT_DIR")}"
 export AQ_DELEGATION_DIR="$DELEGATION_DIR"
 export AQ_INSTANCE_LANE="claude"
+# Headless `claude -p` prints its last answer; a Stop-gate block would replace the delegate's report.
+export AQ_STOP_GATE=0
 OUTPUTS_DIR="$DELEGATION_DIR/outputs"
 REGISTRY="$DELEGATION_DIR/registry.jsonl"
 CLAUDE_BIN="${CLAUDE_BIN:-$HOME/.local/bin/claude}"

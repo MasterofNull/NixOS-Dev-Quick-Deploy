@@ -18,6 +18,7 @@ class SwitchboardTracingTests(unittest.TestCase):
     def setUp(self):
         path = Path(__file__).resolve().parents[2] / "ai-stack/switchboard/switchboard.py"
         spec = importlib.util.spec_from_file_location("_switchboard_tracing_test", path)
+        assert spec is not None and spec.loader is not None
         self.switchboard = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = self.switchboard
         self.addCleanup(sys.modules.pop, spec.name)

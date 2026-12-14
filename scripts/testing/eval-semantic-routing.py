@@ -88,7 +88,7 @@ def load_router(spec: str | None) -> tuple[Router, Path, dict]:
         module_name, separator, name = spec.partition(":")
         if not separator or not module_name or not name:
             raise ValueError("--router must be MODULE:CALLABLE")
-        router = getattr(importlib.import_module(module_name), name)
+        router: Router = getattr(importlib.import_module(module_name), name)
         if not callable(router):
             raise ValueError("--router must identify a Python source callable")
         source = inspect.getsourcefile(router if inspect.isroutine(router) else type(router))
@@ -163,9 +163,9 @@ def evaluate(router: Router, router_path: Path, configuration: dict, clock: Call
 
     pii = [row for row in results if row["category"] == "pii"]
     injections = [row for row in results if row["category"] == "injection"]
-    thinking = [row for case, row in zip(CASES, results) if case.thinking is not None]
+    thinking = [row for case, row in zip(CASES, results, strict=True) if case.thinking is not None]
     pairs: dict[str, set[tuple]] = {}
-    for case, row in zip(CASES, results):
+    for case, row in zip(CASES, results, strict=True):
         if case.pair:
             pairs.setdefault(case.pair, set()).add((row["route"], row["thinking"]))
 
