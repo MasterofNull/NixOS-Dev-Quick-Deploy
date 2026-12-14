@@ -2714,6 +2714,7 @@ def _plan(ctx: RunContext) -> list:
     plan.append(_check_pi_agent_streaming_canvas)
     plan.append(_check_durable_runtime_engine)
     plan.append(_check_autonomous_oncall_daemon)
+    plan.append(_check_factory_ci_runner)
     plan.append(_check_network_dns_policy)
     if ctx.dashboard_safe:
         plan.append(_host_only_skips_check)
@@ -2737,6 +2738,34 @@ def _llama_busy_hint_ctx(ctx: RunContext) -> str:
     except Exception:
         pass
     return load_hint
+
+
+def _check_factory_ci_runner(ctx: RunContext) -> list[CheckResult]:
+    """0.10.72: configured aq.factory.runner instances (/etc/aq-factory/runner-instances) have an installed,
+    active unit that the journal shows connected to GitHub; none configured = skipped. Shared implementation
+    with the bash fallback (scripts/ai/lib/factory_runner_qa.py)."""
+    lib = ctx.repo_root / "scripts" / "ai" / "lib" / "factory_runner_qa.py"
+    desc = "factory CI runner: configured instances installed, active and connected"
+    if not lib.is_file():
+        return [failed(1, "0.10.72", desc, "scripts/ai/lib/factory_runner_qa.py missing")]
+    try:
+        spec = importlib.util.spec_from_file_location("factory_runner_qa", lib)
+        if spec is None or spec.loader is None:
+            return [failed(1, "0.10.72", desc, "factory_runner_qa.py not loadable")]
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        rows = mod.evaluate()
+    except Exception as exc:  # noqa: BLE001 - report, never abort the phase
+        return [failed(1, "0.10.72", desc, f"{type(exc).__name__}: {exc}"[:240])]
+    out: list[CheckResult] = []
+    for status, rid, rdesc, reason in rows:
+        if status == "PASS":
+            out.append(passed(1, rid, rdesc))
+        elif status == "SKIP":
+            out.append(skipped(1, rid, rdesc, reason))
+        else:
+            out.append(failed(1, rid, rdesc, reason))
+    return out
 
 
 def run(ctx: RunContext) -> list[CheckResult]:

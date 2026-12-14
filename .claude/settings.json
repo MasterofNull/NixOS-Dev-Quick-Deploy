@@ -124,7 +124,7 @@
           {
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/ai/aq-hook-session-start\"",
-            "timeout": 2
+            "timeout": 10
           }
         ]
       }
@@ -135,12 +135,32 @@
           {
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/ai/aq-hook-stop\"",
-            "timeout": 2
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/ai/aq-hook-usage-guard\"",
+            "timeout": 3
           }
         ]
       }
     ],
     "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/ai/aq-hook-usage-guard\"",
+            "timeout": 3
+          }
+        ]
+      },
       {
         "matcher": "Write|Edit|MultiEdit|NotebookEdit|mcp__lean-ctx__ctx_edit",
         "hooks": [
