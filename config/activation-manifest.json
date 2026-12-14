@@ -2,6 +2,32 @@
   "schema_version": 1,
   "features": [
     {
+      "feature": "Private factory CI runner for Ouroboros",
+      "entrypoint": "nix/modules/roles/factory-runner.nix",
+      "live_caller": "nix/hosts/hyperd/default.nix",
+      "enable": "aq.factory.runner.enable",
+      "health_signal": "nix/modules/roles/factory-runner.nix:github-runners",
+      "deferral": {
+        "date": "2026-12-09",
+        "reason": "Owner must provision factory-runner-ouroboros in sops and rebuild. Kit workflow changes are tracked separately.",
+        "tracking": "docs/agent-guides/factory-ci-runner.md",
+        "review_by": "2026-12-16"
+      },
+      "dashboard_panel_deferral": {
+        "date": "2026-12-10",
+        "reason": "Dashboard runner-status panel not built; observability is the aq-qa check 0.10.72 (unit active per instance, SKIP while disabled) until the panel lands.",
+        "tracking": "docs/agent-guides/factory-ci-runner.md",
+        "review_by": "2026-12-24"
+      },
+      "consumers": [
+        {
+          "path": "nix/hosts/hyperd/default.nix",
+          "kind": "unit",
+          "ref": "aq.factory.runner"
+        }
+      ]
+    },
+    {
       "feature": "aq-oncalld autonomous on-call incident daemon",
       "entrypoint": "scripts/ai/aq-oncalld",
       "live_caller": "nix/modules/services/oncalld.nix",
