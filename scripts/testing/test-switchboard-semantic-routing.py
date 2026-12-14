@@ -193,6 +193,12 @@ class SemanticRoutingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.route(), ("local", "rules_fallback", None))
         self.assertEqual([path for path, _ in self.calls], ["/v1/embeddings", "/v1/chat/completions"])
 
+    async def test_missing_embed_client_is_explicit(self):
+        with patch.object(swb, "_embed_client", None):
+            with self.assertRaisesRegex(RuntimeError, "not initialised"):
+                await swb._route_embeddings(["x"])
+            self.assertIsNone(await swb._break_route_tie("x", ("local-fast", "local-coding")))
+
 
 if __name__ == "__main__":
     unittest.main()
