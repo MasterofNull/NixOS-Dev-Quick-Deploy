@@ -413,6 +413,7 @@ class Base(unittest.TestCase):
         shutil.rmtree(self.S / "state", ignore_errors=True)
         shutil.rmtree(self.S / "deleg/outputs", ignore_errors=True)  # the landing-cycle journals are per-branch state too
         subprocess.run(["git", "--git-dir", str(self.origin), "update-ref", "-d", "refs/heads/feat/x"], check=True)
+        self.g("remote", "prune", "origin")
 
     def change(self, path, text, commit=True):
         p = self.wd / path
@@ -464,6 +465,30 @@ class Base(unittest.TestCase):
 
 
 class Landing(Base):
+    def advance_remote(self):
+        self.g("checkout", "-q", "--detach")
+        self.change("scripts/remote.py", "print(2)\n")
+        remote = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", "HEAD:refs/heads/feat/x")
+        self.g("checkout", "-q", "feat/x")
+        return remote
+
+    def test_preflight_fast_forwards_to_remote_before_review(self):
+        remote = self.advance_remote()
+        self.land(expect=0)
+        self.assertEqual(self.g("rev-parse", "HEAD"), remote)
+        self.assertIn(f"Reviewed-head-sha: {remote}", self.pr_body())
+
+    def test_preflight_stops_on_diverged_remote_before_review(self):
+        remote = self.advance_remote()
+        self.change("scripts/local.py", "print(3)\n")
+        head = self.g("rev-parse", "HEAD")
+        line = self.stop_line(self.land(expect=1))
+        self.assertIn(f"STOP preflight: origin/feat/x ({remote[:9]}) has commits not in local head "
+                      f"({head[:9]}); sync or rebase before landing", line)
+        self.assertEqual(self.g("rev-parse", "HEAD"), head)
+        self.assertEqual(self.calls("gemini"), [])
+
     def test_happy_path_no_clutter_commit(self):
         head = self.g("rev-parse", "HEAD")
         self.land(expect=0)
@@ -2312,7 +2337,7 @@ class MergeFreshness(Base):
         g.update({"required": ["test"]})
         (self.S / "gh.json").write_text(json.dumps(g))
         r = self.land(expect=0)
-        self.assertIn("adopted the PR branch update", r.stdout)
+        self.assertIn("synced local head to origin/feat/x", r.stdout)
         st = self.ghs()
         self.assertEqual((st.get("updates", 0), st["merges"]), (0, 1))
         self.assertEqual(len(self.calls("gemini")), 1)
