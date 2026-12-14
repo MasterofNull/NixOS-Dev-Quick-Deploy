@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import os
+from random import SystemRandom
 import re
 import shutil
 import sqlite3
@@ -204,31 +205,38 @@ class OnCallStorage:
         self._mem_conn: Optional[sqlite3.Connection] = None
         try:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._init_db()
+            for delay in (0.2, 0.5, 1.0, None):
+                try:
+                    self._init_db()
+                    break
+                except sqlite3.OperationalError as err:
+                    if delay is None or not any(word in str(err).lower() for word in ("locked", "busy")):
+                        raise
+                    time.sleep(delay + SystemRandom().uniform(0, 0.1))
         except (OSError, sqlite3.Error) as err:
             logger.error(
                 "oncalld storage at %s unusable (%s): FALLING BACK TO VOLATILE :memory: "
                 "- persisted state is NOT being used", self.db_path, err)
             self._fallback_memory = True
             self.db_path = Path(":memory:")
-            self._mem_conn = sqlite3.connect(":memory:", timeout=2.0)
+            self._mem_conn = sqlite3.connect(":memory:", timeout=10.0)
+            self._mem_conn.execute("PRAGMA busy_timeout=10000")
             self._mem_conn.row_factory = sqlite3.Row
             self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
         if self._fallback_memory and self._mem_conn is not None:
             return self._mem_conn
-        conn = sqlite3.connect(str(self.db_path), timeout=2.0)
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
-        except sqlite3.OperationalError:
-            pass
+        conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("PRAGMA synchronous=NORMAL")
         return conn
 
     def _init_db(self) -> None:
         with self._get_connection() as conn:
+            if not self._fallback_memory and conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS oncall_incidents (
                     incident_id TEXT PRIMARY KEY,

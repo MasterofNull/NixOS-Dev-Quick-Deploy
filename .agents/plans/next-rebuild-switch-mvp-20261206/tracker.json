@@ -1,0 +1,273 @@
+{
+  "plan": {
+    "id": "next-rebuild-switch-mvp-20261206",
+    "title": "December rebuild and platform work",
+    "goal": "Track the rebuild, platform delivery and remaining operational repairs."
+  },
+  "items": [
+    {
+      "id": "S-957",
+      "name": "Archive resolved RSI incidents before the capacity check",
+      "goal": "Archive resolved RSI incidents before the capacity check",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "\\(\\#957\\)$"
+        ]
+      }
+    },
+    {
+      "id": "S-958",
+      "name": "Handle blank triage lines and evaluate semantic routing",
+      "goal": "Handle blank triage lines and evaluate semantic routing",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "\\(\\#958\\)$"
+        ]
+      }
+    },
+    {
+      "id": "S-959",
+      "name": "Accelerate PR CI with sharding and caching",
+      "goal": "Accelerate PR CI with sharding and caching",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "\\(\\#959\\)$"
+        ]
+      }
+    },
+    {
+      "id": "S-960",
+      "name": "Gate review dispositions by severity",
+      "goal": "Gate review dispositions by severity",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "\\(\\#960\\)$"
+        ]
+      }
+    },
+    {
+      "id": "S-961",
+      "name": "Restore quality cache writes and trace switchboard routes",
+      "goal": "Restore quality cache writes and trace switchboard routes",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "\\(\\#961\\)$"
+        ]
+      }
+    },
+    {
+      "id": "S-962",
+      "name": "Route requests through tiered semantic classification",
+      "goal": "Route requests through tiered semantic classification",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "\\(\\#962\\)$"
+        ]
+      }
+    },
+    {
+      "id": "S-963-964",
+      "name": "Reuse subject-bound receipts and extract review subject governance",
+      "goal": "Reuse subject-bound receipts and extract review subject governance",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "\\(\\#964\\)$"
+        ]
+      }
+    },
+    {
+      "id": "S-965",
+      "name": "Wire model identity, cache reuse, health timer and gap import",
+      "goal": "Wire model identity, cache reuse, health timer and gap import",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "\\(\\#965\\)$"
+        ]
+      }
+    },
+    {
+      "id": "S-966",
+      "name": "Integrate host rebuilds, local overrides, current deployment and ledger sync",
+      "goal": "Integrate host rebuilds, local overrides, current deployment and ledger sync",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "\\(\\#966\\)$"
+        ]
+      }
+    },
+    {
+      "id": "S-967",
+      "name": "Ignore runtime scratch directories and synchronize the catch-up queue",
+      "goal": "Ignore runtime scratch directories and synchronize the catch-up queue",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "\\(\\#967\\)$"
+        ]
+      }
+    },
+    {
+      "id": "S-968",
+      "name": "Resolve CodeQL critical findings and insecure temporary files",
+      "goal": "Resolve CodeQL critical findings and insecure temporary files",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "\\(\\#968\\)$"
+        ]
+      }
+    },
+    {
+      "id": "S-969-971",
+      "name": "Repair test environments and slot release, ship polyglot tooling and private-repo check fallback",
+      "goal": "Repair test environments and slot release, ship polyglot tooling and private-repo check fallback",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "\\(\\#970\\)$"
+        ]
+      }
+    },
+    {
+      "id": "S-973-978",
+      "name": "Ship advisory intake, landing cycle tracking, type fixes, flake refresh and release workflow fixes",
+      "goal": "Ship advisory intake, landing cycle tracking, type fixes, flake refresh and release workflow fixes",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "\\(\\#978\\)$"
+        ]
+      }
+    },
+    {
+      "id": "S-979-982",
+      "name": "Ship the shared runner, usage hooks, Rust checks and Python lint ratchet",
+      "goal": "Ship the shared runner, usage hooks, Rust checks and Python lint ratchet",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "\\(\\#979\\)$"
+        ]
+      }
+    },
+    {
+      "id": "S-972",
+      "name": "Evaluate tool parity and repair skill creation",
+      "goal": "Evaluate tool parity and repair skill creation",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "\\(#972\\)$"
+        ]
+      }
+    },
+    {
+      "id": "S-947",
+      "name": "Measure reproducible registry model coverage",
+      "goal": "Measure reproducible registry model coverage",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "\\(#947\\)$"
+        ]
+      }
+    },
+    {
+      "id": "S-GEMINI-SANDBOX",
+      "name": "Isolate Gemini worktrees with Bubblewrap",
+      "goal": "Isolate Gemini worktrees with Bubblewrap",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "S-GEMINI-SANDBOX"
+        ]
+      }
+    },
+    {
+      "id": "S-LOCAL-SLOT",
+      "name": "Harden interactive slots and deduplicate RSI findings by PR",
+      "goal": "Harden interactive slots and deduplicate RSI findings by PR",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "S-LOCAL-SLOT"
+        ]
+      }
+    },
+    {
+      "id": "S-MODEL-ROSTER",
+      "name": "Refresh model roster and verify Gemini live IDs",
+      "goal": "Refresh model roster and verify Gemini live IDs",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "S-MODEL-ROSTER"
+        ]
+      }
+    },
+    {
+      "id": "S-DASHBOARD-ONCALL",
+      "name": "Restore the progress tracker and persistent on-call storage",
+      "goal": "Restore the progress tracker and persistent on-call storage",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "S-DASHBOARD-ONCALL"
+        ]
+      }
+    },
+    {
+      "id": "S-MEMORY-DISTILL",
+      "name": "Expose durable memory distillation to the owner",
+      "goal": "Expose durable memory distillation to the owner",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "S-MEMORY-DISTILL"
+        ]
+      }
+    },
+    {
+      "id": "S-HYBRID-503",
+      "name": "Restore local synthesis fallback and quality cache writes",
+      "goal": "Restore local synthesis fallback and quality cache writes",
+      "validation_goal": "Confirm the corresponding change on origin/main.",
+      "deps": [],
+      "detection": {
+        "commit_match": [
+          "S-HYBRID-503"
+        ]
+      }
+    }
+  ]
+}
