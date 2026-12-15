@@ -1,0 +1,13 @@
+rungs:
+- rung_id: validate-change
+  pillar: cicd
+  stage: GATE
+  contacts:
+  - Staged changes are ready for validation
+  interlocks:
+  - Serialized checkout is available
+  coil:
+    action: Run pre-commit validation
+    owner_ssot: config/ci-checks.json
+    script_path: scripts/governance/tier0-validation-gate.sh
+  on_fault: Hold the commit and inspect the failing check
