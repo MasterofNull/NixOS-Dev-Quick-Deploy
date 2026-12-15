@@ -11,6 +11,7 @@ import importlib.util
 import sys
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 from aiohttp import web
@@ -40,8 +41,8 @@ async def fake_upstream(request: web.Request) -> web.StreamResponse:
     return resp
 
 
-async def measure_ttfb() -> tuple[float, float, bytes]:
-    up = TestServer(_app("/v1/chat/completions", fake_upstream))
+async def measure_ttfb(upstream_handler=fake_upstream) -> tuple[float, float, bytes]:
+    up = TestServer(_app("/v1/chat/completions", upstream_handler))
     await up.start_server()
     handlers._switchboard_url = str(up.make_url("")).rstrip("/")
     handlers._error_payload = lambda code, exc: {"error": code, "detail": repr(exc)}
@@ -60,14 +61,29 @@ async def measure_ttfb() -> tuple[float, float, bytes]:
                 json={"model": "x", "messages": [{"role": "user", "content": "hi"}], "stream": True},
             ) as r:
                 require(r.status_code == 200, f"status {r.status_code}")
-                async for chunk in r.aiter_raw():
-                    if ttfb is None and chunk:
-                        ttfb = time.monotonic() - t0
-                    body += chunk
+                try:
+                    async for chunk in r.aiter_raw():
+                        if ttfb is None and chunk:
+                            ttfb = time.monotonic() - t0
+                        body += chunk
+                except httpx.RemoteProtocolError:
+                    if upstream_handler is not truncated_upstream:
+                        raise
+                else:
+                    require(upstream_handler is not truncated_upstream, "truncated SSE got clean EOF")
         return ttfb or 0.0, time.monotonic() - t0, body
     finally:
         await co.close()
         await up.close()
+
+
+async def truncated_upstream(request: web.Request) -> web.StreamResponse:
+    resp = web.StreamResponse(headers={"Content-Type": "Text/Event-Stream"})
+    await resp.prepare(request)
+    await resp.write(b": partial\n\n")
+    assert request.transport is not None
+    request.transport.close()
+    return resp
 
 
 def _app(path: str, handler) -> web.Application:
@@ -92,6 +108,13 @@ def main() -> None:
     require(ttfb < UPSTREAM_DELAY_S * 0.5, f"first chunk must arrive before upstream finishes (ttfb={ttfb:.2f}s)")
     require(total >= UPSTREAM_DELAY_S, "stream must still carry the delayed chunk")
     require(b"hel" in body and b"lo" in body and b"[DONE]" in body, "all SSE events must pass through")
+
+    with patch.object(web.StreamResponse, "force_close", autospec=True,
+                      side_effect=web.StreamResponse.force_close) as closed:
+        _, _, partial = asyncio.run(measure_ttfb(truncated_upstream))
+        require(any(call.args[0].headers.get("X-AI-Profile") for call in closed.call_args_list),
+                "coordinator must force-close its prepared response")
+    require(partial == b": partial\n\n", f"unexpected body after truncation: {partial!r}")
 
     repl = load_repl()
     t = repl.stream_timeout()

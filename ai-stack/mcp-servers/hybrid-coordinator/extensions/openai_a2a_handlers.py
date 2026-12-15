@@ -187,7 +187,7 @@ async def _proxy_openai_request_via_coordinator(
         async with httpx.AsyncClient(timeout=stream_timeout) as client:
             async with client.stream("POST", upstream_url, headers=outbound_headers, json=payload) as upstream:
                 content_type = upstream.headers.get("content-type", "application/json")
-                if upstream.status_code >= 400 or "event-stream" not in content_type:
+                if upstream.status_code >= 400 or "event-stream" not in content_type.lower():
                     body = await upstream.aread()
                     response = web.Response(
                         status=upstream.status_code,
@@ -202,9 +202,18 @@ async def _proxy_openai_request_via_coordinator(
                 response.headers["X-Accel-Buffering"] = "no"
                 _annotate(response)
                 await response.prepare(request)
-                async for chunk in upstream.aiter_raw():
-                    await response.write(chunk)
-                await response.write_eof()
+                try:
+                    async for chunk in upstream.aiter_bytes():
+                        await response.write(chunk)
+                    await response.write_eof()
+                except (ConnectionResetError, BrokenPipeError):
+                    pass
+                except Exception:
+                    logger.exception("Upstream SSE stream interrupted")
+                    response.force_close()
+                    # aiohttp finalizes returned responses with write_eof().
+                    if request.transport is not None:
+                        request.transport.close()
                 return response
 
     async with httpx.AsyncClient(timeout=timeout_s) as client:

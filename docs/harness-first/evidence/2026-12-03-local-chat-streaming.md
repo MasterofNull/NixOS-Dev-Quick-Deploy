@@ -37,7 +37,7 @@ Related existing test:
 $ python3 scripts/testing/test-continue-coordinator-ingress.py
 PASS: Continue authoritative coordinator ingress wiring is present
 ```
-`config/ci-checks.json`: test registered in `tests-misc-i-m` (tests + paths).
+`config/ci-checks.json`: test registered in `tests-local` (tests + paths).
 
 ## Deploy
 Coordinator code change: restart is an owner act (see PR body).

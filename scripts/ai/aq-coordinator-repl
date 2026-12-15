@@ -281,7 +281,7 @@ def dispatch_subagent(lane: str, prompt: str, role: str = "implementer"):
 
 def stream_timeout() -> httpx.Timeout:
     """Connect fast, but allow a long gap between chunks (slow local prompt eval)."""
-    read_s = float(os.environ.get("AQ_REPL_STREAM_READ_TIMEOUT_S", "180"))
+    read_s = float(os.environ.get("AQ_REPL_STREAM_READ_TIMEOUT_S") or "180")
     return httpx.Timeout(read_s, connect=10.0)
 
 
