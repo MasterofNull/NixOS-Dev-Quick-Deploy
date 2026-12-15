@@ -30,6 +30,7 @@ def main() -> None:
         review = "git fetch " + "x" * 44990
         for mode, prompt, status in [
             ("safe", "Run git merge origin/main", 2),
+            ("safe", "Run git push and do not run tier0", 2),
             ("safe", "Do NOT run git merge\ndon't run git push", 0),
             ("safe", "never run git fetch\ndo not git pull", 0),
             ("plan", review, 0),
@@ -40,6 +41,7 @@ def main() -> None:
             ("safe", "## Owned Paths\n```md\n- `missing`\n```", 0),
             ("safe", "```\n## Owned Paths\n```\n- `missing`", 0),
             ("safe", "```foo```\n" + OWNED + "`missing`", 2),
+            ("safe", "    ```\n    example\n    ```\n" + OWNED + "`missing`", 2),
             ("safe", "## Owned Paths\n```diff\n    ```\n- `missing`\n```", 0),
             ("safe", OWNED + "`brief.md` defines `thing`", 0),
             ("safe", OWNED + "`missing` described as NEW", 2),

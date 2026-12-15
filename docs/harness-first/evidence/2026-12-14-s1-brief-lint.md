@@ -67,3 +67,10 @@ $ /usr/bin/env time -f "%e seconds" python3 scripts/ai/lib/brief_lint.py --mode 
 $ echo $?
 0
 ```
+
+Post-merge review regression checks for fence indentation and negation order passed.
+
+```console
+$ python3 scripts/testing/test-brief-lint.py
+PASS brief lint CLI and Codex wrapper integration
+```

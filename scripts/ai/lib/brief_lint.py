@@ -20,16 +20,16 @@ def validate(prompt: str, mode: str, root: Path) -> None:
     for number, line in enumerate(prompt.splitlines(), 1):
         if mode == "safe":
             for clause in re.split(r"[;.!?]|\b(?:but|then)\b", line, flags=re.I):
-                if re.search(r"\bgit\s+(merge|fetch|pull|push)\b", clause, re.I) and not re.search(
-                    r"\b(do not|don't|never)\s+(?:(?:run|use|execute)\b|[`]*git\b)", clause, re.I
-                ):
-                    raise ValueError(f"line {number}: remove git mutation from safe brief")
+                for command in re.finditer(r"\bgit\s+(merge|fetch|pull|push)\b", clause, re.I):
+                    prefix = clause[:command.start()]
+                    if not re.search(r"\b(do not|don't|never)\s+(?:(?:run|use|execute)\s+)?`*$", prefix, re.I):
+                        raise ValueError(f"line {number}: remove git mutation from safe brief")
         stripped = line.strip()
         if fence:
             if re.fullmatch(r" {0,3}`{%d,}\s*" % fence, line):
                 fence = 0
             continue
-        opening = re.match(r"^(`{3,})[^`]*$", stripped)
+        opening = re.match(r"^ {0,3}(`{3,})[^`]*$", line)
         if opening:
             fence = len(opening.group(1))
             continue
