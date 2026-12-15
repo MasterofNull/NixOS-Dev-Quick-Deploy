@@ -1667,6 +1667,18 @@ class Land:
         except Exception as e:
             print(f"aq-land: WARN failure-events not logged: {type(e).__name__}", file=sys.stderr)
 
+        if (stage in {"tier0", "checks", "push", "merge"}
+                and os.environ.get("AQ_RSI_AUTO_EMIT", "1") != "0"
+                and not any(os.environ.get(key) for key in
+                            ("AQ_LAND_TEST_MODE", "AQ_LAND_STATE_ROOT", "STUB_DIR"))):
+            try:
+                from lib.rsi_auto_emit import emit_rsi_incident
+
+                emit_rsi_incident("scripts/ai/aq-land", f"{self.branch}/{stage}/{kind}",
+                                  str(detail or kind), path=str(log_path or ""))
+            except Exception as exc:
+                print(f"aq-land: RSI report unavailable: {exc}", file=sys.stderr)
+
     def journal_dir(self):
         sys.path.insert(0, str(HERE / "lib"))
         from delegation_dir import resolve_delegation_dir
