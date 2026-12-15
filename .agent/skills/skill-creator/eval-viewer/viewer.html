@@ -799,26 +799,29 @@
         const fileDiv = document.createElement("div");
         fileDiv.className = "output-file";
 
-        // Always show file header with download link
         const header = document.createElement("div");
         header.className = "output-file-header";
         const nameSpan = document.createElement("span");
         nameSpan.textContent = file.name;
         header.appendChild(nameSpan);
-        const dlBtn = document.createElement("a");
-        dlBtn.className = "dl-btn";
-        dlBtn.textContent = "Download";
-        dlBtn.download = file.name;
-        dlBtn.href = getDownloadUri(file);
-        header.appendChild(dlBtn);
+        const downloadUri = getDownloadUri(file);
+        if (downloadUri) {
+          const dlBtn = document.createElement("a");
+          dlBtn.className = "dl-btn";
+          dlBtn.textContent = "Download";
+          dlBtn.download = file.name;
+          dlBtn.href = downloadUri;
+          header.appendChild(dlBtn);
+        }
         fileDiv.appendChild(header);
 
         const content = document.createElement("div");
         content.className = "output-file-content";
 
-        if (file.type === "text") {
+        if (file.type === "text" || file.type === "omitted" || file.type === "error") {
           const pre = document.createElement("pre");
           pre.textContent = file.content;
+          if (file.type === "error") pre.style.color = "var(--red)";
           content.appendChild(pre);
         } else if (file.type === "image") {
           const img = document.createElement("img");
@@ -838,11 +841,6 @@
           a.download = file.name;
           a.textContent = "Download " + file.name;
           content.appendChild(a);
-        } else if (file.type === "error") {
-          const pre = document.createElement("pre");
-          pre.textContent = file.content;
-          pre.style.color = "var(--red)";
-          content.appendChild(pre);
         }
 
         fileDiv.appendChild(content);
@@ -943,20 +941,24 @@
         const nameSpan = document.createElement("span");
         nameSpan.textContent = file.name;
         header.appendChild(nameSpan);
-        const dlBtn = document.createElement("a");
-        dlBtn.className = "dl-btn";
-        dlBtn.textContent = "Download";
-        dlBtn.download = file.name;
-        dlBtn.href = getDownloadUri(file);
-        header.appendChild(dlBtn);
+        const downloadUri = getDownloadUri(file);
+        if (downloadUri) {
+          const dlBtn = document.createElement("a");
+          dlBtn.className = "dl-btn";
+          dlBtn.textContent = "Download";
+          dlBtn.download = file.name;
+          dlBtn.href = downloadUri;
+          header.appendChild(dlBtn);
+        }
         fileDiv.appendChild(header);
 
         const fc = document.createElement("div");
         fc.className = "output-file-content";
 
-        if (file.type === "text") {
+        if (file.type === "text" || file.type === "omitted" || file.type === "error") {
           const pre = document.createElement("pre");
           pre.textContent = file.content;
+          if (file.type === "error") pre.style.color = "var(--red)";
           fc.appendChild(pre);
         } else if (file.type === "image") {
           const img = document.createElement("img");
@@ -1120,10 +1122,11 @@
 
     // ---- Util ----
     function getDownloadUri(file) {
+      if (file.type === "omitted" || file.type === "error") return null;
       if (file.data_uri) return file.data_uri;
       if (file.data_b64) return "data:application/octet-stream;base64," + file.data_b64;
       if (file.type === "text") return "data:text/plain;charset=utf-8," + encodeURIComponent(file.content);
-      return "#";
+      return null;
     }
 
     // ---- View switching ----

@@ -55,8 +55,8 @@ def fetch_remote_catalog() -> List[dict] | None:
     for url in REMOTE_ENDPOINTS:
         try:
             with urllib.request.urlopen(url, timeout=5) as response:  # nosec B310
-                payload = response.read().decode()
-        except (urllib.error.URLError, TimeoutError):
+                payload = response.read(2 * 1024 * 1024).decode()
+        except (urllib.error.URLError, TimeoutError, UnicodeDecodeError):
             continue
 
         try:
@@ -71,6 +71,11 @@ def fetch_remote_catalog() -> List[dict] | None:
     return None
 
 
+def entry_tags(entry: dict) -> list[str]:
+    tags = entry.get("tags")
+    return [tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else []
+
+
 def filter_catalog(catalog: Iterable[dict], query: str | None) -> list[dict]:
     if not query:
         return list(catalog)
@@ -78,7 +83,7 @@ def filter_catalog(catalog: Iterable[dict], query: str | None) -> list[dict]:
     results = []
     for entry in catalog:
         haystack = " ".join(
-            [entry.get("name", ""), entry.get("description", ""), " ".join(entry.get("tags", []))]
+            [entry.get("name") or "", entry.get("description") or "", " ".join(entry_tags(entry))]
         ).lower()
         if q in haystack:
             results.append(entry)
@@ -86,10 +91,10 @@ def filter_catalog(catalog: Iterable[dict], query: str | None) -> list[dict]:
 
 
 def print_entry(entry: dict) -> None:
-    name = entry.get("name", "(unknown)")
+    name = entry.get("name") or "(unknown)"
     url = entry.get("url", "")
-    description = entry.get("description", "")
-    tags = ", ".join(entry.get("tags", []))
+    description = entry.get("description") or ""
+    tags = ", ".join(entry_tags(entry))
     print(f"* {name}")
     if description:
         print(f"  {description}")

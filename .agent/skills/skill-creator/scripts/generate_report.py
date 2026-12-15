@@ -293,8 +293,8 @@ def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") 
     for h in history:
         iteration = h.get("iteration", "?")
         description = h.get("description", "")
-        train_results = h.get("train_results", h.get("results", []))
-        test_results = h.get("test_results", [])
+        train_results = h.get("train_results") or h.get("results") or []
+        test_results = h.get("test_results") or []
 
         # Lookups by case identity (never by query text: duplicate texts must not overwrite each other)
         train_by_query = {case_key(r): r for r in train_results}
@@ -337,7 +337,7 @@ def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") 
         test_inc = h.get("test_incomplete") or 0
         train_note = f" ({train_inc} incomplete)" if train_inc else ""
         test_note = f" ({test_inc} incomplete)" if test_inc else ""
-        test_cell = f"{test_correct}/{test_runs}{test_note}" if test_results else "n/a"
+        test_cell = f"{test_correct}/{test_runs}{test_note}" if test_results or test_inc else "n/a"
 
         html_parts.append(f"""            <tr class="{row_class}">
                 <td>{esc(iteration)}</td>
