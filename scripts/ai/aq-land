@@ -68,6 +68,8 @@ import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 ROOT = HERE.parents[1]
 REVIEW_CHECK = "review-disposition"
 REQUIRED_CHECKS_FILE = "config/required-checks.json"
@@ -1687,6 +1689,20 @@ class Land:
             self.append_journal("failure-events.jsonl", row)
         except Exception as e:
             print(f"aq-land: WARN failure-events not logged: {type(e).__name__}", file=sys.stderr)
+
+        if (stage in {"tier0", "checks", "push", "merge"}
+                and os.environ.get("AQ_RSI_AUTO_EMIT", "1") != "0"
+                and not any(os.environ.get(key) for key in
+                            ("AQ_LAND_TEST_MODE", "AQ_LAND_STATE_ROOT", "STUB_DIR"))):
+            try:
+                from lib.rsi_auto_emit import emit_rsi_incident
+
+                result = emit_rsi_incident("scripts/ai/aq-land", f"{self.branch}/{stage}/{kind}",
+                                  str(detail or kind), path=str(log_path or ""))
+                if not result.get("ok") and not result.get("skipped"):
+                    print(f"RSI report unavailable: {result.get('error')}", file=sys.stderr)
+            except Exception as exc:
+                print(f"aq-land: RSI report unavailable: {exc}", file=sys.stderr)
 
     def journal_dir(self):
         sys.path.insert(0, str(HERE / "lib"))
