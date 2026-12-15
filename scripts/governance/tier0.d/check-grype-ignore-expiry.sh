@@ -31,8 +31,11 @@ for e in entries:
 blocking = mode != "--pre-commit"
 if missing_soft:
     print(f"{tag} WARN: {len(missing_soft)} legacy ignore(s) without expires= token (first 5: {', '.join(missing_soft[:5])})", file=sys.stderr)
-bad = [f"expired: {x}" for x in expired] + [f"WR-SEC entry without expires=: {x}" for x in missing_hard]
-for b in bad: print(f"{tag} {'FAIL' if blocking else 'WARN'}: {b}", file=sys.stderr)
-if bad and blocking: sys.exit(1)
-print(f"{tag} PASS ({mode}, {len(entries)} ignores, {len(bad)} {'blocking' if blocking else 'warned'})")
+for entry in expired:
+    print(f"{tag} {'FAIL' if blocking else 'WARN'}: expired: {entry}", file=sys.stderr)
+for entry in missing_hard:
+    print(f"{tag} FAIL: WR-SEC entry without expires=: {entry}", file=sys.stderr)
+if missing_hard or (expired and blocking):
+    sys.exit(1)
+print(f"{tag} PASS ({mode}, {len(entries)} ignores, {len(expired) + len(missing_soft)} warned)")
 PY
