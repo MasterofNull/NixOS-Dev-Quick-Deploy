@@ -1,0 +1,239 @@
+{
+  "type": "object",
+  "required": [
+    "version",
+    "rungs"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "rungs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "rung_id",
+          "pillar",
+          "stage",
+          "contacts",
+          "interlocks",
+          "coil",
+          "on_fault"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "rung_id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "pillar": {
+            "enum": [
+              "cicd",
+              "token-yield",
+              "entry-funnel",
+              "rsi-prsi",
+              "visibility",
+              "memory"
+            ]
+          },
+          "stage": {
+            "enum": [
+              "ENTRY",
+              "PREFLIGHT",
+              "EXECUTE",
+              "GATE",
+              "LAND",
+              "HEAL",
+              "MEMORY"
+            ]
+          },
+          "contacts": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          },
+          "interlocks": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          },
+          "coil": {
+            "type": "object",
+            "required": [
+              "action",
+              "owner_ssot",
+              "script_path"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "owner_ssot": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "script_path": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              }
+            }
+          },
+          "on_fault": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      }
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "manifest": {
+      "type": "object",
+      "required": [
+        "version",
+        "imports"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "integer",
+          "const": 1
+        },
+        "imports": {
+          "type": "array",
+          "const": [
+            "ladder.d/01-cicd.yaml",
+            "ladder.d/02-token-yield.yaml",
+            "ladder.d/03-entry-funnel.yaml",
+            "ladder.d/04-rsi-prsi.yaml",
+            "ladder.d/05-visibility.yaml",
+            "ladder.d/06-memory.yaml"
+          ]
+        }
+      }
+    },
+    "module": {
+      "type": "object",
+      "required": [
+        "rungs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "rungs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "rung_id",
+              "pillar",
+              "stage",
+              "contacts",
+              "interlocks",
+              "coil",
+              "on_fault"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "rung_id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "pillar": {
+                "enum": [
+                  "cicd",
+                  "token-yield",
+                  "entry-funnel",
+                  "rsi-prsi",
+                  "visibility",
+                  "memory"
+                ]
+              },
+              "stage": {
+                "enum": [
+                  "ENTRY",
+                  "PREFLIGHT",
+                  "EXECUTE",
+                  "GATE",
+                  "LAND",
+                  "HEAL",
+                  "MEMORY"
+                ]
+              },
+              "contacts": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                }
+              },
+              "interlocks": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                }
+              },
+              "coil": {
+                "type": "object",
+                "required": [
+                  "action",
+                  "owner_ssot",
+                  "script_path"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "owner_ssot": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "script_path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  }
+                }
+              },
+              "on_fault": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
