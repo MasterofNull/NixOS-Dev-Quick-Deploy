@@ -26,12 +26,12 @@ def validate(prompt: str, mode: str, root: Path) -> None:
                     raise ValueError(f"line {number}: remove git mutation from safe brief")
         stripped = line.strip()
         if fence:
-            if re.fullmatch(r"`{%d,}" % fence, stripped):
+            if re.fullmatch(r" {0,3}`{%d,}\s*" % fence, line):
                 fence = 0
             continue
-        opening = re.match(r"`{3,}", stripped)
+        opening = re.match(r"^(`{3,})[^`]*$", stripped)
         if opening:
-            fence = opening.end()
+            fence = len(opening.group(1))
             continue
         if re.match(r"^#{1,2}\s", stripped):
             owned = stripped == "## Owned Paths"

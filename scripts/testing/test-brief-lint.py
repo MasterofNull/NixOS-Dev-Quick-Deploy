@@ -13,13 +13,13 @@ OWNED = "## Owned Paths\n- "
 
 
 def main() -> None:
-    with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+    with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         brief = root / "brief.md"
         brief.write_text("x" * 1000)
         delegation = root
         env = dict(os.environ, AQ_DELEGATION_DIR=str(delegation), AQ_DELEGATE_CWD=tmp,
-                   AQ_BRIEF_LINT="1", AQ_BRIEF_MAX_CHARS="32000")
+                   AQ_BRIEF_LINT="1", AQ_BRIEF_MAX_CHARS="32000", AQ_ALLOW_VOLATILE_DIR="1")
 
         def run(argv: list[str], expected: int, prompt: str = "", **overrides: str) -> str:
             result = subprocess.run(argv, input=prompt, text=True, capture_output=True,
@@ -39,6 +39,8 @@ def main() -> None:
             ("safe", "   ", 2),
             ("safe", "## Owned Paths\n```md\n- `missing`\n```", 0),
             ("safe", "```\n## Owned Paths\n```\n- `missing`", 0),
+            ("safe", "```foo```\n" + OWNED + "`missing`", 2),
+            ("safe", "## Owned Paths\n```diff\n    ```\n- `missing`\n```", 0),
             ("safe", OWNED + "`brief.md` defines `thing`", 0),
             ("safe", OWNED + "`missing` described as NEW", 2),
             ("safe", OWNED + "`missing` (NEW)", 0),
@@ -54,6 +56,9 @@ def main() -> None:
         preview = [WRAPPER, "--print-prompt"]
         bad = [*preview, "--mode", "safe", "--prompt", "Run git merge origin/main"]
         assert "brief lint:" in run(bad, 2)
+        assert not (delegation / "worktrees").exists()
+        dispatch = [WRAPPER, "--mode", "safe", "--prompt", bad[-1]]
+        assert "brief lint:" in run(dispatch, 2, CODEX_BIN="/bin/false")
         assert not (delegation / "worktrees").exists()
         run(bad, 0, AQ_BRIEF_LINT="0")
         run([*preview, "--role", "reviewer", "--prompt", review], 0)
