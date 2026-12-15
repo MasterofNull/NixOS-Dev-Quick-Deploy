@@ -19,7 +19,7 @@
 #   --model MODEL         Model override (e.g. o3, o4-mini)
 #   --role ROLE           Registry role: implement|review|research  [default: implement]
 #   --context-profile P   Injected context: auto|full|lean  [default: auto = lean for
-#                         --role review or short safe-mode prompts, else full]
+#                         --prompt-file, review roles or short safe-mode prompts, else full]
 #   --print-prompt        Print the exact prompt that would be sent plus its injected
 #                         size, then exit (no budget, registry or codex call)
 #   --effort LEVEL        Reasoning effort: low|medium|high  [default: medium]
@@ -501,7 +501,7 @@ PYEOF
 # below in terser form and trims the grounding to the always-needed sections (about 1.3K tokens
 # saved). Codex's own AGENTS.md auto-load is deliberately left on: AGENTS.md is how Codex receives
 # the shared canon (Rule 16 parity), and a reviewer must know the rules it reviews against.
-#   auto (default): lean for --role review or prompts under DELEGATE_CODEX_LEAN_PROMPT_CHARS
+#   auto (default): lean for --prompt-file, review roles or prompts under DELEGATE_CODEX_LEAN_PROMPT_CHARS
 #                   (default 600) in safe mode; full otherwise (implementation / edit work).
 resolve_context_profile() {
     local requested="${1:-auto}" role="${2:-implement}" prompt="${3:-}"
@@ -509,7 +509,7 @@ resolve_context_profile() {
         full|lean) echo "$requested"; return 0 ;;
     esac
     local limit="${DELEGATE_CODEX_LEAN_PROMPT_CHARS:-600}"
-    if [[ "$role" == *review* ]] || { [[ "${MODE:-safe}" == "safe" ]] && [[ ${#prompt} -lt $limit ]]; }; then
+    if [[ -n "$PROMPT_FILE" || "$role" == *review* ]] || { [[ "${MODE:-safe}" == "safe" ]] && [[ ${#prompt} -lt $limit ]]; }; then
         echo lean
     else
         echo full
@@ -839,6 +839,17 @@ case "${SUBCMD:-}" in
         fi
         [[ -n "$PROMPT" ]] || die "Provide --prompt TEXT or --prompt-file FILE (or --help)"
         case "$CONTEXT_PROFILE" in auto|full|lean) ;; *) die "Invalid --context-profile '$CONTEXT_PROFILE'. Valid: auto | full | lean" ;; esac
+        if [[ "${AQ_BRIEF_LINT:-1}" != 0 ]]; then
+            LIB_DIR="${SCRIPT_DIR}/lib"
+            lint_mode="$MODE"
+            if [[ "$ROLE" == *review* ]]; then
+                lint_mode=plan
+            elif [[ "$MODE" == edit ]]; then
+                lint_mode=full-auto
+            fi
+            printf '%s' "$PROMPT" | python3 "${LIB_DIR}/brief_lint.py" --mode "$lint_mode" \
+                --repo-root "${AQ_DELEGATE_CWD:-$REPO_ROOT}" || exit 2
+        fi
         if [[ "$PRINT_PROMPT" == "true" ]]; then
             _pp="$(resolve_context_profile "$CONTEXT_PROFILE" "$ROLE" "$PROMPT")"
             _fp="$(build_codex_prompt "$_pp" "$PROMPT"; printf x)"; _fp="${_fp%x}"

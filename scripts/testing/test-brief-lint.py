@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+# Exercise local brief validation and the Codex wrapper's pre-dispatch path.
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+LINT = [sys.executable, str(ROOT / "scripts/ai/lib/brief_lint.py")]
+WRAPPER = str(ROOT / "scripts/ai/delegate-to-codex")
+OWNED = "## Owned Paths\n- "
+
+
+def main() -> None:
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+        root = Path(tmp)
+        brief = root / "brief.md"
+        brief.write_text("x" * 1000)
+        delegation = root
+        env = dict(os.environ, AQ_DELEGATION_DIR=str(delegation), AQ_DELEGATE_CWD=tmp,
+                   AQ_BRIEF_LINT="1", AQ_BRIEF_MAX_CHARS="32000")
+
+        def run(argv: list[str], expected: int, prompt: str = "", **overrides: str) -> str:
+            result = subprocess.run(argv, input=prompt, text=True, capture_output=True,
+                                    env=env | overrides, check=False)
+            assert result.returncode == expected, (argv[:4], result.returncode, result.stderr)
+            return result.stderr
+
+        review = "git fetch " + "x" * 44990
+        for mode, prompt, status in [
+            ("safe", "Run git merge origin/main", 2),
+            ("safe", "Do NOT run git merge\ndon't run git push", 0),
+            ("safe", "never run git fetch\ndo not git pull", 0),
+            ("plan", review, 0),
+            ("safe", "`" * 32001, 2),
+            ("full-auto", " ", 2),
+            ("plan", "", 2),
+            ("safe", "   ", 2),
+            ("safe", "## Owned Paths\n```md\n- `missing`\n```", 0),
+            ("safe", "```\n## Owned Paths\n```\n- `missing`", 0),
+            ("safe", OWNED + "`brief.md` defines `thing`", 0),
+            ("safe", OWNED + "`missing` described as NEW", 2),
+            ("safe", OWNED + "`missing` (NEW)", 0),
+            ("safe", OWNED + "`missing` NEW", 0),
+            ("safe", OWNED + "`*.md`", 0),
+            ("safe", OWNED + "`../escape` (NEW)", 2),
+            ("safe", OWNED + "`/escape`", 2),
+            ("safe", OWNED + "`.agents/plans/design` (NEW)", 2),
+        ]:
+            run([*LINT, "--mode", mode, "--repo-root", tmp], status, prompt)
+
+        run([*LINT, "--mode", "safe", "--repo-root", tmp, "--prompt-file", str(brief)], 0)
+        preview = [WRAPPER, "--print-prompt"]
+        bad = [*preview, "--mode", "safe", "--prompt", "Run git merge origin/main"]
+        assert "brief lint:" in run(bad, 2)
+        assert not (delegation / "worktrees").exists()
+        run(bad, 0, AQ_BRIEF_LINT="0")
+        run([*preview, "--role", "reviewer", "--prompt", review], 0)
+        run([*preview, "--mode", "edit", "--prompt", "Run git pull"], 0)
+        run([*preview, "--prompt", OWNED + "`brief.md`"], 0)
+        for profile, expected in [("auto", "lean"), ("full", "full")]:
+            output = run([*preview, "--context-profile", profile, "--prompt-file", str(brief)], 0)
+            assert f"profile={expected} " in output, output
+    print("PASS brief lint CLI and Codex wrapper integration")
+
+
+if __name__ == "__main__":
+    main()

@@ -1300,6 +1300,9 @@
       "cmd": "scripts/testing/run-test-group.py tests-delegate",
       "paths": [
         "scripts/testing/run-test-group.py",
+        "scripts/ai/lib/brief_lint.py",
+        "scripts/ai/delegate-to-codex",
+        "scripts/testing/test-brief-lint.py",
         "scripts/testing/test-delegate-attention-queue-wiring.py",
         "scripts/testing/test-delegate-claude-model-routing.py",
         "scripts/testing/test-delegate-codex-context-profile.py",
@@ -1321,6 +1324,7 @@
       ],
       "ci_workflow": ".github/workflows/test.yml#syntax",
       "tests": [
+        "scripts/testing/test-brief-lint.py",
         "scripts/testing/test-delegate-attention-queue-wiring.py",
         "scripts/testing/test-delegate-claude-model-routing.py",
         "scripts/testing/test-delegate-codex-context-profile.py",
