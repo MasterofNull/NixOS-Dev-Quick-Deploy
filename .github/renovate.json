@@ -1,0 +1,36 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "ignorePaths": ["templates/**"],
+  "enabledManagers": ["nix", "github-actions", "cargo"],
+  "minimumReleaseAge": "7 days",
+  "ignoreUnstable": true,
+  "prConcurrentLimit": 3,
+  "nix": {
+    "enabled": true,
+    "managerFilePatterns": ["/^flake\\.nix$/"]
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["* 0-5 1,15 * *"],
+    "groupName": "flake-lock-train"
+  },
+  "packageRules": [
+    {
+      "matchUpdateTypes": ["major"],
+      "minimumReleaseAge": "14 days"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "schedule": ["* 0-5 * * 1"],
+      "groupName": "weekly GitHub Actions updates"
+    },
+    {
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "schedule": ["* 0-5 * * 1"],
+      "groupName": "weekly Cargo updates"
+    }
+  ]
+}
