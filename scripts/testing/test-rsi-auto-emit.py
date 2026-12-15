@@ -21,6 +21,7 @@ class AutoEmitTests(unittest.TestCase):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(
             os.environ,
+            A2A_EVENT_LOG=str(self.tmp / "a2a-events.jsonl"),
             RSI_BACKLOG_FILE=str(self.tmp / "issues-backlog.md"),
             RSI_WORKAROUNDS_FILE=str(self.tmp / "WORKAROUND-REGISTER.md"),
         ))
@@ -36,7 +37,7 @@ class AutoEmitTests(unittest.TestCase):
             self.assertTrue(emit_rsi_incident("producer", "subject", "second", **args)["deduped"])
             self.assertEqual((root / "aq-rsi.calls").read_text().splitlines(),
                              ["report", "--agent", "auto", "--subject", "subject",
-                              "--producer", "producer", "--path", "", "--severity", "medium", "--", "first"])
+                              "--producer", "producer", "--severity", "medium", "--", "first"])
             with patch.dict(os.environ, AQ_RSI_AUTO_EMIT="0"):
                 self.assertEqual(emit_rsi_incident("producer", "other", "disabled", **args),
                                  {"ok": False, "skipped": "disabled"})

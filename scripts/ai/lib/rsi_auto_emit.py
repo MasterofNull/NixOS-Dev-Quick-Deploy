@@ -41,7 +41,8 @@ def _default_dir() -> Path:
 
 def _read_entries(state: Path) -> dict:
     try:
-        return json.loads(state.read_text())
+        data = json.loads(state.read_text())
+        return data if isinstance(data, dict) else {}
     except (FileNotFoundError, json.JSONDecodeError):
         return {}
 
@@ -57,13 +58,17 @@ def emit_rsi_incident(producer: str, subject: str, error: str, *, path: str = ""
         state = directory / "rsi-auto-emit-dedup.json"
         key = hashlib.sha256(json.dumps([producer, subject]).encode()).hexdigest()
         with (directory / f"{key}.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return {"ok": True, "deduped": True}
             entries = _read_entries(state)
             if key in entries and time.time() - entries[key] < cooldown_s:
                 return {"ok": True, "deduped": True}
             result = subprocess.run(
                 [rsi_bin or AI_DIR / "aq-rsi", "report", "--agent", agent,
-                 "--subject", subject, "--producer", producer, "--path", path, "--severity", severity, "--", error],
+                 "--subject", subject, "--producer", producer,
+                 *(["--path", path] if path else []), "--severity", severity, "--", error],
                 capture_output=True, text=True, timeout=5, check=False,
             )
             if result.returncode:

@@ -301,6 +301,8 @@ ai-stack/local-agents/.agents/
 
 # profile lock files from delegate-to-antigravity (fcntl runtime locks)
 .agents/delegation/*.lock
+.agents/delegation/rsi-auto-emit-dedup.json
+.agent/collaboration/rsi-auto-emit-dedup.json
 
 # Capability intake audit cache (runtime state)
 .cache/capability-intake-tool-audit-cache.json

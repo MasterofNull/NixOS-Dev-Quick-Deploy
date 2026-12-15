@@ -2003,6 +2003,7 @@
         "scripts/testing/run-test-group.py",
         "scripts/ai/lib/rsi_auto_emit.py",
         "scripts/ai/aq-help-center",
+        "scripts/ai/aq-land",
         "scripts/testing/test-network-dns-policy.py",
         "scripts/testing/test-nixos-docs-diskcache-no-pickle.py",
         "scripts/testing/test-nixos-writable-state-policy.py",

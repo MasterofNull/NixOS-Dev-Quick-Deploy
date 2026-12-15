@@ -35,7 +35,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+REPO_ROOT = HERE.parents[1]
 DOCS_DIR = REPO_ROOT / "docs"
 USER_GUIDES_DIR = DOCS_DIR / "user-guides"
 OPERATIONS_DIR = DOCS_DIR / "operations"

@@ -45,57 +45,28 @@ OSError: [Errno 98] Address already in use
 
 ## Validation
 
-Command (exit 0)
-
-```sh
-python3 -m py_compile scripts/ai/lib/rsi_auto_emit.py scripts/ai/aq-land scripts/ai/aq-help-center scripts/testing/test-rsi-auto-emit.py
-```
-
-No output.
-
-Command (exit 0)
-
 ```sh
 python3 scripts/testing/test-rsi-auto-emit.py
 ```
 
 ```text
-..127.0.0.1 - - [14/Dec/2026 20:49:33] "GET / HTTP/1.1" 200 -
-.
+..127.0.0.1 - - [15/Dec/2026 08:20:05] "GET / HTTP/1.1" 200 -
+Cannot start AQ-OS Help Center at http://127.0.0.1:42471/: [Errno 98] Address already in use
+...
 ----------------------------------------------------------------------
-Ran 3 tests in 0.700s
+Ran 5 tests in 1.744s
 
 OK
+AQ-OS Help Center is already running at http://127.0.0.1:34425/
 ```
 
-Command (exit 0)
+The suite exercised deduplication, retry after reporter failure, and a real `aq-rsi report` with malformed state and an error beginning with a dash. Its backlog, workaround file, and A2A event log used temporary paths. The output of `git status --short` was identical before and after the run.
+
+The Help Center test called `run_server` with two real loopback listeners. It verified reuse of a Help Center listener and emission on a collision with an unrelated listener. The aq-land test called `Land.record_failure` with a mocked emitter and verified that test mode suppressed a second call.
+
+Both commands exited 0 without output.
 
 ```sh
-ruff check scripts/ai/lib/rsi_auto_emit.py scripts/testing/test-rsi-auto-emit.py
+python3 -m py_compile scripts/ai/lib/rsi_auto_emit.py scripts/ai/aq-help-center scripts/ai/aq-land scripts/testing/test-rsi-auto-emit.py
+python3 -m json.tool config/ci-checks.json > /dev/null
 ```
-
-```text
-All checks passed!
-```
-
-Command (exit 0)
-
-```sh
-bash scripts/governance/check-script-header-standards.sh
-```
-
-```text
-[script-header] PASS: header standards validated (1 files checked).
-```
-
-Command (exit 0)
-
-```sh
-bash scripts/governance/tier0.d/check-ci-test-coverage.sh
-```
-
-```text
-[tier0.d/check-ci-test-coverage] PASS (861 tests: 774 declared, 87 exempt)
-```
-
-The emitter tests used a temporary reporter and state directory. The Help Center test ran the CLI against a real loopback HTTP listener. The aq-land fixture sets STUB_DIR, which suppresses emission in record_failure. The full aq-land suite was outside this validation run.
