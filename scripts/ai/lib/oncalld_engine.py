@@ -17,17 +17,17 @@ import hashlib
 import json
 import logging
 import os
-from random import SystemRandom
 import re
 import shutil
 import sqlite3
-import sys
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from random import SystemRandom
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 logger = logging.getLogger("aq-oncalld")

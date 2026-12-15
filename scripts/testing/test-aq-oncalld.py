@@ -594,10 +594,11 @@ class TestOnCallDaemon(unittest.TestCase):
     def test_contended_startup_reads_persisted_claim(self) -> None:
         import sqlite3
         from concurrent.futures import ThreadPoolExecutor
+        from contextlib import closing
 
         claim = self._admit_claim("contended", "startup")
         db = self.engine.storage.db_path
-        with ThreadPoolExecutor(max_workers=1) as pool, sqlite3.connect(db) as writer:
+        with ThreadPoolExecutor(max_workers=1) as pool, closing(sqlite3.connect(db)) as writer:
             writer.execute("BEGIN IMMEDIATE")
             startup = pool.submit(OnCallStorage, db)
             # Hold the transaction past the former two-second timeout.
