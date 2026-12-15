@@ -1,0 +1,13 @@
+rungs:
+- rung_id: record-friction
+  pillar: rsi-prsi
+  stage: HEAL
+  contacts:
+  - A reproducible workflow failure has been observed
+  interlocks:
+  - Root cause and scope have been recorded
+  coil:
+    action: Report the finding for remediation
+    owner_ssot: docs/prsi/PRSI-OPERATIONS-RUNBOOK.md
+    script_path: scripts/ai/aq-rsi
+  on_fault: Retain the finding for retry

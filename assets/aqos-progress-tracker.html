@@ -820,6 +820,10 @@
   }
 
   async function load() {
+    if (window.location.protocol === 'file:') {
+      renderError('Open the AI Command Center in your browser and select Program Progress, or open /assets/aqos-progress-tracker.html at your dashboard address.');
+      return;
+    }
     if (inFlight) return;
     inFlight = true;
     try {

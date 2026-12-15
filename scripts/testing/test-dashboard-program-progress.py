@@ -500,8 +500,10 @@ class StaticContractTests(unittest.TestCase):
         self.assertIn('id="tab-program"', doc)
         self.assertIn('id="panel-program"', doc)
         self.assertIn('src="/assets/aqos-progress-tracker.html"', doc)
-        self.assertIn('sandbox="allow-scripts"', doc)
-        self.assertNotRegex(doc, r'sandbox="[^"]*allow-same-origin')
+        # The first-party tracker needs the dashboard origin to fetch its progress.
+        frame = re.search(r'<iframe\b[^>]*src="/assets/aqos-progress-tracker.html"[^>]*>', doc)
+        assert frame is not None
+        self.assertNotRegex(frame.group(), r'\bsandbox\b')
         self.assertRegex(doc, r'<iframe[\s\S]*?title="[^"]+"')
         self.assertIn('href="/assets/aqos-progress-tracker.html"', doc)
 

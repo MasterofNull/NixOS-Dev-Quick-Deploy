@@ -1,0 +1,13 @@
+rungs:
+- rung_id: report-stack-state
+  pillar: visibility
+  stage: EXECUTE
+  contacts:
+  - A stack status report is requested
+  interlocks:
+  - Runtime evidence is available
+  coil:
+    action: Generate the stack report
+    owner_ssot: scripts/ai/aq-report
+    script_path: scripts/ai/aq-report
+  on_fault: Identify unavailable report inputs
