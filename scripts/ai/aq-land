@@ -501,6 +501,9 @@ class Land:
             raise Stop("drain", f"drain flag active at {drain_path}; refusing to start new landing step")
 
     def check_remote_branch(self):
+        if not run(["git", "-C", self.W, "ls-remote", "origin", f"refs/heads/{self.branch}"],
+                   timeout=120, stage="preflight").stdout.strip():
+            return
         head = self.head()
         remote_ref = f"refs/remotes/origin/{self.branch}"
         remote = self.git("rev-parse", "--verify", remote_ref, check=False)
@@ -509,6 +512,8 @@ class Land:
         if self.gitrc("merge-base", "--is-ancestor", remote, head) == 0:
             return
         if self.gitrc("merge-base", "--is-ancestor", head, remote) == 0:
+            if self.git("status", "--porcelain", "--untracked-files=no"):
+                raise Stop("preflight", f"origin/{self.branch} is ahead; commit or stash tracked changes before syncing")
             run(["git", "-C", self.W, "merge", "--ff-only", remote_ref], stage="preflight")
             say(f"synced local head to origin/{self.branch} ({remote[:9]})")
             return
