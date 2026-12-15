@@ -24,6 +24,8 @@ try:  # aq-usage-hook
 except Exception:
     pass
 import argparse
+import errno
+import http.client
 import http.server
 import json
 import os
@@ -33,7 +35,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+REPO_ROOT = HERE.parents[1]
 DOCS_DIR = REPO_ROOT / "docs"
 USER_GUIDES_DIR = DOCS_DIR / "user-guides"
 OPERATIONS_DIR = DOCS_DIR / "operations"
@@ -458,19 +463,51 @@ class HelpHandler(http.server.BaseHTTPRequestHandler):
 
 
 def run_server(port: int = 8890, open_browser: bool = True):
-    server = socketserver.TCPServer(("127.0.0.1", port), HelpHandler)
-    url = f"http://localhost:{port}"
-    print(f"🚀 AQ-OS Help Center & Training Manual running at: {url}")
+    url = f"http://127.0.0.1:{port}/"
+    try:
+        server = socketserver.TCPServer(("127.0.0.1", port), HelpHandler)
+    except OSError as exc:
+        already_running = False
+        if exc.errno == errno.EADDRINUSE:
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+            try:
+                connection.request("GET", "/")
+                response = connection.getresponse()
+                already_running = (response.status == 200 and
+                                   b"<title>AQ-OS Frontier Help Center" in response.read(4096))
+            except (OSError, http.client.HTTPException):
+                pass
+            finally:
+                connection.close()
+        if not already_running:
+            print(f"Cannot start AQ-OS Help Center at {url}: {exc}", file=sys.stderr)
+            try:
+                from lib.rsi_auto_emit import emit_rsi_incident
+
+                result = emit_rsi_incident("scripts/ai/aq-help-center", f"bind/{port}/{exc.errno}", str(exc))
+                if not result.get("ok") and not result.get("skipped"):
+                    print(f"RSI report unavailable: {result.get('error')}", file=sys.stderr)
+            except Exception as report_error:
+                print(f"RSI report unavailable: {report_error}", file=sys.stderr)
+            return 1
+        server = None
+        print(f"AQ-OS Help Center is already running at {url}")
+    else:
+        print(f"🚀 AQ-OS Help Center & Training Manual running at: {url}")
     if open_browser:
         try:
             subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:
             pass
+    if server is None:
+        return 0
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nStopping Help Center server.")
+    finally:
         server.server_close()
+    return 0
 
 
 def main():
@@ -499,8 +536,7 @@ def main():
             print("No matches found.")
         return 0
 
-    run_server(port=args.port, open_browser=not args.no_open)
-    return 0
+    return run_server(port=args.port, open_browser=not args.no_open)
 
 
 if __name__ == "__main__":
