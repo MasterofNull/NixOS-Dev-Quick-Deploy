@@ -1,0 +1,13 @@
+rungs:
+- rung_id: prime-session
+  pillar: entry-funnel
+  stage: ENTRY
+  contacts:
+  - An agent session begins
+  interlocks:
+  - Repository context is available
+  coil:
+    action: Load the session primer
+    owner_ssot: .agent/WORKFLOW-CANON.md
+    script_path: scripts/ai/aq-prime
+  on_fault: Inspect primer failure before starting a slice
