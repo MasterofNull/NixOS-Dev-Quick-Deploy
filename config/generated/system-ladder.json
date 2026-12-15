@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "rungs": [
+    {
+      "rung_id": "validate-change",
+      "pillar": "cicd",
+      "stage": "GATE",
+      "contacts": [
+        "Staged changes are ready for validation"
+      ],
+      "interlocks": [
+        "Serialized checkout is available"
+      ],
+      "coil": {
+        "action": "Run pre-commit validation",
+        "owner_ssot": "config/ci-checks.json",
+        "script_path": "scripts/governance/tier0-validation-gate.sh"
+      },
+      "on_fault": "Hold the commit and inspect the failing check"
+    },
+    {
+      "rung_id": "verify-token-accounting",
+      "pillar": "token-yield",
+      "stage": "GATE",
+      "contacts": [
+        "Token usage instrumentation has changed"
+      ],
+      "interlocks": [
+        "Coverage fixtures are available"
+      ],
+      "coil": {
+        "action": "Check token usage coverage",
+        "owner_ssot": "scripts/testing/test-token-usage-coverage.py",
+        "script_path": "scripts/testing/test-token-usage-coverage.py"
+      },
+      "on_fault": "Inspect missing token accounting before accepting the change"
+    },
+    {
+      "rung_id": "prime-session",
+      "pillar": "entry-funnel",
+      "stage": "ENTRY",
+      "contacts": [
+        "An agent session begins"
+      ],
+      "interlocks": [
+        "Repository context is available"
+      ],
+      "coil": {
+        "action": "Load the session primer",
+        "owner_ssot": ".agent/WORKFLOW-CANON.md",
+        "script_path": "scripts/ai/aq-prime"
+      },
+      "on_fault": "Inspect primer failure before starting a slice"
+    },
+    {
+      "rung_id": "record-friction",
+      "pillar": "rsi-prsi",
+      "stage": "HEAL",
+      "contacts": [
+        "A reproducible workflow failure has been observed"
+      ],
+      "interlocks": [
+        "Root cause and scope have been recorded"
+      ],
+      "coil": {
+        "action": "Report the finding for remediation",
+        "owner_ssot": "docs/prsi/PRSI-OPERATIONS-RUNBOOK.md",
+        "script_path": "scripts/ai/aq-rsi"
+      },
+      "on_fault": "Retain the finding for retry"
+    },
+    {
+      "rung_id": "report-stack-state",
+      "pillar": "visibility",
+      "stage": "EXECUTE",
+      "contacts": [
+        "A stack status report is requested"
+      ],
+      "interlocks": [
+        "Runtime evidence is available"
+      ],
+      "coil": {
+        "action": "Generate the stack report",
+        "owner_ssot": "scripts/ai/aq-report",
+        "script_path": "scripts/ai/aq-report"
+      },
+      "on_fault": "Identify unavailable report inputs"
+    },
+    {
+      "rung_id": "record-task-fact",
+      "pillar": "memory",
+      "stage": "MEMORY",
+      "contacts": [
+        "A task fact has been verified"
+      ],
+      "interlocks": [
+        "The fact has attributable evidence"
+      ],
+      "coil": {
+        "action": "Store the verified task fact",
+        "owner_ssot": "config/agent-memory-surface-registry.json",
+        "script_path": "scripts/ai/aq-memory"
+      },
+      "on_fault": "Preserve evidence and retry memory storage"
+    }
+  ]
+}

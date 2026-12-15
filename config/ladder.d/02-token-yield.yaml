@@ -1,0 +1,13 @@
+rungs:
+- rung_id: verify-token-accounting
+  pillar: token-yield
+  stage: GATE
+  contacts:
+  - Token usage instrumentation has changed
+  interlocks:
+  - Coverage fixtures are available
+  coil:
+    action: Check token usage coverage
+    owner_ssot: scripts/testing/test-token-usage-coverage.py
+    script_path: scripts/testing/test-token-usage-coverage.py
+  on_fault: Inspect missing token accounting before accepting the change
