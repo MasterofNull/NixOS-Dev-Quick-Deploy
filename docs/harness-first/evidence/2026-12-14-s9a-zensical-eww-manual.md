@@ -1,6 +1,23 @@
 # S9a validation
 
+## Objective
+
+Package `pkgs.zensical` (`0.0.43`) and `pkgs.eww` (`0.6.0-unstable`) declaratively in `nix/home/base.nix`, harden `aq-ledger-sync.service` in `nix/modules/roles/ai-stack.nix` (`Type=exec`, `Restart=on-failure`, `RestartSec=30s`) against wake-from-sleep DNS races, and add the Owner User Manual + System Cheat Sheet (`docs/manual/zensical.toml`, `docs/manual/docs/index.md`, `docs/manual/docs/cheat-sheet.md`) with regression test `scripts/testing/test-manual-and-hud-packaging.py`.
+
+## Workflow/Session IDs
+
+- Implementer run: `codex-20261214-210327-cetbtw`
+- Plan: `.agents/plans/token-efficiency-yield-plane/DESIGN.md` (Slice S9a)
+
+## Delegation Decision
+
+- Routed implementation to Codex (`--context-profile lean`, isolated worktree `delegate/codex-20261214-210327-cetbtw`) per Rule 17; independent review routed to Gemini via `aq-land --lanes gemini`.
+
+## Commands Executed
+
 Baseline uses the new test against the two declarations from local origin/main at `c828e442e5068baf6e2f68bbe8d2eb5ec514f4c6`. The systemd check isolates the edited service directives.
+
+## Validation Evidence
 
 ```bash
 baseline=$(mktemp -d)
@@ -99,3 +116,15 @@ Exit 0. Combined output:
 ```text
 /etc/systemd/system/cups.socket:5: ListenStream= references a path below legacy directory /var/run/, updating /var/run/cups/cups.sock → /run/cups/cups.sock; please update the unit file accordingly.
 ```
+
+## Rollback Plan
+
+Revert this PR commit and re-run `scripts/maintenance/aq-deploy-current` (or roll back to the previous NixOS generation).
+
+## Residual Risk
+
+- `zensical` static site build and `eww` COSMIC Wayland window-focus HUD (`aq-window-focusd`, Slice S9b) activate after the next owner NixOS + Home Manager rebuild (`scripts/maintenance/aq-deploy-current`).
+
+## Hint Feedback
+
+- Harness-first static gate verified required evidence headings before `tier0` and review.
