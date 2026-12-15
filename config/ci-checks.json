@@ -2259,6 +2259,7 @@
       "id": "tests-misc-s-z",
       "cmd": "scripts/testing/run-test-group.py tests-misc-s-z",
       "paths": [
+        ".github/workflows/security.yml",
         "ai-stack/switchboard/switchboard.py",
         "config/routing-policy.yaml",
         "scripts/testing/run-test-group.py",
@@ -2362,6 +2363,7 @@
         "scripts/testing/test-safety-layer.py",
         "scripts/testing/test-safety-proposals-repo-root.py",
         "scripts/testing/test-search-router-collection-timeouts.py",
+        "scripts/testing/test-security-workflow-grype-expiry-mode.py",
         "scripts/testing/test-security-workflow-integration.py",
         "scripts/testing/test-task-classifier-local-continuation.py",
         "scripts/testing/test-workflow-automation.py",
@@ -2395,6 +2397,7 @@
         "scripts/testing/test-security-nix-closure-scan.py",
         "scripts/testing/test-security-settings-publisher.py",
         "scripts/testing/test-security-settings-route.py",
+        "scripts/testing/test-security-workflow-grype-expiry-mode.py",
         "scripts/testing/test-security-workflow-integration.py",
         "scripts/testing/test-semantic-compression.py",
         "scripts/testing/test-session-rule-enforcement.py",

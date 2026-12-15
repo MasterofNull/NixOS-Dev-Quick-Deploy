@@ -153,7 +153,12 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Grype ignore expiry gate
+      - name: Grype ignore expiry gate (PR)
+        if: github.event_name == 'pull_request'
+        run: scripts/governance/tier0.d/check-grype-ignore-expiry.sh --pre-commit
+
+      - name: Grype ignore expiry gate (maintenance)
+        if: github.event_name != 'pull_request'
         run: scripts/governance/run-ci-checks.sh --all --only grype-ignore-expiry
 
       - name: Free runner disk space
