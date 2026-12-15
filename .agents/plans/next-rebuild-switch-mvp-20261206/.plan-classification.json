@@ -1,0 +1,5 @@
+{
+  "classification": "durable_plan",
+  "tracking_route": "tracker.json",
+  "evidence": "tracker.json declares plan.id=next-rebuild-switch-mvp-20261206 mapping Dec 6-14 rebuild/platform slices to ground-truth origin/main commits and active workstreams."
+}
