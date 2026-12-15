@@ -9,15 +9,18 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def main() -> None:
     base = (ROOT / "nix/home/base.nix").read_text()
-    packages = base.split("home.packages = with pkgs; [", 1)[1].split("]", 1)[0]
+    packages = base.split("home.packages = with pkgs; [", 1)[1].split("\n  ];", 1)[0]
     roles = (ROOT / "nix/modules/roles/ai-stack.nix").read_text()
-    service = roles.split("systemd.services.aq-ledger-sync = {", 1)[1]
+    service = roles.split("systemd.services.aq-ledger-sync = {", 1)[1].split("\n      };", 1)[0]
     config = service.split("serviceConfig = {", 1)[1].split("\n        };", 1)[0]
     checks = {
         name: re.search(rf"^\s*{name}\s*(?:#.*)?$", packages, re.M)
         for name in ("zensical", "eww")
     }
     checks.update({
+        "ledger start limit interval": re.search(r"^        startLimitIntervalSec = 300;", service, re.M),
+        "ledger start limit burst": re.search(r"^        startLimitBurst = 3;", service, re.M),
+        "ledger maximum runtime": re.search(r'^\s*RuntimeMaxSec = "1h";', config, re.M),
         "ledger service type": re.search(r'^\s*Type = "(exec|simple)";', config, re.M),
         "ledger restart policy": re.search(r'^\s*Restart = "on-failure";', config, re.M),
         "ledger retry delay": re.search(r'^\s*RestartSec = "30s";', config, re.M),
@@ -27,8 +30,10 @@ def main() -> None:
         raise SystemExit("Missing or incorrect: " + ", ".join(failures))
 
     manual = ROOT / "docs/manual"
-    with (manual / "zensical.toml").open("rb") as stream:
-        project = tomllib.load(stream)["project"]
+    manual_config = (manual / "zensical.toml").read_text(encoding="utf-8")
+    if "!!python/" in manual_config:
+        raise SystemExit("Invalid !!python/ YAML tag in zensical.toml")
+    project = tomllib.loads(manual_config)["project"]
     expected = [{"Owner User Manual": "index.md"},
                 {"System, Language & CLI Cheat Sheet": "cheat-sheet.md"}]
     assert project["nav"] == expected, "manual navigation changed"

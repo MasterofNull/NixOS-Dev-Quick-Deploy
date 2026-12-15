@@ -37,7 +37,7 @@
 | Inspect SQLite journal mode | `sqlite3 -readonly DB 'PRAGMA journal_mode;'`. For a live WAL database, use SQLite’s backup API to capture committed pages in the WAL. |
 | Inspect PostgreSQL waits | `psql -c 'SELECT pid, state, wait_event FROM pg_stat_activity'` |
 | Find relevant runbooks / triage alerts | `aq-hints --help` / `aq-alerts --help` |
-| Check live ports | `ss -ltn`. Defaults below come from the port contract. Check host overrides against `nix/modules/core/options.nix`, the port SSOT. |
+| Check live ports | `ss -ltn`. Core AI stack defaults come from `nix/modules/core/options.nix`. The Help Center default of 8890 is declared by `options.mySystem.services.helpCenter.port` in `nix/modules/services/aq-help-center.nix`. |
 
 | Service | Default port |
 |---|---:|
