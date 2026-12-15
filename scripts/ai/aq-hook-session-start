@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """SessionStart hook for Claude Code / harness agents.
 
-Emits bounded resume summary from .agent/collaboration/RESUME.json.
-Latency budget: < 100 ms. Also starts aq-session-start detached (it takes
-~14 s, so it is never run in the foreground); output goes to
-.agents/scratchpad/session-start-auto.log; the brief is cached atomically in
-.agents/scratchpad/session-start-brief.txt and printed (<=40 lines/3 KB, age-prefixed,
-skipped if >24 h old) at the next start. Skipped for delegates
-(AQ_DELEGATE_*) and with AQ_SESSION_START_AUTO=0. Never fails the session.
-Usage telemetry: aq-session-start's own aq-usage ledger line
-(command="session-start", agent, lane) is the adherence event.
+Writes the session-start marker (read by the Stop gate), prints a bounded
+RESUME.json summary, the head of AGENT-CATCHUP-QUEUE.md, any fresh cached
+session-start brief (<=40 lines/3 KB, <=24 h old), and a capped
+`aq-session-start` hydration brief. Also starts aq-session-start detached to
+refresh .agents/scratchpad/session-start-brief.txt atomically (skipped for
+delegates AQ_DELEGATE_* and with AQ_SESSION_START_AUTO=0). Fails open;
+hydration is bounded by AQ_SESSION_START_TIMEOUT_S (default 6) and
+AQ_SESSION_START_HYDRATE=0 skips it.
 """
 try:  # aq-usage-hook
     import importlib.util as _aqu, os as _aqo
@@ -19,12 +18,16 @@ except Exception:
     pass
 import json
 import os
+import re
+import subprocess
 import sys
 from pathlib import Path
 
 BRIEF_MAX_LINES = 40
 BRIEF_MAX_BYTES = 3000
 BRIEF_MAX_AGE = 24 * 3600
+HYDRATE_CAP = 1500
+CATCHUP_LINES = 10
 
 
 def print_cached_brief(repo_root):
@@ -53,7 +56,6 @@ def spawn_session_start(repo_root, objective=""):
             k.startswith("AQ_DELEGATE_") for k in os.environ):
         return False
     try:
-        import subprocess
         binary = os.environ.get("AQ_SESSION_START_BIN") or str(
             Path(__file__).resolve().parent / "aq-session-start")
         task = (objective or "").strip()[:200]
@@ -77,34 +79,88 @@ def spawn_session_start(repo_root, objective=""):
         return False
 
 
+def hydrate(repo_root, task):
+    if os.environ.get("AQ_SESSION_START_HYDRATE") == "0" or any(
+            k.startswith("AQ_DELEGATE_") for k in os.environ):
+        return ""
+    cmd = os.environ.get("AQ_SESSION_START_BIN") or str(Path(__file__).resolve().parent / "aq-session-start")
+    try:
+        timeout = float(os.environ.get("AQ_SESSION_START_TIMEOUT_S", "6"))
+    except ValueError:
+        timeout = 6.0
+    try:
+        proc = subprocess.Popen([cmd, "--task", task, "--format", "brief", "--no-write"], cwd=repo_root,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, errors="replace", start_new_session=True)
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, 9)
+            proc.communicate()
+            return "[SessionStart] hydration timed out; run aq-session-start manually."
+    except (OSError, ValueError):
+        return ""
+    out = out.strip()
+    return out[:HYDRATE_CAP] + (" [truncated]" if len(out) > HYDRATE_CAP else "")
+
+
 def main():
     repo_root = Path(os.environ.get("CLAUDE_PROJECT_DIR", Path(__file__).resolve().parent.parent.parent))
+    collab = repo_root / ".agent" / "collaboration"
     if "--print-brief" in sys.argv:
         print_cached_brief(repo_root)
         return 0
     if "--spawn-only" in sys.argv:
         obj = ""
         try:
-            obj = json.loads((repo_root / ".agent" / "collaboration" / "RESUME.json").read_text(encoding="utf-8")).get("current_objective", "")
+            obj = json.loads((collab / "RESUME.json").read_text(encoding="utf-8")).get("current_objective", "")
         except Exception:
             pass
         spawn_session_start(repo_root, obj)
         return 0
-    resume_file = repo_root / ".agent" / "collaboration" / "RESUME.json"
-    print_cached_brief(repo_root)
-    if not resume_file.is_file():
-        spawn_session_start(repo_root)
-        return 0
+    has_hook_payload = False
     try:
-        data = json.loads(resume_file.read_text(encoding="utf-8"))
-        spawn_session_start(repo_root, data.get("current_objective", ""))
-        obj = data.get("current_objective", "—")
-        phase = data.get("phase", "—")
-        hint = data.get("resume_hint", "—")
-        print(f"[SessionStart] Active Objective: {obj} | Phase: {phase} | Hint: {hint}")
+        raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+        payload = json.loads(raw) if raw.strip() else {}
+        has_hook_payload = isinstance(payload, dict) and bool(payload.get("session_id"))
+        sid = str(payload.get("session_id") or "unknown-session") if isinstance(payload, dict) else "unknown-session"
+        state = collab / "sessions" / re.sub(r"[^A-Za-z0-9_.-]", "_", sid)[:80]
+        state.mkdir(parents=True, exist_ok=True)
+        marker = state / "session-start.marker"
+        source = payload.get("source") if isinstance(payload, dict) else None
+        if source in ("startup", "clear") or not marker.exists():  # compact/resume must keep the original start time
+            marker.write_text(json.dumps({"session_id": sid}), encoding="utf-8")
     except Exception:
         pass
+    print_cached_brief(repo_root)
+    task = "claude session"
+    spawned_obj = ""
+    resume_file = collab / "RESUME.json"
+    if resume_file.is_file():
+        try:
+            data = json.loads(resume_file.read_text(encoding="utf-8"))
+            spawned_obj = data.get("current_objective", "")
+            obj = data.get("current_objective", "—")
+            task = str(obj)[:200] if obj and obj != "—" else task
+            print(f"[SessionStart] Active Objective: {obj} | Phase: {data.get('phase', '—')} | Hint: {data.get('resume_hint', '—')}")
+        except Exception:
+            pass
+    queue = collab / "AGENT-CATCHUP-QUEUE.md"
+    try:
+        with open(queue, encoding="utf-8", errors="replace") as stream:
+            head = [line.rstrip() for _, line in zip(range(CATCHUP_LINES), stream)]
+        if any(head):
+            print("[SessionStart] AGENT-CATCHUP-QUEUE (head):\n" + "\n".join(head))
+    except OSError:
+        pass
+    if has_hook_payload or os.environ.get("AQ_SESSION_START_HYDRATE") == "1":
+        brief = hydrate(repo_root, task)
+        if brief:
+            print(brief)
+    else:
+        spawn_session_start(repo_root, spawned_obj)
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -591,6 +591,24 @@ class TestOnCallDaemon(unittest.TestCase):
         self.assertEqual(s2["heartbeat"]["state"], "stale")
         self.assertEqual(s2["status"], "stale")
 
+    def test_contended_startup_reads_persisted_claim(self) -> None:
+        import sqlite3
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import closing
+
+        claim = self._admit_claim("contended", "startup")
+        db = self.engine.storage.db_path
+        with ThreadPoolExecutor(max_workers=1) as pool, closing(sqlite3.connect(db)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            startup = pool.submit(OnCallStorage, db)
+            # Hold the transaction past the former two-second timeout.
+            with self.assertRaises(TimeoutError):
+                startup.result(timeout=2.3)
+            writer.commit()
+            storage = startup.result(timeout=10)
+        self.assertFalse(storage._fallback_memory)
+        self.assertEqual(storage.get_claim(claim.claim_id).incident_id, "contended")
+
     def test_14_old_schema_duplicates_migrate_not_memory_fallback(self) -> None:
         import sqlite3
         db = Path(self.temp_dir) / "old" / "oncall.db"

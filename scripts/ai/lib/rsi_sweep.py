@@ -855,6 +855,64 @@ def adapter_attention_queue(attention_file=None):
     return "ok", _with_cleared([], cleared), "no unresolved high/critical attention alerts"
 
 
+CONTEXT_USAGE_WINDOW_S = int(os.getenv("RSI_SWEEP_CONTEXT_WINDOW_S", str(2 * 86400)))
+CONTEXT_USAGE_BUDGET = int(os.getenv("RSI_SWEEP_CONTEXT_BUDGET", "50000"))
+CONTEXT_USAGE_MIN_REQUESTS = int(os.getenv("RSI_SWEEP_CONTEXT_MIN_REQUESTS", "25"))
+_CONTEXT_TAIL_BYTES = 8 << 20
+
+
+def _claude_project_dirs(projects_root=None):
+    root = Path(projects_root or Path.home() / ".claude" / "projects")
+    slug = str(_REPO).replace("/", "-")
+    return sorted(p for p in root.glob(slug + "*") if p.is_dir())
+
+
+def adapter_context_usage(projects_root=None, window_s=None, now=None, budget=None, min_requests=None):
+    """Flag recent Claude transcripts (subagents included) whose median input growth over their first request exceeds the budget."""
+    import statistics
+    from importlib.machinery import SourceFileLoader
+    import importlib.util
+    now = time.time() if now is None else now
+    window_s = CONTEXT_USAGE_WINDOW_S if window_s is None else window_s
+    budget = CONTEXT_USAGE_BUDGET if budget is None else budget
+    min_requests = CONTEXT_USAGE_MIN_REQUESTS if min_requests is None else min_requests
+    try:
+        loader = SourceFileLoader("aq_session_compact", str(_REPO / "scripts" / "ai" / "aq-session-compact"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        assert spec is not None
+        compact = importlib.util.module_from_spec(spec)
+        loader.exec_module(compact)
+        files = [f for d in _claude_project_dirs(projects_root) for f in d.rglob("*.jsonl")
+                 if not f.is_symlink() and now - f.stat().st_mtime <= window_s]
+    except Exception as exc:
+        return "unknown", [], f"transcripts unreadable: {type(exc).__name__}"
+    findings, unreadable, live = [], 0, set()
+    for f in files:
+        series = compact.claude_usage_series(f, _CONTEXT_TAIL_BYTES)
+        if series is None:
+            unreadable += 1
+            continue
+        if len(series) <= min_requests:
+            continue
+        # growth over the stream's own first request: the fixed ~55k prompt/tools baseline is not waste
+        median = int(statistics.median(x - series[0] for x in series))
+        if median > budget:
+            subject = f"context-usage:{f.stem}"
+            live.add(subject)
+            findings.append(dict(subject=subject, producer="claude:context-usage", path=subject, authority="claude-transcript",
+                                 os_error=f"median input growth {median // 1000}k tokens/request over first request, {len(series)} requests, exceeds {budget // 1000}k budget (Rule 22)",
+                                 severity="medium", root_fix="compact at the budget (/compact) or hand off; the usage-guard hook warns, the agent must act"))
+    if unreadable and not findings:
+        return "unknown", [], f"{unreadable} of {len(files)} transcript(s) unreadable"
+
+    def cleared(inc):
+        if inc.get("producer") != "claude:context-usage" or inc.get("path") in live:
+            return None
+        return f"{inc.get('path')} no longer over budget or outside the {window_s // 3600}h window ({_iso(time.time())})"
+    detail = f"{len(findings)} over-budget stream(s) of {len(files)} recent transcript(s)"
+    return ("findings" if findings else "ok"), _with_cleared(findings, cleared), detail
+
+
 _INTAKE = None
 
 
@@ -960,7 +1018,8 @@ def run(dry_run=False, as_json=False, adapters=None) -> int:
         "aq-qa-phase0": adapter_qa_phase0, "payload-audit": adapter_payload_audit,
         "delegation-outcomes": adapter_delegation_outcomes, "service-error-rate": adapter_service_error_rate,
         "capability-audit": adapter_capability_audit,
-        "osi-layers": adapter_osi_layers, "attention-queue": adapter_attention_queue}
+        "osi-layers": adapter_osi_layers, "attention-queue": adapter_attention_queue,
+        "context-usage": adapter_context_usage}
     report = {}
     recorded = 0
     resolved = []

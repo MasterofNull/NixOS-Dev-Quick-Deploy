@@ -1,0 +1,13 @@
+rungs:
+- rung_id: record-task-fact
+  pillar: memory
+  stage: MEMORY
+  contacts:
+  - A task fact has been verified
+  interlocks:
+  - The fact has attributable evidence
+  coil:
+    action: Store the verified task fact
+    owner_ssot: config/agent-memory-surface-registry.json
+    script_path: scripts/ai/aq-memory
+  on_fault: Preserve evidence and retry memory storage

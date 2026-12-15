@@ -17,6 +17,18 @@
   },
   "checks": [
     {
+      "id": "cargo-deny-ignore-expiry",
+      "cmd": "scripts/governance/check-cargo-deny-ignore-expiry.py deny.toml",
+      "paths": [
+        "deny.toml",
+        "scripts/governance/check-cargo-deny-ignore-expiry.py"
+      ],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/rust.yml#deny"
+    },
+    {
       "id": "python-type-gate",
       "cmd": "scripts/governance/check-python-types.py --all",
       "paths": [
@@ -1114,6 +1126,7 @@
         "scripts/testing/test-aqos-golden-profile.py",
         "scripts/testing/test-aqos-guided-install.py",
         "scripts/testing/test-aqos-install-execution.py",
+        "scripts/testing/test-factory-runner-qa.py",
         "scripts/testing/test-aqos-install-plan-schema.py",
         "scripts/testing/test-aqos-install-resolver.py",
         "scripts/testing/test-aqos-mysystem-fieldset.py",
@@ -1133,6 +1146,7 @@
         "scripts/testing/test-aqos-golden-profile.py",
         "scripts/testing/test-aqos-guided-install.py",
         "scripts/testing/test-aqos-install-execution.py",
+        "scripts/testing/test-factory-runner-qa.py",
         "scripts/testing/test-aqos-install-plan-schema.py",
         "scripts/testing/test-aqos-install-resolver.py",
         "scripts/testing/test-aqos-mysystem-fieldset.py",
@@ -1381,6 +1395,7 @@
         "scripts/testing/test-local-agent-monitor-visibility.py",
         "scripts/testing/test-local-agent-progress-guarded-tools.py",
         "scripts/testing/test-local-agent-store-memory-contract.py",
+        "scripts/testing/test-local-chat-streaming.py",
         "scripts/testing/test-local-delegation-artifact.py",
         "scripts/testing/test-local-dogfood-collision.py",
         "scripts/testing/test-local-inference-budget.py",
@@ -1410,6 +1425,7 @@
         "scripts/testing/test-local-agent-monitor-visibility.py",
         "scripts/testing/test-local-agent-progress-guarded-tools.py",
         "scripts/testing/test-local-agent-store-memory-contract.py",
+        "scripts/testing/test-local-chat-streaming.py",
         "scripts/testing/test-local-delegation-artifact.py",
         "scripts/testing/test-local-dogfood-collision.py",
         "scripts/testing/test-local-inference-budget.py",
@@ -1491,6 +1507,7 @@
         "scripts/testing/test-approval-request.py",
         "scripts/testing/test-approval-surface.py",
         "scripts/testing/test-approvals-execute-single-use.py",
+        "scripts/testing/test-aq-hints-relevance.py",
         "scripts/testing/test-aqwiki-bodyhash-cache.py",
         "scripts/testing/test-asymmetric-lease-authority.py",
         "scripts/testing/test-attention-queue-env-override.py",
@@ -1518,6 +1535,7 @@
         "scripts/testing/test-c6c-owner-submission-service-coverage.py",
         "scripts/testing/test-cache-prewarm-effectiveness.py",
         "scripts/testing/test-candidate-lifecycle.py",
+        "scripts/testing/test-cargo-deny-ignore-expiry.py",
         "scripts/testing/test-cascade.py",
         "scripts/testing/test-check-checkout-fresh.sh",
         "scripts/testing/test-check-flake-age.sh",
@@ -1592,6 +1610,7 @@
         "scripts/testing/test-approval-request.py",
         "scripts/testing/test-approval-surface.py",
         "scripts/testing/test-approvals-execute-single-use.py",
+        "scripts/testing/test-aq-hints-relevance.py",
         "scripts/testing/test-aqwiki-bodyhash-cache.py",
         "scripts/testing/test-asymmetric-lease-authority.py",
         "scripts/testing/test-attention-queue-env-override.py",
@@ -1619,6 +1638,7 @@
         "scripts/testing/test-c6c-owner-submission-service-coverage.py",
         "scripts/testing/test-cache-prewarm-effectiveness.py",
         "scripts/testing/test-candidate-lifecycle.py",
+        "scripts/testing/test-cargo-deny-ignore-expiry.py",
         "scripts/testing/test-cascade.py",
         "scripts/testing/test-check-checkout-fresh.sh",
         "scripts/testing/test-check-flake-age.sh",
@@ -1662,6 +1682,8 @@
       "id": "tests-misc-d-h",
       "cmd": "scripts/testing/run-test-group.py tests-misc-d-h",
       "paths": [
+        ".github/renovate.json",
+        ".github/dependabot.yml",
         "scripts/testing/run-test-group.py",
         "scripts/testing/test-decompose-loop.py",
         "scripts/testing/test-delegate-real-stop.py",
@@ -1671,6 +1693,7 @@
         "scripts/testing/test-delegated-quality-integration.py",
         "scripts/testing/test-delegation-failover.py",
         "scripts/testing/test-delegation-feedback-contract.py",
+        "scripts/testing/test-dependency-bot-alignment.py",
         "scripts/testing/test-dependency-hygiene-ladder.py",
         "scripts/testing/test-deploy-source-guard.py",
         "scripts/testing/test-deployment-causality-clustering.py",
@@ -1766,6 +1789,7 @@
         "scripts/testing/test-delegated-quality-integration.py",
         "scripts/testing/test-delegation-failover.py",
         "scripts/testing/test-delegation-feedback-contract.py",
+        "scripts/testing/test-dependency-bot-alignment.py",
         "scripts/testing/test-dependency-hygiene-ladder.py",
         "scripts/testing/test-deploy-source-guard.py",
         "scripts/testing/test-deployment-causality-clustering.py",
@@ -2236,6 +2260,14 @@
       "id": "tests-misc-s-z",
       "cmd": "scripts/testing/run-test-group.py tests-misc-s-z",
       "paths": [
+        ".github/workflows/security.yml",
+        "scripts/governance/compile-system-ladder.py",
+        "scripts/governance/tier0.d/check-system-ladder.sh",
+        "config/system-ladder.yaml",
+        "config/ladder.d/**",
+        "config/schemas/system-ladder.schema.json",
+        "config/generated/system-ladder.json",
+        "docs/architecture/SYSTEM-LADDER.md",
         "ai-stack/switchboard/switchboard.py",
         "config/routing-policy.yaml",
         "scripts/testing/run-test-group.py",
@@ -2254,6 +2286,7 @@
         "scripts/testing/test-security-settings-publisher.py",
         "scripts/testing/test-security-settings-route.py",
         "scripts/testing/test-semantic-compression.py",
+        "scripts/testing/test-session-rule-enforcement.py",
         "scripts/testing/test-shared-skill-sync.py",
         "scripts/testing/test-skill-auto.py",
         "scripts/testing/test-skill-eval.py",
@@ -2289,6 +2322,7 @@
         "scripts/testing/test-sync-knowledge-sources-retry.py",
         "scripts/testing/test-synthesis-guard.py",
         "scripts/testing/test-system-capability-catalog.py",
+        "scripts/testing/test-system-ladder.py",
         "scripts/testing/test-task-registry-heartbeat-ts.py",
         "scripts/testing/test-task-registry-transactional.py",
         "scripts/testing/test-telemetry-root-boundary.py",
@@ -2338,6 +2372,7 @@
         "scripts/testing/test-safety-layer.py",
         "scripts/testing/test-safety-proposals-repo-root.py",
         "scripts/testing/test-search-router-collection-timeouts.py",
+        "scripts/testing/test-security-workflow-grype-expiry-mode.py",
         "scripts/testing/test-security-workflow-integration.py",
         "scripts/testing/test-task-classifier-local-continuation.py",
         "scripts/testing/test-workflow-automation.py",
@@ -2371,8 +2406,10 @@
         "scripts/testing/test-security-nix-closure-scan.py",
         "scripts/testing/test-security-settings-publisher.py",
         "scripts/testing/test-security-settings-route.py",
+        "scripts/testing/test-security-workflow-grype-expiry-mode.py",
         "scripts/testing/test-security-workflow-integration.py",
         "scripts/testing/test-semantic-compression.py",
+        "scripts/testing/test-session-rule-enforcement.py",
         "scripts/testing/test-shared-skill-sync.py",
         "scripts/testing/test-skill-auto.py",
         "scripts/testing/test-skill-eval.py",
@@ -2405,6 +2442,7 @@
         "scripts/testing/test-sync-knowledge-sources-retry.py",
         "scripts/testing/test-synthesis-guard.py",
         "scripts/testing/test-system-capability-catalog.py",
+        "scripts/testing/test-system-ladder.py",
         "scripts/testing/test-task-classifier-local-continuation.py",
         "scripts/testing/test-task-registry-heartbeat-ts.py",
         "scripts/testing/test-task-registry-transactional.py",
@@ -2776,6 +2814,18 @@
       "needs": [
         "python3",
         "git"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "release-workflow-environment-test",
+      "cmd": "scripts/testing/test-release-workflow-environment.py",
+      "paths": [
+        ".github/workflows/harness-sdk-release.yml",
+        "scripts/testing/test-release-workflow-environment.py"
+      ],
+      "needs": [
+        "python3"
       ],
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     },

@@ -753,6 +753,7 @@ jobs:
             --only sweep-tracker-claims \
             --only pm-tracker-owner-acceptance \
             --only health-monitor-stale-checkout \
+            --only release-workflow-environment-test \
             --only contracts-ci-trust-test \
             --only contracts-guard-cli-test \
             --only gemini-model-guard-tests \
