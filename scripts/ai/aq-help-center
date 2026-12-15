@@ -469,7 +469,9 @@ def run_server(port: int = 8890, open_browser: bool = True):
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
             try:
                 connection.request("GET", "/")
-                already_running = connection.getresponse().status == 200
+                response = connection.getresponse()
+                already_running = (response.status == 200 and
+                                   b"<title>AQ-OS Frontier Help Center" in response.read(4096))
             except (OSError, http.client.HTTPException):
                 pass
             finally:
@@ -479,7 +481,9 @@ def run_server(port: int = 8890, open_browser: bool = True):
             try:
                 from lib.rsi_auto_emit import emit_rsi_incident
 
-                emit_rsi_incident("scripts/ai/aq-help-center", f"bind/{port}/{exc.errno}", str(exc))
+                result = emit_rsi_incident("scripts/ai/aq-help-center", f"bind/{port}/{exc.errno}", str(exc))
+                if not result.get("ok") and not result.get("skipped"):
+                    print(f"RSI report unavailable: {result.get('error')}", file=sys.stderr)
             except Exception as report_error:
                 print(f"RSI report unavailable: {report_error}", file=sys.stderr)
             return 1

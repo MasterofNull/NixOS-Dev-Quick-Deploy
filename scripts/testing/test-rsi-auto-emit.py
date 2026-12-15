@@ -2,17 +2,18 @@
 # Verify cooldown, failure isolation, and help-center reuse without live RSI writes.
 import http.server
 import os
-import subprocess
+import runpy
 import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 AI = Path(__file__).resolve().parents[1] / "ai"
-sys.path.insert(0, str(AI / "lib"))
-from rsi_auto_emit import emit_rsi_incident
+sys.path.insert(0, str(AI))
+from lib.rsi_auto_emit import emit_rsi_incident
 
 
 class AutoEmitTests(unittest.TestCase):
@@ -26,8 +27,8 @@ class AutoEmitTests(unittest.TestCase):
             self.assertTrue(emit_rsi_incident("producer", "subject", "first", **args)["ok"])
             self.assertTrue(emit_rsi_incident("producer", "subject", "second", **args)["deduped"])
             self.assertEqual((root / "aq-rsi.calls").read_text().splitlines(),
-                             ["report", "first", "--agent", "auto", "--subject", "subject",
-                              "--producer", "producer", "--path", "", "--severity", "medium"])
+                             ["report", "--agent", "auto", "--subject", "subject",
+                              "--producer", "producer", "--path", "", "--severity", "medium", "--", "first"])
             with patch.dict(os.environ, AQ_RSI_AUTO_EMIT="0"):
                 self.assertEqual(emit_rsi_incident("producer", "other", "disabled", **args),
                                  {"ok": False, "skipped": "disabled"})
@@ -43,21 +44,57 @@ class AutoEmitTests(unittest.TestCase):
                 result = emit_rsi_incident("p", "s", "e", state_dir=root, rsi_bin=stub)
                 self.assertEqual(result["ok"], code == 0)
 
-    def test_help_center_already_running(self):
-        with http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler) as server:
-            thread = threading.Thread(target=server.serve_forever)
-            thread.start()
-            try:
-                result = subprocess.run(
-                    [sys.executable, AI / "aq-help-center", "--port", str(server.server_port), "--no-open"],
-                    env={**os.environ, "AQ_RSI_AUTO_EMIT": "0"}, capture_output=True,
-                    timeout=5, text=True, check=False,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("already running", result.stdout)
-            finally:
-                server.shutdown()
-                thread.join()
+    def test_real_cli_with_leading_dash_and_corrupt_state(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
+            "RSI_RUNTIME_DIR": temp, "AQ_RSI_AUTO_EMIT": "1",
+            "AQ_RSI_DEDUP_DIR": "", "AQ_DELEGATION_DIR": "",
+        }):
+            state = Path(temp) / "rsi-auto-emit-dedup.json"
+            state.write_text("{")
+            result = emit_rsi_incident("producer", "subject", "-flag failure")
+            self.assertTrue(result["ok"], result)
+            self.assertTrue(emit_rsi_incident("producer", "subject", "-flag failure")["deduped"])
+            self.assertNotEqual(state.read_text(), "{")
+
+    def test_land_failure_emission_and_suppression(self):
+        land = runpy.run_path(str(AI / "aq-land"))["Land"]
+        instance = SimpleNamespace(branch="feature", cp={}, a=SimpleNamespace(author_lane="test"),
+                                   append_journal=Mock())
+        with patch.dict(os.environ, {"AQ_RSI_AUTO_EMIT": "1", "AQ_LAND_TEST_MODE": "",
+                                     "AQ_LAND_STATE_ROOT": "", "STUB_DIR": ""}), patch(
+            "lib.rsi_auto_emit.emit_rsi_incident", return_value={"ok": True}
+        ) as emit:
+            land.record_failure(instance, "checks", "failed", detail="check failed")
+            emit.assert_called_once_with("scripts/ai/aq-land", "feature/checks/failed",
+                                         "check failed", path="")
+            with patch.dict(os.environ, AQ_LAND_TEST_MODE="1"):
+                land.record_failure(instance, "checks", "failed")
+            emit.assert_called_once()
+
+    def test_help_center_identity(self):
+        help_center = runpy.run_path(str(AI / "aq-help-center"))
+
+        class Unrelated(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"Another application")
+
+        for handler, expected in ((help_center["HelpHandler"], 0), (Unrelated, 1)):
+            with self.subTest(handler=handler), http.server.HTTPServer(
+                ("127.0.0.1", 0), handler
+            ) as server, patch("lib.rsi_auto_emit.emit_rsi_incident", return_value={"ok": True}) as emit:
+                thread = threading.Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    self.assertEqual(help_center["run_server"](server.server_port, False), expected)
+                    if expected:
+                        emit.assert_called_once()
+                    else:
+                        emit.assert_not_called()
+                finally:
+                    server.shutdown()
+                    thread.join()
 
 
 if __name__ == "__main__":

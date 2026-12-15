@@ -19,18 +19,31 @@ AI_DIR = Path(__file__).resolve().parents[1]
 def _default_dir() -> Path:
     if configured := os.environ.get("AQ_RSI_DEDUP_DIR"):
         return Path(configured)
-    delegation = AI_DIR.parents[1] / ".agents/delegation"
+    if __package__:
+        from . import delegation_dir, rsi_paths
+    else:
+        import delegation_dir
+        import rsi_paths
     try:
-        delegation.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(dir=delegation):
-            return delegation
+        directory = (delegation_dir.resolve_delegation_dir(AI_DIR)
+                     if os.environ.get("AQ_DELEGATION_DIR") else rsi_paths.runtime_dir())
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=directory):
+            return directory
     except OSError:
-        fallback = Path("/tmp/aq-rsi-auto-emit")  # noqa: S108 - shared fallback requires private ownership below.
+        fallback = Path(f"/tmp/aq-rsi-auto-emit-{os.getuid()}")  # noqa: S108 - UID-scoped fallback requires private ownership below.
         fallback.mkdir(mode=0o700, exist_ok=True)
         if (fallback.is_symlink() or fallback.stat().st_uid != os.getuid()
                 or fallback.stat().st_mode & 0o077):
             raise PermissionError(f"Unsafe RSI state directory {fallback}") from None
         return fallback
+
+
+def _read_entries(state: Path) -> dict:
+    try:
+        return json.loads(state.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
 
 
 def emit_rsi_incident(producer: str, subject: str, error: str, *, path: str = "",
@@ -45,23 +58,27 @@ def emit_rsi_incident(producer: str, subject: str, error: str, *, path: str = ""
         key = hashlib.sha256(json.dumps([producer, subject]).encode()).hexdigest()
         with (directory / f"{key}.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            entries = json.loads(state.read_text()) if state.exists() else {}
+            entries = _read_entries(state)
             if key in entries and time.time() - entries[key] < cooldown_s:
                 return {"ok": True, "deduped": True}
             result = subprocess.run(
-                [rsi_bin or AI_DIR / "aq-rsi", "report", error, "--agent", agent,
-                 "--subject", subject, "--producer", producer, "--path", path, "--severity", severity],
+                [rsi_bin or AI_DIR / "aq-rsi", "report", "--agent", agent,
+                 "--subject", subject, "--producer", producer, "--path", path, "--severity", severity, "--", error],
                 capture_output=True, text=True, timeout=5, check=False,
             )
             if result.returncode:
                 return {"ok": False, "error": result.stderr.strip() or f"aq-rsi exited {result.returncode}"}
             with state.with_suffix(".lock").open("a") as writer:
                 fcntl.flock(writer, fcntl.LOCK_EX)
-                entries = json.loads(state.read_text()) if state.exists() else {}
+                entries = _read_entries(state)
                 entries[key] = time.time()
-                with NamedTemporaryFile(mode="w", dir=directory, delete=False) as pending:
-                    json.dump(entries, pending)
-                os.replace(pending.name, state)
+                pending = NamedTemporaryFile(mode="w", dir=directory, delete=False)
+                try:
+                    with pending:
+                        json.dump(entries, pending)
+                    os.replace(pending.name, state)
+                finally:
+                    Path(pending.name).unlink(missing_ok=True)
         return {"ok": True, "deduped": False}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
