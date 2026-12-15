@@ -17,9 +17,17 @@ from lib.rsi_auto_emit import emit_rsi_incident
 
 
 class AutoEmitTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(
+            os.environ,
+            RSI_BACKLOG_FILE=str(self.tmp / "issues-backlog.md"),
+            RSI_WORKAROUNDS_FILE=str(self.tmp / "WORKAROUND-REGISTER.md"),
+        ))
+
     def test_emit_and_deduplicate(self):
-        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, AQ_RSI_AUTO_EMIT="1"):
-            root = Path(temp)
+        with patch.dict(os.environ, AQ_RSI_AUTO_EMIT="1"):
+            root = self.tmp
             stub = root / "aq-rsi"
             stub.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.calls\"\n")
             stub.chmod(0o700)
@@ -34,8 +42,8 @@ class AutoEmitTests(unittest.TestCase):
                                  {"ok": False, "skipped": "disabled"})
 
     def test_failed_report_is_retryable(self):
-        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, AQ_RSI_AUTO_EMIT="1"):
-            root = Path(temp)
+        with patch.dict(os.environ, AQ_RSI_AUTO_EMIT="1"):
+            root = self.tmp
             stub = root / "aq-rsi"
             for code in (None, 1, 0):
                 if code is not None:
@@ -45,14 +53,15 @@ class AutoEmitTests(unittest.TestCase):
                 self.assertEqual(result["ok"], code == 0)
 
     def test_real_cli_with_leading_dash_and_corrupt_state(self):
-        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
-            "RSI_RUNTIME_DIR": temp, "AQ_RSI_AUTO_EMIT": "1",
+        with patch.dict(os.environ, {
+            "RSI_RUNTIME_DIR": str(self.tmp), "AQ_RSI_AUTO_EMIT": "1",
             "AQ_RSI_DEDUP_DIR": "", "AQ_DELEGATION_DIR": "",
         }):
-            state = Path(temp) / "rsi-auto-emit-dedup.json"
+            state = self.tmp / "rsi-auto-emit-dedup.json"
             state.write_text("{")
             result = emit_rsi_incident("producer", "subject", "-flag failure")
             self.assertTrue(result["ok"], result)
+            self.assertIn("-flag failure", (self.tmp / "issues-backlog.md").read_text())
             self.assertTrue(emit_rsi_incident("producer", "subject", "-flag failure")["deduped"])
             self.assertNotEqual(state.read_text(), "{")
 
