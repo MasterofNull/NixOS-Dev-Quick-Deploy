@@ -30,9 +30,17 @@ HYDRATE_CAP = 1500
 CATCHUP_LINES = 10
 
 
+def is_delegate():
+    """Return whether this hook is running inside a delegated worker."""
+    return (any(k.startswith("AQ_DELEGATE_") for k in os.environ)
+            or bool(os.environ.get("AQ_DELEGATION_DIR"))
+            or bool(os.environ.get("AQ_INSTANCE_LANE"))
+            or os.environ.get("AQ_STOP_GATE") == "0")
+
+
 def print_cached_brief(repo_root):
     """Print the last good session-start brief (bounded, age-prefixed)."""
-    if any(k.startswith("AQ_DELEGATE_") for k in os.environ):
+    if is_delegate():
         return
     try:
         import time
@@ -52,8 +60,7 @@ def print_cached_brief(repo_root):
 
 
 def spawn_session_start(repo_root, objective=""):
-    if os.environ.get("AQ_SESSION_START_AUTO", "1") == "0" or any(
-            k.startswith("AQ_DELEGATE_") for k in os.environ):
+    if os.environ.get("AQ_SESSION_START_AUTO", "1") == "0" or is_delegate():
         return False
     try:
         binary = os.environ.get("AQ_SESSION_START_BIN") or str(
@@ -80,8 +87,7 @@ def spawn_session_start(repo_root, objective=""):
 
 
 def hydrate(repo_root, task):
-    if os.environ.get("AQ_SESSION_START_HYDRATE") == "0" or any(
-            k.startswith("AQ_DELEGATE_") for k in os.environ):
+    if os.environ.get("AQ_SESSION_START_HYDRATE") == "0" or is_delegate():
         return ""
     cmd = os.environ.get("AQ_SESSION_START_BIN") or str(Path(__file__).resolve().parent / "aq-session-start")
     try:
@@ -157,8 +163,9 @@ def main():
         brief = hydrate(repo_root, task)
         if brief:
             print(brief)
-    else:
-        spawn_session_start(repo_root, spawned_obj)
+    # Claude SessionStart supplies session_id, so it hydrates above; it must
+    # still refresh the detached brief for the next interactive session.
+    spawn_session_start(repo_root, spawned_obj)
     return 0
 
 

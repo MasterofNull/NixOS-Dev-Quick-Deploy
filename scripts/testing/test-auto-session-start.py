@@ -31,16 +31,19 @@ class AutoSessionStart(unittest.TestCase):
             json.dumps({"current_objective": "obj-x", "phase": "p", "resume_hint": "h"}))
         self.calls = self.tmp / "calls"
         self.stub = self.tmp / "stub"
-        self.stub.write_text(f'#!/bin/sh\nsleep 3\necho "$@ agent=$AQ_AGENT_NAME" > "{self.calls}"\n')
+        self.stub.write_text(f'#!/bin/sh\nsleep 3\necho "$@ agent=$AQ_AGENT_NAME" >> "{self.calls}"\n')
         self.stub.chmod(0o755)
 
-    def run_hook(self, args=(), **extra):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("AQ_DELEGATE_")}
+    def run_hook(self, args=(), payload="", **extra):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("AQ_DELEGATE_") and k not in
+               {"AQ_DELEGATION_DIR", "AQ_INSTANCE_LANE", "AQ_STOP_GATE"}}
         env.update(CLAUDE_PROJECT_DIR=str(self.tmp), AQ_SESSION_START_BIN=str(self.stub),
                    AQ_USAGE_TELEMETRY="0")
         env.update(extra)
         t = time.time()
-        r = subprocess.run(["python3", str(HOOK), *args], capture_output=True, text=True, env=env, timeout=10)
+        r = subprocess.run(["python3", str(HOOK), *args], input=payload,
+                           capture_output=True, text=True, env=env, timeout=10)
         return r, time.time() - t
 
     def test_detached_within_cap_with_objective_task(self):
@@ -63,11 +66,30 @@ class AutoSessionStart(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
 
     def test_delegate_and_kill_switch_skip(self):
-        for extra in ({"AQ_DELEGATE_HANDBACK": "1"}, {"AQ_SESSION_START_AUTO": "0"}):
+        delegates = (
+            {"AQ_DELEGATE_HANDBACK": "1"},
+            {"AQ_DELEGATION_DIR": str(self.tmp / "delegation")},
+            {"AQ_INSTANCE_LANE": "claude"},
+            {"AQ_STOP_GATE": "0"},
+            {"AQ_SESSION_START_AUTO": "0"},
+        )
+        for extra in delegates:
             r, _ = self.run_hook(**extra)
             self.assertEqual(r.returncode, 0)
             time.sleep(4)
             self.assertFalse(self.calls.exists(), extra)
+
+    def test_real_claude_session_payload_hydrates_and_refreshes(self):
+        payload = json.dumps({"session_id": "claude-real-session", "source": "startup"})
+        r, _ = self.run_hook(payload=payload)
+        self.assertEqual(r.returncode, 0)
+        self.assertTrue((self.tmp / ".agent/collaboration/sessions/claude-real-session/session-start.marker").exists())
+        end = time.time() + 8
+        while time.time() < end and (not self.calls.exists() or len(self.calls.read_text().splitlines()) < 2):
+            time.sleep(0.05)
+        calls = self.calls.read_text()
+        self.assertIn("--no-write", calls)  # synchronous hydration
+        self.assertGreaterEqual(len(calls.splitlines()), 2)  # detached refresh also ran
 
     def test_launcher_spawns_via_hook(self):
         scripts = self.tmp / "scripts/ai"
@@ -129,6 +151,24 @@ class AutoSessionStart(unittest.TestCase):
         r = subprocess.run(["bash", str(scripts / "aq-agent-launcher"), "local", "new"],
                            input="", capture_output=True, text=True, env=env, timeout=10)
         self.assertIn("cached-launcher-brief", r.stdout)
+
+    def test_launcher_login_and_shell_do_not_start_session(self):
+        scripts = self.tmp / "scripts/ai"
+        scripts.mkdir(parents=True)
+        shutil.copyfile(ROOT / "scripts/ai/aq-agent-launcher", scripts / "aq-agent-launcher")
+        shutil.copyfile(HOOK, scripts / "aq-hook-session-start")
+        shell = self.tmp / "shell"
+        shell.write_text("#!/bin/sh\nexit 0\n")
+        shell.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AQ_DELEGATE_")}
+        env.update(HOME=str(self.tmp), CLAUDE_PROJECT_DIR=str(self.tmp),
+                   AQ_SESSION_START_BIN=str(self.stub), AQ_USAGE_TELEMETRY="0",
+                   SHELL=str(shell), PATH=str(scripts) + os.pathsep + os.environ["PATH"])
+        r = subprocess.run(["bash", str(scripts / "aq-agent-launcher"), "local", "prompt"],
+                           input="43q", capture_output=True, text=True, env=env, timeout=10)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        time.sleep(0.2)
+        self.assertFalse(self.calls.exists())
 
     def test_refresh_writes_brief_and_failure_keeps_last_good(self):
         b = self.brief_path()
