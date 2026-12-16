@@ -74,3 +74,12 @@ Post-merge review regression checks for fence indentation and negation order pas
 $ python3 scripts/testing/test-brief-lint.py
 PASS brief lint CLI and Codex wrapper integration
 ```
+
+Review-fix regression (multi-command negation, glob owned paths covering `.agents/plans`):
+
+```console
+$ python3 scripts/testing/test-brief-lint.py
+PASS brief lint CLI and Codex wrapper integration
+$ echo $?
+0
+```

@@ -22,11 +22,13 @@ def validate(prompt: str, mode: str, root: Path) -> None:
             for clause in re.split(r"[;.!?]|\b(?:but|then)\b", line, flags=re.I):
                 for command in re.finditer(r"\bgit\s+(merge|fetch|pull|push)\b", clause, re.I):
                     prefix = clause[:command.start()]
-                    if not re.search(r"\b(do not|don't|never)\s+(?:(?:run|use|execute)\s+)?`*$", prefix, re.I):
+                    negated = (r"\b(do not|don't|never)\s+(?:(?:run|use|execute)\s+)?`*"
+                               r"(?:git\s+\w+`*\s*(?:,|\bor\b|\band\b|\bnor\b)\s*`*)*$")
+                    if not re.search(negated, prefix, re.I):
                         raise ValueError(f"line {number}: remove git mutation from safe brief")
         stripped = line.strip()
         if fence:
-            if re.fullmatch(r" {0,3}`{%d,}\s*" % fence, line):
+            if re.fullmatch(rf" {{0,3}}`{{{fence},}}\s*", line):
                 fence = 0
             continue
         opening = re.match(r"^ {0,3}(`{3,})[^`]*$", line)
@@ -41,11 +43,14 @@ def validate(prompt: str, mode: str, root: Path) -> None:
             path = Path(entry[1])
             if path.is_absolute() or ".." in path.parts:
                 raise ValueError(f"line {number}: use a repository-relative path without '..'")
-            if mode == "safe" and path.is_relative_to(".agents/plans"):
+            literal = re.split(r"[*?\[]", entry[1], maxsplit=1)[0]
+            if mode == "safe" and (path.is_relative_to(".agents/plans") or (
+                    # aq-land matches owned globs with fnmatchcase, where * also spans "/".
+                    literal != entry[1] and ".agents/plans/".startswith(literal))):
                 raise ValueError(f"line {number}: remove protected plan path {path}")
-            if "*" not in entry[1] and not re.match(r"^\s*(?:\(NEW\)|NEW\b)", line[entry.end():]):
-                if not (root / path).exists():
-                    raise ValueError(f"line {number}: {path} is missing; mark new paths (NEW)")
+            if ("*" not in entry[1] and not re.match(r"^\s*(?:\(NEW\)|NEW\b)", line[entry.end():])
+                    and not (root / path).exists()):
+                raise ValueError(f"line {number}: {path} is missing; mark new paths (NEW)")
 
 
 def main() -> int:
