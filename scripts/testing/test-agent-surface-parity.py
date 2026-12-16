@@ -52,7 +52,7 @@ def build(root: Path):
 
 def run(root: Path):
     env = dict(os.environ, AGENT_SURFACE_ROOT=str(root), AGENT_SURFACE_SKIP_HOST="1")
-    p = subprocess.run(["bash", str(CHECK)], env=env, capture_output=True, text=True)
+    p = subprocess.run(["bash", str(CHECK)], env=env, capture_output=True, text=True, check=False)
     return p.returncode, p.stdout
 
 
@@ -79,6 +79,8 @@ with tempfile.TemporaryDirectory() as d:
         "hook-missing": lambda r: (r / "nix/home/base.nix").write_text("nothing"),
         "reviewer-edit": lambda r: mutate(r, "scripts/ai/aq-collab-round", lambda s: s.replace('"safe"', '"edit"')),
         "bare-codex": lambda r: mutate(r, "scripts/ai/aq-delegate", lambda s: s.replace('exec -C . ', "")),
+        "no-codex-case": lambda r: mutate(r, "scripts/ai/aq-delegate", lambda s: s.replace("codex)", "other)")),
+        "no-codex-exec": lambda r: mutate(r, "scripts/ai/aq-delegate", lambda s: s.replace('"$bin" exec', '# "$bin" exec')),
     }
     for name, fn in cases.items():
         r = Path(d) / name
@@ -86,6 +88,8 @@ with tempfile.TemporaryDirectory() as d:
         fn(r)
         rc, out = run(r)
         assert rc == 1 and "] FAIL:" in out, f"{name}: rc={rc}\n{out}"
+        if name == "no-codex-case":
+            assert "FAIL: scripts/ai/aq-delegate: Codex dispatch case not found" in out, out
 
 print(f"PASS (1 coherent fixture + {len(cases)} parity breaks)")
 sys.exit(0)

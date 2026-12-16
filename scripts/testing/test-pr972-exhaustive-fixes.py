@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -11,7 +12,9 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stdout, suppress
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
@@ -49,7 +52,7 @@ class PackageSkillByPath(unittest.TestCase):
         return skill
 
     def _run(self, cwd: Path, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, str(PACKAGE_SKILL), *args], cwd=cwd, capture_output=True, text=True, timeout=60)
+        return subprocess.run([sys.executable, str(PACKAGE_SKILL), *args], cwd=cwd, capture_output=True, text=True, timeout=60, check=False)
 
     def test_package_by_path_from_repo_root(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -81,13 +84,13 @@ class SyncDocsEndpoint(unittest.TestCase):
     def test_script_honours_caller_base_url_from_other_cwd(self):
         env = {**os.environ, "AIDB_BASE_URL": "http://127.0.0.1:9/caller"}
         with tempfile.TemporaryDirectory() as raw:
-            proc = subprocess.run(["bash", str(SYNC_SH), "--help"], cwd=raw, env=env, capture_output=True, text=True, timeout=60)
+            proc = subprocess.run(["bash", str(SYNC_SH), "--help"], cwd=raw, env=env, capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("Usage", proc.stdout)
 
     def test_script_default_docs_dir_is_repo_docs_not_cwd(self):
         with tempfile.TemporaryDirectory() as raw:
-            proc = subprocess.run(["bash", str(SYNC_SH), "--help"], cwd=raw, capture_output=True, text=True, timeout=60)
+            proc = subprocess.run(["bash", str(SYNC_SH), "--help"], cwd=raw, capture_output=True, text=True, timeout=60, check=False)
         self.assertIn(f"default: {REPO}/docs", proc.stdout)
 
     def test_dry_run_runs_script_and_passes_base_url(self):
@@ -121,17 +124,7 @@ class McpDirectoryFallback(unittest.TestCase):
     def _fetch(self, payload: str):
         mod = load(MCP_DIRECTORY, "mcp_directory_mod")
 
-        class Resp:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-            def read(self):
-                return payload.encode()
-
-        with mock.patch.object(mod.urllib.request, "urlopen", lambda *a, **k: Resp()):
+        with mock.patch.object(mod.urllib.request, "urlopen", side_effect=lambda *a, **k: io.BytesIO(payload.encode())):
             return mod.fetch_remote_catalog()
 
     def test_non_list_rejected(self):
@@ -145,7 +138,26 @@ class McpDirectoryFallback(unittest.TestCase):
         self.assertIsNone(self._fetch(json.dumps(["a", "b"])))
 
     def test_valid_list_accepted(self):
-        self.assertEqual(self._fetch(json.dumps({"servers": [{"id": "x"}]})), [{"id": "x"}])
+        entry = {"name": "nix-test"}
+        self.assertEqual(self._fetch(json.dumps({"servers": [entry]})), [entry])
+
+    def test_refresh_query_skips_bad_entries_and_falls_back(self):
+        mod = load(MCP_DIRECTORY, "mcp_directory_mod")
+        invalid = [{"name": 123}, {"name": "nix-invalid", "description": {"x": 1}}]
+        valid = {"name": "nix-remote", "description": "remote match"}
+        for catalogs, expected, request_count in (
+            ([[*invalid, valid]], "* nix-remote", 1),
+            ([invalid, [valid]], "* nix-remote", 2),
+            ([invalid, invalid], "* nixpkgs-mcp", 2),
+        ):
+            with self.subTest(catalogs=catalogs):
+                responses = [io.BytesIO(json.dumps(catalog).encode()) for catalog in catalogs]
+                output = io.StringIO()
+                with mock.patch.object(mod.urllib.request, "urlopen", side_effect=responses) as urlopen, redirect_stdout(output):
+                    self.assertEqual(mod.main(["--refresh", "--query", "nix"]), 0)
+                self.assertEqual(urlopen.call_count, request_count)
+                self.assertIn(expected, output.getvalue())
+                self.assertNotIn("nix-invalid", output.getvalue())
 
 
 class GenerateReviewUrlFlush(unittest.TestCase):
@@ -229,7 +241,7 @@ class _Recorder:
 class SyncDocsCredentialBinding(unittest.TestCase):
     """High: the stored AIDB bearer key is bound to the configured AIDB origin and never sent elsewhere."""
 
-    FIXTURE_TOKEN = "fixture-not-a-credential"
+    FIXTURE_TOKEN = "fixture-not-a-credential"  # noqa: S105
 
     def _run(self, *, base_url: str, aidb_port: str, extra_env: dict[str, str] | None = None, args: tuple[str, ...] = ()):
         with tempfile.TemporaryDirectory() as raw:
@@ -244,7 +256,7 @@ class SyncDocsCredentialBinding(unittest.TestCase):
             env.pop("AIDB_API_KEY", None)
             env.pop("AIDB_API_KEY_OVERRIDE", None)
             env.update(extra_env or {})
-            proc = subprocess.run(["bash", str(SYNC_SH), *args], env=env, capture_output=True, text=True, timeout=60)
+            proc = subprocess.run(["bash", str(SYNC_SH), *args], env=env, capture_output=True, text=True, timeout=60, check=False)
         self.assertNotIn(self.FIXTURE_TOKEN, proc.stdout + proc.stderr)
         return proc
 
@@ -288,7 +300,7 @@ class SyncDocsCredentialBinding(unittest.TestCase):
     def test_default_port_and_case_normalized_for_origin_compare(self):
         out = subprocess.run(
             ["bash", "-c", 'source "$1"; _origin "HTTP://Example.COM/x"; echo; _origin "http://example.com:80"',
-             "_", str(ORIGIN_LIB)], capture_output=True, text=True, timeout=30).stdout.split()
+             "_", str(ORIGIN_LIB)], capture_output=True, text=True, timeout=30, check=False).stdout.split()
         self.assertEqual(out[0], out[1])
 
 
@@ -342,7 +354,7 @@ class SyncDocsFailureStatus(unittest.TestCase):
                 env = {**os.environ, "AIDB_BASE_URL": f"http://127.0.0.1:{rec.port}", "AIDB_HOST": "127.0.0.1",
                        "AIDB_PORT": str(rec.port), "DOCS_DIR": str(docs), "AIDB_API_KEY_FILE": str(Path(raw) / "none")}
                 env.pop("AIDB_API_KEY", None)
-                return subprocess.run(["bash", str(SYNC_SH)], env=env, capture_output=True, text=True, timeout=60)
+                return subprocess.run(["bash", str(SYNC_SH)], env=env, capture_output=True, text=True, timeout=60, check=False)
         finally:
             rec.close()
 
@@ -377,7 +389,7 @@ class SyncDocsHealthAndListing(unittest.TestCase):
                     env = {**os.environ, "AIDB_BASE_URL": f"http://127.0.0.1:{rec.port}", "AIDB_HOST": "127.0.0.1",
                            "AIDB_PORT": str(rec.port), "DOCS_DIR": str(docs), "AIDB_API_KEY_FILE": str(Path(raw) / "none")}
                     env.pop("AIDB_API_KEY", None)
-                    return subprocess.run(["bash", str(SYNC_SH)], env=env, capture_output=True, text=True, timeout=60)
+                    return subprocess.run(["bash", str(SYNC_SH)], env=env, capture_output=True, text=True, timeout=60, check=False)
                 finally:
                     if undo:
                         undo()
@@ -425,10 +437,8 @@ class FeedbackLockRace(unittest.TestCase):
         gate = threading.Barrier(2)
 
         def gated_write(path, data):
-            try:
+            with suppress(threading.BrokenBarrierError):
                 gate.wait(timeout=1.5)
-            except threading.BrokenBarrierError:
-                pass
             original(path, data)
 
         vars(mod)["write_feedback_atomic"] = gated_write
@@ -484,7 +494,7 @@ class DocsLookupShowResolution(unittest.TestCase):
             if with_custom:
                 (custom / name).write_text("CUSTOM-COPY\n")
             return subprocess.run([sys.executable, str(dest / "docs_lookup.py"), "--docs", str(custom), "--show", name],
-                                  capture_output=True, text=True, timeout=60)
+                                  capture_output=True, text=True, timeout=60, check=False)
 
     def test_docs_dir_wins_over_repo_root(self):
         proc = self._run("ROOTFILE.md", with_custom=True)
@@ -513,6 +523,7 @@ class ProjectInitCommand(unittest.TestCase):
             proc = subprocess.run(
                 [str(REPO / "scripts" / "ai" / "aqd"), "workflows", "project-init", "--target", raw, "--objective", "x"],
                 capture_output=True, text=True, timeout=60,
+                check=False,
             )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("unknown_option", proc.stdout + proc.stderr)
@@ -533,8 +544,8 @@ class CollabRoundDelegationDir(unittest.TestCase):
 
     def test_explicit_override_wins(self):
         mod = load(COLLAB_ROUND, "aq_collab_round_mod2")
-        with mock.patch.dict(os.environ, {"AQ_DELEGATION_DIR": "/var/tmp/x-deleg"}):
-            self.assertEqual(mod._resolve_delegation_dir(), Path("/var/tmp/x-deleg"))
+        with mock.patch.dict(os.environ, {"AQ_DELEGATION_DIR": "/var/tmp/x-deleg"}):  # noqa: S108
+            self.assertEqual(mod._resolve_delegation_dir(), Path("/var/tmp/x-deleg"))  # noqa: S108
 
     def test_prompt_files_written_under_delegation_dir(self):
         mod = load(COLLAB_ROUND, "aq_collab_round_mod3")
@@ -571,11 +582,11 @@ class BaseNixActivation(unittest.TestCase):
                 (tmp / f"{name}.json").write_text(json.dumps(value))
                 args += ["--slurpfile", name, str(tmp / f"{name}.json")]
             proc = subprocess.run([*args, legacy + "\n" + program, str(tmp / "in.json")],
-                                  capture_output=True, text=True, timeout=30)
+                                  capture_output=True, text=True, timeout=30, check=False)
         assert proc.returncode == 0, proc.stderr
         return json.loads(proc.stdout)
 
-    LEGACY = {
+    LEGACY: ClassVar[dict[str, dict]] = {
         "mcp-nixos": {"command": "nix", "args": ["run", "github:utensils/mcp-nixos"]},
         "filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/repo"]},
         "git": {"command": "npx", "args": ["-y", "@cyanheads/git-mcp-server"]},
@@ -584,7 +595,7 @@ class BaseNixActivation(unittest.TestCase):
         "postgres": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-postgres", "postgresql://mcp@127.0.0.1:5432/mcp"]},
         "github": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"], "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "set-me"}},
     }
-    USER = {
+    USER: ClassVar[dict[str, dict]] = {
         "my-npx-tool": {"command": "npx", "args": ["-y", "@me/my-tool"]},
         "filesystem-docs": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/docs"]},
         "context7": {"command": "npx", "args": ["-y", "@upstash/context7-mcp"]},
@@ -718,7 +729,7 @@ print(json.dumps(out))
 
     def _run(self, *args: str, expect_ok: bool = True) -> subprocess.CompletedProcess:
         proc = subprocess.run([sys.executable, "-c", self.DRIVER, *args], cwd=self.root,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, timeout=120, check=False)
         if expect_ok:
             self.assertEqual(proc.returncode, 0, proc.stderr)
         return proc
@@ -743,7 +754,7 @@ print(json.dumps(out))
         for script in ("run_eval", "run_loop"):
             proc = subprocess.run([sys.executable, "-m", f"scripts.{script}", "--eval-set", "x.json", "--skill-path", ".",
                                    "--model", "m", "--runs-per-query", "0"],
-                                  cwd=self.root, capture_output=True, text=True, timeout=60)
+                                  cwd=self.root, capture_output=True, text=True, timeout=60, check=False)
             self.assertEqual(proc.returncode, 2, f"{script}: {proc.stderr}")
 
     def test_empty_eval_set_rejected(self):
@@ -779,7 +790,7 @@ class PackageSkillArchiveFidelity(unittest.TestCase):
             if umask is not None:
                 os.umask(umask)
         return subprocess.run([sys.executable, str(PACKAGE_SKILL), str(skill), str(out)], capture_output=True, text=True,
-                              timeout=60, preexec_fn=preexec)
+                              timeout=60, preexec_fn=preexec, check=False)
 
     @unittest.skipIf(os.geteuid() == 0, "root reads mode-000 files")
     def test_unreadable_file_fails_and_names_the_path(self):
@@ -849,7 +860,7 @@ class PackageSkillArchiveFidelity(unittest.TestCase):
 class AqTradingCredentialBinding(unittest.TestCase):
     """Codex round 2: the stored coordinator key is bound to its configured origin; --tools only reads the catalog."""
 
-    FIXTURE_TOKEN = "fixture-not-a-credential-coord"
+    FIXTURE_TOKEN = "fixture-not-a-credential-coord"  # noqa: S105
 
     def _run(self, rec, *, url: bool, extra_env: dict[str, str] | None = None):
         with tempfile.TemporaryDirectory() as raw:
@@ -862,7 +873,7 @@ class AqTradingCredentialBinding(unittest.TestCase):
             else:
                 env["HYBRID_PORT"] = str(rec.port)
             env.update(extra_env or {})
-            proc = subprocess.run(["bash", str(AQ_TRADING), "--tools"], env=env, capture_output=True, text=True, timeout=60)
+            proc = subprocess.run(["bash", str(AQ_TRADING), "--tools"], env=env, capture_output=True, text=True, timeout=60, check=False)
         self.assertNotIn(self.FIXTURE_TOKEN, proc.stdout + proc.stderr)
         return proc
 
@@ -897,7 +908,7 @@ class AqTradingCredentialBinding(unittest.TestCase):
 class SyncDocsTransport(unittest.TestCase):
     """Codex round 2: large documents, token-free argv, and 2xx-only success."""
 
-    FIXTURE_TOKEN = "fixture-argv-canary"
+    FIXTURE_TOKEN = "fixture-argv-canary"  # noqa: S105
 
     def _sync(self, files: dict[str, str], *, post_status: int = 200, stub_curl: bool = False,
               stub_body: str | None = None, home: Path | None = None, location: str | None = None):
@@ -917,7 +928,7 @@ class SyncDocsTransport(unittest.TestCase):
                 env.pop("AIDB_API_KEY", None)
                 argv_log = tmp / "argv.log"
                 if stub_curl:
-                    real = subprocess.run(["bash", "-c", "command -v curl"], capture_output=True, text=True).stdout.strip()
+                    real = subprocess.run(["bash", "-c", "command -v curl"], capture_output=True, text=True, check=False).stdout.strip()
                     bindir = tmp / "bin"
                     bindir.mkdir()
                     stub = bindir / "curl"
@@ -927,7 +938,7 @@ class SyncDocsTransport(unittest.TestCase):
                     env["PATH"] = f"{bindir}:{env['PATH']}"
                 if home is not None:
                     env["HOME"] = str(home)
-                proc = subprocess.run(["bash", str(SYNC_SH)], env=env, capture_output=True, text=True, timeout=120)
+                proc = subprocess.run(["bash", str(SYNC_SH)], env=env, capture_output=True, text=True, timeout=120, check=False)
                 if argv_log.exists():
                     argv_text = argv_log.read_text()
         finally:
@@ -957,7 +968,7 @@ class SyncDocsTransport(unittest.TestCase):
         self.assertIn(f"Bearer {self.FIXTURE_TOKEN}", [h for h in rec.seen if h], "the credential must still reach the origin")
 
     def test_redirect_with_nonempty_body_is_a_failure(self):
-        proc, rec, _ = self._sync({"a.md": "# a\n"}, post_status=302)
+        proc, _rec, _ = self._sync({"a.md": "# a\n"}, post_status=302)
         self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("1 failed", proc.stdout + proc.stderr)
 
@@ -980,7 +991,7 @@ class SyncDocsTransport(unittest.TestCase):
             (home / ".curlrc").write_text("location\n")
             other = _Recorder()
             try:
-                proc, rec, _ = self._sync({"a.md": "# a\n"}, post_status=307, home=home,
+                proc, _rec, _ = self._sync({"a.md": "# a\n"}, post_status=307, home=home,
                                           location=f"http://127.0.0.1:{other.port}/steal")
             finally:
                 other.close()

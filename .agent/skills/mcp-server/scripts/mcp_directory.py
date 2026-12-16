@@ -15,8 +15,7 @@ import argparse
 import json
 import urllib.error
 import urllib.request
-from typing import Iterable, List
-
+from collections.abc import Iterable
 
 FALLBACK_DATA = [
     {
@@ -51,10 +50,12 @@ REMOTE_ENDPOINTS = [
 ]
 
 
-def fetch_remote_catalog() -> List[dict] | None:
+def fetch_remote_catalog() -> list[dict] | None:
     for url in REMOTE_ENDPOINTS:
+        if not url.startswith(("https://", "http://")):
+            raise ValueError(f"unsupported URL scheme: {url}")
         try:
-            with urllib.request.urlopen(url, timeout=5) as response:  # nosec B310
+            with urllib.request.urlopen(url, timeout=5) as response:  # nosec B310  # noqa: S310
                 payload = response.read(2 * 1024 * 1024).decode()
         except (urllib.error.URLError, TimeoutError, UnicodeDecodeError):
             continue
@@ -65,9 +66,16 @@ def fetch_remote_catalog() -> List[dict] | None:
             continue
 
         candidate = data.get("servers") if isinstance(data, dict) else data
-        # A non-list, an empty list or non-object entries fall through to the next endpoint, then the snapshot.
-        if isinstance(candidate, list) and candidate and all(isinstance(item, dict) for item in candidate):
-            return candidate
+        if not isinstance(candidate, list):
+            continue
+        entries = [
+            item for item in candidate
+            if isinstance(item, dict)
+            and isinstance(item.get("name"), str) and item["name"]
+            and isinstance(item.get("description", ""), str)
+        ]
+        if entries:
+            return entries
     return None
 
 

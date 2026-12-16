@@ -215,14 +215,16 @@ for wrapper in ("delegate-to-codex", "delegate-to-claude", "delegate-to-gemini",
     if p.is_file() and not re.search(r"review\w*[^\n]{0,80}edit|edit[^\n]{0,80}review", p.read_text(encoding="utf-8", errors="replace")):
         warn(f"scripts/ai/{wrapper}: no explicit reviewer-must-not-edit guard found (structural defense; dispatch sites are checked above)")
 ad = ROOT / "scripts/ai/aq-delegate"
-if ad.is_file():
-    text = ad.read_text(encoding="utf-8", errors="replace")
-    m = re.search(r"^\s*codex\)\s*\n(.*?)^\s*;;", text, re.S | re.M)
-    bare = re.search(r"\"\$bin\"\s+(?!exec\b)", m.group(1)) if m else None
-    if bare:
-        fail("scripts/ai/aq-delegate: bare `codex <task>` invocation (starts the TUI); use `codex exec`")
-    else:
+text = ad.read_text(encoding="utf-8", errors="replace") if ad.is_file() else ""
+m = re.search(r"^\s*codex\)\s*\n(.*?)^\s*;;", text, re.S | re.M)
+if not m:
+    fail("scripts/ai/aq-delegate: Codex dispatch case not found")
+else:
+    subcommands = re.findall(r'^\s*"\$bin"[ \t]+(\S+)', m.group(1), re.M)
+    if subcommands and all(command == "exec" for command in subcommands):
         ok("aq-delegate runs codex via `codex exec` only")
+    else:
+        fail("scripts/ai/aq-delegate: Codex dispatch must invoke `codex exec`")
 
 # ---------------------------------------------------------------- 5. host-only (WARN)
 def host_checks():
