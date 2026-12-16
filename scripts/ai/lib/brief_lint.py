@@ -5,6 +5,7 @@ import fnmatch
 import glob
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -27,7 +28,17 @@ def could_match_under(pattern: str, prefix: str) -> bool:
     return True
 
 
-def validate(prompt: str, mode: str, root: Path) -> None:
+def exists_in_base(root: Path, base: str, pattern: str, globbed: bool) -> bool:
+    """Existence of a path (or glob) in the commit the worktree is created from."""
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
+    if not globbed:
+        return git("cat-file", "-e", f"{base}:{pattern}").returncode == 0
+    names = git("ls-tree", "-r", "--name-only", base).stdout.splitlines()
+    return any(fnmatch.fnmatchcase(name, pattern) for name in names)
+
+
+def validate(prompt: str, mode: str, root: Path, base: str = "") -> None:
     if not prompt.strip():
         raise ValueError("provide a non-empty brief")
     if mode != "plan":
@@ -40,11 +51,13 @@ def validate(prompt: str, mode: str, root: Path) -> None:
     for number, line in enumerate(prompt.splitlines(), 1):
         if mode == "safe":
             for clause in re.split(
-                    r"[;.!?]|\b(?:but|then)\b", re.sub(r"(-C\s+)\.(?=\s)", r"\1_", line), flags=re.I):
+                    r"[;!?]|\.(?=\s|$)|\b(?:but|then)\b", re.sub(r"(-C\s+)\.(?=\s)", r"\1_", line), flags=re.I):
                 for command in re.finditer(r"\bgit" + GIT_OPTS + r"\s+(merge|fetch|pull|push)\b", clause, re.I):
                     prefix = clause[:command.start()]
-                    negated = (r"\b(do not|don't|never)\s+(?:(?:run|use|execute)\s+)?`*"
-                               r"(?:git\b[^,`]*`*\s*(?:,|\bor\b|\band\b|\bnor\b)\s*`*)*$")
+                    # A prohibition ("do not", "never", ...) covers the rest of its clause, so every
+                    # item of a comma/or list is prohibited unless the list restarts with "and run".
+                    negated = (r"\b(?:do not|don't|never|must not)\b"
+                               r"(?!.*\b(?:and|but)\s+(?:then\s+)?(?:run|execute)\b)[^.;!?]*$")
                     if not re.search(negated, prefix, re.I):
                         raise ValueError(f"line {number}: remove git mutation from safe brief")
         stripped = line.strip()
@@ -72,6 +85,8 @@ def validate(prompt: str, mode: str, root: Path) -> None:
             is_new = re.match(r"^\s*(?:\(NEW\)|NEW\b)", line[entry.end():])
             if "*" in entry[1] or is_new:
                 exists = True
+            elif base:
+                exists = exists_in_base(root, base, entry[1], literal != entry[1])
             elif literal != entry[1]:
                 exists = bool(glob.glob(entry[1], root_dir=root))
             else:
@@ -84,11 +99,12 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", required=True, choices=("safe", "full-auto", "plan"))
     parser.add_argument("--repo-root", required=True, type=Path)
+    parser.add_argument("--base-ref", default="", help="commit the dispatch worktree is created from")
     parser.add_argument("--prompt-file", type=Path)
     args = parser.parse_args()
     try:
         prompt = args.prompt_file.read_text(encoding="utf-8") if args.prompt_file else sys.stdin.read()
-        validate(prompt, args.mode, args.repo_root)
+        validate(prompt, args.mode, args.repo_root, args.base_ref)
     except (ValueError, OSError) as error:
         print(f"brief lint: {error}", file=sys.stderr)
         return 2

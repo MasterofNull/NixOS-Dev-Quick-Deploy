@@ -86,7 +86,7 @@ $ echo $?
 
 ## Review round fixes (codex-20261216-105515-j1ozst)
 
-Four independent-review probes, run against the pre-fix `git show HEAD:scripts/ai/lib/brief_lint.py` and the fixed file (exit 0 = accepted, 2 = rejected). Expected: 1 accept, 2 reject, 3 accept, 4 accept.
+Four independent-review probes, run against the pre-fix `git show HEAD:scripts/ai/lib/brief_lint.py` and the fixed file. Pre-fix revision: parent of ccee2023 (`3aa46e754`), i.e. `git show 3aa46e754:scripts/ai/lib/brief_lint.py > old.py`; command per probe: `printf '%s' "<brief>" | python3 <old.py|scripts/ai/lib/brief_lint.py> --mode safe --repo-root .; echo exit=$?` (exit 0 = accepted, 2 = rejected). Expected: 1 accept, 2 reject, 3 accept, 4 accept.
 
 Probe 1: `Do not run `git fetch origin` or `git push origin`.`
 ```console
@@ -113,6 +113,35 @@ Probe 4: `## Owned Paths
 pre-fix: exit=2 brief lint: line 2: scripts/ai/delegate-to-code[x] is missing; mark new paths (NEW)
 post-fix: exit=0
 ```
+
+```console
+$ python3 scripts/testing/test-brief-lint.py
+PASS brief lint CLI and Codex wrapper integration
+```
+
+## Review round 2 fixes (head ccee2023729f7ff4cd25ed3d95e34834341be41b)
+
+Pre-fix revision for all probes below: `ccee2023729f7ff4cd25ed3d95e34834341be41b`
+(`git show ccee2023729f7ff4cd25ed3d95e34834341be41b:scripts/ai/lib/brief_lint.py > old.py`).
+Command: `printf '%s' "<brief>" | python3 <old.py|scripts/ai/lib/brief_lint.py> --mode safe --repo-root .; echo exit=$?`
+
+Probe 5: `Run git -C ./scripts push origin main.`
+```console
+pre-fix: exit=0
+post-fix: exit=2 brief lint: line 1: remove git mutation from safe brief
+```
+
+Probe 6: `Do not commit, merge, or run git push.`
+```console
+pre-fix: exit=2 brief lint: line 1: remove git mutation from safe brief
+post-fix: exit=0
+```
+
+Also post-fix: `Run git -C ../repo push origin main`, `Run git --git-dir=./x/.git push origin main` and `Do not commit. Run git push.` exit 2.
+
+Owned-path existence in isolated dispatch is now checked against the worktree base commit
+(`delegate-to-codex` resolves it as `wt_create` does and passes `--base-ref`; shared mode keeps the checkout check).
+Covered by `scripts/testing/test-brief-lint.py` (`brief.md` absent from base: exit 2 isolated, exit 0 with `--shared`).
 
 ```console
 $ python3 scripts/testing/test-brief-lint.py

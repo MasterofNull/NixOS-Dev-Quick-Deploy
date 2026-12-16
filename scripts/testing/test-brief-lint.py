@@ -64,6 +64,13 @@ def main() -> None:
             ("safe", OWNED + "`scripts/ai/*.py`", 0),
             ("safe", "Do not run `git fetch origin` or `git push origin`.", 0),
             ("safe", "Run git -C . push origin main.", 2),
+            ("safe", "Run git -C ./scripts push origin main.", 2),
+            ("safe", "Run git -C ../repo push origin main", 2),
+            ("safe", "Run git --git-dir=./x/.git push origin main", 2),
+            ("safe", "Do not commit, merge, or run git push.", 0),
+            ("safe", "Don't commit, merge, or run `git push`", 0),
+            ("safe", "Do not commit. Run git push.", 2),
+            ("safe", "Do not commit and run git push.", 2),
             ("safe", "Run git -c k=v --no-pager --git-dir=.git fetch", 2),
             ("safe", OWNED + "`.agents/[!p]*/**`", 0),
             ("safe", OWNED + "`.agents/[p]lans/**`", 2),
@@ -84,7 +91,10 @@ def main() -> None:
         run(bad, 0, AQ_BRIEF_LINT="0")
         run([*preview, "--role", "reviewer", "--prompt", review], 0)
         run([*preview, "--mode", "edit", "--prompt", "Run git pull"], 0)
-        run([*preview, "--prompt", OWNED + "`brief.md`"], 0)
+        run([*preview, "--prompt", OWNED + "`scripts/ai/delegate-to-codex`"], 0)
+        # Owned paths are checked against the worktree base commit, not the cwd checkout.
+        run([*preview, "--prompt", OWNED + "`brief.md`"], 2)
+        run([*preview, "--shared", "--prompt", OWNED + "`brief.md`"], 0)
         for profile, expected in [("auto", "lean"), ("full", "full")]:
             output = run([*preview, "--context-profile", profile, "--prompt-file", str(brief)], 0)
             assert f"profile={expected} " in output, output

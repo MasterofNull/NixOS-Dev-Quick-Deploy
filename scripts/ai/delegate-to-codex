@@ -847,8 +847,27 @@ case "${SUBCMD:-}" in
             elif [[ "$MODE" == edit ]]; then
                 lint_mode=full-auto
             fi
+            # Isolated dispatch creates its worktree from this base (mirrors wt_create), so owned
+            # paths must be checked against it, not against whatever the checkout has on disk.
+            lint_base=()
+            if [[ "$SHARED_MODE" != "true" ]]; then
+                _lb=""
+                if [[ -n "${AQ_DELEGATE_BASE:-}" ]]; then
+                    _lb="$(git -C "$REPO_ROOT" rev-parse --verify "${AQ_DELEGATE_BASE}^{commit}" 2>/dev/null)" || _lb=""
+                fi
+                if [[ -z "$_lb" ]]; then
+                    _om="$(git -C "$REPO_ROOT" rev-parse --verify 'origin/main^{commit}' 2>/dev/null)" || _om=""
+                    if [[ -n "$_om" ]] && git -C "$REPO_ROOT" merge-base --is-ancestor HEAD "$_om" 2>/dev/null; then
+                        _lb="$_om"
+                    else
+                        _lb="$(git -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}' 2>/dev/null)" || _lb=""
+                    fi
+                fi
+                [[ -z "$_lb" ]] || lint_base=(--base-ref "$_lb")
+            fi
             printf '%s' "$PROMPT" | python3 "${LIB_DIR}/brief_lint.py" --mode "$lint_mode" \
-                --repo-root "${AQ_DELEGATE_CWD:-$REPO_ROOT}" || exit 2
+                --repo-root "$([[ ${#lint_base[@]} -gt 0 ]] && echo "$REPO_ROOT" || echo "${AQ_DELEGATE_CWD:-$REPO_ROOT}")" \
+                "${lint_base[@]}" || exit 2
         fi
         if [[ "$PRINT_PROMPT" == "true" ]]; then
             _pp="$(resolve_context_profile "$CONTEXT_PROFILE" "$ROLE" "$PROMPT")"
