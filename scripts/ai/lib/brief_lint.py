@@ -1,10 +1,30 @@
 #!/usr/bin/env python3
 # Check a delegation brief locally before allocating a worktree or model tokens.
 import argparse
+import fnmatch
+import glob
 import os
 import re
 import sys
 from pathlib import Path
+
+GIT_OPTS = (r"(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|super-prefix|config-env)(?:=|\s+)\S+"
+            r"|--[\w-]+(?:=\S+)?|-\w))*")
+UNITS = re.compile(r"\[!?\]?[^\]]*\]|[*?]|.", re.S)
+
+
+def could_match_under(pattern: str, prefix: str) -> bool:
+    """True if the fnmatch pattern can match some string beginning with prefix."""
+    units = UNITS.findall(pattern)
+    for index, char in enumerate(prefix):
+        if index >= len(units):
+            return False
+        unit = units[index]
+        if unit == "*":
+            return True
+        if not fnmatch.fnmatchcase(char, unit):
+            return False
+    return True
 
 
 def validate(prompt: str, mode: str, root: Path) -> None:
@@ -19,11 +39,12 @@ def validate(prompt: str, mode: str, root: Path) -> None:
     fence = 0
     for number, line in enumerate(prompt.splitlines(), 1):
         if mode == "safe":
-            for clause in re.split(r"[;.!?]|\b(?:but|then)\b", line, flags=re.I):
-                for command in re.finditer(r"\bgit\s+(merge|fetch|pull|push)\b", clause, re.I):
+            for clause in re.split(
+                    r"[;.!?]|\b(?:but|then)\b", re.sub(r"(-C\s+)\.(?=\s)", r"\1_", line), flags=re.I):
+                for command in re.finditer(r"\bgit" + GIT_OPTS + r"\s+(merge|fetch|pull|push)\b", clause, re.I):
                     prefix = clause[:command.start()]
                     negated = (r"\b(do not|don't|never)\s+(?:(?:run|use|execute)\s+)?`*"
-                               r"(?:git\s+\w+`*\s*(?:,|\bor\b|\band\b|\bnor\b)\s*`*)*$")
+                               r"(?:git\b[^,`]*`*\s*(?:,|\bor\b|\band\b|\bnor\b)\s*`*)*$")
                     if not re.search(negated, prefix, re.I):
                         raise ValueError(f"line {number}: remove git mutation from safe brief")
         stripped = line.strip()
@@ -46,10 +67,16 @@ def validate(prompt: str, mode: str, root: Path) -> None:
             literal = re.split(r"[*?\[]", entry[1], maxsplit=1)[0]
             if mode == "safe" and (path.is_relative_to(".agents/plans") or (
                     # aq-land matches owned globs with fnmatchcase, where * also spans "/".
-                    literal != entry[1] and ".agents/plans/".startswith(literal))):
+                    literal != entry[1] and could_match_under(entry[1], ".agents/plans/"))):
                 raise ValueError(f"line {number}: remove protected plan path {path}")
-            if ("*" not in entry[1] and not re.match(r"^\s*(?:\(NEW\)|NEW\b)", line[entry.end():])
-                    and not (root / path).exists()):
+            is_new = re.match(r"^\s*(?:\(NEW\)|NEW\b)", line[entry.end():])
+            if "*" in entry[1] or is_new:
+                exists = True
+            elif literal != entry[1]:
+                exists = bool(glob.glob(entry[1], root_dir=root))
+            else:
+                exists = (root / path).exists()
+            if not exists:
                 raise ValueError(f"line {number}: {path} is missing; mark new paths (NEW)")
 
 

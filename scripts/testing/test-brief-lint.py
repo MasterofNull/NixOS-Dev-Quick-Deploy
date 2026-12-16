@@ -62,6 +62,14 @@ def main() -> None:
             ("safe", OWNED + "`*/plans/**`", 2),
             ("safe", OWNED + "`scripts/**`", 0),
             ("safe", OWNED + "`scripts/ai/*.py`", 0),
+            ("safe", "Do not run `git fetch origin` or `git push origin`.", 0),
+            ("safe", "Run git -C . push origin main.", 2),
+            ("safe", "Run git -c k=v --no-pager --git-dir=.git fetch", 2),
+            ("safe", OWNED + "`.agents/[!p]*/**`", 0),
+            ("safe", OWNED + "`.agents/[p]lans/**`", 2),
+            ("safe", OWNED + "`brie[f].md`", 0),
+            ("safe", OWNED + "`brief.m?`", 0),
+            ("safe", OWNED + "`brie[x].md`", 2),
         ]:
             run([*LINT, "--mode", mode, "--repo-root", tmp], status, prompt)
 

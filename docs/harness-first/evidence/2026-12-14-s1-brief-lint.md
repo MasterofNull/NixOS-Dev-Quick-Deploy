@@ -83,3 +83,38 @@ PASS brief lint CLI and Codex wrapper integration
 $ echo $?
 0
 ```
+
+## Review round fixes (codex-20261216-105515-j1ozst)
+
+Four independent-review probes, run against the pre-fix `git show HEAD:scripts/ai/lib/brief_lint.py` and the fixed file (exit 0 = accepted, 2 = rejected). Expected: 1 accept, 2 reject, 3 accept, 4 accept.
+
+Probe 1: `Do not run `git fetch origin` or `git push origin`.`
+```console
+pre-fix: exit=2 brief lint: line 1: remove git mutation from safe brief
+post-fix: exit=0
+```
+
+Probe 2: `Run git -C . push origin main.`
+```console
+pre-fix: exit=0
+post-fix: exit=2 brief lint: line 1: remove git mutation from safe brief
+```
+
+Probe 3: `## Owned Paths
+- `.agents/[!p]*/**``
+```console
+pre-fix: exit=2 brief lint: line 2: remove protected plan path .agents/[!p]*/**
+post-fix: exit=0
+```
+
+Probe 4: `## Owned Paths
+- `scripts/ai/delegate-to-code[x]``
+```console
+pre-fix: exit=2 brief lint: line 2: scripts/ai/delegate-to-code[x] is missing; mark new paths (NEW)
+post-fix: exit=0
+```
+
+```console
+$ python3 scripts/testing/test-brief-lint.py
+PASS brief lint CLI and Codex wrapper integration
+```
