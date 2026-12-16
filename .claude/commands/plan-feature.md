@@ -1,3 +1,7 @@
+---
+description: Build a plan file in .agents/plans/ for a feature or slice, with aq-frontier context, tasks, validation and rollback. Use before implementing a non-trivial change.
+argument-hint: [feature-or-slice]
+---
 <!--
 Skill: plan-feature
 Role: architect
@@ -5,10 +9,6 @@ Inputs: feature or slice description
 Outputs: plan file in .agents/plans/
 Example: /plan-feature "add dark mode support"
 -->
----
-description: Build implementation plan for a feature/slice
-argument-hint: [feature-or-slice]
----
 
 # Plan Feature
 

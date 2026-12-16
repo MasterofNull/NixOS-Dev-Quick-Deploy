@@ -1527,3 +1527,7 @@ Down at write time: codex (provider cooldown to 2026-11-25T10:42:05Z), gemini (q
 - [ ] codex: buy-in review of .agents/plans/agentic-platform-foundation-20261204/DESIGN.md (worktree platform-foundation-20261204) after its session chain completes
 - [ ] gemini: buy-in review of agentic-platform-foundation DESIGN.md on return (~2026-12-08T17:40Z)
 - [ ] non-codex lane (sonnet/local): retro review of the per-file test timeout change merged inside #938 (codex-authored, codex-reviewed = self-review)
+- [ ] gemini: catch-up review of security advisory catalog PRD rev3 (PLAN_READY 2026-12-09; Codex author, Sonnet+Qwen reviewed) .agents/plans/security-advisory-catalog-20261209/PRD-rev3.md; quota resets ~2026-12-13 (2026-12-09)
+- [ ] gemini: advisory review of tool-parity changes (branch worktree-tool-parity-eval-20261209) on return (2026-12-09)
+- [ ] codex (after ~12:40 PST reset): alternating-model review of ouroboros fix/calamares-wayland-launcher 0619a13 (Sonnet LD_LIBRARY_PATH scoping); also security-catalog slice 1 (Sonnet-finished) and tool-parity fixes if local Qwen flags concerns (2026-12-09)
+- [ ] ouroboros installer PRD follow-up: pkexec authorizes /usr/bin/env under com.github.pkexec.run, losing upstream io.calamares.calamares binding; design root-side helper with own polkit policy (Low, REVIEW-launcher-sonnet.md) (2026-12-09)

@@ -1,9 +1,11 @@
 ---
 name: rea-reverse-engineering
-description: Reverse engineering and binary/application deep analysis workflow based on REA (Reverse Engineer Anything).
+description: "BLOCKED: no runnable rea executable on this host (upstream @morluto/rea is macOS/Hopper-only). Reverse-engineering workflow (JS/Electron, .NET, native binaries under a bwrap no-net sandbox) to use only after the intake is re-opened and a Linux-capable server is packaged."
 ---
 
 # REA: Reverse Engineer Anything Skill
+
+> **STATUS: BLOCKED (as of 2026-12-09).** The registry candidate state is `blocked-missing-package`; `scripts/ai/mcp-rea-sandboxed` rejects at the admission gate, and the `rea` MCP server fails to connect. Root cause (docs/harness-first/evidence/2026-11-07-gate-lane-findings.md, item 6): nothing installs a `rea` executable, and the upstream npm package `@morluto/rea` is reverse-engineering automation for Hopper Disassembler. It needs macOS 12+ and the proprietary Hopper app, has no Linux package, does not expose the allowlisted tools below, and the recorded integrity pin matches neither the tarball nor npm's sha512. Do not try to run the commands in this skill until a Linux-capable REA server is packaged with a correct pin and an end-to-end launch test; the owner decides whether to drop the `rea` MCP entries or name a replacement. This skill is kept as the intended workflow, not a working one.
 
 ## Purpose
 
@@ -42,9 +44,9 @@ Audit candidate status:
 scripts/ai/aq-capability-intake audit rea-reverse-engineering --json
 ```
 
-Inspect an Electron / JavaScript target:
+Launcher (once unblocked): `scripts/ai/mcp-rea-sandboxed <cmd...>` is a launcher, not an analyzer CLI. It runs the admission gate, then execs `<cmd...>` inside `aq-confine --profile readonly-analysis --net none --scratch`. The MCP entry runs it as `mcp-rea-sandboxed rea --transport stdio`. The `analyze_*` names above are MCP tools served by the REA server, not subcommands of the launcher:
 ```bash
-scripts/ai/mcp-rea-sandboxed analyze-javascript-application /path/to/extracted-app --json
+scripts/ai/mcp-rea-sandboxed rea --transport stdio   # starts the MCP server (blocked today)
 ```
 
 ## References

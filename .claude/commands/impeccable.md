@@ -1,3 +1,7 @@
+---
+description: Frontend design intelligence (audit, critique, polish, craft, animate, colorize, typeset, bolder, quieter, overdrive) using the impeccable design references. Use for UI/UX quality work on frontend code.
+argument-hint: [audit|critique|polish|craft|animate|colorize|typeset|bolder|quieter|overdrive] [path-or-brief]
+---
 <!--
 Skill: impeccable
 Role: implementer
@@ -5,6 +9,7 @@ Inputs: command, target path, design brief
 Outputs: design audit, critique, or implementation
 Example: /impeccable polish src/components/Button.tsx
 -->
+
 # /impeccable — Frontend Design Intelligence Command
 
 ## Trigger
@@ -13,6 +18,9 @@ Example: /impeccable polish src/components/Button.tsx
 ## Description
 Invokes the impeccable frontend design agent. Applies production-grade design
 intelligence from the impeccable skill system (typography, color, motion, UX).
+
+## Harness tool
+The MCP tool `impeccable_design` (hybrid-coordinator) runs the same design intelligence; the CLI/HTTP sequence below is the agent-agnostic equivalent.
 
 ## Prerequisites
 Before executing any design sub-command:
@@ -102,7 +110,7 @@ audit, critique, polish, craft, animate, colorize, typeset, layout,
 shape, brand, product, heuristics-scoring, personas, delight, overdrive
 
 ## Skill File
-`.claude/skills/impeccable/SKILL.md`
+`.agent/skills/impeccable/SKILL.md`
 
 ## Source
 https://github.com/pbakaus/impeccable (Apache 2.0)

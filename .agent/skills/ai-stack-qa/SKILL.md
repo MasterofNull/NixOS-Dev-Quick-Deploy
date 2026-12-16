@@ -1,6 +1,6 @@
 ---
 name: ai-stack-qa
-description: QA workflow for the NixOS-Dev-Quick-Deploy AI stack. Use when running health checks, smoke tests, or phase verification on the local AI stack.
+description: QA and health-verification workflow for the local AI stack (aq-qa phases, declarative unit/endpoint health check, runtime diagnosis loop, per-service probes, pre-commit syntax checks). Use after a deploy or restart, when a service fails, before delegating work, or before committing AI stack changes.
 ---
 
 # Skill: ai-stack-qa
@@ -41,10 +41,21 @@ python3 scripts/ai/aq-runtime-act --brief
 python3 scripts/ai/aq-runtime-remediate
 ```
 
+### 1.5 Declarative unit + endpoint health check (absorbed from health-monitoring)
+```bash
+scripts/health/system-health-check.sh               # unit + endpoint status, one OK/FAIL line each
+scripts/health/system-health-check.sh --detailed    # also -v; adds per-unit detail (only flag it parses)
+scripts/health/system-health-check.sh --detailed | tee /tmp/health.log   # attach to issue reports
+```
+- Healthy = exit 0 and the final line `Declarative health check passed.`; non-zero exit = a required unit/endpoint failed (inspect the FAIL lines, then `journalctl -u <unit>`).
+- Use it after `nixos-quick-deploy.sh` or `aq-deploy-current`, before filing a bug (baseline), and as a CI gate.
+- It checks ai-stack.target and the AI units (aidb, hybrid, ralph, aider, otel, switchboard, qdrant, llama-cpp, embed, postgres, redis-mcp, dashboard, prometheus). There is no `--fix` mode and no Flatpak/Ollama/MindsDB/Goose sections (the old health-monitoring skill documented a retired script version).
+- Verify the stack before delegating (absorbed from system_bootstrap): `python3 .agent/skills/ai-stack-qa/scripts/bootstrap_verify.py [--skip-health] [--skip-qa]` runs the health check then `aq-qa 0`.
+
 ### 2. Comprehensive health check — use when aq-qa isn't enough
 ```bash
-bash scripts/ai-stack-health.sh
-bash scripts/check-mcp-health.sh
+bash scripts/ai/ai-stack-health.sh            # or scripts/testing/check-ai-stack-health.sh
+bash scripts/testing/check-mcp-health.sh
 ```
 
 ### 3. Service-specific checks
@@ -52,7 +63,7 @@ bash scripts/check-mcp-health.sh
 # AIDB
 curl -sf http://127.0.0.1:8002/health | python3 -m json.tool
 AIDB_API_KEY=$(cat /run/secrets/aidb_api_key | tr -d '\n') \
-  bash scripts/import-agent-instructions.sh
+  bash scripts/data/import-agent-instructions.sh
 
 # Hybrid coordinator
 curl -sf http://127.0.0.1:8003/health | python3 -m json.tool
@@ -65,7 +76,7 @@ curl -sf http://127.0.0.1:8080/health
 curl -sf http://127.0.0.1:6333/collections | python3 -m json.tool
 
 # Redis
-redis-cli ping && redis-cli info server | grep redis_version
+redis-cli ping && redis-cli info server | rg redis_version
 
 # PostgreSQL
 psql -U ai_user -d aidb -c '\dt'
@@ -112,12 +123,11 @@ python3 scripts/ai/aq-system-act --task "tool not available: <name>"
 6. Escalate `aq-context-card` from `brief` to `standard` or `deep` only when a specific layer still has a concrete gap.
 7. Only open full logs if the phase runner or diagnostic loop reports a FAIL.
 8. Trust exit codes — don't re-run checks after a pass.
-7. When changing planner or runtime diagnosis behavior, run:
+9. When changing planner or runtime diagnosis behavior, run the runtime tests (the former `check-runtime-incident-tooling.sh` wrapper no longer exists):
 ```bash
-scripts/testing/check-runtime-incident-tooling.sh
+python3 scripts/testing/test-aq-report-runtime-actions.py
+aq-qa 2
 ```
-This wrapper now covers planner fixtures, diagnosis classifications, `aq-qa` runtime-phase integration, and the remediation runner.
-It also covers the context-card progressive-disclosure tooling, so onboarding and incident-entry guidance stay cheap and tested.
 Use `aq-runtime-remediate` in dry-run first; only pass `--execute` when the selected action matches the current host state.
 Execution is bounded by `config/runtime-remediation-policy.json`; update that policy before broadening any automatic command families.
 Use `config/runtime-remediation-catalog.json` to tune `risk`, `requires_sudo`, and `safe_in_live_session` on specific remediation paths before changing runner logic.
@@ -157,10 +167,11 @@ When you want one entrypoint across runtime, capability, and broader bootstrap w
 ## AIDB Import (Phase 11.2)
 After AIDB restarts (to pick up schema migration):
 ```bash
+# Owner act (sudo/systemctl): give the owner this exact command, do not run it yourself
 sudo systemctl restart ai-aidb.service
-sleep 5
+# then, after ~5 s:
 AIDB_API_KEY=$(cat /run/secrets/aidb_api_key | tr -d '\n') \
-  bash scripts/import-agent-instructions.sh
+  bash scripts/data/import-agent-instructions.sh
 ```
 
 ## Port Reference

@@ -47,8 +47,30 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 PLANS = REPO / ".agents" / "plans"
 SCRIPTS = REPO / "scripts" / "ai"
-OUTPUTS = REPO / ".agents" / "delegation" / "outputs"
-DELEGATION_REGISTRY = REPO / ".agents" / "delegation" / "registry.jsonl"
+
+
+def _resolve_delegation_dir() -> Path:
+    """Shared delegation dir (same resolution as scripts/ai/lib/delegation-dir.sh): AQ_DELEGATION_DIR,
+    else the MAIN worktree's .agents/delegation, so a linked worktree sees the registry and outputs
+    that delegate-to-* write."""
+    explicit = os.environ.get("AQ_DELEGATION_DIR")
+    if explicit:
+        return Path(explicit)
+    try:
+        common = subprocess.run(
+            ["git", "-C", str(REPO), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True, check=True, timeout=10,
+        ).stdout.strip()
+        if common:
+            return Path(common).parent / ".agents" / "delegation"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return REPO / ".agents" / "delegation"
+
+
+DELEGATION_DIR = _resolve_delegation_dir()
+OUTPUTS = DELEGATION_DIR / "outputs"
+DELEGATION_REGISTRY = DELEGATION_DIR / "registry.jsonl"
 # Scope & stop guardrail, prepended to the Gemini lane prompt. The prompt is
 # passed through delegate-to-gemini, which adds the grounding SSOT; this preamble pins the
 # round-specific scope discipline. Mirror of the grounding
@@ -70,6 +92,7 @@ GEMINI_SCOPE_STOP_PREAMBLE = (
     "- When unsure whether something is in scope: it is not. Report, do not act.\n\n"
 )
 # Lanes that receive a live process dispatch.
+CODEX_LAST_MESSAGE_SUFFIX = ".last-message.txt"  # outputs/<task-id><suffix>, allocated by delegate-to-codex
 PROCESS_AGENTS = ["codex", "local", "gemini"]
 ALL_AGENTS = ["claude", "codex", "local", "gemini"]
 # Seats from rounds opened before the Antigravity IDE lane was retired: read-only, never dispatched.
@@ -199,6 +222,13 @@ def _round_dir(name: str) -> Path:
     return PLANS / name
 
 
+def _prompt_dir(name: str) -> Path:
+    """Dispatch prompt files live under the delegation dir: delegate-to-* only accept --prompt-file
+    paths under durable roots (the delegation dir or the MAIN checkout plans), and a linked
+    worktree's own .agents/plans is neither."""
+    return DELEGATION_DIR / "collab-rounds" / name
+
+
 def _round_agents(rd: Path) -> list:
     """Current seats plus any retired seat that landed a file in this (older) round."""
     return ALL_AGENTS + [a for a in LEGACY_AGENTS if (rd / f"{a}.md").exists()]
@@ -255,8 +285,11 @@ def _write_prompt(rd: Path, name: str, task: str, target: str) -> Path:
               f".agents/plans/{name}/<AGENT>.md (<AGENT> = codex | local | gemini). "
               f"Do NOT edit any shared file. Do NOT read the artifact file (it is inlined above). "
               f"Be decisive and concise.")
-    pf = rd / ".round-prompt.txt"
+    pdir = _prompt_dir(name)
+    pdir.mkdir(parents=True, exist_ok=True)
+    pf = pdir / ".round-prompt.txt"
     pf.write_text(prompt)
+    (rd / ".round-prompt.txt").write_text(prompt)  # the round's own record; _review_subject reads it
 
     # LOCAL variant — the on-host APU agent runs with a hard ~12000-char context
     # budget (agent_executor _CTX_CHAR_BUDGET; Qwen3-35B re-prefills fully every
@@ -292,14 +325,22 @@ def _write_prompt(rd: Path, name: str, task: str, target: str) -> Path:
         f"one thing you could not see. A scoped, real insight beats an abstention.\n\n"
         f"Write your contribution to YOUR OWN file ONLY: .agents/plans/{name}/local.md. "
         f"Be decisive and concise (a few short paragraphs).")
-    (rd / ".round-prompt-local.txt").write_text(local_prompt)
+    (pdir / ".round-prompt-local.txt").write_text(local_prompt)
     # GEMINI variant — plan mode cannot write files, so the reply text IS the contribution.
     gemini_prompt = (
         f"{GEMINI_SCOPE_STOP_PREAMBLE}COLLABORATIVE ROUND '{name}' — GEMINI lane (headless, read-only).\n"
         f"{target_block}TASK:\n{task}\n\n"
         f"Reply with your complete contribution as your final message; aq-collab-round records it as "
         f".agents/plans/{name}/gemini.md. Be decisive and concise.")
-    (rd / ".round-prompt-gemini.txt").write_text(gemini_prompt)
+    (pdir / ".round-prompt-gemini.txt").write_text(gemini_prompt)
+    # CODEX variant — read-only reviewer: the final message IS the contribution
+    # (codex exec --output-last-message); collect records it as codex.md.
+    codex_prompt = (
+        f"COLLABORATIVE ROUND '{name}' — CODEX lane (read-only reviewer; you cannot write files).\n"
+        f"{target_block}TASK:\n{task}\n\n"
+        f"Reply with your complete contribution as your final message; aq-collab-round records it as "
+        f".agents/plans/{name}/codex.md. Do NOT try to create or edit files. Be decisive and concise.")
+    (pdir / ".round-prompt-codex.txt").write_text(codex_prompt)
     return pf
 
 
@@ -316,10 +357,13 @@ def _dispatch_process(agent: str, prompt_file: Path, local_timeout: int) -> str:
     """Fire a live process dispatch (codex/local/gemini), background. Returns the task id (or error)."""
     try:
         if agent == "codex":
-            # Isolated worktree, not --shared: delegate-to-codex refuses shared editing,
-            # and collect imports the lane's owned file from its terminal worktree.
-            cmd = ["bash", str(SCRIPTS / "delegate-to-codex"), "--mode", "edit",
-                   "--prompt-file", str(prompt_file)]
+            # Read-only reviewer (matches gemini): no sandbox bypass. The final message is
+            # captured with --output-last-message and recorded as codex.md by collect.
+            cdx_pf = prompt_file.parent / ".round-prompt-codex.txt"
+            use_pf = cdx_pf if cdx_pf.exists() else prompt_file
+            cmd = ["bash", str(SCRIPTS / "delegate-to-codex"), "--role", "reviewer", "--mode", "safe",
+                   "--last-message",
+                   "--prompt-file", str(use_pf)]
             env = os.environ
         elif agent == "gemini":
             # Headless Gemini CLI, read-only plan mode; the reply is recorded by collect.
@@ -397,7 +441,7 @@ def cmd_open(args) -> int:
         return 2
     if args.dry_run:
         print(f"[dry-run] would open '{args.round}' at {rd}")
-        print(f"[dry-run] dispatch: codex(edit), local(agent,{args.local_timeout}s,inlined,never-skip)")
+        print(f"[dry-run] dispatch: codex(read-only reviewer), local(agent,{args.local_timeout}s,inlined,never-skip)")
         print("[dry-run] gemini: delegate-to-gemini --role reviewer --mode plan (headless, read-only)")
         print(f"[dry-run] claude: orchestrator writes {args.round}/claude.md + aggregates")
         return 0
@@ -532,7 +576,7 @@ def _import_isolated_contribution(rd: Path, agent: str) -> str:
     if not isinstance(worktree_raw, str) or not worktree_raw:
         return "no-isolated-worktree"
     worktree = Path(worktree_raw).resolve()
-    expected_root = (REPO / ".agents" / "delegation" / "worktrees" / task_id).resolve()
+    expected_root = (DELEGATION_DIR / "worktrees" / task_id).resolve()
     if worktree != expected_root or record.get("worktree_branch") not in {
         None, f"delegate/{task_id}"
     }:
@@ -584,6 +628,47 @@ def _import_isolated_contribution(rd: Path, agent: str) -> str:
         json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     return "imported"
+
+
+def _extract_codex_contribution(rd: Path) -> str:
+    """Record the read-only codex reviewer's final message (--output-last-message) as codex.md."""
+    target = rd / "codex.md"
+    if target.exists():
+        return "present"
+    try:
+        dispatch = json.loads((rd / ".round-dispatch.json").read_text()).get("dispatch", {})
+    except Exception:
+        return "no-dispatch-record"
+    task_id = dispatch.get("codex", "")
+    if not isinstance(task_id, str) or not task_id or task_id.startswith("error"):
+        return "not-dispatched"
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", task_id):
+        return "not-dispatched"
+    record = _delegation_record(task_id)
+    if not record:
+        return "registry-missing"
+    if record.get("status") not in {"done", "completed"}:
+        return f"not-terminal:{record.get('status', '?')}"
+    src = OUTPUTS / f"{task_id}{CODEX_LAST_MESSAGE_SUFFIX}"
+    if not src.is_file():
+        return "last-message-missing"
+    if src.is_symlink() or src.stat().st_size > 1_048_576:
+        return "last-message-unsafe"
+    text = src.read_text(encoding="utf-8", errors="replace").strip()
+    if not text:
+        return "completed-empty"
+    ok, reason = _validate_review_contribution(rd, text)
+    if not ok:
+        return f"completed-invalid:{reason}"
+    target.write_text(f"# codex — round contribution (recorded from read-only dispatch)\n\n"
+                      f"_From dispatch `{task_id}` (delegate-to-codex, read-only reviewer)._\n\n{text}\n",
+                      encoding="utf-8")
+    receipt = {"schema_version": "1.0", "agent": "codex", "dispatch_id": task_id,
+               "source_kind": "codex-last-message",
+               "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "imported_at": _now()}
+    (rd / ".codex.import.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n",
+                                           encoding="utf-8")
+    return "recorded"
 
 
 def _legacy_round_alias(name: str) -> str | None:
@@ -697,6 +782,9 @@ def cmd_status(args, do_extract: bool = False) -> int:
         print(f"no round '{args.round}' at {rd}", file=sys.stderr)
         return 1
     if do_extract:
+        cr = _extract_codex_contribution(rd)
+        if cr not in {"present", "recorded"}:
+            print(f"[collect] codex contribution: {cr}")
         for agent in [a for a in PROCESS_AGENTS if a != "gemini"]:
             imported = _import_isolated_contribution(rd, agent)
             if imported != "present":

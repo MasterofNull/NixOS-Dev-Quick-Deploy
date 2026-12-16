@@ -1,6 +1,6 @@
 ---
 name: apparmor-rules
-description: "AppArmor Rules Skill — NixOS-Dev-Quick-Deploy Harness"
+description: "Write and debug AppArmor profiles for NixOS services in this stack: valid modes (rwkix), NoNewPrivileges ix-only rule, denial-to-rule workflow, complain vs enforce state. Use when a service gets EPERM/EACCES, a profile fails to parse, or you add a service profile."
 ---
 
 # AppArmor Rules Skill — NixOS-Dev-Quick-Deploy Harness
@@ -94,14 +94,15 @@ These return **EPERM** at runtime (not EACCES — don't look for deny in audit l
 ```bash
 # After nixos-rebuild:
 journalctl -u apparmor.service -n 20 --no-pager    # Look for "Loaded profile X"
-sudo aa-status | grep <profile-name>                # Confirm loaded + mode (enforce/complain)
+sudo aa-status | rg <profile-name>                # Confirm loaded + mode (enforce/complain)
 
-# Syntax check before rebuild:
-apparmor_parser -p /etc/apparmor.d/<profile>
+# Syntax check before rebuild (apparmor_parser is NOT on PATH on this host; only apparmor_status is):
+#   apparmor_parser -p /etc/apparmor.d/<profile>   (only if you have it from the owner's shell or a Nix store path)
+# Otherwise the rebuild's apparmor.service log is the syntax check; do not run the rebuild yourself (owner act).
 # Exit 0 = valid. Exit non-0 = parse error with description.
 
 # Monitor denials in real time:
-journalctl -k -f | grep -i "apparmor.*DENIED"
+journalctl -k -f | rg -i "apparmor.*DENIED"
 
 # Parse a NixOS-generated profile path:
 /nix/store/*-ai-<service>/bin/apparmor_parser -p <profile>
@@ -199,8 +200,7 @@ python3 scripts/automation/apparmor-fix-agent.py
 
 ```nix
 security.apparmor.policies."ai-my-service" = {
-  enable = true;
-  enforce = true;   # Use complain = true during development to log without blocking
+  state = "enforce";   # "complain" while developing: logs denials without blocking
   profile = ''
     profile ai-my-service {
       #include <abstractions/base>
@@ -210,5 +210,7 @@ security.apparmor.policies."ai-my-service" = {
 };
 ```
 
-Start with `enforce = false` (complain mode) during development, switch to `enforce = true`
-once all denials are resolved.
+Start with `state = "complain"` during development, switch to `state = "enforce"`
+once all denials are resolved. Real examples: `nix/modules/roles/ai-stack.nix` (ai-llama-cpp, enforce), `nix/modules/services/oncalld.nix` (aq-oncalld, complain).
+
+Tooling: `scripts/ai/lib/apparmor_rules.py` (rule helpers) and `scripts/automation/apparmor-fix-agent.py` (`--profile`, `--input-json`, `--since`, `--dry-run`, `--commit-staged`, `--alert-id`) turn kernel DENIED lines into proposed rules; use `--dry-run` first.
