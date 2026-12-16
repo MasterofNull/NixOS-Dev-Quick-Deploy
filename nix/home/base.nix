@@ -563,6 +563,9 @@ in {
 
   # ---- Core user packages -------------------------------------------------
   home.packages = with pkgs; [
+    zensical # S9 Owner User Manual
+    eww # S9 COSMIC Wayland cheat-sheet HUD
+
     # Search / text processing
     ripgrep
     fd

@@ -1913,6 +1913,12 @@
       "id": "tests-misc-i-m",
       "cmd": "scripts/testing/run-test-group.py tests-misc-i-m",
       "paths": [
+        "nix/home/base.nix",
+        "nix/modules/roles/ai-stack.nix",
+        "docs/manual/zensical.toml",
+        "docs/manual/docs/index.md",
+        "docs/manual/docs/cheat-sheet.md",
+        "scripts/testing/test-manual-and-hud-packaging.py",
         "scripts/security/update-mcp-integrity-baseline.sh",
         "scripts/maintenance/aq-deploy-current",
         "scripts/testing/run-test-group.py",
@@ -1978,6 +1984,7 @@
       ],
       "ci_workflow": ".github/workflows/test.yml#syntax",
       "tests": [
+        "scripts/testing/test-manual-and-hud-packaging.py",
         "scripts/testing/test-ingest-project-knowledge-incremental.py",
         "scripts/testing/test-insights-performance-hotspots.py",
         "scripts/testing/test-insights-phase4-acceptance.py",
