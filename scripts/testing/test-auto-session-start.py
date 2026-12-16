@@ -43,7 +43,7 @@ class AutoSessionStart(unittest.TestCase):
         env.update(extra)
         t = time.time()
         r = subprocess.run(["python3", str(HOOK), *args], input=payload,
-                           capture_output=True, text=True, env=env, timeout=10)
+                           check=False, capture_output=True, text=True, env=env, timeout=10)
         return r, time.time() - t
 
     def test_detached_within_cap_with_objective_task(self):
@@ -53,6 +53,35 @@ class AutoSessionStart(unittest.TestCase):
         self.assertIn("Active Objective: obj-x", r.stdout)
         self.assertTrue(wait_for(self.calls, 8))
         self.assertIn("--task obj-x", self.calls.read_text())
+
+    def test_launcher_uses_one_refresh_path_per_agent(self):
+        scripts = self.tmp / "scripts/ai"
+        scripts.mkdir(parents=True)
+        launcher = scripts / "aq-agent-launcher"
+        shutil.copyfile(ROOT / "scripts/ai/aq-agent-launcher", launcher)
+        hook = scripts / HOOK.name
+        hook.write_text(
+            "import sys\n"
+            "if '--print-brief' not in sys.argv:\n"
+            f"    with open({str(self.calls)!r}, 'a') as calls:\n"
+            "        print('launcher' if '--spawn-only' in sys.argv else 'session hook', file=calls)\n"
+        )
+        claude = scripts / "claude"
+        # Emulate Claude invoking the registered hook for startup and resume.
+        claude.write_text(f'#!/bin/sh\nexec python3 "{hook}"\n')
+        claude.chmod(0o755)
+        chat = scripts / "aq-chat"
+        chat.write_text("#!/bin/sh\nexit 0\n")
+        chat.chmod(0o755)
+        env = dict(os.environ, HOME=str(self.tmp), CLAUDE_PROJECT_DIR=str(self.tmp))
+        for action in ("new", "resume"):
+            for agent, expected in (("claude", "session hook"), ("local", "launcher")):
+                with self.subTest(action=action, agent=agent):
+                    self.calls.write_text("")
+                    r = subprocess.run(["bash", str(launcher), agent, action], input="",
+                                       check=False, capture_output=True, text=True, env=env, timeout=10)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(self.calls.read_text().splitlines(), [expected])
 
     def test_missing_resume_uses_generic_task(self):
         (self.tmp / ".agent/collaboration/RESUME.json").unlink()
@@ -105,7 +134,7 @@ class AutoSessionStart(unittest.TestCase):
         for k in [k for k in env if k.startswith("AQ_DELEGATE_")]:
             del env[k]
         r = subprocess.run(["bash", str(scripts / "aq-agent-launcher"), "local", "new"],
-                           input="", capture_output=True, text=True, env=env, timeout=10)
+                           input="", check=False, capture_output=True, text=True, env=env, timeout=10)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(wait_for(self.calls, 8))
         self.assertIn("--task obj-x", self.calls.read_text())
@@ -149,7 +178,7 @@ class AutoSessionStart(unittest.TestCase):
         env.update(HOME=str(self.tmp), CLAUDE_PROJECT_DIR=str(self.tmp), AQ_SESSION_START_AUTO="0",
                    AQ_USAGE_TELEMETRY="0", PATH=str(scripts) + os.pathsep + os.environ["PATH"])
         r = subprocess.run(["bash", str(scripts / "aq-agent-launcher"), "local", "new"],
-                           input="", capture_output=True, text=True, env=env, timeout=10)
+                           input="", check=False, capture_output=True, text=True, env=env, timeout=10)
         self.assertIn("cached-launcher-brief", r.stdout)
 
     def test_launcher_login_and_shell_do_not_start_session(self):
@@ -165,10 +194,11 @@ class AutoSessionStart(unittest.TestCase):
                    AQ_SESSION_START_BIN=str(self.stub), AQ_USAGE_TELEMETRY="0",
                    SHELL=str(shell), PATH=str(scripts) + os.pathsep + os.environ["PATH"])
         r = subprocess.run(["bash", str(scripts / "aq-agent-launcher"), "local", "prompt"],
-                           input="43q", capture_output=True, text=True, env=env, timeout=10)
+                           input="4m3q", check=False, capture_output=True, text=True, env=env, timeout=10)
         self.assertEqual(r.returncode, 0, r.stderr)
-        time.sleep(0.2)
-        self.assertFalse(self.calls.exists())
+        self.assertIn("Initiating sign-in", r.stdout)
+        self.assertIn("Spawning dev shell", r.stdout)
+        self.assertFalse(wait_for(self.calls, 5), "Login or shell started a session refresh")
 
     def test_refresh_writes_brief_and_failure_keeps_last_good(self):
         b = self.brief_path()
@@ -193,7 +223,7 @@ class AutoSessionStart(unittest.TestCase):
         env = dict(os.environ, AQ_USAGE_LEDGER=str(ledger), AQ_AGENT_NAME="claude",
                    HYBRID_COORDINATOR_URL="http://127.0.0.1:9")
         subprocess.run([str(ROOT / "scripts/ai/aq-session-start"), "--task", "t", "--no-write", "--machine"],
-                       capture_output=True, text=True, env=env, timeout=120)
+                       check=False, capture_output=True, text=True, env=env, timeout=120)
         rec = json.loads(ledger.read_text().splitlines()[0])
         self.assertEqual(rec["command"], "session-start")
         self.assertEqual(rec["agent"], "claude")

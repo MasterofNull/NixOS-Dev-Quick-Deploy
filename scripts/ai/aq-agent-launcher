@@ -294,7 +294,10 @@ launch_agent() {
     # Interactive agent sessions only: aq-session-start takes ~14 s, so run it detached.
     if [ -f "$SCRIPT_DIR/aq-hook-session-start" ]; then
       python3 "$SCRIPT_DIR/aq-hook-session-start" --print-brief 2>/dev/null || true
-      AQ_AGENT_NAME="${AQ_AGENT_NAME:-$AGENT}" python3 "$SCRIPT_DIR/aq-hook-session-start" --spawn-only >/dev/null 2>&1 || true
+      # Claude's registered SessionStart hook owns its refresh.
+      if [ "$AGENT" != "claude" ]; then
+        AQ_AGENT_NAME="${AQ_AGENT_NAME:-$AGENT}" python3 "$SCRIPT_DIR/aq-hook-session-start" --spawn-only >/dev/null 2>&1 || true
+      fi
     fi
   fi
 
