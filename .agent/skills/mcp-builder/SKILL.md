@@ -6,6 +6,10 @@ license: Complete terms in LICENSE.txt
 
 # MCP Server Development Guide
 
+Harness overlay of `anthropic-skills:mcp-builder`: use it for `ai-stack/mcp-servers/*`,
+`nix/modules/services/mcp-servers.nix` and the `capability-intake` gate. Operating existing MCP services is
+the `mcp-server` skill.
+
 ## Description
 
 Design, implement, test, and evaluate high-quality MCP servers with secure tool schemas, clear transport choices, and realistic read-only evaluations.
@@ -252,6 +256,8 @@ Load these resources as needed during development:
 
 - If a referenced local file is missing, continue with the closest available guide and report the missing file explicitly.
 - If a pinned external SDK URL is unavailable, stop and request a lock update in `docs/skill-dependency-lock.md` before proceeding.
+- If `docs/skill-dependency-lock.md` still contains the literal `<PINNED_COMMIT_SHA>` placeholder (true on 2026-12-09), the pin does not exist yet: fall back to the latest tagged SDK README, record the tag you used in your report, and open a code-PR item to fill the SHA. Do not block on the placeholder.
+- The evaluation scripts (`scripts/evaluation.py`, `scripts/connections.py`) import the `mcp` and `anthropic` packages listed in `scripts/requirements.txt`; they are not on the ambient `python3` (`ModuleNotFoundError: No module named 'mcp'`). Supply them from a Nix shell or devshell, or reach a tool live with `aq-tool <pkg>`; verify the nixpkgs package names before relying on them. Never `pip install` bare.
 
 ## Maintenance
 - Version: 1.0.0

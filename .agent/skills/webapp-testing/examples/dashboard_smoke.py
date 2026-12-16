@@ -8,7 +8,11 @@ Or set PLAYWRIGHT_BROWSERS_PATH and run directly.
 from playwright.sync_api import sync_playwright
 import time, sys, os
 
-BASE = "http://localhost:8889"
+# Dashboard URL comes from the environment (config/service-endpoints.sh exports DASHBOARD_URL;
+# port SSOT: nix/modules/core/options.nix). No default: a wrong port would hide the real failure.
+BASE = os.environ.get("DASHBOARD_URL")
+if not BASE:
+    sys.exit("DASHBOARD_URL is not set (source config/service-endpoints.sh)")
 OUT  = "/tmp/dashboard-smoke"
 
 TABS = [

@@ -164,25 +164,40 @@ _should_run() {
     return 1
 }
 
+# A failing check's output is otherwise discarded, which leaves CI failures (e.g. intermittent
+# parity-gate rows) undiagnosable. Print its tail to stderr on failure only; passes stay silent.
+_qa_fail_tail() {
+  local id="$1" log="$2"
+  [[ -s "$log" ]] || return 0
+  printf '[aq-qa] %s failed; last 20 lines:\n' "$id" >&2
+  tail -n 20 "$log" | sed 's/^/[aq-qa]   /' >&2
+}
+
 # Run a command silently; pass/fail based on exit code.
 _check() {
   local layer="$1" id="$2" desc="$3"; shift 3
   if ! _should_run "$layer"; then return 0; fi
   _qa_progress_start "$layer" "$id" "$desc"
-  if "$@" >/dev/null 2>&1; then
+  local log
+  log="$(mktemp)"
+  if "$@" >"$log" 2>&1; then
     _pass "$layer" "$id" "$desc"
     _qa_progress_stop "pass" "$layer" "$id" "$desc"
   else
     _fail "$layer" "$id" "$desc"
     _qa_progress_stop "fail" "$layer" "$id" "$desc"
+    _qa_fail_tail "$id" "$log"
   fi
+  rm -f -- "$log"
 }
 
 _check_timeout() {
   local layer="$1" id="$2" desc="$3" timeout_s="$4"; shift 4
   if ! _should_run "$layer"; then return 0; fi
   _qa_progress_start "$layer" "$id" "$desc"
-  if timeout --foreground "$timeout_s" "$@" >/dev/null 2>&1; then
+  local log
+  log="$(mktemp)"
+  if timeout --foreground "$timeout_s" "$@" >"$log" 2>&1; then
     _pass "$layer" "$id" "$desc"
     _qa_progress_stop "pass" "$layer" "$id" "$desc"
   else
@@ -193,7 +208,9 @@ _check_timeout() {
     fi
     _fail "$layer" "$id" "$desc" "$reason"
     _qa_progress_stop "fail" "$layer" "$id" "$desc" "$reason"
+    _qa_fail_tail "$id" "$log"
   fi
+  rm -f -- "$log"
 }
 
 # Run a command and check output matches a pattern.

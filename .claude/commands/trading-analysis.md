@@ -1,3 +1,7 @@
+---
+description: Run the 5-team multi-agent TradingAgents pipeline on a ticker via the :8003 API or aq-trading and return a BUY/HOLD/SELL decision. Use for stock analysis (research only, not financial advice).
+argument-hint: <TICKER> [DATE] [--quick] [--analysts a,b] [--rounds N]
+---
 <!--
 Skill: trading-analysis
 Role: implementer
@@ -5,6 +9,7 @@ Inputs: ticker, date (optional), options
 Outputs: multi-agent stock analysis report
 Example: /trading-analysis AAPL
 -->
+
 # /trading-analysis — Multi-Agent Stock Analysis Command
 
 ## Trigger
@@ -25,6 +30,9 @@ collaborate to produce a final BUY/HOLD/SELL decision.
 /trading-analysis TSLA --analysts market,fundamentals --rounds 2
 /trading-analysis MSFT --quick    # market signal only
 ```
+
+## CLI equivalent
+`scripts/ai/aq-trading <TICKER> [DATE] [--quick] [--analysts a,b] [--rounds N]` (sends the coordinator API key automatically; MCP tools: `trading_analyze`, `trading_forecast`, `trading_tools`).
 
 ## Tool Sequence
 
@@ -93,7 +101,7 @@ Returns JSON with:
 - Final portfolio decision with position size
 
 ## Skill File
-`scripts/ai/skills/tradingagents.skill.md`
+`.agent/skills/tradingagents/SKILL.md`
 
 ## Source
 Adapted from https://github.com/tauricresearch/tradingagents

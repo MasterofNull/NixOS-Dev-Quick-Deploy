@@ -1,9 +1,11 @@
 ---
 name: testing-patterns
-description: "Testing Patterns Skill"
+description: "How to write and run harness_qa checks (scripts/testing/harness_qa): http_get tuple contract, timeouts, mock-vs-live boundaries, phase registration, dashboard/coordinator check patterns, QA authoring rules. Use when adding or debugging an aq-qa check."
 ---
 
 # Testing Patterns Skill
+
+Layout: entry `scripts/testing/harness_qa/main.py` (invoked by `scripts/ai/aq-qa`), helpers in `core/helpers.py`, result builders in `core/result.py`, phases in `phases/phaseN.py` registered in `phases/__init__.py`. Dashboard backend entry is `dashboard/backend/api/main.py` with routers in `dashboard/backend/api/routes/`.
 ## Tags
 qa, testing, harness_qa, http_get, check, phase, smoke, unit, mock, qdrant, coordinator, timeout
 ## When to Use
@@ -26,6 +28,8 @@ data = json.loads(body)
 response = http_get(f"{BASE}/api/health")
 if response["status"] != 200:    # AttributeError: 'tuple' has no attribute...
 ```
+
+`http_get(url, timeout=5, headers=None)` (core/helpers.py) returns `(-1, "")` on connection error or timeout, so test `status == -1` (service down) separately from non-200 HTTP codes. Related helpers: `http_json` (parsed JSON or None) and `http_post_json(url, payload, headers=None, timeout=10)` returning `(status, parsed_json)`.
 
 This bites every new check author. Always unpack immediately.
 
@@ -51,34 +55,28 @@ For bash smoke tests, use `--max-time 10` for coordinator/llama endpoints.
 
 ## 3. QA Phase Registration Contract
 
-New checks must be registered in `harness_qa/phases/` as a phase file:
+A phase is a module `scripts/testing/harness_qa/phases/phaseN.py` exposing `run(ctx: RunContext) -> list[CheckResult]`. Each check is a function taking `ctx` and returning `list[CheckResult]` built with the helpers in `core/result.py`:
 
 ```python
-# harness_qa/phases/phase86.py
-PHASE_CHECKS = [
-    ("86.1", "Description of check", check_86_1),
-    ("86.2", "Description of check", check_86_2),
-]
+from ..core.context import RunContext
+from ..core.helpers import http_get
+from ..core.result import CheckResult, passed, failed, skipped
 
-def check_86_1() -> tuple[bool, str]:
-    """Returns (pass: bool, detail: str)."""
+def _check_my_endpoint(ctx: RunContext) -> list[CheckResult]:
     status, body = http_get(f"{BASE}/api/aistack/new-endpoint")
     if status != 200:
-        return False, f"status {status}"
-    data = json.loads(body)
-    if data.get("field") != "expected_value":
-        return False, f"got {data.get('field')}"
-    return True, "ok"
+        return [failed(2, "0.99.1", "new endpoint answers", f"status {status}")]
+    return [passed(2, "0.99.1", "new endpoint answers")]
 ```
 
-Register the phase in `harness_qa/runner.py` PHASES list:
-```python
-from phases.phase86 import PHASE_CHECKS
-PHASES.extend(PHASE_CHECKS)
-```
+Signatures: `passed(layer, id, description, phase="0")`, `failed(layer, id, description, reason="", phase="0")`, `skipped(layer, id, description, reason="", phase="0")`. `layer` is the dependency layer (1 = infra, higher = depends on lower; used by `--layer N` and `--causality`).
 
-Always number checks sequentially within a phase (86.1, 86.2, etc.). Check IDs are permanent —
-once a check is in git history, do not renumber.
+Registration:
+- Phase 0: add the function to `_plan(ctx)` in `phases/phase0.py` (`plan.append(_check_my_endpoint)`); `run()` executes the plan under per-check and whole-phase deadlines.
+- New phase: create `phases/phaseN.py` with `run(ctx)`, then import it and add `"N": phaseN.run` in `_load_phases()` and the id in `ALL_PHASES` in `phases/__init__.py`.
+- Phases not yet migrated (e.g. `phase8.py`) are stubs that call `scripts/ai/_aq-qa-bash <phase> --json`; for those the bash `check_phase_NN()` function is the real implementation.
+
+Number checks sequentially within a phase (`0.99.1`, `0.99.2`). Check IDs are permanent: once committed, do not renumber.
 
 ---
 
@@ -133,10 +131,9 @@ COORD_KEY = os.environ.get("COORD_API_KEY", "")
 def check_coordinator_query() -> tuple[bool, str]:
     payload = {"query": "test pattern", "n_results": 1}
     headers = {"X-API-Key": COORD_KEY} if COORD_KEY else {}
-    status, body = http_post(f"{COORD}/query", payload, headers=headers)
-    if status != 200:
+    status, data = http_post_json(f"{COORD}/query", payload, headers=headers)  # (int, parsed JSON or None)
+    if status != 200 or not isinstance(data, dict):
         return False, f"coordinator /query returned {status}"
-    data = json.loads(body)
     if "results" not in data:
         return False, f"missing results key: {list(data.keys())}"
     return True, f"ok — {len(data['results'])} results"
@@ -147,70 +144,51 @@ From 127.0.0.1 (loopback), coordinator doesn't require API key for paths in LOOP
 
 ---
 
-## 7. xfail / Known Failures
+## 7. Known Failures
 
-Mark checks that are known to be broken or environment-dependent:
-
-```python
-PHASE_CHECKS = [
-    ("86.1", "Normal check", check_86_1),
-    ("86.2", "[xfail] Feature requires GPU", check_86_2),  # xfail in description
-]
-```
-
-The harness runner skips `[xfail]` checks from the pass/fail tally.
-Do not remove a failing check — mark it xfail with a comment explaining why.
-xfail checks should be resolved within 2 phases or escalated to issues-backlog.md.
+There is no `[xfail]` mechanism in harness_qa (no such marker is parsed anywhere). For a check that cannot run in some environments, return `skipped(layer, id, description, reason)` so it is excluded from the pass/fail tally with a visible reason; do not delete a failing check. Log a check that is genuinely broken in `.agent/memory/issues-backlog.md` (Rule 11) and resolve it within two phases.
 
 ---
 
 ## 8. Running Specific Phase Checks
 
 ```bash
-# Run all checks:
-aq-qa 0
-
-# Run specific phase checks:
-python3 scripts/testing/harness_qa/runner.py --phase 86
-
-# Run single check by ID:
-python3 scripts/testing/harness_qa/runner.py --check 86.1
-
-# Verbose output (shows pass detail, not just failures):
-python3 scripts/testing/harness_qa/runner.py --verbose
+aq-qa 0                      # phase 0 (a phase id: 0-10, 54-59, 68-73, rsi, or all)
+aq-qa 0 --json               # machine-readable
+aq-qa 0 --machine            # deterministic plain text for agents
+aq-qa 0 --layer 2            # only layer-2 checks
+aq-qa 0 --causality          # include dependency layers (L1..LN)
+aq-qa 0 --sudo               # checks that need sudo (owner shell)
+aq-qa 0 --remediate          # auto-diagnose failures with the local model
 ```
+Flags come from `harness_qa/main.py`. There is no `runner.py` and no single-check-by-ID flag; run the phase and filter the JSON for the id (`aq-qa 0 --json | jq '.tests[] | select(.id|startswith("0.99"))'`).
 
 ---
 
 ## 9. Service Restart Between Test Runs
 
-After editing dashboard backend Python files:
+After editing dashboard backend Python files, restart is an owner act; give the owner the exact commands:
 ```bash
-systemctl restart command-center-dashboard-api
+sudo systemctl restart command-center-dashboard-api.service
 sleep 2   # cold start takes ~1-2 seconds
-aq-qa 0   # now run checks
+aq-qa 0   # now run checks (agent)
 ```
 
-After NixOS module changes (AppArmor, service units, new packages):
+After NixOS module changes (AppArmor, service units, new packages), the owner runs in a terminal:
 ```bash
-# User must run in terminal (sudo not available in agent shell):
-sudo nixos-rebuild switch --flake .#hyperd-ai-dev
+sudo nixos-rebuild switch --flake .#hyperd-ai-dev     # or: aq-deploy-current
 ```
 
-Stale `.pyc` files can make edits appear to not take effect:
-```bash
-find dashboard/backend -name "*.pyc" -newer dashboard/backend/api/routes/aistack.py -delete
-systemctl restart command-center-dashboard-api
-```
+Stale `.pyc` files can make edits appear to not take effect: list them with `fd -e pyc --newer dashboard/backend/api/routes/aistack.py . dashboard/backend`, archive them (Rule 12, do not delete), then have the owner restart the service.
 
 ---
 
 ## 10. Adding a New Dashboard Route (Full Checklist)
 
 1. Add route handler in `dashboard/backend/api/routes/aistack.py`
-2. Verify router is included in `dashboard/backend/api/app.py` (it is — shared router)
+2. Verify the router module is imported and included in `dashboard/backend/api/main.py` (`app.include_router(... prefix="/api/...")`; the `aistack` router is already included)
 3. Add a QA check in the current phase file
-4. Restart service: `systemctl restart command-center-dashboard-api`
+4. Restart service (owner act): `sudo systemctl restart command-center-dashboard-api.service`
 5. Verify: `curl -s http://127.0.0.1:8889/api/aistack/new-route | jq .`
 6. Run QA: `aq-qa 0`
 7. If AppArmor is in enforce mode — check `journalctl -u apparmor.service` for denials
