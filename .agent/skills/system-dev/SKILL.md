@@ -1,6 +1,6 @@
 ---
 name: system-dev
-description: "System Dev Skill — NixOS-Dev-Quick-Deploy Harness"
+description: "Per-slice development discipline for this repo: worktree + tier0 pre-commit gate + aq-land delivery, PULSE/RESUME atomic state, doc-sync matrix, issue logging (Rule 11), RAG seeding, QA check authoring. Use before any commit and when logging a discovered issue. (Module authoring is nixos-system; running nixos-quick-deploy.sh is nixos-deployment.)"
 ---
 
 # System Dev Skill — NixOS-Dev-Quick-Deploy Harness
@@ -18,21 +18,24 @@ and pre-commit gates. Use this skill as a checklist on every non-trivial change.
 
 ## 1. Pre-Commit Mandatory Sequence
 
-Never commit without completing all six steps in order:
+Delivery flow (CLAUDE.md "Delivery Workflow"): one branch + worktree per slice from `origin/main`; never edit tracked files in the main checkout (append-only PULSE/backlog excepted). Never commit without completing all steps in order:
 
 ```
 1. Live test     → Run the change against the running system (not just syntax check)
 2. Fix           → Resolve any runtime errors found in step 1
-3. Update docs   → Sync HANDOFF.md + any changed agent .md files (see §3)
-4. Seed RAG      → Push bug/fix patterns if this change resolves a recurring error (see §5)
-5. Tier0 gate    → AQ_QA_SKIP_REPORT_BACKED_CHECKS=1 scripts/governance/tier0-validation-gate.sh --pre-commit
-6. Commit        → git add <specific files>; git commit -m "type(scope): desc\n\nCo-Authored-By: ..."
+3. Update docs   → Sync the evidence/plan doc for the slice + any changed agent .md files (see §3);
+                   docs ship inside their code PR, never alone
+4. PM tracker    → Update the plan's tracker.json via aq-pm-tracker (status is projected, never hand-typed)
+5. Seed RAG      → Push bug/fix patterns if this change resolves a recurring error (see §5)
+6. Tier0 + commit→ AQ_QA_SKIP_REPORT_BACKED_CHECKS=1 scripts/governance/tier0-validation-gate.sh --pre-commit && git commit
+                   (message: "type(scope): desc" + Co-Authored-By trailer; never --no-verify; stage specific files)
+7. Land          → aq-land (PR only; body Details first, then What/How/Why). Never push main.
 ```
 
 **Tier0 gate must pass before commit. No exceptions.**
 
 For Python service changes: restart the service and re-test. `kill -HUP` terminates uvicorn — use
-`systemctl restart <service>` or find the PID via `ss -tlnp` and kill explicitly.
+`systemctl restart <service>` (owner act: give the owner the exact command) or find the PID via `ss -tlnp` and kill explicitly.
 
 ---
 
@@ -63,17 +66,17 @@ When starting a new user task OR completing a todo item:
 
 | Change type | Required doc updates |
 |-------------|----------------------|
-| New service or systemd unit | `HANDOFF.md`, `AGENTS.md` services section, `nix/modules/` docstring |
-| New MCP tool or API endpoint | `HANDOFF.md`, relevant route docstring, `docs/` if public contract |
-| Bug fix (reproducible) | `HANDOFF.md` (root cause + fix), `memory/issues-backlog.md` (mark DONE) |
-| New CLI script | `HANDOFF.md`, `AGENTS.md` key commands table if user-facing |
-| AppArmor rule change | `HANDOFF.md` (profile + rule added), `memory/apparmor-enforce.md` |
-| Phase completion | `HANDOFF.md` summary, `ai-stack/agent-memory/MEMORY.md` phase entry (collapse to 1-line pointer after 2 sessions) |
+| New service or systemd unit | evidence doc (`docs/harness-first/evidence/<date>-<slug>.md`), `AGENTS.md` services section, `nix/modules/` docstring |
+| New MCP tool or API endpoint | evidence doc, relevant route docstring, `docs/` if public contract |
+| Bug fix (reproducible) | evidence doc (root cause + fix), `.agent/memory/issues-backlog.md` (mark DONE) |
+| New CLI script | evidence doc, `AGENTS.md` key commands table if user-facing |
+| AppArmor rule change | evidence doc (profile + rule added); rules themselves: see `apparmor-rules` skill |
+| Phase completion | evidence doc summary, `ai-stack/agent-memory/MEMORY.md` phase entry (collapse to 1-line pointer after 2 sessions) |
 | Architecture change | `docs/architecture/` relevant file, `AGENTS.md` if affects agent workflow |
 | New QA check | `scripts/testing/harness_qa/phases/phase0.py` + `scripts/ai/_aq-qa-bash` (both, always) |
 | New agent instruction | `.agent/<AGENT>.md` + `CLAUDE.md` table if new agent type |
 
-**HANDOFF.md is required for every non-trivial change.** It is the cross-session continuity anchor.
+The cross-session continuity trail is `.agent/collaboration/RESUME.json` + `PULSE.log` + the slice evidence doc (there is no root `HANDOFF.md` in this checkout; do not create one).
 
 ---
 
@@ -83,7 +86,7 @@ Every found error, friction, misconfiguration, or limitation — whether fixed n
 MUST be recorded. Never silently discard a finding.
 
 ```markdown
-# In memory/issues-backlog.md:
+# In .agent/memory/issues-backlog.md:
 [OPEN|DONE|DEFERRED] scope — short description — root cause
   Severity: critical|high|medium|low
   Action: what to do / what was done
@@ -91,7 +94,7 @@ MUST be recorded. Never silently discard a finding.
   Fixed: commit hash (if DONE)
 ```
 
-After adding to issues-backlog.md, update the `ai-stack/agent-memory/MEMORY.md` Issues index.
+After adding to `.agent/memory/issues-backlog.md`, update the `ai-stack/agent-memory/MEMORY.md` Issues index.
 
 **Trigger: any time you discover something broken, slow, incorrect, or missing.**
 This includes: AppArmor denials, service restarts needed, metric gaps, stale .pyc files,
@@ -147,21 +150,22 @@ scripts/governance/repo-structure-lint.sh --staged
 Python caches bytecode. After editing a `.py` file that was previously imported, a stale
 `.pyc` may shadow the new code:
 ```bash
-find dashboard/backend -name "*.pyc" -path "*<module>*" -delete
-# Then restart the service
+# archive per Rule 12 instead of deleting: list first, then mv under .agent/archive/
+fd -e pyc . dashboard/backend | rg '<module>'
+# Then restart the service (owner act)
 ```
 Symptom: error message doesn't match code you just fixed; `UnboundLocalError` after you
 clearly defined the variable.
 
 ### Service restart requirements
 - **Python service edits**: always restart the service after saving. `kill -HUP` terminates uvicorn.
-  Use: `systemctl restart <service>` (requires sudo/NixOS permissions).
+  Use: `systemctl restart <service>` (owner act: give the owner the exact command).
 - **New routes**: service restart required to pick up new FastAPI routes.
 - **AppArmor profile changes**: `nixos-rebuild switch` required — `apparmor_parser -r` alone
   does not reload NixOS-managed profiles.
 - **NixOS module changes**: always `nixos-rebuild switch`. Never assume live-patching works.
 - **Orphaned processes**: after a manual start, the systemd service will crash-loop with
-  EADDRINUSE. Find the orphan: `ss -tlnp | grep <port>`, kill it, let systemd restart.
+  EADDRINUSE. Find the orphan: `ss -tlnp | rg <port>`, kill it, let systemd restart.
 
 ### `set -e` + command substitution exit codes
 In bash scripts with `set -euo pipefail`, a command inside `$()` that exits non-zero will
@@ -179,7 +183,7 @@ if [[ "$count" =~ ^[0-9]+$ ]]; then ...
 
 ## 8. QA Check Authoring Rules
 
-Every new feature requires QA checks in **both**:
+See the `testing-patterns` skill for the harness_qa layout and check patterns. Every new feature requires QA checks in **both**:
 1. `scripts/testing/harness_qa/phases/phase0.py` — Python check function
 2. `scripts/ai/_aq-qa-bash` — bash check in the matching `check_phase_NN()` function
 
@@ -199,7 +203,7 @@ Severity weights: `_pass(weight, ...)` / `_fail(weight, ...)` — weight 1=minor
   ignored by llama.cpp. Always: `{"chat_template_kwargs": {"enable_thinking": false}}`.
 - **GPU layers ceiling = 12** — Renoir APU has 4GB shared VRAM. Never suggest `n_gpu_layers > 12`.
 - **NoNewPrivileges + AppArmor** — `Ux`/`Px` transitions are blocked by `NoNewPrivileges=true`.
-  Only `ix` (inherit execution) works under `NoNewPrivileges`. See apparmor-enforce.md.
+  Only `ix` (inherit execution) works under `NoNewPrivileges`. See the `apparmor-rules` skill.
 - **Async blocking** — never synchronous file I/O inside `async def` handlers.
   Pattern: `await asyncio.to_thread(_sync_fn, args)`.
 - **role:"tool"** — Qwen3 chat template only recognizes `role:"tool"` for tool results.
@@ -219,9 +223,6 @@ AQ_QA_SKIP_REPORT_BACKED_CHECKS=1 timeout 90 scripts/ai/aq-qa 0
 # Repo structure lint (staged files)
 scripts/governance/repo-structure-lint.sh --staged
 
-# AppArmor syntax check
-apparmor_parser -p /etc/apparmor.d/<profile>
-
 # Python syntax check
 python3 -m py_compile path/to/file.py
 
@@ -229,5 +230,5 @@ python3 -m py_compile path/to/file.py
 bash -n scripts/ai/<script>
 
 # Check for stale pyc
-find . -name "*.pyc" -newer <edited-file.py>
+fd -e pyc --newer <edited-file.py> .
 ```

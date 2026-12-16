@@ -2437,8 +2437,12 @@ in {
           export PATH=${lib.escapeShellArg "${cfg.mcpServers.repoPath}/scripts/ai"}:"$PATH"
           exec /run/current-system/sw/bin/python3 ${lib.escapeShellArg "${cfg.mcpServers.repoPath}/scripts/ai/aq-ledger-sync"} --repo ${lib.escapeShellArg cfg.mcpServers.repoPath}
         '';
+        startLimitIntervalSec = 300;
+        startLimitBurst = 3;
         serviceConfig = {
-          Type = "oneshot";
+          Type = "exec";
+          Restart = "on-failure";
+          RestartSec = "30s";
           User = cfg.primaryUser;
           WorkingDirectory = cfg.mcpServers.repoPath;
           Environment = [
@@ -2458,7 +2462,7 @@ in {
           PrivateTmp = true;
           Nice = 19;
           CPUWeight = 20;
-          TimeoutStartSec = "1h";
+          RuntimeMaxSec = "1h";
           MemoryMax = "1G";
         };
       };

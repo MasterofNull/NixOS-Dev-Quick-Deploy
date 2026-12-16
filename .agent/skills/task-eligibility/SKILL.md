@@ -1,6 +1,6 @@
 ---
 name: task-eligibility
-description: "Task Eligibility Skill"
+description: "Capability and eligibility matrix per lane (Claude, Gemini modes, Codex, local Qwen modes) plus MLFQ/thermal task-class limits. Use when choosing a lane or mode, or when a lane refused or failed a task."
 ---
 
 # Task Eligibility Skill
@@ -15,16 +15,19 @@ background task class restrictions.
 
 ## 1. Agent Capability Matrix
 
-| Capability | Claude | Gemini (auto_edit) | Gemini (yolo) | Codex | Local (direct) | Local (agent) |
-|-----------|--------|-------------------|---------------|-------|----------------|---------------|
-| File read | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ |
-| File edit | ✓ | ✓ | ✓ | ✓ (patch) | ✗ | ✓ |
-| Shell exec | ✓ | ✗ | ✓ | ✓ | ✗ | limited |
-| Web fetch | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ |
-| RAG query | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ (MCP) |
-| Live service query | ✓ | ✗ | ✓ | ✓ | ✗ | ✓ |
-| Multi-turn reasoning | ✓ | ✓ | ✓ | ✓ | ✓ | limited |
-| Git operations | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ |
+This skill owns the capability matrix; `agent-tool-map`, `reviewer-gate` and `slice-authoring` link here.
+Gemini wrapper modes: `plan` (default, read-only), `auto_edit`, `yolo`.
+
+| Capability | Claude | Gemini (plan) | Gemini (auto_edit) | Gemini (yolo) | Codex | Local (direct) | Local (agent) |
+|-----------|--------|---------------|--------------------|---------------|-------|----------------|---------------|
+| File read | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ |
+| File edit | ✓ | ✗ | ✓ | ✓ | ✓ (patch) | ✗ | ✓ |
+| Shell exec | ✓ | ✗ | ✗ | ✓ | ✓ | ✗ | limited |
+| Web fetch | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ |
+| RAG query | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ (MCP) |
+| Live service query | ✓ | ✗ | ✗ | ✓ | ✓ | ✗ | ✓ |
+| Multi-turn reasoning | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | limited |
+| Git operations | ✓ | ✗ | ✗ | ✓ | ✓ | ✗ | ✗ |
 
 ---
 
@@ -37,9 +40,10 @@ The local model (Qwen3-35B) is bounded by hardware and MLFQ scheduling.
 | Mode | Best for | Constraints |
 |------|---------|-------------|
 | `--mode direct` | Reasoning, analysis, debate, structured JSON output | No tool access; cannot call live services; max ~512 tokens |
-| `--mode agent` | Tasks needing RAG/memory/coordinator queries | Tool calls via MCP; slow at 1 tok/s; 180 token output ceiling (coordinator) |
-| `--mode hybrid` | RAG-grounded lookups ONLY | Coordinator intent classifier may defer "planning" tasks to Claude (empty response) |
-| `--mode auto` | Default; heuristic selects direct/agent/hybrid | May mis-classify edge cases |
+| `--mode agent` | Tasks needing RAG/memory/coordinator queries | Tool calls via MCP; slow (see project-local-agent-status, about 5 tok/s); output ceiling = `_LOCAL_MAX_TOKENS_HARD_CEILING` (`ai-stack/mcp-servers/hybrid-coordinator/extensions/ai_coordinator.py:430`) |
+| `--mode hybrid` | RAG-grounded lookups ONLY (wrapper default) | Coordinator intent classifier may defer "planning" tasks to Claude (empty response) |
+| `--mode ralph` | Iterative retry loop on a bounded task | Same local limits per iteration; see `delegate-to-local --help` |
+| `--mode auto` | Heuristic selects direct/agent/hybrid | May mis-classify edge cases |
 
 ### Task Class Filter (MLFQ)
 
@@ -57,9 +61,12 @@ Use `background` task class or defer to remote agent.
 
 ## 3. Gemini Eligibility Rules
 
-Gemini has **two modes** with different eligibility:
+Gemini has three wrapper modes (`--mode plan|auto_edit|yolo`; default `plan`, read-only, forced for the reviewer role):
 
-### auto_edit mode (default for most delegation)
+### plan mode (default; reviews and read-only research)
+- File read/search and web fetch only; no edits, no shell.
+
+### auto_edit mode (bounded edits)
 - File read/edit/search: ✓
 - Shell commands: ✗ (`run_shell_command` does not exist — wastes a turn)
 - Live service queries: ✗
@@ -89,7 +96,8 @@ Gemini has **two modes** with different eligibility:
 ## 4. Codex Eligibility Rules
 
 - Shell access: ✓ (but requires `< /dev/null` stdin)
-- Large prompts: must use `--prompt-file /tmp/file.txt` (not inline)
+- Large prompts: must use `--prompt-file .agents/delegation/outputs/<id>.prompt.txt` (not inline; /tmp is wiped on reboot)
+- Wrapper flags: `--mode safe|edit`, `--role implement|review|research`, `--model`
 - Edit format: uses `apply_patch` (unified diff) — request patches, not `replace` calls
 - Git operations: ✓
 - RAG queries: ✗ (no MCP access)
@@ -101,17 +109,22 @@ final acceptance when orchestrator needs a clean diff.
 
 ## 5. Task → Agent Routing Recommendations
 
-| Task type | Preferred agent | Fallback |
-|-----------|----------------|---------|
-| Quick analysis, reasoning | Local (direct) | Claude |
-| RAG lookup, memory recall | Local (agent) | Claude |
-| Code edit (bounded slice) | Gemini (auto_edit) | Codex |
-| Code edit (needs shell validation) | Gemini (yolo) or Codex | Claude |
-| Large refactor (multi-file) | Codex | Claude |
-| Review (file-verifiable) | Gemini (auto_edit) | Claude |
-| Review (needs runtime check) | Claude | Gemini (yolo) |
-| NixOS module changes | Claude (needs rebuild context) | Codex |
-| Emergency fix (runtime needed) | Claude | Gemini (yolo) |
+Lane choice follows Rules 17 and 18: pick the most cost-effective correct, available, independent lane
+(Codex or local first), Claude only with an explicit `--model`, the orchestrator never self-implements,
+and local Qwen is the always-available floor. Capability limits above decide which lanes are correct
+for a task; they do not set a fixed task-to-lane table.
+
+| Task type | Capability needed | Lanes that qualify (cost order is Rule 17's call) |
+|-----------|-------------------|-----------------------|
+| Quick analysis, reasoning | none | Local (direct), then any |
+| RAG lookup, memory recall | MCP/RAG | Local (agent), Claude |
+| Code edit (bounded slice) | file edit | Codex, local (agent), Gemini (auto_edit), Claude |
+| Code edit needing shell validation | shell | Codex, Gemini (yolo), Claude |
+| Large refactor (multi-file) | shell + edit | Codex, Claude |
+| Review (file-verifiable) | file read | any lane other than the author; Gemini runs `plan` |
+| Review needing runtime check | shell | Claude, Codex, Gemini (yolo is refused for reviewers: use another lane) |
+| NixOS module changes | edit + rebuild context | Codex, Claude |
+| Emergency fix (runtime needed) | shell | Claude, Codex |
 
 ---
 
@@ -123,7 +136,7 @@ If you receive a task that exceeds your eligibility:
 ELIGIBILITY_REFUSED: <task type> exceeds this agent's capability class
 Agent: gemini/auto_edit
 Reason: task requires shell execution (aq-qa validation) — not available in auto_edit mode
-Recommendation: re-delegate to Gemini yolo mode or Claude
+Recommendation: re-delegate to Codex, Gemini yolo mode or Claude (with explicit --model)
 ```
 
 Do NOT attempt a task you can't complete and then fail silently — state the limitation early
@@ -136,14 +149,12 @@ so the orchestrator can re-route efficiently.
 From CLAUDE.md Rule 4: "Prefer local inference for bounded tasks; remote only when task value justifies cost."
 
 ```
-Local model:  0 API cost, 1-2 tok/s, 180 token output ceiling, thermal-sensitive
-Gemini:       API cost, fast, no shell in auto_edit
+Local model:  0 API cost, about 5 tok/s (see project-local-agent-status), output ceiling =
+              _LOCAL_MAX_TOKENS_HARD_CEILING (ai_coordinator.py:430), thermal-sensitive
+Gemini:       API cost, fast, no shell in plan/auto_edit
 Codex:        API cost, fast, needs /dev/null stdin
 Claude:       API cost, highest quality, full tool access
 ```
 
-Decision threshold:
-- Task output < 180 tokens AND no shell needed → local (direct or agent)
-- Task needs file edits + is bounded → Gemini (auto_edit)
-- Task needs shell validation → Gemini (yolo) or Codex
-- Task needs codebase understanding + high quality → Claude
+Lane choice follows Rules 17/18: most cost-effective correct lane (Codex or local first), Claude only
+with explicit `--model`, orchestrator never self-implements, local Qwen is the always-available floor.

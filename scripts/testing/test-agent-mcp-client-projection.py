@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Validate that admitted MCPs reach the native Claude and Codex config stores."""
 
+import json
 import re
 import shutil
 import subprocess
@@ -11,6 +12,57 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME_BASE = ROOT / "nix" / "home" / "base.nix"
+CATALOG = ROOT / "config" / "agent-mcp-catalog.json"
+
+
+def codex_projection_json(repo: str) -> str:
+    """Mirror of nix `mcpCodex` (base.nix let-block) for the extracted yq transform."""
+    catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
+    hybrid_env = {
+        "HYBRID_URL": "http://127.0.0.1:8003",
+        "AIDB_URL": "http://127.0.0.1:8002",
+        "HYBRID_API_KEY_FILE": "/run/secrets/hybrid_coordinator_api_key",
+        "AIDB_API_KEY_FILE": "/run/secrets/aidb_api_key",
+        "AQ_MCP_TIMEOUT_SCALE": "1",
+    }
+    out = {}
+    for name, spec in catalog["servers"].items():
+        if "codex" not in spec["lanes"] or "codex" in spec.get("externally_managed_lanes", []):
+            continue
+        if "url" in spec:
+            entry = {"url": spec["url"]}
+        else:
+            entry = {"command": spec["command"].replace("{repo}", repo),
+                     "args": [a.replace("{repo}", repo) for a in spec["args"]]}
+            env = dict(hybrid_env) if spec.get("nix_env") == "hybrid" else {}
+            env.update(spec.get("env", {}))
+            if env:
+                entry["env"] = env
+        entry["default_tools_approval_mode"] = spec.get("codex_approval", "prompt")
+        out[name] = entry
+    return json.dumps(out)
+
+
+def lane_servers(lane: str) -> dict:
+    """Mirror of nix `mcpLaneServers` + `mcpClaude`/`mcpCodex` key sets and entries."""
+    if lane == "codex":
+        return json.loads(codex_projection_json("/workspace/NixOS-Dev-Quick-Deploy"))
+    catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
+    out = {}
+    for name, spec in catalog["servers"].items():
+        if lane not in spec["lanes"] or lane in spec.get("externally_managed_lanes", []):
+            continue
+        out[name] = {"type": "http", "url": spec["url"]} if "url" in spec else {"type": "stdio", "command": spec["command"]}
+        if "nix_env" in spec:
+            out[name]["nix_env"] = spec["nix_env"]
+    return out
+
+
+# Every server the pre-catalog base.nix asserted per lane (HEAD of this test) must stay projected.
+REQUIRED_SERVERS = {
+    "claude": ("hybrid-coordinator", "osint-tools", "github"),
+    "codex": ("hybrid-coordinator", "osint-tools", "openaiDeveloperDocs"),
+}
 
 
 def require(text: str, needle: str, message: str) -> None:
@@ -28,9 +80,9 @@ def extract_codex_yq_transform(base: str) -> str:
         raise AssertionError("could not extract the Home Manager Codex yq transform")
     return (
         match.group("transform")
+        .replace("${builtins.toJSON mcpCodex}", codex_projection_json("/workspace/NixOS-Dev-Quick-Deploy"))
         .replace("${repoPath}", "/workspace/NixOS-Dev-Quick-Deploy")
-        .replace("${toString aiHybridPort}", "8003")
-        .replace("${toString aiAidbPort}", "8002")
+        .replace("${codexDefaultModel}", "test-model")
     )
 
 
@@ -155,21 +207,20 @@ def main() -> int:
         "home.activation.reconcileAgentMcpClients",
         "Home Manager must reconcile native agent MCP configuration stores",
     )
-    require(
-        base,
-        '.mcpServers["hybrid-coordinator"]',
-        "Claude user config must receive the hybrid coordinator MCP",
-    )
-    require(
-        base,
-        '.mcpServers["osint-tools"]',
-        "Claude user config must receive the OSINT MCP",
-    )
-    require(
-        base,
-        ".mcpServers.github",
-        "Claude and shared MCP config must receive the read-only GitHub wrapper",
-    )
+    for needle, message in (
+        ("builtins.fromJSON (builtins.readFile ../../config/agent-mcp-catalog.json)", "base.nix must read the MCP SSOT catalog"),
+        ("builtins.toJSON mcpClaude", "Claude user config must be projected from the catalog"),
+        ("builtins.toJSON mcpGemini", "Gemini user config must be projected from the catalog"),
+        ("builtins.toJSON mcpOpencode", "opencode config must be projected from the catalog"),
+        ("builtins.toJSON { mcpServers = mcpGeneric; }", "generic ~/.mcp config must be projected from the catalog"),
+    ):
+        require(base, needle, message)
+    for lane, required in REQUIRED_SERVERS.items():
+        projected_lane = lane_servers(lane)
+        for server in required:
+            assert server in projected_lane, f"{lane} lane must receive MCP server {server} from the catalog"
+    assert lane_servers("codex")["hybrid-coordinator"]["env"]["HYBRID_URL"], "Codex hybrid-coordinator needs HYBRID_URL"
+    assert lane_servers("claude")["hybrid-coordinator"].get("nix_env") == "hybrid", "Claude hybrid-coordinator must get the hybrid env"
     require(
         base,
         "del(.features.codex_hooks)",
@@ -192,27 +243,17 @@ def main() -> int:
     )
     require(
         base,
-        '.mcp_servers."hybrid-coordinator"',
-        "Codex config must receive the hybrid coordinator MCP",
+        ".mcp_servers += ${builtins.toJSON mcpCodex}",
+        "Codex config must receive the catalog projection",
     )
     require(
         base,
-        '.mcp_servers."osint-tools"',
-        "Codex config must receive the OSINT MCP",
-    )
-    require(
-        base,
-        ".mcp_servers.openaiDeveloperDocs",
-        "Codex config must receive the official OpenAI developer docs MCP",
-    )
-    require(
-        base,
-        '"HYBRID_URL": "http://127.0.0.1:${toString aiHybridPort}"',
+        'HYBRID_URL = "http://127.0.0.1:${toString aiHybridPort}"',
         "MCP projections must derive the coordinator port from the Nix port registry",
     )
     require(
         base,
-        '"AIDB_URL": "http://127.0.0.1:${toString aiAidbPort}"',
+        'AIDB_URL = "http://127.0.0.1:${toString aiAidbPort}"',
         "MCP projections must derive the AIDB port from the Nix port registry",
     )
     test_codex_yq_transform(base)

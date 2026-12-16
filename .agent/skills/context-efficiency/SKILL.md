@@ -1,6 +1,6 @@
 ---
 name: context-efficiency
-description: "Context Efficiency Skill"
+description: "Token and context discipline: load by address, RESUME.json/PULSE.log anchors, bounded reads, sub-agent slicing, hot-memory budget. Use near context limits, before compaction, or when slicing context for a delegate."
 ---
 
 # Context Efficiency Skill
@@ -28,7 +28,7 @@ Rule: **load by address, not by content**. Pass file paths to sub-agents; let th
 The harness leverages a continuous tri-phase cycle to minimize token burn and maximize reasoning quality:
 
 1. **Frontend Task Prep (Steps 1–2: ORIENT & RESEARCH)**:
-   - **`lean-ctx` Through Every Phase**: Always use `lean-ctx` MCP tools (`ctx_read`, `ctx_search`, `ctx_tree`, `ctx_shell`) across all phases.
+   - **`lean-ctx` Through Every Phase**: Use the `lean-ctx` MCP tools across all phases (tool reference: the `lean-ctx` skill).
    - **Lightweight, Fast, Lazy Retrieval**: Never drag full conversation history or entire files. Hydrate instantly from pre-warmed caches and vectors:
      - `aq-resume` (state anchor from `RESUME.json`, ~150–300 tokens)
      - `aq-session-start --task "<task>"` + `aq-hints` (ranked vector hints from AIDB)
@@ -121,22 +121,7 @@ Do not duplicate between them — PULSE records history, RESUME records current 
 ## 4. Sub-Agent Context Slicing
 
 Pass ONLY what the sub-agent needs for its slice. Never pass full history.
-
-**Include:**
-```
-- slice_objective (1-2 sentences)
-- relevant_files (paths only — agent reads them)
-- acceptance_criteria (explicit pass/fail conditions)
-- constraints (ports, security rules, existing patterns)
-- reference_skills (skill names only: ["apparmor-rules", "python-async"])
-```
-
-**Exclude:**
-- Full HANDOFF.md (pass path, not content)
-- Previous agent outputs
-- Unrelated file contents
-- Full AGENTS.md (reference specific sections)
-
+The include/exclude lists are owned by `slice-authoring` section 3; see there.
 Estimated token savings per delegation: 2000–8000 tokens depending on history depth.
 
 ---
@@ -147,16 +132,16 @@ Order of preference (cheapest to most expensive):
 
 | Task | Tool | Why |
 |------|------|-----|
-| Find files by name | Glob | Single index scan |
-| Find pattern in known directory | Grep with `path=` | Bounded scope |
-| Understand a specific function | Read with `offset+limit` | Skip header boilerplate |
-| Broad codebase discovery | Grep without path | Full scan — use sparingly |
+| Find files by name | `ctx_glob` (or `fd`) | Single index scan |
+| Find pattern in known directory | `ctx_search` with a path (or `rg`) | Bounded scope |
+| Understand a specific function | `ctx_read` with `symbol=` or `lines:N-M` | Skip header boilerplate |
+| Broad codebase discovery | `ctx_search` without path | Full scan — use sparingly |
 | "What pattern does X follow?" | RAG /query via coordinator | Semantic, 0 file reads |
 
-**For directed searches** (known file or location): use Grep/Glob directly.
+**For directed searches** (known file or location): use `ctx_search`/`ctx_glob` (or `rg`/`fd`) directly.
 **For exploratory searches**: use Agent with subagent_type=Explore to keep main context clean.
 
-Do NOT run both `agrep` AND Grep for the same pattern — pick one.
+Do NOT run both `agrep` AND `ctx_search`/`rg` for the same pattern — pick one.
 
 ---
 
@@ -185,8 +170,10 @@ Single file content:    ~100–5000 tokens (varies)
 Slice prompt (lean):    ~200–500 tokens
 ```
 
-For local model delegation (Qwen3-35B): hard ceiling is 180 output tokens (coordinator enforces).
-Input context budget: 3500 tokens for `local-agent` profile.
+For local model delegation (Qwen3-35B): the output hard ceiling is `_LOCAL_MAX_TOKENS_HARD_CEILING`
+(`ai-stack/mcp-servers/hybrid-coordinator/extensions/ai_coordinator.py:430`, coordinator-enforced).
+Input budgets per profile: `curl -s "$SWITCHBOARD_URL/health"` (profiles object); see `llm-config`.
+Per-lane brief caps: `slice-authoring` section 9.
 
 Keep delegation prompts under 1500 tokens total (prompt + context). For Gemini: under 2000 tokens
 to avoid routing classifier failure (429).
@@ -198,7 +185,7 @@ to avoid routing classifier failure (429).
 When resuming after a 401 / context overflow:
 ```bash
 aq-resume        # outputs RESUME.json state
-cat .agent/collaboration/HANDOFF.md  # last agent's work record
+acat .agent/collaboration/HANDOFF.md  # last agent's work record
 ```
 
 Do NOT re-read files that were already read in the session (CLAUDE.md rule).
@@ -219,6 +206,6 @@ content = Path("/var/lib/ai-stack/tool-audit.jsonl").read_text()
 lines = Path("/var/lib/ai-stack/tool-audit.jsonl").read_text().splitlines()[-200:]
 ```
 
-Same for Grep: use `limit=` and specific path when possible.
+Same for searches: bound the result count and give a specific path when possible.
 
-For Read tool: always pass `offset` + `limit` for files > 200 lines unless you need the full file.
+For reads: always pass a range (`ctx_read` `lines:N-M`, or `offset` + `limit`) for files > 200 lines unless you need the full file.

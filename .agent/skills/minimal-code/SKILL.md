@@ -1,7 +1,8 @@
 ---
 name: minimal-code
 description: Minimal-code decision ladder — stop over-engineering before writing code. Apply before any implementation (adapted from ponytail's ladder; instruction-only, no third-party code). Pairs with /simplify (post-hoc).
-triggers: [before writing implementation, "build X", "add a feature", library/dependency decisions, "over-coded", scaffolding, new file]
+metadata:
+  triggers: [before writing implementation, "build X", "add a feature", library/dependency decisions, "over-coded", scaffolding, new file]
 ---
 
 # minimal-code — the decision ladder

@@ -136,8 +136,10 @@ def _run_one(test: str, timeout: int):
     finally:
         _rmtree(d)
     # A test that reports per-case results prints its FAIL line wherever the case ran, often above the tail.
+    # Both "FAIL ..." and the bracketed "[FAIL] name -- detail" styles are in use.
     lines = (out + err).strip().splitlines()
-    fails = [ln for ln in lines[:-8] if ln.lstrip().startswith(("FAIL", "Traceback", "AssertionError"))][:20]
+    fails = [ln for ln in lines[:-8]
+             if ln.lstrip().startswith(("FAIL", "[FAIL]", "Traceback", "AssertionError"))][:20]
     return test, rc, "\n".join(fails + lines[-8:])
 
 

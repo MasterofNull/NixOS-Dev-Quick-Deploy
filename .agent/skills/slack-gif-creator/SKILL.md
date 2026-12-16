@@ -6,6 +6,8 @@ license: Complete terms in LICENSE.txt
 
 # Slack GIF Creator
 
+Missing Python packages or binaries come from `aq-tool <pkg>` (or a Nix shell for Python modules), never bare `pip install`: needed here are imageio and imageio-ffmpeg (Python; `core/gif_builder.py` fails to import without imageio), plus pillow and numpy (usually present) as listed in `requirements.txt`.
+
 A toolkit providing utilities and knowledge for creating animated GIFs optimized for Slack.
 
 ## Slack Requirements

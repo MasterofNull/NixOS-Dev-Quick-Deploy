@@ -26,7 +26,7 @@ PROVIDER_FILES: dict[str, tuple[str, ...]] = {
     "local": (".agent/LOCAL-AGENT.md",),
     "shared": (".agent/WORKFLOW-CANON.md",),
 }
-_MANIFEST_KEYS = {"blocks", "agent_files"}
+_MANIFEST_KEYS = {"blocks", "agent_files", "lanes"}
 _BLOCK_KEYS = {"source", "summary", "targets"}
 _TARGET_KEYS = {"path", "mode"}
 _MODES = {"full", "summary"}

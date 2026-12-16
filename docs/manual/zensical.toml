@@ -1,0 +1,12 @@
+[project]
+site_name = "AQ-OS Owner Manual & Cheat Sheet"
+docs_dir = "docs"
+nav = [
+  { "Owner User Manual" = "index.md" },
+  { "System, Language & CLI Cheat Sheet" = "cheat-sheet.md" },
+]
+
+[[project.theme.palette]]
+scheme = "slate"
+primary = "deep purple"
+accent = "cyan"
