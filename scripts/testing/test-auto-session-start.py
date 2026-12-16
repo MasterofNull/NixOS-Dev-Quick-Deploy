@@ -22,6 +22,16 @@ def wait_for(path, timeout=5):
     return False
 
 
+
+# CI test runners (scripts/governance/sweep-tests.py) export AQ_DELEGATION_DIR; any of
+# these makes aq-hook-session-start treat itself as a delegate and skip brief/spawn.
+_DELEGATE_KEYS = {"AQ_DELEGATION_DIR", "AQ_INSTANCE_LANE", "AQ_STOP_GATE"}
+
+
+def hermetic_env(base):
+    return {k: v for k, v in base.items()
+            if not k.startswith("AQ_DELEGATE_") and k not in _DELEGATE_KEYS}
+
 class AutoSessionStart(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -35,9 +45,7 @@ class AutoSessionStart(unittest.TestCase):
         self.stub.chmod(0o755)
 
     def run_hook(self, args=(), payload="", **extra):
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith("AQ_DELEGATE_") and k not in
-               {"AQ_DELEGATION_DIR", "AQ_INSTANCE_LANE", "AQ_STOP_GATE"}}
+        env = hermetic_env(os.environ)
         env.update(CLAUDE_PROJECT_DIR=str(self.tmp), AQ_SESSION_START_BIN=str(self.stub),
                    AQ_USAGE_TELEMETRY="0")
         env.update(extra)
@@ -131,8 +139,7 @@ class AutoSessionStart(unittest.TestCase):
         env = dict(os.environ, HOME=str(self.tmp), CLAUDE_PROJECT_DIR=str(self.tmp),
                    AQ_SESSION_START_BIN=str(self.stub), AQ_USAGE_TELEMETRY="0",
                    PATH=str(scripts) + os.pathsep + os.environ["PATH"])
-        for k in [k for k in env if k.startswith("AQ_DELEGATE_")]:
-            del env[k]
+        env = hermetic_env(env)
         r = subprocess.run(["bash", str(scripts / "aq-agent-launcher"), "local", "new"],
                            input="", check=False, capture_output=True, text=True, env=env, timeout=10)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -174,7 +181,7 @@ class AutoSessionStart(unittest.TestCase):
         chat = scripts / "aq-chat"
         chat.write_text("#!/bin/sh\ntrue\n")
         chat.chmod(0o755)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("AQ_DELEGATE_")}
+        env = hermetic_env(os.environ)
         env.update(HOME=str(self.tmp), CLAUDE_PROJECT_DIR=str(self.tmp), AQ_SESSION_START_AUTO="0",
                    AQ_USAGE_TELEMETRY="0", PATH=str(scripts) + os.pathsep + os.environ["PATH"])
         r = subprocess.run(["bash", str(scripts / "aq-agent-launcher"), "local", "new"],
@@ -189,7 +196,7 @@ class AutoSessionStart(unittest.TestCase):
         shell = self.tmp / "shell"
         shell.write_text("#!/bin/sh\nexit 0\n")
         shell.chmod(0o755)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("AQ_DELEGATE_")}
+        env = hermetic_env(os.environ)
         env.update(HOME=str(self.tmp), CLAUDE_PROJECT_DIR=str(self.tmp),
                    AQ_SESSION_START_BIN=str(self.stub), AQ_USAGE_TELEMETRY="0",
                    SHELL=str(shell), PATH=str(scripts) + os.pathsep + os.environ["PATH"])
