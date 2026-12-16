@@ -1,9 +1,10 @@
 ---
 name: tradingagents
-description: Multi-agent financial trading analysis. Deploys 5 specialized teams (analysts, researchers, trader, risk manager, portfolio manager) on local Qwen3.6-35B to produce BUY/HOLD/SELL decisions. Agent-agnostic — all analysis via HTTP REST API at :8003.
-tags: [trading, finance, stocks, market-analysis, multi-agent, llm, portfolio]
-version: "1.0.0"
-source_url: https://github.com/tauricresearch/tradingagents
+description: Multi-agent financial trading analysis. Deploys 5 specialized teams (analysts, researchers, trader, risk manager, portfolio manager) on local Qwen3.6-35B to produce BUY/HOLD/SELL decisions. Agent-agnostic — all analysis via the coordinator HTTP REST API ($HYBRID_URL, API key required).
+metadata:
+  tags: [trading, finance, stocks, market-analysis, multi-agent, llm, portfolio]
+  version: "1.0.0"
+  source_url: https://github.com/tauricresearch/tradingagents
 ---
 
 # Skill: tradingagents
@@ -21,30 +22,39 @@ Runs entirely on local Qwen3.6-35B via llama.cpp — no remote API keys required
 - Any task involving: trade, trading, stock, ticker, market analysis, portfolio, BUY/HOLD/SELL,
   financial, earnings, fundamentals, technical indicators, bull/bear, equity, OHLCV, MACD, RSI
 
+## Auth
+
+Every `/trading/*` route and `/tools/auto-select` requires an `X-API-Key` header; unauthenticated calls
+return 401 `{"error":"unauthorized","mode":"api-key"}` (also via the MCP `trading_tools` call). The key comes
+from `HYBRID_API_KEY` or the file named by `HYBRID_API_KEY_FILE`, the same lookup `aq-hints` and `aq-trading`
+use. Never print or hardcode the key. `/hints` and `/control/ai-coordinator/skills` need no key from loopback.
+
 ## HTTP Invocation (any agent/model)
+
+`$HYBRID_URL` is the coordinator base URL (port SSOT: `nix/modules/core/options.nix`).
 
 ```bash
 # Discover financial data tools
-GET http://127.0.0.1:8003/trading/tools
+GET $HYBRID_URL/trading/tools
 
 # Quick market signal (market analyst only, fast)
-GET http://127.0.0.1:8003/trading/forecast?ticker=AAPL&date=2026-05-01
+GET $HYBRID_URL/trading/forecast?ticker=AAPL&date=2026-05-01
 
 # Full 5-team analysis
-GET http://127.0.0.1:8003/trading/analyze?ticker=AAPL&date=2026-05-01
+GET $HYBRID_URL/trading/analyze?ticker=AAPL&date=2026-05-01
 
 # Partial analysis (select analysts)
-GET http://127.0.0.1:8003/trading/analyze?ticker=AAPL&date=2026-05-01&analysts=market,fundamentals
+GET $HYBRID_URL/trading/analyze?ticker=AAPL&date=2026-05-01&analysts=market,fundamentals
 
 # Researcher debate round
-POST http://127.0.0.1:8003/trading/debate
+POST $HYBRID_URL/trading/debate
 Body: {"ticker":"AAPL","trade_date":"2026-05-01","market_report":"..."}
 
 # Past decisions
-GET http://127.0.0.1:8003/trading/history?ticker=AAPL&limit=10
+GET $HYBRID_URL/trading/history?ticker=AAPL&limit=10
 
 # Auto-select tools for a trading task
-GET http://127.0.0.1:8003/tools/auto-select?task=analyze+AAPL+stock+trading+decision
+GET $HYBRID_URL/tools/auto-select?task=analyze+AAPL+stock+trading+decision
 ```
 
 ## CLI
@@ -111,9 +121,9 @@ Phase 5 — Portfolio Approval
 
 ## Configuration (env vars — never hardcoded)
 
-- `LLAMA_BASE_URL` — llama.cpp endpoint (default: http://127.0.0.1:8080)
+- `LLAMA_BASE_URL` — llama.cpp endpoint (port from `nix/modules/core/options.nix`; also exported as `LLAMA_URL` by `config/service-endpoints.sh`)
 - `TRADING_DATA_VENDOR` — yfinance (default) or alpha_vantage
-- `ALPHA_VANTAGE_API_KEY` — optional; enables alpha_vantage vendor
+- `ALPHA_VANTAGE_API_KEY` — off by default; no API keys in this harness (OAuth/IDE sessions only), leave unset
 - `TRADING_MAX_DEBATE_ROUNDS` — researcher debate iterations (default: 1)
 - `TRADING_ANALYST_TYPES` — analyst selection (default: all 4)
 
@@ -125,10 +135,9 @@ Trading knowledge stored in project `trading-knowledge`.
 # Ingest (run once)
 scripts/ai/ingest-trading-knowledge.sh
 
-# Query from any agent
-curl -s http://127.0.0.1:8002/query \
-  -H "X-API-Key: <aidb_key>" \
-  -d '{"query":"<topic>","project":"trading-knowledge","limit":3}'
+# Query from any agent: through the coordinator, not AIDB directly (see rag-operations)
+POST $HYBRID_URL/query
+Body: {"query":"<topic>","collection":"trading-patterns","n_results":3}
 ```
 
 ## Notes

@@ -39,7 +39,7 @@ Use this skill when a task involves public-source research, website/client disco
 4. Use returned `ledger_records` as the evidence objects for `osint-intelligence`.
 5. Call `osint_research_query` for later source-grounded retrieval from the shared research ledger.
 6. If a source is blocked by robots or bot-gated, use an approved alternate source or browser-assisted fallback; do not evade controls.
-7. For active-recon requests, call `osint_recon_status` first and report blocked/missing/provisioning-only states. Do not call `osint_recon` unless the user supplied explicit scope and the status gate reports an admitted runtime.
+7. For active-recon requests, call `osint_recon_status` first and report blocked/missing/provisioning-only states. The `osint-tools` MCP tools (`bbot`, `maigret`, `mosaic`) are active-recon class and are gated by the same `osint_recon_status` check. Do not call `osint_recon` unless the user supplied explicit scope and the status gate reports an admitted runtime.
 
 ## Usage
 

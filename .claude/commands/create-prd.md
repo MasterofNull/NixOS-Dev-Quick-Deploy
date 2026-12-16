@@ -1,3 +1,7 @@
+---
+description: Create or refresh the project PRD (default .agent/PROJECT-PRD.md), starting with aq-frontier prior-art context. Use when starting or re-scoping a project or large feature.
+argument-hint: [output-path]
+---
 <!--
 Skill: create-prd
 Role: architect
@@ -5,10 +9,6 @@ Inputs: project objective, constraints
 Outputs: PRD file (default .agent/PROJECT-PRD.md)
 Example: /create-prd "A NixOS deployment dashboard"
 -->
----
-description: Create or refresh PRD for this project
-argument-hint: [output-path]
----
 
 # Create PRD
 
