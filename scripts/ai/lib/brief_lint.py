@@ -9,8 +9,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-GIT_OPTS = (r"(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|super-prefix|config-env)(?:=|\s+)\S+"
+# Atomic matching keeps the engine from retrying a consumed option as a bare flag.
+GIT_OPTS = (r"(?:\s+(?>-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|super-prefix|config-env)(?:=|\s+)\S+"
             r"|--[\w-]+(?:=\S+)?|-\w))*")
+PROTECTED_PLAN_PREFIX = ".agents/plans/"
 UNITS = re.compile(r"\[!?\]?[^\]]*\]|[*?]|.", re.S)
 
 
@@ -72,23 +74,29 @@ def validate(prompt: str, mode: str, root: Path, base: str = "") -> None:
         if re.match(r"^#{1,2}\s", stripped):
             owned = stripped == "## Owned Paths"
             continue
-        entry = re.match(r"^\s*-\s+`([^`]+)`", line) if owned else None
+        entry = re.match(r"^\s*-\s+`([^`]*)`", line) if owned else None
         if entry:
-            path = Path(entry[1])
+            raw_path = entry[1]
+            if not raw_path and mode != "safe":
+                continue
+            path = Path(raw_path)
             if path.is_absolute() or ".." in path.parts:
                 raise ValueError(f"line {number}: use a repository-relative path without '..'")
-            literal = re.split(r"[*?\[]", entry[1], maxsplit=1)[0]
-            if mode == "safe" and (path.is_relative_to(".agents/plans") or (
+            literal = re.split(r"[*?\[]", raw_path, maxsplit=1)[0]
+            directory_prefix = "" if path == Path(".") else f"{path.as_posix()}/"
+            if mode == "safe" and (path.is_relative_to(PROTECTED_PLAN_PREFIX) or (
+                    (raw_path.endswith("/") or not directory_prefix)
+                    and PROTECTED_PLAN_PREFIX.startswith(directory_prefix)) or (
                     # aq-land matches owned globs with fnmatchcase, where * also spans "/".
-                    literal != entry[1] and could_match_under(entry[1], ".agents/plans/"))):
+                    literal != raw_path and could_match_under(raw_path, PROTECTED_PLAN_PREFIX))):
                 raise ValueError(f"line {number}: remove protected plan path {path}")
             is_new = re.match(r"^\s*(?:\(NEW\)|NEW\b)", line[entry.end():])
-            if "*" in entry[1] or is_new:
+            if "*" in raw_path or is_new:
                 exists = True
             elif base:
-                exists = exists_in_base(root, base, entry[1], literal != entry[1])
-            elif literal != entry[1]:
-                exists = bool(glob.glob(entry[1], root_dir=root))
+                exists = exists_in_base(root, base, raw_path, literal != raw_path)
+            elif literal != raw_path:
+                exists = bool(glob.glob(raw_path, root_dir=root))
             else:
                 exists = (root / path).exists()
             if not exists:

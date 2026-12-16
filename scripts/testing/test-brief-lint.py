@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,13 +18,15 @@ def main() -> None:
         root = Path(tmp)
         brief = root / "brief.md"
         brief.write_text("x" * 1000)
+        for directory in (".agents/delegation/outputs", ".agents/plans/x"):
+            (root / directory).mkdir(parents=True)
         delegation = root
         env = dict(os.environ, AQ_DELEGATION_DIR=str(delegation), AQ_DELEGATE_CWD=tmp,
                    AQ_BRIEF_LINT="1", AQ_BRIEF_MAX_CHARS="32000", AQ_ALLOW_VOLATILE_DIR="1")
 
         def run(argv: list[str], expected: int, prompt: str = "", **overrides: str) -> str:
             result = subprocess.run(argv, input=prompt, text=True, capture_output=True,
-                                    env=env | overrides, check=False)
+                                    env=env | overrides, check=False, timeout=10)
             assert result.returncode == expected, (argv[:4], result.returncode, result.stderr)
             return result.stderr
 
@@ -54,6 +57,12 @@ def main() -> None:
             ("safe", OWNED + "`../escape` (NEW)", 2),
             ("safe", OWNED + "`/escape`", 2),
             ("safe", OWNED + "`.agents/plans/design` (NEW)", 2),
+            ("safe", OWNED + "`.agents/`", 2),
+            ("safe", OWNED + "`./`", 2),
+            ("safe", OWNED + "`.`", 2),
+            ("safe", OWNED + "``", 2),
+            ("safe", OWNED + "`.agents/delegation/outputs/`", 0),
+            ("safe", OWNED + "`.agents/plans/x/`", 2),
             ("safe", OWNED + "`**`", 2),
             ("safe", OWNED + "`.agents/**`", 2),
             ("safe", OWNED + "`.ag*`", 2),
@@ -79,6 +88,17 @@ def main() -> None:
             ("safe", OWNED + "`brie[x].md`", 2),
         ]:
             run([*LINT, "--mode", mode, "--repo-root", tmp], status, prompt)
+
+        lint = [*LINT, "--mode", "safe", "--repo-root", tmp]
+        for short, long, status in [
+            ("git -c x=y push", "git " + "-c x=y " * 200 + "push", 2),
+            ("git -c -c status", "git " + "-c " * 200 + "status", 0),
+        ]:
+            expected = run(lint, status, short)
+            start = time.monotonic()
+            assert run(lint, status, long) == expected
+            elapsed = time.monotonic() - start
+            assert elapsed < 0.5, (long[:40], elapsed)
 
         run([*LINT, "--mode", "safe", "--repo-root", tmp, "--prompt-file", str(brief)], 0)
         preview = [WRAPPER, "--print-prompt"]
