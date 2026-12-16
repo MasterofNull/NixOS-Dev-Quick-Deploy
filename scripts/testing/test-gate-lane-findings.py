@@ -170,7 +170,15 @@ else:
 
 # 6 ---------------------------------------------------------------------------------------------------------
 base = (REPO / "nix/home/base.nix").read_text()
-check("codex MCP projection declares semgrep", '.mcp_servers.semgrep = {' in base)
+mcp_catalog = json.loads((REPO / "config/agent-mcp-catalog.json").read_text())
+semgrep = mcp_catalog["servers"].get("semgrep", {})
+check(
+    "codex MCP projection declares semgrep",
+    "codex" in semgrep.get("lanes", [])
+    and "mcpCodex = lib.mapAttrs" in base
+    and '(mcpLaneServers "codex")' in base
+    and ".mcp_servers += ${builtins.toJSON mcpCodex}" in base,
+)
 
 # 7: wired checks must exist in the manifest and be run by the workflow ----------------------------------------
 manifest = json.loads((REPO / "config/ci-checks.json").read_text())

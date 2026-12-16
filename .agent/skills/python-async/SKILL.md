@@ -1,6 +1,6 @@
 ---
 name: python-async
-description: "Python Async Skill"
+description: "Async rules for FastAPI/aiohttp handlers in this repo: offload blocking I/O with asyncio.to_thread, aiohttp session scoping, background-task tracking and shutdown, async-generator cleanup. Use when writing handlers or when 'event loop blocked' or silent task failures appear."
 ---
 
 # Python Async Skill
@@ -20,7 +20,7 @@ background task spawning; MLFQ task scheduling; "event loop blocked" symptoms.
 async def get_data():
     with open("/var/lib/ai-stack/big-file.jsonl") as f:     # blocks
         data = f.read()
-    result = requests.get("http://127.0.0.1:8003/query")    # blocks
+    result = requests.get(f"{os.environ['HYBRID_URL']}/query")    # blocks
     return data
 
 # CORRECT — offload sync work to thread pool:
@@ -28,7 +28,7 @@ async def get_data():
 async def get_data():
     data = await asyncio.to_thread(_read_file_sync, "/var/lib/ai-stack/big-file.jsonl")
     async with aiohttp.ClientSession() as session:           # async
-        async with session.get("http://127.0.0.1:8003/query") as resp:
+        async with session.get(f"{os.environ['HYBRID_URL']}/query") as resp:
             result = await resp.json()
     return data
 
@@ -42,10 +42,11 @@ SQLite queries, subprocess calls, synchronous HTTP (`requests.get`).
 
 ---
 
-## 2. aiohttp Session Scoping
+## 2. aiohttp Session Scoping (create the session in the app lifespan, never at module import)
 
 ```python
-# WRONG — global session leaks connections, stale state across requests:
+# WRONG — do not create a module-level ClientSession at import time (no running loop,
+# leaked connections, stale state across requests); create it in the app lifespan instead:
 _SESSION = aiohttp.ClientSession()   # module-level
 
 async def call_coordinator(payload):
@@ -164,11 +165,10 @@ async def stream_results():
 
 ## 7. Stale .pyc Files (Not Async but Frequently Confused)
 
-If your async fix doesn't take effect after restart, check for stale bytecode:
-```bash
-find dashboard/backend -name "*.pyc" -newer dashboard/backend/api/routes/aistack.py -delete
-systemctl restart command-center-dashboard-api
-```
+If your async fix doesn't take effect after a restart, suspect stale bytecode. Agents do not restart
+units or delete files: list candidates with `fd -e pyc . dashboard/backend`, move stale `__pycache__`
+directories to `.agent/archive/` (Rule 12), and ask the owner to restart the unit, giving the exact
+command: `sudo systemctl restart command-center-dashboard-api`.
 
 Symptom: error message doesn't match the code you just fixed; `UnboundLocalError` persists
 after you clearly defined the variable.

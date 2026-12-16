@@ -4,6 +4,8 @@ description: "Comprehensive spreadsheet creation, editing, and analysis with sup
 license: Proprietary. LICENSE.txt has complete terms
 ---
 
+Missing Python packages or binaries come from `aq-tool <pkg>` (or a Nix shell for Python modules), never bare `pip install`: needed here are openpyxl and pandas (Python; pandas is usually present) and libreoffice (soffice, used by `recalc.py`) (binary).
+
 # Requirements for Outputs
 
 ## All Excel files

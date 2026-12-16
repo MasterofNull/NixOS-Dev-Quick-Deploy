@@ -1,6 +1,6 @@
 ---
 name: t3mp3st-intake
-description: Safe, deny-by-default intake workflow for the T3MP3ST offensive-security capability candidate.
+description: Safe, deny-by-default intake workflow for the T3MP3ST offensive-security capability candidate (metadata-only status/gates/audit and scope receipts via aq-tempest). Use when evaluating, routing or discussing T3MP3ST; for other external capabilities see capability-intake.
 ---
 
 # T3MP3ST Intake Skill
@@ -30,9 +30,11 @@ scripts/ai/aq-tempest audit --json
 
 Scope receipts:
 ```bash
-scripts/ai/aq-tempest scope-create --name local-redteam --targets 127.0.0.1,10.0.0.0/24 --approved-by "<operator>" --purpose "authorized self red team" --expires-at 2026-07-10T00:00:00Z --json
+scripts/ai/aq-tempest scope-create --name local-redteam --targets <placeholder-target-cidr,...> --approved-by "<operator>" --purpose "authorized self red team" --expires-at "$(date -u -d '+7 days' +%Y-%m-%dT%H:%M:%SZ)" --json
 scripts/ai/aq-tempest scope-check local-redteam --json
 ```
+
+Targets above are placeholders; only list hosts/ranges the operator owns or is authorised to test. The expiry is computed (7 days out) so the receipt never starts expired.
 
 ## Hard Rules
 
@@ -48,3 +50,4 @@ scripts/ai/aq-tempest scope-check local-redteam --json
 - Safe facade: `scripts/ai/aq-tempest`
 - Intake PRD: `.agent/PROJECT-T3MP3ST-CAPABILITY-INTAKE-PRD.md`
 - Regression test: `scripts/testing/test-aq-tempest.py`
+- General intake workflow for other external capabilities: `capability-intake` skill

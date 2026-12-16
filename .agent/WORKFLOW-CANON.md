@@ -751,6 +751,7 @@ Lean-ctx & pre-warmed caches     Zero recurring failures
 - **Stage 1: Detect & Measure (Execution / Mid-Phase)**:
   - Continuously monitor execution for runtime friction, concurrency races, latency spikes, or tool contention.
   - "You cannot manage what you cannot measure": if an issue occurs without observable telemetry or clear diagnostics, instrument it immediately.
+  - **Review findings are RSI input (owner 2026-12-09)**: every finding a reviewer raises on agent-authored work (any severity, accepted or fixed) is a detected defect in the *authoring process*, not just in the diff. Fixing the diff alone is incomplete: the defect class goes through Stages 2-5 as a named anti-pattern. A fix that introduces a new finding is itself a finding.
   - **Gate Contention**: When multiple agents run heavyweight validation simultaneously, serialize access by running tier0 via its wrapper (`scripts/governance/tier0-validation-gate.sh`), which acquires and releases the `aq-gate-checkout` lock itself — never take a second checkout around it — to prevent tool contention, memory exhaustion, and hanging processes.
 
 - **Stage 2: Root-Cause Diagnosis & Registration**:
@@ -780,6 +781,7 @@ Lean-ctx & pre-warmed caches     Zero recurring failures
 - **Stage 5: Continuous Reuse in Frontend Prep**:
   - Every completed cycle enriches the shared AIDB knowledge base, MemoryBroker, and cached indexes.
   - Future agent sessions hydrate these learnings automatically in Step 1 (ORIENT) via `aq-session-start`, `aq-hints`, and `aq-resume`.
+  - **Active, not passive, reuse**: anti-patterns are fed forward. Every implementer dispatch includes the anti-patterns relevant to the slice's file types and operations (e.g. process cleanup, git staging, path resolution, HTML rendering). The implementer self-checks against them before handing back. Where a deterministic check is possible, the anti-pattern also gets a guard (Stage 4), so prevention does not depend on reading.
   - The harness achieves compounding capability: each task makes subsequent tasks faster, leaner, and less error-prone.
 
 ### 2. Mandatory Task Closeout Checklist
@@ -990,6 +992,14 @@ specific high-risk change may require targeted independent review; that is not
 a reason to restart the entire ceremony. Reopen only the affected decision for
 material scope/contract changes or critical correctness, data-loss, authority,
 or security defects. MVP implementation is not automatically release acceptance.
+
+First-pass MVP review alternates models (owner 2026-12-09). Strict
+non-self-review is waived during the build phase, provided every turn's reviewer
+is a different model from that turn's author. Model A creates. Model B reviews
+and fixes. Model A may then review and fix B's changes. A model never reviews
+its own immediately preceding change. Record the author and reviewer models per
+turn. Receipts still come only from the recorded wrapper. The MVP-boundary audit
+below still requires genuinely independent review.
 
 Declare a working MVP only after the frozen end-to-end user journeys succeed
 with real dependencies, visible progress and terminal outcomes, and reproducible
