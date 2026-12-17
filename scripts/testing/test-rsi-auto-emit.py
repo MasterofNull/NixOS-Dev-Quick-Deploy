@@ -32,14 +32,14 @@ class AutoEmitTests(unittest.TestCase):
             stub = root / "aq-rsi"
             stub.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.calls\"\n")
             stub.chmod(0o700)
-            args = {"state_dir": root, "rsi_bin": stub}
-            self.assertTrue(emit_rsi_incident("producer", "subject", "first", **args)["ok"])
-            self.assertTrue(emit_rsi_incident("producer", "subject", "second", **args)["deduped"])
+            self.assertTrue(emit_rsi_incident("producer", "subject", "first", state_dir=root, rsi_bin=stub)["ok"])
+            self.assertTrue(emit_rsi_incident("producer", "subject", "second", state_dir=root, rsi_bin=stub)["deduped"])
             self.assertEqual((root / "aq-rsi.calls").read_text().splitlines(),
                              ["report", "--agent", "auto", "--subject", "subject",
                               "--producer", "producer", "--severity", "medium", "--", "first"])
             with patch.dict(os.environ, AQ_RSI_AUTO_EMIT="0"):
-                self.assertEqual(emit_rsi_incident("producer", "other", "disabled", **args),
+                self.assertEqual(emit_rsi_incident("producer", "other", "disabled", state_dir=root,
+                                                   rsi_bin=stub),
                                  {"ok": False, "skipped": "disabled"})
 
     def test_failed_report_is_retryable(self):
@@ -72,7 +72,7 @@ class AutoEmitTests(unittest.TestCase):
                                    append_journal=Mock())
         with patch.dict(os.environ, {"AQ_RSI_AUTO_EMIT": "1", "AQ_LAND_TEST_MODE": "",
                                      "AQ_LAND_STATE_ROOT": "", "STUB_DIR": ""}), patch(
-            "lib.rsi_auto_emit.emit_rsi_incident", return_value={"ok": True}
+            "rsi_auto_emit.emit_rsi_incident", return_value={"ok": True}
         ) as emit:
             land.record_failure(instance, "checks", "failed", detail="check failed")
             emit.assert_called_once_with("scripts/ai/aq-land", "feature/checks/failed",
