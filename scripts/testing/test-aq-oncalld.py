@@ -411,8 +411,11 @@ class TestOnCallDaemon(unittest.TestCase):
         src.mkdir()
         env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        # Auto-maintenance forks a detached `git maintenance run --auto` that can
+        # create .git/objects/maintenance.lock after test_09g's snapshot (flake).
         for argv in (["git", "init", "-q", "-b", "main"],
-                     ["git", "commit", "-q", "--allow-empty", "-m", "i"]):
+                     ["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+                      "commit", "-q", "--allow-empty", "-m", "i"]):
             subprocess.run(argv, cwd=src, check=True, env=env, capture_output=True)
         return src
 
