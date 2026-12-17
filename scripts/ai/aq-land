@@ -70,6 +70,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "lib"))
 ROOT = HERE.parents[1]
 REVIEW_CHECK = "review-disposition"
 REQUIRED_CHECKS_FILE = "config/required-checks.json"
@@ -519,6 +520,23 @@ class Land:
             run(["git", "-C", self.W, "merge", "--ff-only", remote_ref], stage="preflight")
             say(f"synced local head to origin/{self.branch} ({remote[:9]})")
             return
+        main = "refs/remotes/origin/main"
+        # Exclude main's own commits, which the update merge introduces transitively.
+        commits = [row.split() for row in self.git("rev-list", "--parents", f"{head}..{remote}",
+                                                 "--not", main).splitlines()]
+        main_merges = commits and all(
+            len(parents) >= 2 and all(self.gitrc("merge-base", "--is-ancestor", parent, main) == 0
+                                      for parent in parents[1:])
+            for _, *parents in commits
+        )
+        if (main_merges
+                and not self.git("status", "--porcelain", "--untracked-files=no")
+                and self.gitrc("rev-parse", "--verify", "-q", "MERGE_HEAD") != 0):
+            if self.gitrc("merge", "--no-edit", remote) == 0:
+                say("synced remote main-merge(s): " + " ".join(row[0][:9] for row in commits))
+                return
+            if self.gitrc("rev-parse", "--verify", "-q", "MERGE_HEAD") == 0:
+                run(["git", "-C", self.W, "merge", "--abort"], stage="preflight")
         raise Stop("preflight", f"origin/{self.branch} ({remote[:9]}) has commits not in local head "
                                 f"({head[:9]}); sync or rebase before landing")
 
@@ -1695,7 +1713,7 @@ class Land:
                 and not any(os.environ.get(key) for key in
                             ("AQ_LAND_TEST_MODE", "AQ_LAND_STATE_ROOT", "STUB_DIR"))):
             try:
-                from lib.rsi_auto_emit import emit_rsi_incident
+                from rsi_auto_emit import emit_rsi_incident
 
                 result = emit_rsi_incident("scripts/ai/aq-land", f"{self.branch}/{stage}/{kind}",
                                   str(detail or kind), path=str(log_path or ""))
@@ -1705,7 +1723,6 @@ class Land:
                 print(f"aq-land: RSI report unavailable: {exc}", file=sys.stderr)
 
     def journal_dir(self):
-        sys.path.insert(0, str(HERE / "lib"))
         from delegation_dir import resolve_delegation_dir
 
         return resolve_delegation_dir(HERE) / "outputs" / "aq-land"
@@ -1921,7 +1938,6 @@ class Land:
     def log_freshness(self, n, fresh, merged):
         """One line per merge: what main-freshness cost, for comparing against strict branch protection. Never fails a landing."""
         try:
-            sys.path.insert(0, str(HERE / "lib"))
             from delegation_dir import resolve_delegation_dir
             d = resolve_delegation_dir(HERE) / "outputs" / "aq-land"
             d.mkdir(parents=True, exist_ok=True)
@@ -2112,7 +2128,6 @@ class Land:
     def record_outcome(self, n):
         """Append the outcome receipt; a failure here warns and never fails the landing."""
         try:
-            sys.path.insert(0, str(HERE / "lib"))
             from delegation_dir import resolve_delegation_dir
             from outcome_receipt import record_landing
             rec = self.cp.get("review") or {}
