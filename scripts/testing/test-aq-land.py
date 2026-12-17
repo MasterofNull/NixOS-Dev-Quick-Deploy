@@ -472,6 +472,17 @@ class Landing(Base):
         self.g("checkout", "-q", "feat/x")
         return remote
 
+    def merge_main_on_remote(self, path, content):
+        self.g("checkout", "-q", "main")
+        self.change(path, content)
+        self.g("push", "-q", "origin", "main")
+        self.g("checkout", "-q", "--detach", "feat/x")
+        self.g("merge", "-q", "--no-edit", "main")
+        remote = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", "HEAD:refs/heads/feat/x")
+        self.g("checkout", "-q", "feat/x")
+        return remote
+
     def test_preflight_fast_forwards_to_remote_before_review(self):
         remote = self.advance_remote()
         self.land(expect=0)
@@ -506,6 +517,50 @@ class Landing(Base):
         self.assertEqual(self.g("rev-parse", "HEAD"), head)
         self.assertEqual(self.calls("gemini"), [])
         self.assertFalse((self.S / "tier0.log").exists())
+
+    def test_preflight_syncs_diverged_remote_main_merge_before_gating(self):
+        remote = self.merge_main_on_remote("scripts/main.py", "print(2)\n")
+        self.change("scripts/local.py", "print(3)\n")
+        local = self.g("rev-parse", "HEAD")
+        (self.S / "tier0.fail").touch()
+
+        result = self.land(expect=1)
+
+        self.assertIn(f"[aq-land] synced remote main-merge(s): {remote[:9]}", result.stdout)
+        self.assertIn("STOP tier0:", result.stderr)
+        self.assertEqual(self.g("show", "-s", "--format=%P", "HEAD"), f"{local} {remote}")
+        self.assertEqual(self.failure_events()[-1]["head_sha"], self.g("rev-parse", "HEAD"))
+
+    def test_preflight_aborts_conflicting_remote_main_merge(self):
+        remote = self.merge_main_on_remote("shared.txt", "main\n")
+        self.change("shared.txt", "local\n")
+        head = self.g("rev-parse", "HEAD")
+
+        line = self.stop_line(self.land(expect=1))
+
+        self.assertIn(f"STOP preflight: origin/feat/x ({remote[:9]}) has commits not in local head", line)
+        self.assertEqual(self.g("rev-parse", "HEAD"), head)
+        self.assertEqual(self.g("status", "--porcelain"), "")
+        self.assertEqual((self.wd / "shared.txt").read_text(), "local\n")
+
+    def test_failure_emits_rsi_with_unrelated_lib_package_loaded(self):
+        unrelated_lib = type(sys)("lib")
+        unrelated_lib.__path__ = [str(self.S)]
+        with unittest.mock.patch.dict(sys.modules, {"lib": unrelated_lib}), \
+                unittest.mock.patch.object(sys, "path", sys.path.copy()), \
+                unittest.mock.patch.dict(os.environ, {"AQ_DELEGATION_DIR": str(self.S / "deleg")}, clear=True):
+            land = object.__new__(runpy.run_path(str(TOOL))["Land"])
+            land.branch = "feat/x"
+            land.cp = {}
+            land.a = types_namespace({"author_lane": "codex"})
+            land.journal_dir()
+            emitter = __import__("rsi_auto_emit")
+            with unittest.mock.patch.object(emitter, "emit_rsi_incident", return_value={"ok": False, "error": "test error"}) as emit, \
+                    contextlib.redirect_stderr(io.StringIO()) as stderr:
+                land.record_failure("tier0", "tier0_failed", detail="exit 1")
+
+        self.assertIn("RSI report unavailable: test error", stderr.getvalue())
+        emit.assert_called_once_with("scripts/ai/aq-land", "feat/x/tier0/tier0_failed", "exit 1", path="")
 
     def test_happy_path_no_clutter_commit(self):
         head = self.g("rev-parse", "HEAD")
