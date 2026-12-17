@@ -28,10 +28,9 @@
   # LUKS test-only auto-unlock keyfile (matches disko-luks.nix's
   # settings.keyFile = "/tmp/secret.key"). Inert for the plain layout: no
   # LUKS device references this path, so it's simply never read.
-  boot.initrd.secrets = lib.mkIf config.boot.initrd.systemd.enable {
+  # NixOS 26.11 always uses the systemd initrd (scripted initrd and
+  # preDeviceCommands were removed), so the keyfile ships via initrd.secrets.
+  boot.initrd.secrets = {
     "/tmp/secret.key" = pkgs.writeText "secret.key" "secretsecret";
   };
-  boot.initrd.preDeviceCommands = lib.mkIf (!config.boot.initrd.systemd.enable) ''
-    echo -n 'secretsecret' > /tmp/secret.key
-  '';
 }

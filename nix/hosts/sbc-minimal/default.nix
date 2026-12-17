@@ -17,8 +17,8 @@ To deploy on a Raspberry Pi 4:
     ++ lib.optionals (builtins.pathExists ./hardware-configuration.nix) [./hardware-configuration.nix];
 
   # Disable journald rate limiting — SD cards can drop messages under burst I/O.
-  services.journald.extraConfig = lib.mkDefault ''
-    RateLimitInterval=30s
-    RateLimitBurst=500
-  '';
+  services.journald.settings.Journal = {
+    RateLimitIntervalSec = lib.mkDefault "30s";
+    RateLimitBurst = lib.mkDefault 500;
+  };
 }

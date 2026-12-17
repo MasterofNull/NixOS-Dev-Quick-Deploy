@@ -1,9 +1,9 @@
 {
   "current": {
-    "version": "12503",
-    "rev": "b12503",
-    "hash": "sha256-C/dVDVTen9p+pq2ydrt3FKnXIMC9HMyW9y2qYwC1aJM=",
-    "date": "2026-11-18"
+    "version": "13409",
+    "rev": "b13409",
+    "hash": "sha256-y0me+3o79eWt30gGV8IuBdEuDdTVi63/EMt5i5cRbfk=",
+    "date": "2026-12-17"
   },
   "fallback": {
     "version": "9222",
@@ -18,7 +18,7 @@
   },
   "_meta": {
     "repo": "ggml-org/llama.cpp",
-    "lastUpdated": "2026-11-18T16:16:25Z",
+    "lastUpdated": "2026-12-17T05:20:23Z",
     "updatedBy": "scripts/ai/update-llama-cpp.sh"
   }
 }

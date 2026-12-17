@@ -2,10 +2,10 @@
   description = "Declarative NixOS AI harness with autonomous optimization, host-local inference, and multi-agent coordination";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
     home-manager = {
-      url = "github:nix-community/home-manager/release-26.05";
+      url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nixos-hardware = {
@@ -409,7 +409,7 @@
     # plain and a LUKS-encrypted layout. `extendModules` is deliberately set
     # to our OWN already-built nixosConfiguration's extendModules (not
     # disko's default eval-config) so the golden profile evaluates against
-    # OUR pinned nixos-26.05 nixpkgs, not disko's separately-pinned
+    # OUR pinned nixos-26.11 nixpkgs, not disko's separately-pinned
     # nixpkgs-unstable; nix/hosts/aqos-install-vm/vm-test-safety.nix
     # restores the disko-test-only settings that trade-off loses.
     checks.x86_64-linux = let

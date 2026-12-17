@@ -102,15 +102,15 @@ in {
 
   config = lib.mkMerge [
     (lib.mkIf logCfg.journald.enable {
-      services.journald.extraConfig = ''
-        Storage=${logCfg.journald.storage}
-        SystemMaxUse=${logCfg.journald.systemMaxUse}
-        RuntimeMaxUse=${logCfg.journald.runtimeMaxUse}
-        MaxFileSec=${logCfg.journald.maxFileSec}
-        MaxRetentionSec=${logCfg.journald.maxRetentionSec}
-        Compress=yes
-        Seal=yes
-      '';
+      services.journald.settings.Journal = {
+        Storage = logCfg.journald.storage;
+        SystemMaxUse = logCfg.journald.systemMaxUse;
+        RuntimeMaxUse = logCfg.journald.runtimeMaxUse;
+        MaxFileSec = logCfg.journald.maxFileSec;
+        MaxRetentionSec = logCfg.journald.maxRetentionSec;
+        Compress = true;
+        Seal = true;
+      };
     })
 
     (lib.mkIf logCfg.loki.enable {
@@ -233,9 +233,7 @@ in {
       };
 
       # Route journal entries into syslog forwarding pipeline.
-      services.journald.extraConfig = lib.mkAfter ''
-        ForwardToSyslog=yes
-      '';
+      services.journald.settings.Journal.ForwardToSyslog = true;
     })
   ];
 }

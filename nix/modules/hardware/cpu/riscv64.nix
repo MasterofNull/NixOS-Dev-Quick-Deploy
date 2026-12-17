@@ -54,10 +54,6 @@ in {
     # VisionFive 2 and HiFive Unmatched).  Set to false for non-UEFI boards.
     boot.loader.grub.enable = lib.mkDefault false;
 
-    # ---- Initrd -------------------------------------------------------------
-    # systemd-based initrd works on RISC-V with kernel 6.x.
-    boot.initrd.systemd.enable = lib.mkDefault true;
-
     # ---- Nix build parallelism ---------------------------------------------
     # Most RISC-V development boards have 4 cores and ≤8GB RAM.
     # ram-tuning.nix sets adaptive limits from systemRamGb; no override needed.
