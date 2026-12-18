@@ -63,7 +63,20 @@ require_auth = get_api_key_dependency(
     optional=not api_key,
 )
 
+from contextlib import asynccontextmanager as _asynccontextmanager
+
+
+@_asynccontextmanager
+async def _lifespan(_app):
+    await _startup()
+    try:
+        yield
+    finally:
+        await _shutdown()
+
+
 app = FastAPI(
+    lifespan=_lifespan,
     title="Aider-Wrapper MCP Server v3",
     description="Real Aider integration for autonomous code modification",
     version="3.1.0",
@@ -555,7 +568,6 @@ class TaskSummaryResponse(BaseModel):
 # FastAPI startup: initialise semaphore + verify aider binary
 # ============================================================================
 
-@app.on_event("startup")
 async def _startup() -> None:
     global _task_semaphore, _watchdog_task, _aider_available
     _task_semaphore = asyncio.Semaphore(AIDER_MAX_CONCURRENCY)
@@ -581,7 +593,6 @@ async def _startup() -> None:
     _watchdog_task = asyncio.create_task(_task_watchdog_loop())
 
 
-@app.on_event("shutdown")
 async def _shutdown() -> None:
     global _watchdog_task
     if _watchdog_task and not _watchdog_task.done():
@@ -731,7 +742,7 @@ async def _run_aider_task(task_id: str, task: TaskRequest) -> None:
         start_time = datetime.now()
 
         workspace_path = Path(task.workspace)
-        if not workspace_path.exists():
+        if not await asyncio.to_thread(workspace_path.exists):
             _set_terminal_task(
                 task_id,
                 status="error",

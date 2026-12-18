@@ -28,6 +28,24 @@
       url = "github:nix-community/impermanence";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Packaged AI coding agents; overlay is applied in mkPkgs. nixpkgs deliberately not followed
+    # so its binary-cache-built closures stay valid.
+    llm-agents = {
+      url = "github:numtide/llm-agents.nix";
+    };
+    nix-index-database = {
+      url = "github:nix-community/nix-index-database";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    treefmt-nix = {
+      url = "github:numtide/treefmt-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    cosmic-manager = {
+      url = "github:HeitorAugustoLN/cosmic-manager";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.home-manager.follows = "home-manager";
+    };
     nixified-ai = {
       url = "github:nixified-ai/flake";
       # Upstream declares this as a relative path input, which consumers cannot lock.
@@ -114,8 +132,13 @@
               };
             }
           ))
-          ++ [(import ./nix/overlays/security-fixes.nix)];
+          ++ [
+            (import ./nix/overlays/security-fixes.nix)
+            # Adds only the `pkgs.llm-agents` namespace; does not touch top-level attrs.
+            inputs.llm-agents.overlays.shared-nixpkgs
+          ];
       };
+    treefmtEval = inputs.treefmt-nix.lib.evalModule (mkPkgs nixpkgs "x86_64-linux") ./nix/treefmt.nix;
     hostPath = hostName: ./. + "/nix/hosts/${hostName}";
     factsPath = hostName: hostPath hostName + "/facts.nix";
     hostDefaultPath = hostName: hostPath hostName + "/default.nix";
@@ -213,6 +236,8 @@
           ./nix/modules/disk/default.nix
           ./nix/modules/secureboot.nix
           inputs.sops-nix.nixosModules.sops
+          inputs.nix-index-database.nixosModules.nix-index
+          {programs.nix-index-database.comma.enable = true;}
           ({
             lib,
             config,
@@ -326,7 +351,7 @@
         # Home layering mirrors the system side:
         # 1. nix/home/*.nix: shared Home Manager defaults
         # 2. nix/hosts/<host>/home.nix: host-specific HM behavior
-        [./nix/home/base.nix ./nix/home/deploy-common.nix ./nix/home/herdr.nix]
+        [./nix/home/base.nix ./nix/home/deploy-common.nix ./nix/home/herdr.nix inputs.cosmic-manager.homeManagerModules.default ./nix/home/cosmic-admin.nix]
         ++ lib.optionals (builtins.pathExists (hostHomePath hostName)) [(hostHomePath hostName)]
         ++ lib.optionals (builtins.pathExists (hostHomeDeployOptionsPath hostName)) [(hostHomeDeployOptionsPath hostName)]
         ++ [
@@ -397,6 +422,7 @@
         };
       };
     homeConfigurations = mkHomeConfigs;
+    formatter.x86_64-linux = treefmtEval.config.build.wrapper;
     packages = lib.genAttrs devSystems (system': {
       harness-contracts = (mkPkgs nixpkgs system').callPackage ./nix/pkgs/harness-contracts.nix {};
     });
@@ -449,6 +475,8 @@
           '';
         };
     in {
+      treefmt = treefmtEval.config.build.check self;
+      vm-smoke = import ./nix/tests/smoke.nix {pkgs = checkPkgs;};
       aqos-install-vm-disko-plain = mkInstallVmDiskoTest {
         layout = "plain";
         extraTestScript = ''

@@ -24,6 +24,11 @@ AQ_BRIEF_CHECKS_FAIL_FROM (ISO date, or "never").
 Enforcement: validation only (WARN now, FAIL from CHECKS_FAIL_FROM). Token caps are enforced
 by a delegate only where it has a hook (delegate-to-local passes output_tokens as max_tokens);
 everywhere else they are recorded for measurement in <delegation-dir>/brief-caps.jsonl.
+
+Pre-flight (zero model tokens): lint_brief() reports LB001-LB006 findings and lean_brief() is a
+deterministic minimizer. LB001-LB003 are WARN until LINT_FAIL_FROM (AQ_BRIEF_LINT_FAIL_FROM overrides,
+"never" disables), FAIL after; LB004-LB006 are always WARN. preflight prints findings once to stderr,
+exits 2 on FAIL, else emits the lean brief on stdout (AQ_BRIEF_LEAN=0 emits the brief unchanged).
 """
 from __future__ import annotations
 
@@ -34,7 +39,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple
 
 # Built-in fallbacks; config/brief-caps-tiers.json (or AQ_BRIEF_TIERS_FILE) overrides them.
 _BUILTIN_TIERS = {
@@ -52,6 +57,10 @@ _DEFAULT_CHECKS_FAIL_FROM = _dt.date(2026, 12, 2)
 CHECKS_FAIL_FROM = _DEFAULT_CHECKS_FAIL_FROM
 DEFAULT_STOP = "stop and report to the orchestrator when any cap is hit"
 LOG = "brief-caps.jsonl"
+# Lint findings LB001-LB003 are WARN before this date (14 days after introduction), FAIL on/after.
+_DEFAULT_LINT_FAIL_FROM = _dt.date(2026, 12, 31)
+_BUILTIN_LINT = {"max_tokens": {"local": 4000, "sonnet": 8000, "codex": 8000, "gemini": 8000, "default": 8000},
+                 "raw_dump_lines": 40}
 
 def _read_json(path: Path) -> dict:
     try:
@@ -88,7 +97,7 @@ def load_config() -> dict:
     return {"tiers": tiers, "default_tier": default, "lane_clamp": clamp}
 
 
-def lane_context() -> Optional[int]:
+def lane_context() -> int | None:
     """Lane context size in tokens, or None when unknown (then caps are not clamped)."""
     env = os.environ.get("AQ_BRIEF_LANE_CTX", "").strip()
     if env:
@@ -104,7 +113,7 @@ def lane_context() -> Optional[int]:
     return None
 
 
-def checks_fail_from() -> Optional[_dt.date]:
+def checks_fail_from() -> _dt.date | None:
     """Date from which missing `checks` is an error; None means never. Env wins over the default."""
     env = os.environ.get("AQ_BRIEF_CHECKS_FAIL_FROM", "").strip()
     if not env:
@@ -161,7 +170,7 @@ def _scalar(v: str) -> str:
 def parse_brief(text: str) -> dict:
     """Return {'checks': {...}, 'caps': {...}} from top-level blocks plus legacy flat fields."""
     out: dict = {"checks": {}, "caps": {}}
-    block: Optional[str] = None
+    block: str | None = None
     for line in text.splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
@@ -184,7 +193,7 @@ def parse_brief(text: str) -> dict:
     return out
 
 
-def resolve_caps(caps: dict, lane_ctx: Optional[int] = None) -> dict:
+def resolve_caps(caps: dict, lane_ctx: int | None = None) -> dict:
     """Apply tier defaults; explicit values win. Raises ValueError on a bad tier or number.
 
     Tier-derived token caps are clamped to the lane context (lane_ctx, else lane_context());
@@ -230,7 +239,7 @@ def resolve_caps(caps: dict, lane_ctx: Optional[int] = None) -> dict:
     return res
 
 
-def validate(text: str, today: Optional[_dt.date] = None) -> dict:
+def validate(text: str, today: _dt.date | None = None) -> dict:
     """Return {'errors': [...], 'warnings': [...], 'caps': resolved-or-None}."""
     today = today or _dt.date.today()
     b = parse_brief(text)
@@ -258,7 +267,7 @@ def validate(text: str, today: Optional[_dt.date] = None) -> dict:
 
 
 def measure(delegation_dir: Path, run_id: str, brief_text: str, *, lane: str = "local",
-            turns: Optional[int] = None, now: Optional[str] = None) -> dict:
+            turns: int | None = None, now: str | None = None) -> dict:
     """Append actual-vs-cap tokens/turns for one run to <delegation-dir>/brief-caps.jsonl.
 
     Actuals come from the registry row (dispatch folds .usage.json into it) and fall back to
@@ -279,7 +288,7 @@ def measure(delegation_dir: Path, run_id: str, brief_text: str, *, lane: str = "
     out_file = Path(row.get("output_file") or d / "outputs" / f"{run_id}.log")
     side = _load(Path(str(out_file) + ".usage.json"))
 
-    def _int_or_none(val: object) -> Optional[int]:
+    def _int_or_none(val: object) -> int | None:
         return val if isinstance(val, int) and not isinstance(val, bool) else None
 
     tin = _int_or_none(row.get("tokens_in"))
@@ -298,7 +307,7 @@ def measure(delegation_dir: Path, run_id: str, brief_text: str, *, lane: str = "
         return None if not isinstance(actual, int) else actual <= cap
     rec = {
         "schema": "aq.brief-caps.v1",
-        "recorded_at": now or _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "recorded_at": now or _dt.datetime.now(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "run_id": run_id,
         "lane": lane,
         "tier": caps["tier"],
@@ -346,7 +355,295 @@ def summarize(records: list[dict]) -> dict:
     return s
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+# ── Pre-flight lint + lean prompter (pure stdlib, zero model tokens) ──────────
+
+class LintFinding(NamedTuple):
+    rule: str
+    severity: str  # "WARN" | "FAIL"
+    line: int      # 1-based; 0 when the finding is about the whole brief
+    message: str
+
+
+_FAIL_RULES = frozenset({"LB001", "LB002", "LB003"})
+_FENCE = re.compile(r"^\s*(```|~~~)")
+_LEAK = re.compile(r"^\s*(?:Human:|Assistant:|<system-reminder>|<function_results>|\[Tool result"
+                   r"|This session is being continued from a previous conversation"
+                   r"|Summary of the conversation)", re.I)
+_FIELDS = {
+    "objective": r"objective|goal|task|purpose|slice",
+    "files/paths": r"files?|paths?|scope|targets?",
+    "acceptance": r"acceptance|checks?|done when|success|end[_ ]state|validat\w*|tests?|verify",
+    "constraints": r"constraints?|caps|rules|limits|out of scope|must not|do not",
+}
+_LOGLINE = re.compile(r"^\s*(?:\[?\d{4}-\d\d-\d\d[T ]\d\d:\d\d|\d\d:\d\d:\d\d|\[?(?:ERROR|WARN(?:ING)?|INFO|DEBUG)\b"
+                      r"|\w{3} +\d+ \d\d:\d\d:\d\d)")
+_ABSPATH = re.compile(r"(?<![\w:/.~$@-])(/(?:[\w.@+-]+/)+[\w.@+-]*)")
+
+
+def est_tokens(text: str) -> int:
+    return (len(text) + 3) // 4
+
+
+def lint_fail_from() -> _dt.date | None:
+    env = os.environ.get("AQ_BRIEF_LINT_FAIL_FROM", "").strip()
+    if not env:
+        return _DEFAULT_LINT_FAIL_FROM
+    if env.lower() in ("never", "off", "none"):
+        return None
+    try:
+        return _dt.date.fromisoformat(env)
+    except ValueError:
+        return _DEFAULT_LINT_FAIL_FROM
+
+
+def _lint_config() -> dict:
+    raw = (_read_json(Path(os.environ.get("AQ_BRIEF_TIERS_FILE") or TIERS_FILE)).get("lint") or {})
+    caps = dict(_BUILTIN_LINT["max_tokens"])
+    for k, v in (raw.get("max_tokens") or {}).items():
+        if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+            caps[str(k).lower()] = v
+    n = raw.get("raw_dump_lines")
+    n = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else _BUILTIN_LINT["raw_dump_lines"]
+    return {"max_tokens": caps, "raw_dump_lines": n}
+
+
+def _fence_map(lines: list) -> list:
+    """True for every line inside (or delimiting) a fenced block."""
+    out, marker = [], None
+    for ln in lines:
+        m = _FENCE.match(ln)
+        if marker is None:
+            if m:
+                marker = m.group(1)
+                out.append(True)
+            else:
+                out.append(False)
+        else:
+            out.append(True)
+            if m and m.group(1) == marker:
+                marker = None
+    return out
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", " ", s.strip().lower())
+
+
+def _has_field(lines: list, pat: str) -> bool:
+    rx = re.compile(r"\b(?:" + pat + r")\b", re.I)
+    for ln in lines:
+        s = ln.strip()
+        if not s:
+            continue
+        label = None
+        if s.startswith("#"):
+            label = s.lstrip("#")
+        else:
+            m = re.match(r"^[>*_\-\s]*([^:\n]{1,60}):", s)
+            if m:
+                label = m.group(1)
+        if label is not None and rx.search(label):
+            return True
+    return False
+
+
+def lint_brief(text: str, tier: str = "default", today: _dt.date | None = None) -> list:
+    """Deterministic pre-flight findings for an outgoing brief. LB001-LB003 are WARN before
+    lint_fail_from() and FAIL from it; the rest are always WARN."""
+    today = today or _dt.date.today()
+    cfg = _lint_config()
+    lines = text.splitlines()
+    fenced = _fence_map(lines)
+    found: list = []
+
+    cap = cfg["max_tokens"].get(str(tier).lower(), cfg["max_tokens"].get("default", 8000))
+    est = est_tokens(text)
+    if est > cap:
+        found.append(LintFinding("LB001", "FAIL", 0,
+                                 f"brief is ~{est} tokens (chars/4), above the {tier} cap of {cap}; "
+                                 "pass file paths instead of pasted content"))
+    for i, ln in enumerate(lines, 1):
+        if _LEAK.match(ln):
+            found.append(LintFinding("LB002", "FAIL", i,
+                                     "transcript/history leakage; send the objective and paths, never conversation history"))
+    if len(text) >= 400:
+        for name, pat in _FIELDS.items():
+            if not _has_field(lines, pat):
+                found.append(LintFinding("LB003", "FAIL", 0, f"required field missing: {name} (heading or 'label:')"))
+
+    covered: set = set()
+    seen_para: dict = {}
+    para: list = []
+
+    def flush() -> None:
+        if len(para) >= 2:
+            key = _norm(" ".join(l for _, l in para))
+            if len(key) >= 40:
+                if key in seen_para:
+                    found.append(LintFinding("LB004", "WARN", para[0][0],
+                                             f"duplicate paragraph (first at line {seen_para[key]})"))
+                    covered.update(n for n, _ in para)
+                else:
+                    seen_para[key] = para[0][0]
+        para.clear()
+
+    for i, ln in enumerate(lines, 1):
+        if fenced[i - 1] or not ln.strip():
+            flush()
+        else:
+            para.append((i, ln))
+    flush()
+    seen_line: dict = {}
+    for i, ln in enumerate(lines, 1):
+        if fenced[i - 1] or i in covered:
+            continue
+        key = _norm(ln)
+        if len(key) < 20:
+            continue
+        if key in seen_line:
+            found.append(LintFinding("LB004", "WARN", i, f"duplicate line (first at line {seen_line[key]})"))
+        else:
+            seen_line[key] = i
+
+    n = cfg["raw_dump_lines"]
+    i = 0
+    while i < len(lines):
+        if fenced[i] and _FENCE.match(lines[i]):
+            j = i + 1
+            while j < len(lines) and fenced[j] and not (_FENCE.match(lines[j]) and j > i):
+                j += 1
+            body = j - i - 1
+            if body > n:
+                found.append(LintFinding("LB005", "WARN", i + 1,
+                                         f"fenced block of {body} lines (limit {n}); pass a path instead of pasting it"))
+            i = j + 1
+            continue
+        if not fenced[i] and _LOGLINE.match(lines[i]):
+            j = i
+            while j < len(lines) and not fenced[j] and _LOGLINE.match(lines[j]):
+                j += 1
+            if j - i > n:
+                found.append(LintFinding("LB005", "WARN", i + 1,
+                                         f"log paste of {j - i} lines (limit {n}); pass a path instead of pasting it"))
+            i = j
+            continue
+        i += 1
+
+    seen_path: set = set()
+    for i, ln in enumerate(lines, 1):
+        if fenced[i - 1]:
+            continue
+        for m in _ABSPATH.finditer(ln):
+            p = m.group(1).rstrip(".,;:)")
+            if p in seen_path or p.count("/") < 2:
+                continue
+            seen_path.add(p)
+            if not os.path.exists(p):
+                found.append(LintFinding("LB006", "WARN", i, f"absolute path does not exist: {p}"))
+
+    fail_from = lint_fail_from()
+    out = []
+    for f in found:
+        g = f
+        if f.rule in _FAIL_RULES and not (fail_from is not None and today >= fail_from):
+            msg = f.message + (f"; becomes FAIL on {fail_from.isoformat()}" if fail_from else "")
+            g = f._replace(severity="WARN", message=msg)
+        elif f.rule not in _FAIL_RULES:
+            g = f._replace(severity="WARN")
+        out.append(g)
+    return sorted(out, key=lambda f: (f.line, f.rule))
+
+
+_HRULE = re.compile(r"^\s*(?:[-*_]\s*){3,}$")
+_EMPH_ONLY = re.compile(r"^\s*(?:\*{2,}|_{2,}|\*\s*\*|~{2,})\s*$")
+
+
+def _lean_once(text: str) -> str:
+    lines = text.splitlines()
+    fenced = _fence_map(lines)
+    seen: set = set()
+    kept: list = []
+    for raw, fz in zip(lines, fenced, strict=True):
+        if fz:
+            kept.append((raw, True))
+            continue
+        ln = raw.rstrip()
+        if _HRULE.match(ln) or _EMPH_ONLY.match(ln):
+            continue
+        key = _norm(ln)
+        if len(key) >= 12 and not ln.startswith(("    ", "\t")):
+            if key in seen:
+                continue
+            seen.add(key)
+        kept.append((ln, False))
+    out: list = []
+    para: list = []
+    seen_para: set = set()
+
+    def flush() -> None:
+        if para:
+            key = _norm(" ".join(para))
+            if len(para) < 2 or key not in seen_para:
+                out.extend(para)
+                seen_para.add(key)
+            para.clear()
+
+    blank_pending = False
+    for ln, fz in kept:
+        if fz:
+            flush()
+            if blank_pending and out:
+                out.append("")
+            blank_pending = False
+            out.append(ln)
+        elif not ln.strip():
+            if para or out:
+                flush_had = bool(para)
+                flush()
+                blank_pending = blank_pending or flush_had or bool(out)
+        else:
+            if blank_pending and not para and out and out[-1] != "":
+                out.append("")
+            blank_pending = False
+            para.append(ln)
+    flush()
+    while out and not out[-1].strip():
+        out.pop()
+    while out and not out[0].strip():
+        out.pop(0)
+    return "\n".join(out) + ("\n" if out else "")
+
+
+def lean_brief(text: str) -> str:
+    """Lossless-in-meaning minimizer: trailing whitespace, blank runs, exact duplicate lines and
+    paragraphs, horizontal rules and emphasis-only lines. Fenced blocks are copied verbatim."""
+    prev = None
+    cur = text
+    for _ in range(8):
+        if cur == prev:
+            break
+        prev, cur = cur, _lean_once(cur)
+    return cur
+
+
+def preflight(text: str, tier: str = "default", stream=None) -> tuple:
+    """(exit_code, outgoing_text). Findings go to stream (stderr) once; exit 2 on FAIL."""
+    stream = stream or sys.stderr
+    findings = lint_brief(text, tier)
+    for f in findings:
+        print(f"{f.severity}: {f.rule} line {f.line}: {f.message}", file=stream)
+    if any(f.severity == "FAIL" for f in findings):
+        return 2, text
+    if os.environ.get("AQ_BRIEF_LEAN", "1") == "0":
+        return 0, text
+    lean = lean_brief(text)
+    saved = est_tokens(text) - est_tokens(lean)
+    if saved > 0:
+        print(f"lean: ~{est_tokens(text)} -> ~{est_tokens(lean)} tokens (-{saved})", file=stream)
+    return 0, lean
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
     v = sub.add_parser("validate", help="WARN/FAIL on a brief file (exit 1 on errors)")
@@ -361,8 +658,37 @@ def main(argv: Optional[list[str]] = None) -> int:
     m.add_argument("--delegation-dir", required=True)
     m.add_argument("--lane", default="local")
     m.add_argument("--turns", type=int)
+    for name, hlp in (("lint", "zero-token brief lint (exit 0 clean, 1 WARN only, 2 FAIL)"),
+                      ("lean", "print the lean brief; token estimates before/after"),
+                      ("preflight", "lint to stderr (exit 2 on FAIL), else print the outgoing brief")):
+        sp = sub.add_parser(name, help=hlp)
+        sp.add_argument("file")
+        sp.add_argument("--tier", default="default", help="lane tier for the LB001 size cap")
+        sp.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     text = Path(a.file).read_text(encoding="utf-8")
+    if a.cmd == "lint":
+        fs = lint_brief(text, a.tier)
+        if a.json:
+            print(json.dumps({"tokens": est_tokens(text), "findings": [f._asdict() for f in fs]}, sort_keys=True))
+        else:
+            for f in fs:
+                print(f"{f.severity}: {f.rule} line {f.line}: {f.message}")
+        return 2 if any(f.severity == "FAIL" for f in fs) else (1 if fs else 0)
+    if a.cmd == "lean":
+        lean = lean_brief(text)
+        b, af = est_tokens(text), est_tokens(lean)
+        if a.json:
+            print(json.dumps({"before_tokens": b, "after_tokens": af, "text": lean}, sort_keys=True))
+        else:
+            sys.stdout.write(lean)
+            print(f"tokens: {b} -> {af}", file=sys.stderr)
+        return 0
+    if a.cmd == "preflight":
+        rc, out = preflight(text, a.tier)
+        if rc == 0:
+            sys.stdout.write(out)
+        return rc
     if a.cmd == "is-brief":
         return 0 if is_slice_brief(text) else 1
     if a.cmd == "validate":

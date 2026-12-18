@@ -669,7 +669,8 @@ in {
         transformers
         accelerate
         datasets
-        tensorflow
+        # tensorflow: dropped on 26.11 — its google-pasta dep is marked
+        # unsupported on python3.14. Install via project-local venv when needed.
         # `llama-index` and `llama-index-cli` currently install the same
         # `bin/llamaindex-cli` entrypoint, which breaks buildEnv with a path
         # collision during Home Manager activation.

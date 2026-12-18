@@ -1,0 +1,80 @@
+name: Pin Update
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: pin-update
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  pin-update:
+    name: Refresh nvfetcher manifest
+    runs-on: ubuntu-latest
+    # PR creation needs write; granted to this job only. The PR is never auto-merged.
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@08dcb3a5e62fa31e2da3d490afc4176ef55ecd72  # v30
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            substituters = https://cache.nixos.org https://nix-community.cachix.org https://cosmic.cachix.org
+            trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cosmic.cachix.org-1:Dya9IyXD4xdBehWjrkPv6rtxpmMdRel02smYzA85dPE=
+
+      - name: Add 4G swap
+        run: |
+          sudo fallocate -l 4G /swapfile-ci && sudo chmod 600 /swapfile-ci && sudo mkswap /swapfile-ci >/dev/null && sudo swapon /swapfile-ci && free -g
+
+      - name: Build toplevel (before)
+        run: |
+          nix build .#nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel \
+            --max-jobs 2 --cores 2 --out-link "$RUNNER_TEMP/before"
+
+      - name: Run nvfetcher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          printf '[keys]\ngithub = "%s"\n' "$GH_TOKEN" > "$RUNNER_TEMP/keyfile.toml"
+          nix run --inputs-from . nixpkgs#nvfetcher -- \
+            -c nix/pins/nvfetcher.toml -k "$RUNNER_TEMP/keyfile.toml" -o nix/pins/_sources
+          rm -f "$RUNNER_TEMP/keyfile.toml"
+          git status --short
+
+      - name: Build toplevel (after) and nvd diff
+        id: diff
+        run: |
+          nix build .#nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel \
+            --max-jobs 2 --cores 2 --out-link "$RUNNER_TEMP/after"
+          {
+            echo 'Closure diff (nvd), before vs after nvfetcher refresh:'
+            echo
+            echo '```'
+            nix run --inputs-from . nixpkgs#nvd -- diff "$RUNNER_TEMP/before" "$RUNNER_TEMP/after"
+            echo '```'
+          } > "$RUNNER_TEMP/nvd.md"
+          cat "$RUNNER_TEMP/nvd.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open pull request
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03  # v8.1.4
+        with:
+          branch: automation/pin-update
+          delete-branch: true
+          add-paths: nix/pins/_sources
+          commit-message: "chore(pins): refresh nvfetcher manifest"
+          title: "chore(pins): refresh nvfetcher manifest"
+          body-path: ${{ runner.temp }}/nvd.md
+          labels: pin-update

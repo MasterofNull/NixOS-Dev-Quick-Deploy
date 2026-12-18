@@ -265,7 +265,10 @@ def register_cve_routes(app, mcp_server):
     @app.post("/kernel/releases/sync", response_model=SyncStatus)
     async def sync_kernel_releases(background_tasks: BackgroundTasks):
         """Sync kernel releases from kernel.org."""
-        from .kernelorg_client import KernelOrgClient
+        try:
+            from .kernelorg_client import KernelOrgClient
+        except ImportError:
+            from kernelorg_client import KernelOrgClient
 
         async def do_sync():
             client = KernelOrgClient()

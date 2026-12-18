@@ -1,56 +1,56 @@
 {
   "nixosTargets": {
-    "aqos-install-vm-ai-dev": 421,
-    "aqos-install-vm-gaming": 281,
-    "aqos-install-vm-luks": 334,
-    "aqos-install-vm-minimal": 166,
-    "aqos-install-vm-plain": 333,
-    "aqos-vm": 331,
-    "aqos-vm-ai-dev": 419,
-    "aqos-vm-gaming": 279,
-    "aqos-vm-minimal": 164,
-    "hyperd-ai-dev": 427,
-    "hyperd-gaming": 295,
-    "hyperd-minimal": 181
+    "aqos-install-vm-ai-dev": 432,
+    "aqos-install-vm-gaming": 292,
+    "aqos-install-vm-luks": 345,
+    "aqos-install-vm-minimal": 168,
+    "aqos-install-vm-plain": 344,
+    "aqos-vm": 342,
+    "aqos-vm-ai-dev": 430,
+    "aqos-vm-gaming": 290,
+    "aqos-vm-minimal": 166,
+    "hyperd-ai-dev": 438,
+    "hyperd-gaming": 306,
+    "hyperd-minimal": 183
   },
   "homeTargets": {
-    "aqosvm": 68,
-    "aqosvm-aqos-install-vm": 68,
-    "aqosvm-aqos-vm": 68,
-    "hyperd": 70,
-    "hyperd-hyperd": 70
+    "aqosvm": 69,
+    "aqosvm-aqos-install-vm": 69,
+    "aqosvm-aqos-vm": 69,
+    "hyperd": 71,
+    "hyperd-hyperd": 71
   },
   "combinedTargets": {
-    "aqos-install-vm-ai-dev": 489,
-    "aqos-install-vm-gaming": 349,
-    "aqos-install-vm-luks": 402,
-    "aqos-install-vm-minimal": 234,
-    "aqos-install-vm-plain": 401,
-    "aqos-vm": 399,
-    "aqos-vm-ai-dev": 487,
-    "aqos-vm-gaming": 347,
-    "aqos-vm-minimal": 232,
-    "hyperd-ai-dev": 497,
-    "hyperd-gaming": 365,
-    "hyperd-minimal": 251
+    "aqos-install-vm-ai-dev": 501,
+    "aqos-install-vm-gaming": 361,
+    "aqos-install-vm-luks": 414,
+    "aqos-install-vm-minimal": 237,
+    "aqos-install-vm-plain": 413,
+    "aqos-vm": 411,
+    "aqos-vm-ai-dev": 499,
+    "aqos-vm-gaming": 359,
+    "aqos-vm-minimal": 235,
+    "hyperd-ai-dev": 509,
+    "hyperd-gaming": 377,
+    "hyperd-minimal": 254
   },
   "summary": {
     "nixosTargetCount": 12,
     "homeTargetCount": 5,
     "systemPackages": {
-      "min": 164,
-      "max": 427,
-      "avg": 302.58
+      "min": 166,
+      "max": 438,
+      "avg": 311.33
     },
     "homePackages": {
-      "min": 68,
-      "max": 70,
-      "avg": 68.80
+      "min": 69,
+      "max": 71,
+      "avg": 69.80
     },
     "combinedPackages": {
-      "min": 232,
-      "max": 497,
-      "avg": 371.08
+      "min": 235,
+      "max": 509,
+      "avg": 380.83
     }
   }
 }

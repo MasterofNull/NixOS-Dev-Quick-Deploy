@@ -302,6 +302,16 @@ def _tool_audit_paths() -> List[Path]:
 
 def continue_editor_health() -> Dict[str, Any]:
     """Summarise Continue/editor health from aq-qa Phase 0 checks 0.5.*."""
+    # Nested aq-qa phase 0 costs ~75s and ~1GB RSS; batch callers that refresh the
+    # report repeatedly (post-deploy converge) opt into reusing a recent snapshot.
+    max_age_s = float(os.getenv("AQ_REPORT_CONTINUE_EDITOR_MAX_AGE_SECONDS", "0") or 0)
+    if max_age_s > 0:
+        cached = _continue_editor_health_from_history()
+        if cached:
+            cached_ts = datetime.fromisoformat(cached["history_timestamp"].replace("Z", "+00:00"))
+            if (datetime.now(timezone.utc) - cached_ts).total_seconds() <= max_age_s:
+                cached["reused"] = True
+                return cached
     if not AQ_QA_SCRIPT.exists():
         return {"available": False, "source": str(AQ_QA_SCRIPT)}
     timeout_seconds = int(os.getenv("AQ_REPORT_CONTINUE_EDITOR_TIMEOUT_SECONDS", "75"))
@@ -442,7 +452,7 @@ def _continue_editor_health_from_history() -> Optional[Dict[str, Any]]:
 
 
 def append_continue_editor_snapshot(snapshot: Dict[str, Any], *, timestamp: datetime) -> None:
-    if not snapshot.get("available"):
+    if not snapshot.get("available") or snapshot.get("history_timestamp"):
         return
     record = {
         "timestamp": timestamp.isoformat().replace("+00:00", "Z"),
@@ -1210,6 +1220,43 @@ def read_route_search_telemetry(since: datetime) -> List[dict]:
     return entries
 
 
+def _audit_line_ts(raw: bytes) -> Optional[datetime]:
+    try:
+        entry = json.loads(raw)
+        return datetime.fromisoformat(str(entry.get("timestamp", "")).rstrip("Z")).replace(tzinfo=timezone.utc)
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def _jsonl_window_offset(fh: Any, since: datetime, slack: timedelta = timedelta(hours=6)) -> int:
+    """Byte offset at or before the first line timestamped >= since - slack.
+
+    The audit log is append-only and unrotated (~0.5 GB, months of history);
+    parsing it whole costs ~90s per aq-report run. Writers interleave slightly,
+    so `slack` absorbs out-of-order lines; the caller still filters on `since`.
+    """
+    target = since - slack
+    fh.seek(0, os.SEEK_END)
+    lo, hi = 0, fh.tell()
+    while hi - lo > (1 << 20):
+        mid = (lo + hi) // 2
+        fh.seek(mid)
+        fh.readline()
+        ts = None
+        for _ in range(64):
+            raw = fh.readline()
+            if not raw:
+                break
+            ts = _audit_line_ts(raw)
+            if ts is not None:
+                break
+        if ts is None or ts >= target:
+            hi = mid
+        else:
+            lo = mid
+    return lo
+
+
 def read_tool_audit(since: datetime) -> List[dict]:
     """Read tool_audit.jsonl entries newer than `since`.
 
@@ -1222,14 +1269,20 @@ def read_tool_audit(since: datetime) -> List[dict]:
     seen: set[str] = set()
     for path in paths:
         try:
-            with path.open(encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    line = line.strip()
+            with path.open("rb") as fh:
+                start = _jsonl_window_offset(fh, since)
+                fh.seek(start)
+                if start:
+                    fh.readline()
+                for raw_line in fh:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
                     if not line:
                         continue
                     try:
                         entry = json.loads(line)
                     except json.JSONDecodeError:
+                        continue
+                    if not isinstance(entry, dict):
                         continue
                     ts_raw = entry.get("timestamp", "")
                     try:

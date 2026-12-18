@@ -97,7 +97,34 @@ in {
     };
     # NixOS 26.11 deprecated services.pipewire.jack.enable (global LD_LIBRARY_PATH
     # impurity). JACK clients run via the `pw-jack <app>` wrapper instead.
-    environment.systemPackages = [ config.services.pipewire.package.jack ];
+    environment.systemPackages = [ config.services.pipewire.package.jack ]
+      # Monitoring/network TUIs launched by `sysmenu` (nix/home/cosmic-admin.nix).
+      # bandwhich and trippy come from the capability wrappers below.
+      ++ (with pkgs; [
+        fuzzel
+        wl-clipboard
+        amdgpu_top
+        nvtopPackages.amd
+        systemctl-tui
+        bluetui
+        wiremix
+        sniffnet
+        cosmic-ext-applet-minimon
+      ]);
+
+    # Raw-socket capture without setuid: file capabilities only, wheel-only exec.
+    security.wrappers = let
+      rawNet = source: {
+        inherit source;
+        capabilities = "cap_net_raw,cap_net_admin+eip";
+        owner = "root";
+        group = "wheel";
+        permissions = "u+rx,g+rx";
+      };
+    in {
+      bandwhich = rawNet "${pkgs.bandwhich}/bin/bandwhich";
+      trip = rawNet "${pkgs.trippy}/bin/trip";
+    };
 
     # Disable wireplumber's libcamera UVC monitor to prevent SIGABRT crash.
     # Root cause: libcamera's PipelineHandlerUVC::match() calls LOG(Fatal) when

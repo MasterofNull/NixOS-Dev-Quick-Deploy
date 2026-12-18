@@ -301,6 +301,7 @@ let
       sqlalchemy
       alembic
       pgvector
+      websockets # aidb/server.py imports it directly; no longer pulled in transitively on 26.11
     ]));
 
   hybridPython = pkgs.python3.withPackages (ps:
@@ -323,6 +324,10 @@ let
     ]));
 
   aiderPython = pkgs.python3.withPackages (ps: sharedPythonPackages ps ++ (with ps; []));
+
+  # Same package set as the system cliPython: the converge unit runs the phase0 QA
+  # suite + governance gates, which import httpx/yaml/jsonschema/pydantic/pytest.
+  convergePython = pkgs.python3.withPackages (import ../../lib/cli-python-packages.nix);
 
   nixosDocsPython = pkgs.python3.withPackages (ps:
     sharedPythonPackages ps
@@ -413,7 +418,7 @@ let
     exporters:
       # Phase 21.1 — Export traces to Grafana Tempo for distributed tracing.
       # Tempo receives traces via OTLP gRPC on port 4320.
-      otlp/tempo:
+      otlp_grpc/tempo:
         endpoint: 127.0.0.1:${toString cfg.monitoring.tracing.tempoOtlpGrpcPort}
         tls:
           insecure: true
@@ -434,7 +439,7 @@ let
         traces:
           receivers: [otlp]
           processors: [batch]
-          exporters: [otlp/tempo]
+          exporters: [otlp_grpc/tempo]
   '';
   requiredSecretFiles = [
     (secretPath aidbApiKeySecret)
@@ -697,9 +702,13 @@ in {
           "d ${dataDir}/ralph/telemetry    0750 ${ralphUser} ${aiGroup} -"
           "f ${dataDir}/ralph/telemetry/ralph-events.jsonl 0640 ${ralphUser} ${aiGroup} - -"
           "d ${dataDir}/security           0750 ${auditUser} ${aiGroup} -"
-          "Z ${dataDir}/security           0750 ${auditUser} ${aiGroup} -"
-          "d ${dataDir}/security/evidence  0770 ${auditUser} ${aiGroup} -"
-          "d ${dataDir}/security/npm       0750 ${auditUser} ${aiGroup} -"
+          # No recursive Z here: it re-modes evidence/npm to 0750 and chowns files the converge
+          # unit (svcUser, aiGroup) writes, locking it out. `d` already adjusts existing dirs.
+          "d ${dataDir}/security/evidence  2770 ${auditUser} ${aiGroup} -"
+          "d ${dataDir}/security/npm       2770 ${auditUser} ${aiGroup} -"
+          # Rewritten by both the monitor (auditUser) and converge (svcUser) runs.
+          "f ${dataDir}/security/npm/latest-npm-security.json 0660 ${auditUser} ${aiGroup} - -"
+          "f ${dataDir}/security/npm/incidents.jsonl          0660 ${auditUser} ${aiGroup} - -"
           "d ${dataDir}/qdrant-collections          0750 ${aidbUser} ${aiGroup} -"
           "d /var/log/ai-stack                      0750 root ${aiGroup} -"
           "f /var/log/ai-stack/tool-audit.jsonl     0660 ${svcUser} ${aiGroup} - -"
@@ -2273,10 +2282,14 @@ in {
           gnugrep
           jq
           nodejs
-          python3
+          convergePython
           ripgrep
           util-linux
           iproute2
+          # phase0 QA probes shell out to psql/redis-cli and the bwrap sandbox check.
+          postgresql
+          redis
+          bubblewrap
         ];
         after = [
           "network-online.target"
@@ -2303,6 +2316,9 @@ in {
           NoNewPrivileges = true;
           PrivateNetwork = false;
           SystemCallFilter = ["@system-service" "~@privileged"];
+          # coreutils 9.12 `cp -a` issues fchownat (@chown, in @privileged) even for same-uid
+          # copies; EPERM lets cp tolerate it instead of a SIGSYS kill of the gate self-test.
+          SystemCallErrorNumber = "EPERM";
           MemoryMax = "768M";
           StandardOutput = "journal";
           StandardError = "journal";
@@ -2346,6 +2362,8 @@ in {
             POST_DEPLOY_STALE_GAP_MIN_TOKEN_LEN = toString cfg.deployment.autoRemediation.staleGapMinTokenLen;
             POST_DEPLOY_STALE_GAP_MAX_ROWS_PER_TOKEN = toString cfg.deployment.autoRemediation.staleGapMaxRowsPerToken;
             POST_DEPLOY_STALE_GAP_MAX_DELETE_TOTAL = toString cfg.deployment.autoRemediation.staleGapMaxDeleteTotal;
+            # Repo is read-only here (ProtectHome); __pycache__ writes would fail imports.
+            PYTHONDONTWRITEBYTECODE = "1";
             POST_DEPLOY_BASH_BIN = "${pkgs.bash}/bin/bash";
             POST_DEPLOY_PYTHON_BIN = "${hybridPython}/bin/python3";
             POST_DEPLOY_TIMEOUT_BIN = "${pkgs.coreutils}/bin/timeout";
@@ -2353,6 +2371,8 @@ in {
             POST_DEPLOY_QDRANT_REBUILD_TIMEOUT_SECONDS = "900";
             POST_DEPLOY_QDRANT_REBUILD_MODE = "auto";
             POST_DEPLOY_AQ_REPORT_TIMEOUT_SECONDS = "120";
+            # aq-report runs 3+ times per converge; only the first re-runs nested aq-qa phase 0.
+            AQ_REPORT_CONTINUE_EDITOR_MAX_AGE_SECONDS = "1800";
             POST_DEPLOY_HYBRID_HEALTH_RETRIES = "36";
             POST_DEPLOY_HYBRID_HEALTH_RETRY_SECONDS = "5";
             HINT_FEEDBACK_LOG_PATH = "${mutableLogDir}/hint-feedback.jsonl";

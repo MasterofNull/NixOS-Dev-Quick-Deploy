@@ -568,7 +568,7 @@ def run_provider_probe(
                 break
             resolver_fn = resolver or (lambda name, path: shutil.which(name, path=path))
             executable = resolver_fn(profile["executable"], executable_path)
-            argv = [executable, "--help"] if executable else list(profile["argv"])
+            argv = [executable, *profile["argv"][1:]] if executable else list(profile["argv"])
             read_fd, write_fd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
             pub_read_fd, pub_write_fd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
             consumer = ObserverConsumer(

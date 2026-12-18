@@ -236,7 +236,7 @@ check_pattern "scripts/ai/ai-stack-feature-scenario.sh" 'aq-context-bootstrap|te
 check_pattern "scripts/ai/ai-stack-resume-recovery.sh" 'compatibility shim over current bounded runtime recovery tooling' 'Legacy AI resume/recovery delegates to bounded runtime tooling'
 check_pattern "scripts/ai/ai-stack-resume-recovery.sh" 'aq-system-act|aq-runtime-act' 'Legacy AI resume/recovery uses current runtime recovery entrypoints'
 # Phase 21.1 — OTEL exports to Tempo for distributed tracing (replaced nop exporter)
-check_pattern "nix/modules/services/mcp-servers.nix" 'otlp/tempo:' 'OTEL collector exports traces to Tempo backend'
+check_pattern "nix/modules/services/mcp-servers.nix" 'otlp(_grpc)?/tempo:' 'OTEL collector exports traces to Tempo backend'
 check_absent_pattern "nix/modules/services/mcp-servers.nix" 'jaeger:4317' 'No hardcoded Jaeger endpoint in declarative MCP services'
 check_absent_pattern "nix/modules/services/mcp-servers.nix" 'debug:' 'No debug exporter configured in declarative OTEL collector'
 check_pattern "ai-stack/mcp-servers/hybrid-coordinator/core/config.py" 'AI_STRICT_ENV", "true"' 'Hybrid coordinator defaults to strict env enforcement'

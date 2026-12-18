@@ -54,12 +54,15 @@ log() {
 run_step() {
   local name="$1"
   shift
-  if "$@"; then
+  local rc=0
+  "$@" || rc=$?
+  if (( rc == 0 )); then
     log "step=${name} status=ok"
     STEP_RESULTS+=("${name}:ok")
     return 0
   fi
-  log "step=${name} status=warn"
+  # rc 124 = run_with_timeout expiry
+  log "step=${name} status=warn rc=${rc}"
   STEP_RESULTS+=("${name}:warn")
   return 1
 }
@@ -76,7 +79,8 @@ run_with_timeout() {
 
 refresh_aq_report_snapshot() {
   run_with_timeout "${AQ_REPORT_TIMEOUT_SECONDS}" \
-    "${PYTHON_BIN}" "${REPO_ROOT}/scripts/ai/aq-report" --since=7d --format=json > "${AQ_REPORT_OUT}"
+    "${PYTHON_BIN}" "${REPO_ROOT}/scripts/ai/aq-report" --since=7d --format=json > "${AQ_REPORT_OUT}.tmp" \
+    && mv -f "${AQ_REPORT_OUT}.tmp" "${AQ_REPORT_OUT}"
 }
 
 probe_hints_feedback_endpoint() {
@@ -263,6 +267,7 @@ if [[ -x "${REPO_ROOT}/scripts/automation/run-intent-remediation-bounded.sh" ]];
         INTENT_REMEDIATION_MAX_TOTAL_RUNS="${INTENT_BOUNDED_MAX_TOTAL_RUNS}" \
         INTENT_REMEDIATION_MAX_PASSES="${INTENT_BOUNDED_MAX_PASSES}" \
         INTENT_REMEDIATION_SLEEP_SECONDS="${INTENT_BOUNDED_SLEEP_SECONDS}" \
+        INTENT_REMEDIATION_REPORT_JSON="${AQ_REPORT_OUT}" \
         "${BASH_BIN}" "${REPO_ROOT}/scripts/automation/run-intent-remediation-bounded.sh" || true
   else
     log "Skipping bounded intent remediation (POST_DEPLOY_INTENT_BOUNDED_ENABLE=${INTENT_BOUNDED_ENABLE})"

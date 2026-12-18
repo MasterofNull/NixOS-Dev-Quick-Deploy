@@ -494,7 +494,7 @@ in {
           POSTGRES_PASSWORD_FILE = secretPath sec.names.postgresPassword;
         };
       script = ''
-        export PYTHONPATH="${dashboardBackendRoot}"
+        export PYTHONPATH="${dashboardBackendRoot}:${dashboardRoot}"  # repo root: routes import scripts.ai.lib.*
         exec ${dashboardPython}/bin/uvicorn api.main:app \
           --host "${cc.bindAddress}" \
           --port "${toString cc.apiPort}"

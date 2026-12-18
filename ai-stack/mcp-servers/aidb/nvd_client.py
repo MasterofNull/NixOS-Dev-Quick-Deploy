@@ -18,7 +18,7 @@ import asyncio
 import logging
 import os
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import aiohttp
@@ -29,6 +29,7 @@ NVD_API_BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 KERNEL_KEYWORD = "linux kernel"
 DEFAULT_RESULTS_PER_PAGE = 100
 MAX_RESULTS_PER_PAGE = 2000
+NVD_MAX_DATE_RANGE_DAYS = 120
 
 
 @dataclass
@@ -270,11 +271,18 @@ class NVDClient:
             if cvss_severity:
                 params["cvssV3Severity"] = cvss_severity.upper()
 
-            if published_start:
-                params["pubStartDate"] = published_start.strftime("%Y-%m-%dT%H:%M:%S.000")
-
-            if published_end:
-                params["pubEndDate"] = published_end.strftime("%Y-%m-%dT%H:%M:%S.000")
+            # NVD 2.0 rejects (404) a lone pubStartDate/pubEndDate: both are required, range <= 120 days.
+            if published_start or published_end:
+                window = timedelta(days=NVD_MAX_DATE_RANGE_DAYS)
+                if published_end is not None:
+                    end = published_end
+                    start = published_start if published_start is not None else end - window
+                else:
+                    start = published_start if published_start is not None else datetime.now(UTC)
+                    now = datetime.now(UTC) if start.tzinfo is not None else datetime.now(UTC).replace(tzinfo=None)
+                    end = min(now, start + window)
+                params["pubStartDate"] = start.strftime("%Y-%m-%dT%H:%M:%S.000")
+                params["pubEndDate"] = end.strftime("%Y-%m-%dT%H:%M:%S.000")
 
             try:
                 async with session.get(NVD_API_BASE, params=params) as resp:

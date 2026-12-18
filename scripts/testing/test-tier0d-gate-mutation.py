@@ -435,6 +435,29 @@ def _no_guidance(pol):
     pol["scopes"]["read.hints"].pop("why", None)
 
 
+PIN_SECTIONS = ["openssh", "pgvector", "openai-chatgpt", "continue-vsix", "max-ss-cyberpunk-theme", "llama-cpp"]
+PIN_FILES = ["nix/pkgs/tool.nix", "nix/overlays/security-fixes.nix", "nix/pins/llama-cpp.json", "nix/home/base.nix"]
+
+
+def _pin_files(sb, drop=None):
+    sb.put("nix/pkgs/tool.nix", 'version = "1.0";\nsrc = fetchFromGitHub { };\n')
+    sb.put("nix/overlays/security-fixes.nix", "{ }\n")
+    sb.put("nix/pins/llama-cpp.json", "{}\n")
+    sb.put("nix/home/base.nix", "{ }\n")
+    pins = "".join(f"# pin: {f}\n" for f in PIN_FILES if f != drop)
+    sb.put("nix/pins/nvfetcher.toml", pins + "".join(f"[{s}]\n" for s in PIN_SECTIONS))
+
+
+def pin_good(sb):
+    _pin_files(sb)
+    sb.commit()
+
+
+def pin_missing(sb):
+    _pin_files(sb, drop="nix/pkgs/tool.nix")
+    sb.commit()
+
+
 CASES = [
     # canon + parity: real canon tree copied in; the gates read it relative to their own location
     Case("check-canon-drift.sh", "good: in-sync canon blocks pass", base_only, "pass", r"PASS: canon blocks in sync",
@@ -447,6 +470,9 @@ CASES = [
          copy=CANON_FILES + ["scripts/governance/check-agent-instruction-parity.py"]),
     Case("check-agent-instruction-parity.sh", "bad: lane region over its byte budget", canon_lane_oversize, "fail", r"lane region \d+ bytes exceeds lane budget",
          copy=CANON_FILES + ["scripts/governance/check-agent-instruction-parity.py"]),
+
+    Case("check-pin-manifest.sh", "good: every hand pin listed", pin_good, "pass", r"PASS: 4 pin files and 6 multi-pin sections covered"),
+    Case("check-pin-manifest.sh", "bad: pkgs pin missing from manifest", pin_missing, "fail", r"FAIL: hand pin not in nix/pins/nvfetcher\.toml: nix/pkgs/tool\.nix"),
 
     Case("check-instruction-budget.sh", "good: five files under 200 lines", budget_good, "pass", r"within line budget"),
     Case("check-instruction-budget.sh", "bad: CLAUDE.md at 201 lines", budget_over, "fail", r"CLAUDE\.md exceeds budget \(201 > 200"),

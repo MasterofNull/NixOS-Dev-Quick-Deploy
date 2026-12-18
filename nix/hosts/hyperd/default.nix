@@ -37,6 +37,10 @@
     };
   };
 
+  # Declarative zone: an imperative /etc/localtime left timedatectl's Timezone
+  # empty, and cosmic-greeter logged "Failed to parse timezone" every tick.
+  time.timeZone = "America/Los_Angeles";
+
   # ── Feature toggles tracked in git (owner 2026-11-19: everything ON at next rebuild) ──
   # These used to live only in the gitignored deploy-options.local.nix, which a pure flake
   # build (git tree) never sees, so they silently did not apply. Non-secret booleans belong

@@ -251,7 +251,8 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(actual, expected)
         for entry in self.policy["profiles"]:
             self.assertEqual(entry["mode"], "exit_only")
-            self.assertEqual(entry["argv"], [entry["executable"], "--help"])
+            flag = "--version" if entry["executable"] == "pi" else "--help"
+            self.assertEqual(entry["argv"], [entry["executable"], flag])
         encoded = json.dumps(self.policy).lower()
         for forbidden in ("retry", "fallback", "environment", "override"):
             self.assertNotIn(forbidden, encoded)

@@ -36,7 +36,7 @@
       "profile_id": "pi_help",
       "mode": "exit_only",
       "executable": "pi",
-      "argv": ["pi", "--help"]
+      "argv": ["pi", "--version"]
     }
   ]
 }

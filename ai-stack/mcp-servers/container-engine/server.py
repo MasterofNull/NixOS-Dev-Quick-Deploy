@@ -43,14 +43,26 @@ require_auth = get_api_key_dependency(
     optional=not api_key  # If no key configured, allow unauthenticated (dev mode)
 )
 
+from contextlib import asynccontextmanager as _asynccontextmanager
+
+
+@_asynccontextmanager
+async def _lifespan(_app):
+    await startup()
+    try:
+        yield
+    finally:
+        await shutdown()
+
+
 app = FastAPI(
+    lifespan=_lifespan,
     title="Container Engine MCP Server",
     description="MCP server for Docker/Podman container management and best practices",
     version="1.0.0"
 )
 
 
-@app.on_event("startup")
 async def startup():
     """Initialize Podman API client on startup"""
     global podman_client
@@ -64,7 +76,6 @@ async def startup():
     logger.info("container_engine_started", allowed_operations=["list", "inspect", "logs"], auth=auth_status)
 
 
-@app.on_event("shutdown")
 async def shutdown():
     """Clean up Podman API client on shutdown"""
     global podman_client
