@@ -347,12 +347,12 @@ async function loadCapabilities() {
   const sessSafety = safety.session_safety || {};
   const procWatchdog = safety.process_watchdog || {};
 
-  const sessTxt = sessSafety.safe === undefined
-    ? "--"
+  const sessTxt = sessSafety.safe == null
+    ? (sessSafety.status === "unavailable" ? `unavailable (${String(sessSafety.reason || "unknown").replace(/_/g, " ")})` : "--")
     : sessSafety.safe
       ? `0 bloated${sessSafety.max_session_mb != null ? ` (${sessSafety.max_session_mb} MB peak${sessSafety.threshold_mb != null ? ` · <${sessSafety.threshold_mb}MB limit` : ""})` : ""}`
       : `${sessSafety.bloated_sessions ?? "?"} bloated sessions${sessSafety.threshold_mb != null ? ` (>${sessSafety.threshold_mb}MB!)` : ""}`;
-  const sessStatus = sessSafety.safe === undefined ? "info" : sessSafety.safe ? "ok" : "err";
+  const sessStatus = sessSafety.safe == null ? "info" : sessSafety.safe ? "ok" : "err";
 
   const procTxt = procWatchdog.clean
     ? `0 orphans active (clean)`

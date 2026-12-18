@@ -472,6 +472,8 @@ in {
           AIDB_DB_USER = mcp.postgres.user;
           AIDB_DB_NAME = mcp.postgres.database;
           BASH_BIN = "${pkgs.bash}/bin/bash";
+          # Its git calls only read repo state; the sandbox denies the personal ~/.gitconfig.
+          GIT_CONFIG_GLOBAL = "/dev/null";
           PRSI_ACTION_QUEUE_PATH = "${mutableOptimizerDir}/prsi/action-queue.json";
           PRSI_ACTIONS_LOG_PATH = "${mutableLogDir}/prsi-actions.jsonl";
           PRSI_POLICY_FILE = "${mcp.repoPath}/config/runtime-prsi-policy.json";

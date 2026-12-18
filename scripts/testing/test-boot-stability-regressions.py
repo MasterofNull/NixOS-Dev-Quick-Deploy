@@ -320,6 +320,24 @@ def main() -> int:
         "dashboard reads triage and sweeper status files only, never the triage database",
     )
 
+    oncalld_nix = (ROOT / "nix/modules/services/oncalld.nix").read_text(encoding="utf-8")
+    dashboard_nix = (ROOT / "nix/modules/services/command-center-dashboard.nix").read_text(encoding="utf-8")
+    assert_true(
+        "${repoSource}/ r," in mcp_servers_text
+        and "/run/aq-network-policy/health.json r," in mcp_servers_text,
+        "dashboard can import repo modules and read the sanitized network-policy health file",
+    )
+    assert_true(
+        "@{HOME}/.codex/state_5.sqlite* rk," in oncalld_nix
+        and "@{HOME}/.codex/**/*.jsonl r," in oncalld_nix
+        and "/.codex/state_5.sqlite" not in mcp_servers_text,
+        "only the on-call daemon measures Codex sessions; the dashboard reads its snapshot",
+    )
+    assert_true(
+        'GIT_CONFIG_GLOBAL = "/dev/null";' in dashboard_nix,
+        "dashboard git calls must not read the confined user git config",
+    )
+
     print("PASS: boot stability regressions are covered")
     return 0
 

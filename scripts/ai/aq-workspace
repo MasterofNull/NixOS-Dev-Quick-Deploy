@@ -53,7 +53,7 @@ fi
 
 # Ensure harness tools and scripts are in PATH
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$SCRIPT_DIR:$REPO_ROOT/scripts/ai:$REPO_ROOT/scripts/governance:$PATH"
-export PYTHONPATH="${REPO_ROOT}:${REPO_ROOT}/ai-stack:${REPO_ROOT}/ai-stack/mcp-servers:${REPO_ROOT}/scripts/ai:${PYTHONPATH:-}"
+export PYTHONPATH="${REPO_ROOT}:${REPO_ROOT}/ai-stack:${REPO_ROOT}/ai-stack/mcp-servers:${REPO_ROOT}/scripts/ai${PYTHONPATH:+:${PYTHONPATH}}"
 
 DIR_NAME="$(basename "$PWD")"
 DEFAULT_SESSION="aq-${DIR_NAME}"

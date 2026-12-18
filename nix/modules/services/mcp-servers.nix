@@ -2903,11 +2903,14 @@ in {
 
             # Repo read (dashboard reads Python directly from repo)
             ${repoSource}/** r,
+            # Python's importer lists the root itself to resolve the scripts namespace package.
+            ${repoSource}/ r,
             # TaskRegistry readers take a shared lock while projecting delegation counts.
             ${mcp.repoPath}/.agents/delegation/registry.jsonl rk,
             # Daemon-published status snapshots; the databases themselves stay out of reach.
             ${config.services.aiOncalld.statusFile} r,
             ${config.services.aiOncalld.triageStatusFile} r,
+            /run/aq-network-policy/health.json r,
 
             # Nix store
             /nix/store/** r,

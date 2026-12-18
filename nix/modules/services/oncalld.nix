@@ -106,6 +106,9 @@ in {
           ${dirOf cfg.statusFile}/** rw,
 
           ${cfg.repoDir}/** r,
+          # Session sizes only are published to the dashboard (codex_session_sizes).
+          @{HOME}/.codex/state_5.sqlite* rk,
+          @{HOME}/.codex/**/*.jsonl r,
         }
       '';
     };
