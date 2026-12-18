@@ -458,6 +458,18 @@
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },
     {
+      "id": "sandbox-process-hygiene-tests",
+      "cmd": "scripts/testing/test-sandbox-process-hygiene.py",
+      "paths": [
+        "scripts/**",
+        "nix/modules/services/mcp-servers.nix"
+      ],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#syntax"
+    },
+    {
       "id": "intelligence-classifier-tests",
       "cmd": "scripts/testing/test-intelligence-classifier.py",
       "paths": [

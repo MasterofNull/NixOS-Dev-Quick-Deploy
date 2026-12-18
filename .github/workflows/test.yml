@@ -759,6 +759,7 @@ jobs:
             --only gemini-model-guard-tests \
             --only lean-ctx-shell-security \
             --only rea-sandbox-tests \
+            --only sandbox-process-hygiene-tests \
             --only intelligence-classifier-tests \
             --only dispatch-preflight-tests \
             --only service-manager-sudo-commands-test \

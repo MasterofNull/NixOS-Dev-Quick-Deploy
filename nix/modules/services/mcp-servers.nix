@@ -773,21 +773,103 @@ in {
       ];
     })
 
-    # ── Playwright MCP sandbox: sudo rule REMOVED 2026-07-23 ─────────────────
-    # The prior security.sudo.extraRules block (passwordless root-context
-    # systemd-run for loopback egress confinement) is removed for two reasons:
-    #   1. It broke sudoers compilation — `sudoers-in:...: syntax error` on the
-    #      wildcard command spec — which failed the ENTIRE nixos-rebuild.
-    #   2. A NOPASSWD sudoers rule whose command spec ends in `*` is
-    #      over-permissive and argument-injection-prone (a wildcard command is a
-    #      classic sudo privilege-escalation footgun), so even fixed it is unsafe.
-    # scripts/ai/mcp-playwright-sandboxed falls back to its unprivileged
-    # systemd-run scope with an explicit warning (it never claims confinement it
-    # is not enforcing), and the @playwright/mcp version+integrity check stays
-    # ACTIVE in that wrapper. Egress-confinement to be redone with a safer
-    # mechanism (a dedicated no-wildcard wrapper as the sole sudo target, or a
-    # first-class systemd unit) — tracked in issues-backlog. tasks_inbox stays
-    # REQUEST_REVISION.
+    # ── Playwright MCP: AppArmor enforce profile (attached only via aa-exec) ──
+    # scripts/ai/mcp-playwright-sandboxed refuses to launch unless it can attach
+    # to this profile and read back "mcp-playwright (enforce)" from
+    # /proc/self/attr/apparmor/current. No path attachment: only the wrapper
+    # enters it. Children inherit (ix) so node and chromium stay confined.
+    # This kernel has no fine-grained inet (ip=/port=) mediation, so egress is
+    # not address-restricted; the profile confines files, exec, caps and
+    # socket families. Writes are limited to npm/cache/tmp/shm; the rest of
+    # $HOME (repo, credentials) is unreadable by omission plus explicit denies.
+    # Chromium's namespace sandbox needs userns + in-namespace caps; those caps
+    # are inert on the host for an unprivileged caller.
+    (lib.mkIf active {
+      security.apparmor.policies."mcp-playwright" = {
+        state = "enforce";
+        profile = ''
+          #include <tunables/global>
+          profile mcp-playwright flags=(attach_disconnected) {
+            #include <abstractions/base>
+            #include <abstractions/nameservice>
+            #include <abstractions/ssl_certs>
+
+            /nix/store/** mrix,
+            /run/current-system/sw/** mrix,
+            /etc/** r,
+            /run/opengl-driver/** mr,
+
+            # Chromium's sandbox (proc_util.cc) opens the bare /proc/ dir; @{PROC}/**
+            # does not match the directory itself and the CHECK aborts with EACCES.
+            @{PROC}/ r,
+            @{PROC}/** r,
+            owner @{PROC}/@{pid}/** rw,
+            /sys/** r,
+            /dev/null rw,
+            /dev/zero rw,
+            /dev/full rw,
+            /dev/urandom r,
+            /dev/random r,
+            /dev/tty rw,
+            /dev/pts/* rw,
+            /dev/shm/ r,
+            owner /dev/shm/** rwk,
+            /tmp/ r,
+            owner /tmp/** rwk,
+            # fontconfig cache locking hard-links a .LCK file; link only inside the
+            # launcher's private per-run HOME, not across all of /tmp.
+            owner /tmp/mcp-playwright.*/** l,
+            /var/tmp/ r,
+            owner /var/tmp/** rwk,
+            owner /run/user/*/** rwk,
+
+            @{HOME}/ r,
+            owner @{HOME}/.npmrc r,
+            owner @{HOME}/.npm/ rw,
+            owner @{HOME}/.npm/** rwk,
+            owner @{HOME}/.cache/ rw,
+            owner @{HOME}/.cache/** rwk,
+            owner @{HOME}/.pki/ rw,
+            owner @{HOME}/.pki/** rwk,
+            owner @{HOME}/.config/ r,
+            owner @{HOME}/.config/fontconfig/** r,
+            owner @{HOME}/.local/share/fonts/** r,
+
+            deny @{HOME}/.ssh/** rwx,
+            deny @{HOME}/.gnupg/** rwx,
+            deny @{HOME}/.config/sops/** rwx,
+            deny @{HOME}/.config/gh/** rwx,
+            deny @{HOME}/.claude/** rwx,
+            deny @{HOME}/.codex/** rwx,
+            deny @{HOME}/.gemini/** rwx,
+            deny @{HOME}/.local/share/keyrings/** rwx,
+            deny /run/secrets/** rwx,
+            deny /etc/shadow r,
+
+            network inet stream,
+            network inet6 stream,
+            network inet dgram,
+            network inet6 dgram,
+            network unix,
+            network netlink raw,
+            deny network packet,
+            deny network raw,
+
+            userns,
+            capability sys_admin,
+            capability sys_chroot,
+            capability setuid,
+            capability setgid,
+            capability sys_ptrace,
+
+            unix,
+            ptrace (read, trace) peer=mcp-playwright,
+            signal (send, receive) peer=mcp-playwright,
+            signal (receive) peer=unconfined,
+          }
+        '';
+      };
+    })
 
     (lib.mkIf active {
       systemd.services.ai-otel-collector = {
@@ -2320,6 +2402,9 @@ in {
           # copies; EPERM lets cp tolerate it instead of a SIGSYS kill of the gate self-test.
           SystemCallErrorNumber = "EPERM";
           MemoryMax = "768M";
+          # Leftover sandboxes (bwrap pid-ns inits) ignore SIGTERM; the script reaps its
+          # cgroup itself, this only bounds the stop wait if something still escapes.
+          TimeoutStopSec = "20s";
           StandardOutput = "journal";
           StandardError = "journal";
         };
@@ -2820,6 +2905,8 @@ in {
             ${repoSource}/** r,
             # TaskRegistry readers take a shared lock while projecting delegation counts.
             ${mcp.repoPath}/.agents/delegation/registry.jsonl rk,
+            # Daemon-published status snapshot; the incident database itself stays out of reach.
+            ${config.services.aiOncalld.statusFile} r,
 
             # Nix store
             /nix/store/** r,

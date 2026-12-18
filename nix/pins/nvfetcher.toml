@@ -1,76 +1,93 @@
 # SSOT manifest of every hand-pinned upstream version outside flake.lock (flake.lock is Renovate's).
 # `# pin: <path>` ties each entry to the file that carries the literal pin; tier0.d/check-pin-manifest.sh
 # fails when a discovered hand pin has no entry here. Refresh: see nix/pins/README.md.
+# `# update: <plan>` is mandatory per entry (owner 2026-12-18: no pin without an update plan):
+#   pin-update.yml                          weekly nvfetcher PR with nvd diff (default)
+#   manual review-by: YYYY-MM-DD <how>      only when upstream is not nvfetcher-trackable; past date WARNs
 
 # pin: nix/pkgs/lean-ctx.nix
+# update: pin-update.yml
 [lean-ctx]
 src.github = "yvgude/lean-ctx"
 fetch.github = "yvgude/lean-ctx"
 
 # pin: nix/pkgs/by-name/opencode/package.nix
+# update: pin-update.yml
 [opencode]
 src.github = "anomalyco/opencode"
 fetch.github = "anomalyco/opencode"
 
 # pin: nix/pkgs/by-name/models-dev/package.nix
+# update: pin-update.yml
 [models-dev]
 src.git = "https://github.com/anomalyco/models.dev"
 src.branch = "dev"
 fetch.github = "anomalyco/models.dev"
 
-# pin: nix/pkgs/pi-agent.nix
-[pi-agent]
-src.github = "badlogic/pi-mono"
-fetch.github = "badlogic/pi-mono"
+# pin: nix/pkgs/rea-agents.nix
+# update: pin-update.yml
+[rea-agents]
+src.npm = "rea-agents"
+fetch.url = "https://registry.npmjs.org/rea-agents/-/rea-agents-$ver.tgz"
 
 # pin: nix/pkgs/continue-cli.nix
+# update: pin-update.yml
 [continue-cli]
 src.npm = "@continuedev/cli"
 fetch.url = "https://registry.npmjs.org/@continuedev/cli/-/cli-$ver.tgz"
 
 # pin: nix/pkgs/maigret.nix
+# update: pin-update.yml
 [maigret]
 src.github = "soxoj/maigret"
 fetch.github = "soxoj/maigret"
 
 # pin: nix/pkgs/mosaic.nix
+# update: pin-update.yml
 [mosaic]
 src.git = "https://github.com/Or1un/MOSAIC"
 src.branch = "main"
 fetch.github = "Or1un/MOSAIC"
 
 # pin: nix/pkgs/herdr.nix
+# update: pin-update.yml
 [herdr]
 src.git = "https://github.com/herdrdev/herdr"
 fetch.github = "herdrdev/herdr"
 
 # pin: nix/pins/llama-cpp.json
+# update: pin-update.yml
 [llama-cpp]
 src.github = "ggml-org/llama.cpp"
 fetch.github = "ggml-org/llama.cpp"
 
 # pin: nix/overlays/security-fixes.nix
+# update: pin-update.yml
 [openssh]
 src.regex = "openssh-([0-9.]+p[0-9]+)\\.tar\\.gz"
 src.url = "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/"
 fetch.url = "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-$ver.tar.gz"
 
 # pin: nix/overlays/security-fixes.nix
+# update: pin-update.yml
 [pgvector]
 src.github = "pgvector/pgvector"
 fetch.github = "pgvector/pgvector"
 
 # pin: nix/home/base.nix
+# update: pin-update.yml
 [openai-chatgpt]
 src.openvsx = "openai.chatgpt"
 fetch.url = "https://open-vsx.org/api/openai/chatgpt/linux-x64/$ver/file/openai.chatgpt-$ver@linux-x64.vsix"
 
 # pin: nix/home/base.nix
+# update: pin-update.yml
 [continue-vsix]
 src.openvsx = "Continue.continue"
 fetch.url = "https://open-vsx.org/api/Continue/continue/linux-x64/$ver/file/Continue.continue-$ver@linux-x64.vsix"
 
 # pin: nix/home/base.nix
+# update: pin-update.yml
 [max-ss-cyberpunk-theme]
 src.openvsx = "max-SS.Cyberpunk"
 fetch.url = "https://open-vsx.org/api/max-SS/Cyberpunk/universal/$ver/file/max-SS.Cyberpunk-$ver.vsix"

@@ -77,7 +77,13 @@ if command -v curl >/dev/null 2>&1; then
 fi
 
 export GITHUB_PERSONAL_ACCESS_TOKEN
-exec github-mcp-server stdio \
+# tool_allowlist from the intake SSOT is enforced at MCP runtime by the filter
+# proxy; it fails closed if the candidate or its allowlist is missing.
+_script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+exec python3 -I "${_script_dir}/lib/mcp_tool_filter.py" \
+    --registry "${_script_dir}/../../config/agent-capability-intake-candidates.json" \
+    --candidate github-mcp-readonly -- \
+    github-mcp-server stdio \
     --read-only \
     --toolsets context,repos,issues,pull_requests,actions,code_security \
     "$@"

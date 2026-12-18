@@ -2082,7 +2082,10 @@ if changed:
         )
       | .features.hooks = true
       | .model = "${codexDefaultModel}"
-      | .model_auto_compact_token_limit = 50000
+      # Trigger must sit well above the measured post-compaction floor (~64.5k:
+      # system prompt + AGENTS.md + tools + replacement history) and <=80% of the
+      # 258k window; 50000 sat below the floor and re-compacted every turn.
+      | .model_auto_compact_token_limit = 150000
       | .model_auto_compact_token_limit_scope = "total"
       | .mcp_servers += ${builtins.toJSON mcpCodex}
       | to_entries | sort_by(.value | kind == "map") | from_entries

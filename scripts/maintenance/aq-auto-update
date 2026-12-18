@@ -25,10 +25,12 @@ import datetime as dt
 import fcntl
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -54,7 +56,8 @@ def in_window(t):
     return t.weekday() == 6 and 2 <= t.hour < 4
 
 
-OWNER_CMDS = frozenset({"PIN_WATCH", "QA", "RSI"})
+OWNER_CMDS = frozenset({"PIN_WATCH", "QA", "RSI", "FETCH", "TARGET_REV", "ANCESTOR"})
+REV_RE = re.compile(r"[0-9a-f]{40}")
 
 
 class Ctx:
@@ -378,6 +381,67 @@ def cmd_rollback(ctx, target):
     return ctx.finish("rolled-back" if rc == 0 else "rollback-failed", f"watchdog rollback to {target}", rc)
 
 
+def resolve_target(ctx):
+    """Revision to build: freshly fetched origin/main, never the checkout's HEAD.
+
+    The owner checkout can sit on any branch or lag behind, so building HEAD could silently downgrade
+    the running system. Returns (rev, "") or ("", reason); every doubt is a reason to defer.
+    """
+    git = ["git", "-C", "{repo}"]
+    rc, _ = ctx.cmd("FETCH", git + ["fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main"],
+                    timeout=600)
+    if rc != 0:
+        return "", "git fetch origin main failed"
+    rc, out = ctx.cmd("TARGET_REV", git + ["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"],
+                      side_effect=False, timeout=60)
+    target = out.strip()
+    if rc != 0 or not REV_RE.fullmatch(target):
+        return "", "origin/main revision unreadable"
+    rc, out = ctx.cmd("DEPLOYED_REV", ["/run/current-system/sw/bin/nixos-version", "--configuration-revision"], side_effect=False, timeout=60)
+    deployed = out.strip()
+    ctx.status.update(build_rev=target, deployed_rev=deployed)
+    if rc != 0 or not REV_RE.fullmatch(deployed.removesuffix("-dirty")):
+        return "", "deployed revision unreadable; cannot rule out a downgrade"
+    if deployed.endswith("-dirty"):
+        return "", (f"running system was built from uncommitted changes on {deployed[:12]}; "
+                    "land them and deploy main before unattended updates resume")
+    rc, _ = ctx.cmd("ANCESTOR", git + ["merge-base", "--is-ancestor", deployed, target],
+                    side_effect=False, timeout=60)
+    if rc != 0:
+        return "", f"would downgrade: deployed {deployed[:12]} is not contained in origin/main {target[:12]}"
+    return target, ""
+
+
+def build_inputs(ctx, rev):
+    """Flake ref + override args matching scripts/maintenance/aq-deploy-current.
+
+    A git flake omits the gitignored nix/hosts/<host>/deploy-options.local.nix, so a bare
+    `--flake {repo}#{attr}` silently builds without host-local wiring (secrets, overrides) that the
+    running system has. Stage only that file as flake input `hostLocal` and pin `rev` (any
+    --override-input drops self.rev, so the rev is handed in as input `deployRev`).
+    Returns (flake_ref, extra_argv, stage_dir_or_None); contents are never logged.
+    """
+    flake = f"git+file://{ctx.repo}?rev={rev}"
+    host = env("HOST", ctx.attr.split("-", 1)[0])
+    local = ctx.repo / "nix" / "hosts" / host / "deploy-options.local.nix"
+    if not local.is_file():
+        ctx.log(f"host-local overrides: {local}: absent")
+        return flake, [], None
+    if ctx.dry:
+        ctx.log(f"host-local overrides: {local}: would stage as inputs hostLocal + deployRev")
+        return flake, ["--override-input", "hostLocal", "path:<stage>/hosts",
+                       "--override-input", "deployRev", "path:<stage>/rev"], None
+    stage = Path(tempfile.mkdtemp(prefix="hostlocal-", dir=str(ctx.state_dir) if ctx.state_dir.is_dir() else None))
+    (stage / "hosts" / host).mkdir(parents=True)
+    shutil.copyfile(local, stage / "hosts" / host / "deploy-options.local.nix")
+    extra = ["--override-input", "hostLocal", f"path:{stage}/hosts"]
+    (stage / "rev").mkdir()
+    (stage / "rev" / "rev").write_text(rev + "\n")
+    extra += ["--override-input", "deployRev", f"path:{stage}/rev"]
+    ctx.log(f"host-local overrides: {local}: applied")
+    return flake, extra, stage
+
+
 def cmd_run(ctx):
     t = now_utc()
     if not in_window(t):
@@ -415,9 +479,12 @@ def cmd_run(ctx):
     ctx.log(f"rollback target recorded: {prev}")
 
     # Root cause (P1.10): an in-place `nix flake update` + pin-watch apply left uncommitted edits in the
-    # owner checkout that no commit describes. Inputs and pins are now only whatever HEAD records; refreshed
+    # owner checkout that no commit describes. Inputs and pins are now only whatever origin/main records; refreshed
     # locks arrive through the flake-refresh PR lane (P1.9), never from this runtime job.
-    ctx.log("flake inputs and pins are NOT refreshed in the checkout; building exactly what HEAD pins (refresh via flake-refresh PR)")
+    target, why = resolve_target(ctx)
+    if not target:
+        return ctx.finish("deferred", f"build source: {why}")
+    ctx.log(f"building origin/main {target}; the checkout, its inputs and pins are untouched (refresh via flake-refresh PR)")
 
     # Atomic recheck inside the lease: inference must be provably idle right before it is stopped.
     active, unknown = activity_signals(ctx)
@@ -427,8 +494,13 @@ def cmd_run(ctx):
     ctx.cmd("STOP_LLAMA", ["systemctl", "stop", "llama-cpp"])
     ctx.status["llama_stopped"] = True
 
-    rc, out = ctx.cmd("BUILD", ["nixos-rebuild", "build", "--flake", "{repo}#{attr}"], cwd=str(ctx.state_dir)
-                      if not ctx.dry else None)
+    flake, extra, stage = build_inputs(ctx, target)
+    try:
+        rc, out = ctx.cmd("BUILD", ["nixos-rebuild", "build", "--flake", f"{flake}#{{attr}}", *extra],
+                          cwd=str(ctx.state_dir) if not ctx.dry else None)
+    finally:
+        if stage:
+            shutil.rmtree(stage, ignore_errors=True)
     new = os.path.realpath(str(ctx.state_dir / "result")) if not ctx.dry else "<dry-run-built-closure>"
     if rc != 0 or not new:
         ctx.cmd("START_LLAMA", ["systemctl", "start", "llama-cpp"])

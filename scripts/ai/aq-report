@@ -35,6 +35,7 @@ import math
 import os
 import re
 import sqlite3
+import signal
 import statistics
 import subprocess
 import sys
@@ -43,6 +44,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -318,14 +320,27 @@ def continue_editor_health() -> Dict[str, Any]:
     qa_env = dict(os.environ)
     qa_env["AQ_QA_SKIP_REPORT_BACKED_CHECKS"] = "1"
     try:
-        result = subprocess.run(
+        # Own process group: on timeout the whole aq-qa tree (bwrap sandboxes from
+        # phase-0 confine checks) is killed, not just aq-qa. subprocess.run(timeout=)
+        # kills only the direct child and leaked 60 bwrap into the converge cgroup.
+        proc = subprocess.Popen(
             [str(AQ_QA_SCRIPT), "0", "--json"],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout_seconds,
-            check=False,
             env=qa_env,
+            start_new_session=True,
         )
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.communicate()
+            raise
+        result = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
     except subprocess.TimeoutExpired as exc:
         fallback = _continue_editor_health_from_history()
         if fallback:
@@ -1257,6 +1272,11 @@ def _jsonl_window_offset(fh: Any, since: datetime, slack: timedelta = timedelta(
     return lo
 
 
+def _dedupe_digest(serialized: str) -> bytes:
+    # A digest, not the full JSON string: the seen-set held ~75k full dumps.
+    return hashlib.blake2b(serialized.encode("utf-8"), digest_size=16).digest()
+
+
 def read_tool_audit(since: datetime) -> List[dict]:
     """Read tool_audit.jsonl entries newer than `since`.
 
@@ -1266,7 +1286,7 @@ def read_tool_audit(since: datetime) -> List[dict]:
     """
     paths = _tool_audit_paths()
     entries: List[dict] = []
-    seen: set[str] = set()
+    seen: set[Any] = set()
     for path in paths:
         try:
             with path.open("rb") as fh:
@@ -1292,7 +1312,7 @@ def read_tool_audit(since: datetime) -> List[dict]:
                     if ts < since:
                         continue
                     try:
-                        dedupe_key = json.dumps(entry, sort_keys=True, default=str)
+                        dedupe_key = _dedupe_digest(json.dumps(entry, sort_keys=True, default=str))
                     except TypeError:
                         dedupe_key = f"{ts_raw}:{entry.get('service')}:{entry.get('tool_name')}:{entry.get('parameters_hash')}"
                     if dedupe_key in seen:
@@ -1303,7 +1323,7 @@ def read_tool_audit(since: datetime) -> List[dict]:
             continue
     for entry in read_route_search_telemetry(since):
         try:
-            dedupe_key = json.dumps(entry, sort_keys=True, default=str)
+            dedupe_key = _dedupe_digest(json.dumps(entry, sort_keys=True, default=str))
         except TypeError:
             dedupe_key = f"{entry.get('timestamp')}:{entry.get('service')}:{entry.get('tool_name')}"
         if dedupe_key in seen:
@@ -2048,14 +2068,20 @@ def route_search_latency_decomposition(
     }
 
 
-def _entry_ts_utc(entry: Dict[str, Any]) -> Optional[datetime]:
-    raw = str(entry.get("timestamp", "") or "").strip()
+@lru_cache(maxsize=262144)
+def _parse_ts_utc(raw: str) -> Optional[datetime]:
+    # Windowed sections re-parse the same ~75k audit timestamps ~11x per run;
+    # caching by raw string saves repeated fromisoformat work (CPU only, not wall).
     if not raw:
         return None
     try:
         return datetime.fromisoformat(raw.rstrip("Z")).replace(tzinfo=timezone.utc)
     except ValueError:
         return None
+
+
+def _entry_ts_utc(entry: Dict[str, Any]) -> Optional[datetime]:
+    return _parse_ts_utc(str(entry.get("timestamp", "") or "").strip())
 
 
 def _score_ts_utc(raw: Any) -> Optional[datetime]:

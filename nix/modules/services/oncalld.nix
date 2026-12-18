@@ -40,6 +40,13 @@ in {
       description = "Allow repair worktrees. Off: the daemon only records incidents (monitoring). Enable after the clone path is validated live (see evidence 2026-11-27-oncalld-activation.md).";
     };
 
+    statusFile = mkOption {
+      type = types.str;
+      default = "/run/aq-oncalld/status.json";
+      readOnly = true;
+      description = "Status snapshot the daemon publishes each pass. Readers (dashboard) use this file and get no access to the incident database.";
+    };
+
     interval = mkOption {
       type = types.int;
       default = 60;
@@ -88,6 +95,7 @@ in {
           ${cfg.worktreesDir}/** rwk,
           /tmp/** rwk,
           ${cfg.cloneDir}/** rwk,
+          ${dirOf cfg.statusFile}/** rw,
 
           ${cfg.repoDir}/** r,
         }
@@ -107,6 +115,7 @@ in {
         AQ_ONCALL_CLONE_DIR = cfg.cloneDir;
         AQ_ONCALL_SOURCE_REPO = cfg.repoDir;
         AQ_ONCALL_REPAIRS = if cfg.repairs.enable then "1" else "0";
+        AQ_ONCALL_STATUS_FILE = cfg.statusFile;
       };
 
       serviceConfig = {
@@ -117,6 +126,8 @@ in {
         WorkingDirectory = cfg.repoDir;
         Restart = "on-failure";
         RestartSec = "10s";
+        RuntimeDirectory = baseNameOf (dirOf cfg.statusFile);
+        RuntimeDirectoryMode = "0750";
 
         # Resource limits & isolation (Rule 14 & Rule 13)
         MemoryMax = "2G";

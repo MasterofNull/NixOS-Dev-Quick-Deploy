@@ -20,6 +20,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO_ROOT / "scripts" / "ai" / "lib"))
@@ -37,6 +38,7 @@ from oncalld_engine import (
     compute_candidate_sha256,
     verify_candidate_binding,
     scrub_credentials,
+    health_summary as oncall_health_summary,
     verify_worktree_containment,
 )
 
@@ -593,6 +595,35 @@ class TestOnCallDaemon(unittest.TestCase):
         s2 = self.engine.health_summary()
         self.assertEqual(s2["heartbeat"]["state"], "stale")
         self.assertEqual(s2["status"], "stale")
+
+    def test_15_status_snapshot_is_db_free_and_recomputes_staleness(self) -> None:
+        snapshot = Path(self.temp_dir) / "oncalld-status.json"
+        previous = os.environ.get("AQ_ONCALL_STATUS_FILE")
+        os.environ["AQ_ONCALL_STATUS_FILE"] = str(snapshot)
+        try:
+            self.engine.run_daemon(max_iterations=1, interval=0)
+            published = json.loads(snapshot.read_text())
+            self.assertEqual(published["heartbeat"]["state"], "alive")
+            with mock.patch("oncalld_engine.OnCallDaemonEngine", side_effect=AssertionError):
+                summary = oncall_health_summary()
+            self.assertTrue(summary["available"])
+            self.assertEqual(summary["heartbeat"]["state"], "alive")
+
+            published["heartbeat"]["last_heartbeat"] = "2000-01-01T00:00:00+00:00"
+            snapshot.write_text(json.dumps(published))
+            stale = oncall_health_summary()
+            self.assertEqual(stale["heartbeat"]["state"], "stale")
+            self.assertEqual(stale["status"], "stale")
+
+            snapshot.write_text("not-json")
+            unavailable = oncall_health_summary()
+            self.assertFalse(unavailable["available"])
+            self.assertEqual(unavailable["status"], "unverified")
+        finally:
+            if previous is None:
+                os.environ.pop("AQ_ONCALL_STATUS_FILE", None)
+            else:
+                os.environ["AQ_ONCALL_STATUS_FILE"] = previous
 
     def test_contended_startup_reads_persisted_claim(self) -> None:
         import sqlite3

@@ -36,6 +36,11 @@
     # playwright npm/pip package still ships with the project; only the heavy
     # browser binaries are shared.
     playwright-driver
+    # Playwright MCP server, launched only via scripts/ai/mcp-playwright-sandboxed
+    # (tool filter + AppArmor). Built against the same nixpkgs playwright as
+    # playwright-driver.browsers, so a flake.lock bump moves server and browser
+    # revision together (npx @playwright/mcp drifted to a mismatched chromium).
+    playwright-mcp
 
     # Terminal multi-window/observability CLI an operator needs on every
     # agent/operator shell (owner-reported gap 2026-09-24: tmux was only
@@ -55,8 +60,9 @@
     # and deterministic subprocess management.
     psmisc # `pstree`, `fuser`, `killall`
 
-    # Security scanners agents and MCP servers call by name. The semgrep MCP server
-    # is `semgrep mcp` at /run/current-system/sw/bin/semgrep (version follows flake.lock);
+    # Security scanners agents and MCP servers call by name. MCP clients launch
+    # `semgrep mcp` only through scripts/ai/mcp-semgrep-filtered (runtime tool
+    # allowlist); the binary version follows flake.lock;
     # gitleaks backs the documented secret-scan tooling (backlog
     # archive-secret-scan-tooling-is-not-runnable-as-documented).
     semgrep

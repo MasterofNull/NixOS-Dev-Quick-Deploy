@@ -25,7 +25,7 @@ import sys
 import tempfile
 import time
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from pathlib import Path
 from random import SystemRandom
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -975,12 +975,31 @@ class OnCallDaemonEngine:
             n += 1
             self.write_heartbeat(loop_count=n)
             try:
+                self.publish_status_snapshot()
+            except Exception:
+                logger.exception("oncalld status snapshot publish failed")
+            try:
                 self.run_once(triage_engine=triage_engine, limit=limit)
             except Exception:  # keep the loop alive; the failure is logged
                 logger.exception("oncalld pass failed")
             if max_iterations is None or n < max_iterations:
                 time.sleep(interval)
         return n
+
+    def publish_status_snapshot(self) -> None:
+        """Atomically publish a dashboard-readable health projection when configured."""
+        status_file = os.getenv("AQ_ONCALL_STATUS_FILE")
+        if not status_file:
+            return
+        path = Path(status_file)
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(self.health_summary(), fh, sort_keys=True)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
 
     def health_summary(self) -> Dict[str, Any]:
         """Return engine health metrics and active remediation counts."""
@@ -1046,5 +1065,38 @@ def health_summary(
     repo_root: Optional[Path] = None
 ) -> Dict[str, Any]:
     """Module-level health summary accessor for dashboard and aq-qa."""
+    status_file = os.getenv("AQ_ONCALL_STATUS_FILE")
+    if status_file and state_dir is None:
+        return _read_status_snapshot(Path(status_file))
     engine = OnCallDaemonEngine(repo_root=repo_root, state_dir=state_dir)
     return engine.health_summary()
+
+
+def _read_status_snapshot(path: Path) -> dict[str, Any]:
+    """Read a daemon health snapshot without opening the daemon database."""
+    try:
+        snapshot = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(snapshot, dict) or not isinstance(snapshot.get("heartbeat"), dict):
+            raise ValueError("invalid status snapshot")
+        heartbeat = dict(snapshot["heartbeat"])
+        timestamp = heartbeat.get("last_heartbeat")
+        if not isinstance(timestamp, str):
+            raise ValueError("missing heartbeat timestamp")
+        age_s = (datetime.now(UTC) - datetime.fromisoformat(timestamp)).total_seconds()
+        if age_s < 0:
+            raise ValueError("future heartbeat timestamp")
+        stale_after = float(os.getenv("AQ_ONCALL_HEARTBEAT_STALE_S", "120"))
+        heartbeat["state"] = "alive" if age_s <= stale_after else "stale"
+        heartbeat["age_s"] = round(age_s, 1)
+        snapshot["heartbeat"] = heartbeat
+        snapshot["last_heartbeat"] = timestamp
+        if heartbeat["state"] == "stale":
+            snapshot["status"] = "stale"
+            snapshot["heartbeat_status"] = "stale"
+        return snapshot
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return {
+            "available": False,
+            "status": "unverified",
+            "reason": "status_snapshot_invalid_or_unavailable",
+        }

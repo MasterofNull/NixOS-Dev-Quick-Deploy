@@ -439,17 +439,52 @@ PIN_SECTIONS = ["openssh", "pgvector", "openai-chatgpt", "continue-vsix", "max-s
 PIN_FILES = ["nix/pkgs/tool.nix", "nix/overlays/security-fixes.nix", "nix/pins/llama-cpp.json", "nix/home/base.nix"]
 
 
-def _pin_files(sb, drop=None):
+def _pin_files(sb, drop=None, update=None, plan: str | None = "nvfetcher:llama-cpp", workflow=True):
     sb.put("nix/pkgs/tool.nix", 'version = "1.0";\nsrc = fetchFromGitHub { };\n')
     sb.put("nix/overlays/security-fixes.nix", "{ }\n")
     sb.put("nix/pins/llama-cpp.json", "{}\n")
     sb.put("nix/home/base.nix", "{ }\n")
+    if workflow:
+        sb.put(".github/workflows/pin-update.yml", "on: workflow_dispatch\n")
+    update = update or {}
     pins = "".join(f"# pin: {f}\n" for f in PIN_FILES if f != drop)
-    sb.put("nix/pins/nvfetcher.toml", pins + "".join(f"[{s}]\n" for s in PIN_SECTIONS))
+    sections = "".join(
+        (f"# update: {update.get(s, 'pin-update.yml')}\n" if update.get(s, "") is not None else "") + f"[{s}]\n"
+        for s in PIN_SECTIONS)
+    sb.put("nix/pins/nvfetcher.toml", pins + sections)
+    cand = {"id": "tool", "pinned_version": "1.0"}
+    if plan is not None:
+        cand["update_plan"] = plan
+    sb.put("config/agent-capability-intake-candidates.json", json.dumps({"candidates": [cand]}))
 
 
 def pin_good(sb):
     _pin_files(sb)
+    sb.commit()
+
+
+def pin_no_update_line(sb):
+    _pin_files(sb, update={"openssh": None})
+    sb.commit()
+
+
+def pin_registry_no_plan(sb):
+    _pin_files(sb, plan=None)
+    sb.commit()
+
+
+def pin_registry_missing_section(sb):
+    _pin_files(sb, plan="nvfetcher:no-such-section")
+    sb.commit()
+
+
+def pin_workflow_missing(sb):
+    _pin_files(sb, workflow=False)
+    sb.commit()
+
+
+def pin_review_past(sb):
+    _pin_files(sb, update={"pgvector": "manual review-by: 2000-01-01 re-check upstream"})
     sb.commit()
 
 
@@ -473,6 +508,11 @@ CASES = [
 
     Case("check-pin-manifest.sh", "good: every hand pin listed", pin_good, "pass", r"PASS: 4 pin files and 6 multi-pin sections covered"),
     Case("check-pin-manifest.sh", "bad: pkgs pin missing from manifest", pin_missing, "fail", r"FAIL: hand pin not in nix/pins/nvfetcher\.toml: nix/pkgs/tool\.nix"),
+    Case("check-pin-manifest.sh", "bad: nvfetcher section without update line", pin_no_update_line, "fail", r"nvfetcher \[openssh\] has no '# update:' line"),
+    Case("check-pin-manifest.sh", "bad: registry pin without update_plan", pin_registry_no_plan, "fail", r"registry tool pins '1\.0' without a valid update_plan"),
+    Case("check-pin-manifest.sh", "bad: update_plan names missing nvfetcher section", pin_registry_missing_section, "fail", r"names missing nvfetcher section \[no-such-section\]"),
+    Case("check-pin-manifest.sh", "bad: update workflow file missing", pin_workflow_missing, "fail", r"update workflow \.github/workflows/pin-update\.yml missing"),
+    Case("check-pin-manifest.sh", "good: past review-by only warns (Rule 19)", pin_review_past, "pass", r"every pin has an update plan"),
 
     Case("check-instruction-budget.sh", "good: five files under 200 lines", budget_good, "pass", r"within line budget"),
     Case("check-instruction-budget.sh", "bad: CLAUDE.md at 201 lines", budget_over, "fail", r"CLAUDE\.md exceeds budget \(201 > 200"),

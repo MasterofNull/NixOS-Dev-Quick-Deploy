@@ -492,6 +492,9 @@ in {
           AIDER_WRAPPER_API_KEY_FILE = secretPath sec.names.aiderWrapperApiKey;
           HYBRID_API_KEY_FILE = secretPath hybridApiKeySecret;
           POSTGRES_PASSWORD_FILE = secretPath sec.names.postgresPassword;
+        }
+        // lib.optionalAttrs config.services.aiOncalld.enable {
+          AQ_ONCALL_STATUS_FILE = config.services.aiOncalld.statusFile;
         };
       script = ''
         export PYTHONPATH="${dashboardBackendRoot}:${dashboardRoot}"  # repo root: routes import scripts.ai.lib.*
