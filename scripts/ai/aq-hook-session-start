@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """SessionStart hook for Claude Code / harness agents.
 
-Writes the session-start marker (read by the Stop gate), prints a bounded RESUME.json summary,
-the head of AGENT-CATCHUP-QUEUE.md and a capped `aq-session-start` hydration brief. Fails open;
-hydration is bounded by AQ_SESSION_START_TIMEOUT_S (default 6) and AQ_SESSION_START_HYDRATE=0 skips it.
+Writes the session-start marker (read by the Stop gate), prints a bounded
+RESUME.json summary, the head of AGENT-CATCHUP-QUEUE.md, any fresh cached
+session-start brief (<=40 lines/3 KB, <=24 h old), and a capped
+`aq-session-start` hydration brief. Also starts aq-session-start detached to
+refresh .agents/scratchpad/session-start-brief.txt atomically (skipped for
+delegates AQ_DELEGATE_* and with AQ_SESSION_START_AUTO=0). Fails open;
+hydration is bounded by AQ_SESSION_START_TIMEOUT_S (default 6) and
+AQ_SESSION_START_HYDRATE=0 skips it.
 """
 try:  # aq-usage-hook
     import importlib.util as _aqu, os as _aqo
@@ -18,12 +23,71 @@ import subprocess
 import sys
 from pathlib import Path
 
+BRIEF_MAX_LINES = 40
+BRIEF_MAX_BYTES = 3000
+BRIEF_MAX_AGE = 24 * 3600
 HYDRATE_CAP = 1500
 CATCHUP_LINES = 10
 
 
+def is_delegate():
+    """Return whether this hook is running inside a delegated worker."""
+    return (any(k.startswith("AQ_DELEGATE_") for k in os.environ)
+            or bool(os.environ.get("AQ_DELEGATION_DIR"))
+            or bool(os.environ.get("AQ_INSTANCE_LANE"))
+            or os.environ.get("AQ_STOP_GATE") == "0")
+
+
+def print_cached_brief(repo_root):
+    """Print the last good session-start brief (bounded, age-prefixed)."""
+    if is_delegate():
+        return
+    try:
+        import time
+        brief = repo_root / ".agents" / "scratchpad" / "session-start-brief.txt"
+        age = time.time() - brief.stat().st_mtime
+        if age > BRIEF_MAX_AGE:
+            return
+        text = brief.read_text(encoding="utf-8", errors="replace")
+        text = "\n".join(text.splitlines()[:BRIEF_MAX_LINES])
+        text = text.encode("utf-8")[:BRIEF_MAX_BYTES].decode("utf-8", "ignore").strip()
+        if not text:
+            return
+        label = f"{int(age // 3600)}h" if age >= 3600 else f"{int(age // 60)}m"
+        print(f"[session-start brief, {label} old]\n{text}")
+    except Exception:
+        pass
+
+
+def spawn_session_start(repo_root, objective=""):
+    if os.environ.get("AQ_SESSION_START_AUTO", "1") == "0" or is_delegate():
+        return False
+    try:
+        binary = os.environ.get("AQ_SESSION_START_BIN") or str(
+            Path(__file__).resolve().parent / "aq-session-start")
+        task = (objective or "").strip()[:200]
+        if not task or task == "—":
+            task = "interactive session start (auto)"
+        log_dir = repo_root / ".agents" / "scratchpad"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env.setdefault("AQ_AGENT_NAME", "claude" if os.environ.get("CLAUDECODE") else "interactive")
+        # Write the brief to a temp file and rename only on success, so a failed
+        # refresh never clobbers the last good brief.
+        wrapper = ('b="$1"; shift; t="$b.$$.tmp"; '
+                   'if "$@" > "$t"; then mv -f "$t" "$b"; else rm -f "$t"; exit 1; fi')
+        brief = str(log_dir / "session-start-brief.txt")
+        with open(log_dir / "session-start-auto.log", "ab") as log:
+            subprocess.Popen(["sh", "-c", wrapper, "sh", brief, binary, "--task", task, "--format", "brief"],
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                             start_new_session=True, env=env)
+        return True
+    except Exception:
+        return False
+
+
 def hydrate(repo_root, task):
-    if os.environ.get("AQ_SESSION_START_HYDRATE") == "0":
+    if os.environ.get("AQ_SESSION_START_HYDRATE") == "0" or is_delegate():
         return ""
     cmd = os.environ.get("AQ_SESSION_START_BIN") or str(Path(__file__).resolve().parent / "aq-session-start")
     try:
@@ -49,9 +113,22 @@ def hydrate(repo_root, task):
 def main():
     repo_root = Path(os.environ.get("CLAUDE_PROJECT_DIR", Path(__file__).resolve().parent.parent.parent))
     collab = repo_root / ".agent" / "collaboration"
+    if "--print-brief" in sys.argv:
+        print_cached_brief(repo_root)
+        return 0
+    if "--spawn-only" in sys.argv:
+        obj = ""
+        try:
+            obj = json.loads((collab / "RESUME.json").read_text(encoding="utf-8")).get("current_objective", "")
+        except Exception:
+            pass
+        spawn_session_start(repo_root, obj)
+        return 0
+    has_hook_payload = False
     try:
         raw = sys.stdin.read() if not sys.stdin.isatty() else ""
         payload = json.loads(raw) if raw.strip() else {}
+        has_hook_payload = isinstance(payload, dict) and bool(payload.get("session_id"))
         sid = str(payload.get("session_id") or "unknown-session") if isinstance(payload, dict) else "unknown-session"
         state = collab / "sessions" / re.sub(r"[^A-Za-z0-9_.-]", "_", sid)[:80]
         state.mkdir(parents=True, exist_ok=True)
@@ -61,11 +138,14 @@ def main():
             marker.write_text(json.dumps({"session_id": sid}), encoding="utf-8")
     except Exception:
         pass
+    print_cached_brief(repo_root)
     task = "claude session"
+    spawned_obj = ""
     resume_file = collab / "RESUME.json"
     if resume_file.is_file():
         try:
             data = json.loads(resume_file.read_text(encoding="utf-8"))
+            spawned_obj = data.get("current_objective", "")
             obj = data.get("current_objective", "—")
             task = str(obj)[:200] if obj and obj != "—" else task
             print(f"[SessionStart] Active Objective: {obj} | Phase: {data.get('phase', '—')} | Hint: {data.get('resume_hint', '—')}")
@@ -79,9 +159,13 @@ def main():
             print("[SessionStart] AGENT-CATCHUP-QUEUE (head):\n" + "\n".join(head))
     except OSError:
         pass
-    brief = hydrate(repo_root, task)
-    if brief:
-        print(brief)
+    if has_hook_payload or os.environ.get("AQ_SESSION_START_HYDRATE") == "1":
+        brief = hydrate(repo_root, task)
+        if brief:
+            print(brief)
+    # Claude SessionStart supplies session_id, so it hydrates above; it must
+    # still refresh the detached brief for the next interactive session.
+    spawn_session_start(repo_root, spawned_obj)
     return 0
 
 

@@ -284,11 +284,21 @@ launch_agent() {
 
   echo -e "\n${BOLD}${AGENT_COLOR}▶ Starting ${AGENT_TITLE}...${NC}\n"
   
-  # Hydrate context from aq-resume for agents to preserve state without token bloat
-  if [ -x "$SCRIPT_DIR/aq-resume" ]; then
-    echo -e "${DIM}Hydrating context via aq-resume...${NC}"
-    "$SCRIPT_DIR/aq-resume" || true
-    echo ""
+  if [ "$action" = "new" ] || [ "$action" = "resume" ]; then
+    # Hydrate context from aq-resume for agents to preserve state without token bloat
+    if [ -x "$SCRIPT_DIR/aq-resume" ]; then
+      echo -e "${DIM}Hydrating context via aq-resume...${NC}"
+      "$SCRIPT_DIR/aq-resume" || true
+      echo ""
+    fi
+    # Interactive agent sessions only: aq-session-start takes ~14 s, so run it detached.
+    if [ -f "$SCRIPT_DIR/aq-hook-session-start" ]; then
+      python3 "$SCRIPT_DIR/aq-hook-session-start" --print-brief 2>/dev/null || true
+      # Claude's registered SessionStart hook owns its refresh.
+      if [ "$AGENT" != "claude" ]; then
+        AQ_AGENT_NAME="${AQ_AGENT_NAME:-$AGENT}" python3 "$SCRIPT_DIR/aq-hook-session-start" --spawn-only >/dev/null 2>&1 || true
+      fi
+    fi
   fi
 
   if [ "$action" = "resume" ]; then
