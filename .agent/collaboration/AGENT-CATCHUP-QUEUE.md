@@ -1531,3 +1531,5 @@ Down at write time: codex (provider cooldown to 2026-11-25T10:42:05Z), gemini (q
 - [ ] gemini: advisory review of tool-parity changes (branch worktree-tool-parity-eval-20261209) on return (2026-12-09)
 - [ ] codex (after ~12:40 PST reset): alternating-model review of ouroboros fix/calamares-wayland-launcher 0619a13 (Sonnet LD_LIBRARY_PATH scoping); also security-catalog slice 1 (Sonnet-finished) and tool-parity fixes if local Qwen flags concerns (2026-12-09)
 - [ ] ouroboros installer PRD follow-up: pkexec authorizes /usr/bin/env under com.github.pkexec.run, losing upstream io.calamares.calamares binding; design root-side helper with own polkit policy (Low, REVIEW-launcher-sonnet.md) (2026-12-09)
+
+- [ ] codex (review suspension 2026-12-16): confirmatory review of NixOS 26.11 bring-up commits `d99a1eba8` and `fb0e5dea4` on worktree-nixos-2611-upgrade (Claude/Codex authored; focus: oncalld status snapshot permissions, MCP sandbox wrappers, aq-auto-update deferral, converge process reaper) (2026-12-18)
