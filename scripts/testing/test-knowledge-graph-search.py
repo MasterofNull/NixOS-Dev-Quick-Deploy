@@ -48,6 +48,39 @@ async def main_async() -> int:
 
     empty = await graph_search.graph_search("", depth=2, top_k=5)
     assert empty.get("error") == "empty_query", empty
+    assert "degraded" not in result, result
+
+    class Refusing(FakeAIDB):
+        async def post(self, path, json=None, headers=None):
+            raise ConnectionError("refused")
+
+    class HopsFail(FakeAIDB):
+        async def post(self, path, json=None, headers=None):
+            resp = await super().post(path, json=json, headers=headers)
+            if len(self.calls) > 1:
+                resp.status_code = 503
+            return resp
+
+    class Slow(FakeAIDB):
+        async def post(self, path, json=None, headers=None):
+            await asyncio.sleep(5)
+            return FakeResponse([])
+
+    class NoMatches(FakeAIDB):
+        async def post(self, path, json=None, headers=None):
+            return FakeResponse([])
+
+    graph_search.GRAPH_TIMEOUT_S = 0.05
+    for backend, reason, has_results in (
+        (Refusing(), "ConnectionError", False),
+        (HopsFail(), "http_503", True),
+        (Slow(), "timeout", False),
+        (NoMatches(), None, False),
+    ):
+        graph_search.init(backend)
+        got = await graph_search.graph_search("orchestrator")
+        assert got.get("degraded") == reason, (type(backend).__name__, got)
+        assert bool(got["results"]) == has_results, (type(backend).__name__, got)
     print("PASS: GraphRAG search clamps inputs and expands entity hops")
     return 0
 

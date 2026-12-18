@@ -313,6 +313,12 @@ def main() -> int:
         and "${config.services.aiOncalld.statusFile} r," in mcp_servers_text,
         "dashboard reads only the daemon's status snapshot, never the on-call incident database",
     )
+    assert_true(
+        "/.agent/triage/" not in mcp_servers_text
+        and "${config.services.aiOncalld.triageStatusFile} r," in mcp_servers_text
+        and "aq-durable-agent/sweeper-state.json r," in mcp_servers_text,
+        "dashboard reads triage and sweeper status files only, never the triage database",
+    )
 
     print("PASS: boot stability regressions are covered")
     return 0

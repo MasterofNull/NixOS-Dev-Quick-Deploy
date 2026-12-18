@@ -495,6 +495,7 @@ in {
         }
         // lib.optionalAttrs config.services.aiOncalld.enable {
           AQ_ONCALL_STATUS_FILE = config.services.aiOncalld.statusFile;
+          AQ_TRIAGE_STATUS_FILE = config.services.aiOncalld.triageStatusFile;
         };
       script = ''
         export PYTHONPATH="${dashboardBackendRoot}:${dashboardRoot}"  # repo root: routes import scripts.ai.lib.*

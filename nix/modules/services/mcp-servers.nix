@@ -2905,8 +2905,9 @@ in {
             ${repoSource}/** r,
             # TaskRegistry readers take a shared lock while projecting delegation counts.
             ${mcp.repoPath}/.agents/delegation/registry.jsonl rk,
-            # Daemon-published status snapshot; the incident database itself stays out of reach.
+            # Daemon-published status snapshots; the databases themselves stay out of reach.
             ${config.services.aiOncalld.statusFile} r,
+            ${config.services.aiOncalld.triageStatusFile} r,
 
             # Nix store
             /nix/store/** r,
@@ -3062,6 +3063,9 @@ in {
             /nix/store/**/bin/journalctl ix,
             # Dashboard keyword signals
             /home/hyperd/.local/share/nixos-system-dashboard/** r,
+            # Durable sweeper health (written by aq-durable-sweeper)
+            /home/hyperd/.local/share/aq-durable-agent/sweeper-state.json r,
+            /var/lib/aq-durable-agent/sweeper-state.json r,
             # Dashboard consensus/planning cache
             /home/hyperd/.cache/ai-harness/ r,
             /home/hyperd/.cache/ai-harness/** r,

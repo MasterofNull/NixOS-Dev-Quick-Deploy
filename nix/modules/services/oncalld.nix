@@ -47,6 +47,13 @@ in {
       description = "Status snapshot the daemon publishes each pass. Readers (dashboard) use this file and get no access to the incident database.";
     };
 
+    triageStatusFile = mkOption {
+      type = types.str;
+      default = "/run/aq-oncalld/triage-status.json";
+      readOnly = true;
+      description = "Journal triage snapshot the daemon publishes each pass; must share statusFile's directory (the unit's RuntimeDirectory).";
+    };
+
     interval = mkOption {
       type = types.int;
       default = 60;
@@ -66,6 +73,7 @@ in {
 
     systemd.tmpfiles.rules = [
       "d '${cfg.stateDir}' 0750 hyperd users - -"
+      "d '${cfg.stateDir}/triage' 0750 hyperd users - -"
       "d '${cfg.worktreesDir}' 0750 hyperd users - -"
       "d '${cfg.cloneDir}' 0750 hyperd users - -"
     ];
@@ -116,6 +124,9 @@ in {
         AQ_ONCALL_SOURCE_REPO = cfg.repoDir;
         AQ_ONCALL_REPAIRS = if cfg.repairs.enable then "1" else "0";
         AQ_ONCALL_STATUS_FILE = cfg.statusFile;
+        # The repo is read-only to this unit, so the engine's in-repo default cannot hold its cursor.
+        AQ_TRIAGE_STATE_DIR = "${cfg.stateDir}/triage";
+        AQ_TRIAGE_STATUS_FILE = cfg.triageStatusFile;
       };
 
       serviceConfig = {
