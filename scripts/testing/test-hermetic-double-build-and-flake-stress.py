@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 
-CLI = Path(__file__).resolve().parents[1] / "maintenance" / "aq-hermetic-verify"
+CLI = Path(__file__).resolve().parent / "aq-hermetic-verify"
 
 
 def invoke(*args):
