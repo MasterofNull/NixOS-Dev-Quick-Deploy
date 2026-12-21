@@ -86,6 +86,40 @@ def test_aggregates_token_events() -> None:
     Path(tmp_path).unlink(missing_ok=True)
 
 
+def test_terminal_model_call_attribution() -> None:
+    mod = _load_aq_report()
+    events = []
+    for status, output, total, accepted in (
+        ("running", 900, 900, None),
+        ("succeeded", 800, 800, 800),
+        ("failed", 50, 150, 0),
+        ("cancelled", 30, 50, 0),
+    ):
+        event = _are.make_event(
+            "model_call", source="test", run_id="run",
+            status=status, tokens={"output": output, "total": total},
+        )
+        assert event["tokens"]["accepted_artifact"] == accepted
+        event["tokens"]["accepted_artifact"] = None
+        events.append(event)
+
+    with tempfile.TemporaryDirectory() as directory:
+        mod.AGENT_RUN_EVENTS_PATH = Path(directory) / "events.jsonl"
+
+        def ratio(records):
+            mod.AGENT_RUN_EVENTS_PATH.write_text(
+                "".join(json.dumps(event) + "\n" for event in records)
+            )
+            return mod.useful_token_metrics()["useful_ratio"]
+
+        assert ratio(events[:1]) is None
+        assert ratio(events) == 0.8
+        events[1]["tokens"]["accepted_artifact"] = 0
+        assert ratio(events) == 0
+        events[1]["tokens"]["useful_ratio"] = 0.25
+        assert ratio(events) == 0.25
+
+
 def test_per_run_breakdown() -> None:
     mod = _load_aq_report()
     with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as fh:
@@ -167,6 +201,7 @@ if __name__ == "__main__":
         ("no_data when file absent", test_no_data_when_file_absent),
         ("no_data when file empty", test_no_data_when_file_empty),
         ("aggregates token events", test_aggregates_token_events),
+        ("terminal model call attribution", test_terminal_model_call_attribution),
         ("per-run breakdown", test_per_run_breakdown),
         ("streams current-window events", test_streams_only_events_in_requested_window),
         ("format_json includes useful_tokens", test_format_json_includes_useful_tokens),
