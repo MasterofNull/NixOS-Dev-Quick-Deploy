@@ -158,7 +158,7 @@ def _valid_terminal_result(
     if not isinstance(record["stdout_truncated"], bool) or not isinstance(record["stderr_truncated"], bool):
         return False
     stderr_summary = record["stderr_summary"]
-    if not isinstance(stderr_summary, str) or len(stderr_summary) > 4096:
+    if not isinstance(stderr_summary, str) or len(stderr_summary) > 16384:
         return False
     disposition = record["disposition"]
     if not isinstance(disposition, dict) or set(disposition) != {"class", "redelivered", "coalesced_signals"}:
