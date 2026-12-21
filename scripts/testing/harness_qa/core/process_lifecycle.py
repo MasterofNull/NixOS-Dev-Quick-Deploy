@@ -65,7 +65,7 @@ EXACT_BUDGETS = {
     "sigkill_reap_seconds": 1,
     "aggregate_deadline_seconds": 200,
     "attempts_per_provider": 1,
-    "stderr_retention_bytes": 4096,
+    "stderr_retention_bytes": 16384,
     "stdout_retention_bytes": 65536,
 }
 MACHINE_REASON_CODES = frozenset({"ok", "unhealthy", "auth_required", "rate_limited", "unknown"})
@@ -762,7 +762,7 @@ def _drain(pipe: Any, capture: _Capture) -> None:
         pipe.close()
 
 
-def sanitize_stderr(raw: bytes, limit: int = 4096) -> tuple[str, bool]:
+def sanitize_stderr(raw: bytes, limit: int = 16384) -> tuple[str, bool]:
     decoded = raw.decode("utf-8", errors="replace")
     decoded = _CONTROL_RE.sub("", decoded)
     decoded = _AUTH_BEARER_RE.sub("Authorization: Bearer [REDACTED]", decoded)
@@ -946,7 +946,7 @@ def run_owned_process(
     term_grace_s: float = 2.0,
     kill_reap_s: float = 1.0,
     stdout_limit_bytes: int = 65536,
-    stderr_limit_bytes: int = 4096,
+    stderr_limit_bytes: int = 16384,
     mode: str = "exit_only",
     publication: Callable[[dict[str, Any]], None] | None = None,
     observer_fd: int | None = None,
@@ -971,7 +971,7 @@ def run_owned_process(
         or term_grace_s != 2.0
         or kill_reap_s != 1.0
         or stdout_limit_bytes != 65536
-        or stderr_limit_bytes != 4096
+        or stderr_limit_bytes != 16384
     ):
         return _terminal_without_spawn(
             invocation_id, provider_id, profile_id, 45.0, "contract_invalid", started

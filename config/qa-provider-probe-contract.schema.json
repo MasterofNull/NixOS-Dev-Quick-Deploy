@@ -213,7 +213,7 @@
         "sigkill_reap_seconds": { "const": 1 },
         "aggregate_deadline_seconds": { "const": 200 },
         "attempts_per_provider": { "const": 1 },
-        "stderr_retention_bytes": { "const": 4096 },
+        "stderr_retention_bytes": { "const": 16384 },
         "stdout_retention_bytes": { "const": 65536 }
       }
     },
