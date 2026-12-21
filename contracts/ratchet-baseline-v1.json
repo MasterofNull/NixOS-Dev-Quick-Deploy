@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "generated_at",
+    "metrics"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "ratchet.baseline.v1"
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "metrics": {
+      "type": "object",
+      "required": [
+        "ruff_warnings",
+        "basedpyright_errors",
+        "clippy_warnings",
+        "aq_qa_pass_count"
+      ],
+      "properties": {
+        "ruff_warnings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "basedpyright_errors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "clippy_warnings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "aq_qa_pass_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}
