@@ -8,6 +8,7 @@
 # mySystem.primaryUser — do NOT declare them here.
 #
 # This file overrides defaults in nix/home/base.nix.
+# nix/home/base.nix enables programs.aqHerdr.enable and includes github-mcp-server by default.
 # ---------------------------------------------------------------------------
 {
   # =========================================================================
