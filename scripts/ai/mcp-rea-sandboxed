@@ -37,10 +37,14 @@ if state not in ("accepted", "enabled"):
     print(f"[mcp-rea-sandboxed] REJECT: candidate state '{state}' is not accepted or enabled", file=sys.stderr)
     sys.exit(1)
 
-catalog_entry = catalog_doc.get("capabilities", {}).get("rea-reverse-engineering", {})
-catalog_status = catalog_entry.get("status", "accepted")
-if catalog_status in ("disabled", "rejected"):
-    print(f"[mcp-rea-sandboxed] REJECT: capability catalog marked '{catalog_status}'", file=sys.stderr)
+# Catalog SSOT shape is {"entries": [{"id", "state", ...}]}; a missing entry fails closed.
+catalog_entry = next((e for e in catalog_doc.get("entries", []) if e.get("id") == "rea-reverse-engineering"), None)
+if catalog_entry is None:
+    print("[mcp-rea-sandboxed] REJECT: 'rea-reverse-engineering' not found in capability catalog", file=sys.stderr)
+    sys.exit(1)
+catalog_state = catalog_entry.get("state")
+if catalog_state != "enabled":
+    print(f"[mcp-rea-sandboxed] REJECT: capability catalog state '{catalog_state}' is not enabled", file=sys.stderr)
     sys.exit(1)
 sys.exit(0)
 PY
@@ -58,10 +62,19 @@ main() {
     exit 1
   fi
 
-  # aq-confine requires --profile (rc 64 otherwise). readonly-analysis is the most
-  # restrictive existing profile (no net, no git, read-only roots, tmpfs HOME/tmp);
-  # no REA-specific profile exists. "--" keeps server args out of aq-confine's parser.
-  exec "${SCRIPT_DIR}/${AQ_CONFINE_BIN:-aq-confine}" --profile readonly-analysis --net none --scratch -- "$@"
+  # mcp-readonly = readonly-analysis (no net, no git, read-only roots, tmpfs HOME/tmp)
+  # plus stdio passthrough; batch profiles give the child /dev/null stdin, which makes a
+  # stdio MCP server exit 0 with no output. "--" keeps server args out of aq-confine's parser.
+  # REA registers 288 tools (rea mcp doctor, 7.2.0); these families expose 178. Excluded:
+  # application/browser/electron/javascript-runtime (web + build/consent tools),
+  # frida/adb/android/apktool/jeb/flutter (device instrumentation), firmware/uefi/pcap.
+  # The candidate tool_allowlist is enforced at runtime by mcp_tool_filter.py, which runs
+  # outside the sandbox: tools/list is filtered and other tools/call names are refused.
+  export REA_MCP_TOOL_FAMILIES="${REA_MCP_TOOL_FAMILIES:-direct,enhanced,native,artifact,managed,session}"
+  exec python3 -I "${SCRIPT_DIR}/lib/mcp_tool_filter.py" \
+    --registry "${CANDIDATE_REGISTRY}" --candidate rea-reverse-engineering -- \
+    "${SCRIPT_DIR}/${AQ_CONFINE_BIN:-aq-confine}" --profile mcp-readonly --stdio --net none --scratch \
+    --env-allow REA_MCP_TOOL_FAMILIES -- "$@"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then

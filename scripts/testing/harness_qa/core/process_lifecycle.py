@@ -57,7 +57,7 @@ PROFILE_BINDINGS = {
     "codex": ("codex_help", "codex", ("codex", "--help")),
     "qwen": ("qwen_help", "qwen", ("qwen", "--help")),
     "claude": ("claude_help", "claude", ("claude", "--help")),
-    "pi": ("pi_help", "pi", ("pi", "--help")),
+    "pi": ("pi_help", "pi", ("pi", "--version")),  # pi>=0.73 prints --help (8 KiB) to stderr, over the 4 KiB cap
 }
 EXACT_BUDGETS = {
     "provider_deadline_seconds": 45,

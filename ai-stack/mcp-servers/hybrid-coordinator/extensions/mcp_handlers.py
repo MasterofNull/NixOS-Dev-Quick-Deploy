@@ -11,13 +11,13 @@ Usage in server.py:
     import mcp_handlers
     mcp_handlers.init(augment_query_fn=..., ...)
 
-    @app.list_tools()
     async def list_tools():
         return mcp_handlers.TOOL_DEFINITIONS
 
-    @app.call_tool()
     async def call_tool(name, arguments):
         return await mcp_handlers.dispatch_tool(name, arguments)
+
+    # mcp>=2: wrapped as Server(on_list_tools=..., on_call_tool=...)
 """
 
 import os
@@ -52,9 +52,27 @@ from urllib.parse import urlsplit
 
 # Bridge with local-agents tool registry
 try:
-    import local_agents
+    # The package dir is hyphenated (ai-stack/local-agents) and cannot be imported as a
+    # package; the service PYTHONPATH carries that dir, so its modules import top-level.
+    # Mirrors local_agents.initialize_builtin_tools().
+    import tool_registry as local_agents
+    from builtin_tools.ai_coordination import register_ai_coordination_tools
+    from builtin_tools.code_execution import register_code_execution_tools
+    from builtin_tools.computer_use import register_computer_use_tools
+    from builtin_tools.file_operations import register_file_tools
+    from builtin_tools.git_tools import register_git_tools
+    from builtin_tools.shell_tools import register_shell_tools
+
     _local_registry = local_agents.get_registry()
-    local_agents.initialize_builtin_tools(_local_registry)
+    for _register in (
+        register_file_tools,
+        register_shell_tools,
+        register_ai_coordination_tools,
+        register_computer_use_tools,
+        register_code_execution_tools,
+        register_git_tools,
+    ):
+        _register(_local_registry)
     _bridged_local_tools = True
 except Exception as e:
     # Use a basic logger here since the main logger isn't initialized yet
@@ -1239,7 +1257,7 @@ TOOL_DEFINITIONS: List[Tool] = [
 
 async def _call_mcp_server(executable_path: Path, tool_name: str, arguments: Dict[str, Any]) -> str:
     """Run a local MCP server via subprocess stdio and call a specific tool with resilience."""
-    if not executable_path.exists():
+    if not await asyncio.to_thread(executable_path.exists):
         return json.dumps({"error": f"MCP server not found at {executable_path}", "status": "error"})
     
     breaker = CIRCUIT_BREAKERS.get(executable_path.name)
@@ -2098,9 +2116,9 @@ async def dispatch_tool(name: str, arguments: Any) -> List[TextContent]:
         elif name == "mcp_server_list_prsi_actions":
             import subprocess as _sp
             import sys as _sys
-            repo_root = Path(__file__).resolve().parents[4]
+            repo_root = _REPO_ROOT
             aq_report = repo_root / "scripts" / "ai" / "aq-report"
-            if not aq_report.exists():
+            if not await asyncio.to_thread(aq_report.exists):
                 result = {"status": "error", "error": "aq-report not found", "path": str(aq_report)}
             else:
                 proc = await asyncio.to_thread(
@@ -2126,7 +2144,7 @@ async def dispatch_tool(name: str, arguments: Any) -> List[TextContent]:
             import sys as _sys
             dry_run = bool(arguments.get("dry_run", True))
             action_type = str(arguments.get("action_type", "")).strip()
-            repo_root = Path(__file__).resolve().parents[4]
+            repo_root = _REPO_ROOT
             scripts_dir = repo_root / "scripts" / "ai"
             if action_type == "gap_remediation":
                 script = scripts_dir / "aq-gap-auto-remediate"
@@ -2172,15 +2190,19 @@ async def dispatch_tool(name: str, arguments: Any) -> List[TextContent]:
         if _bridged_local_tools:
             tool = _local_registry.get_tool(name)
             if tool:
-                # Synchronous execute if the handler is not async (though most are)
-                import inspect
-                if asyncio.iscoroutinefunction(tool.handler):
-                    result = await tool.handler(**(arguments or {}))
-                else:
-                    result = tool.handler(**(arguments or {}))
-                
-                _write_audit(name, 'success', None, (_time.perf_counter() - _start) * 1000, arguments)
-                return [TextContent(type="text", text=json.dumps(result, indent=2))]
+                # Route through the registry so rate limits, the safety layer,
+                # confirmation gating (no callback = denied) and its audit DB apply.
+                import uuid
+                call = local_agents.ToolCall(
+                    id=f"mcp-{uuid.uuid4().hex[:12]}",
+                    tool_name=name,
+                    arguments=dict(arguments or {}),
+                    model_id="mcp-client",
+                )
+                call = await _local_registry.execute_tool_call(call)
+                status = "success" if call.status == "completed" else "client_error"
+                _write_audit(name, status, call.error, (_time.perf_counter() - _start) * 1000, arguments)
+                return [TextContent(type="text", text=_local_registry.format_tool_result(call))]
 
         raise ValueError(f"Unknown tool: {name}")
     except ValueError as exc:

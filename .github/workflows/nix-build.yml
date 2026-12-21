@@ -96,3 +96,81 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "Built configurations:" >> $GITHUB_STEP_SUMMARY
           echo "- hyperd-ai-dev configuration" >> $GITHUB_STEP_SUMMARY
+
+  nix-diff:
+    name: Closure diff vs base
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@08dcb3a5e62fa31e2da3d490afc4176ef55ecd72  # v30
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            substituters = https://cache.nixos.org https://nix-community.cachix.org https://cosmic.cachix.org
+            trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cosmic.cachix.org-1:Dya9IyXD4xdBehWjrkPv6rtxpmMdRel02smYzA85dPE=
+
+      - name: Diff toplevel against base
+        # build: false compares derivations only; the nix-build job already builds this toplevel,
+        # and a second build of both sides would exceed the hosted runner's RAM.
+        uses: natsukium/nix-diff-action@98f606826342376a063160500a3ebf8664d933e9  # v1.2.1
+        with:
+          comment-strategy: update
+          attributes: |
+            - displayName: hyperd-ai-dev
+              attribute: nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel
+
+  flake-checker:
+    name: Flake lock health
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Check flake.lock
+        # check-supported is off: its ref allowlist lags new NixOS releases (nixos-26.11).
+        uses: DeterminateSystems/flake-checker-action@786422608c7bded2bbc9741ad9f91356842bf520  # v14
+        with:
+          check-supported: false
+          fail-mode: true
+          send-statistics: false
+
+  flake-checks:
+    name: checks.x86_64-linux (nix-fast-build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Enable KVM
+        # Documented GitHub-hosted runner recipe; checks.vm-smoke needs /dev/kvm.
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@08dcb3a5e62fa31e2da3d490afc4176ef55ecd72  # v30
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            system-features = nixos-test benchmark big-parallel kvm
+            substituters = https://cache.nixos.org https://nix-community.cachix.org https://cosmic.cachix.org
+            trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cosmic.cachix.org-1:Dya9IyXD4xdBehWjrkPv6rtxpmMdRel02smYzA85dPE=
+
+      - name: Add 4G swap
+        run: |
+          sudo fallocate -l 4G /swapfile-ci && sudo chmod 600 /swapfile-ci && sudo mkswap /swapfile-ci >/dev/null && sudo swapon /swapfile-ci && free -g
+
+      - name: Build checks
+        timeout-minutes: 60
+        run: |
+          nix run github:Mic92/nix-fast-build/7ded99eaf9c714caa99756b1384ec9d021269710 -- \
+            --flake ".#checks.x86_64-linux" --no-nom --skip-cached --max-jobs 2

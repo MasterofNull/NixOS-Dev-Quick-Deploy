@@ -264,7 +264,7 @@
             "profile_id": { "const": "pi_help" },
             "mode": { "const": "exit_only" },
             "executable": { "const": "pi" },
-            "argv": { "const": ["pi", "--help"] }
+            "argv": { "const": ["pi", "--version"] }
           }
         }
       ]
@@ -314,7 +314,7 @@
                 "profile_id": "pi_help",
                 "mode": "exit_only",
                 "executable": "pi",
-                "argv": ["pi", "--help"]
+                "argv": ["pi", "--version"]
               }
             }
           ],

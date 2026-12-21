@@ -24,8 +24,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from pathlib import Path
 from random import SystemRandom
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -975,12 +976,31 @@ class OnCallDaemonEngine:
             n += 1
             self.write_heartbeat(loop_count=n)
             try:
+                self.publish_status_snapshot()
+            except Exception:
+                logger.exception("oncalld status snapshot publish failed")
+            try:
                 self.run_once(triage_engine=triage_engine, limit=limit)
             except Exception:  # keep the loop alive; the failure is logged
                 logger.exception("oncalld pass failed")
             if max_iterations is None or n < max_iterations:
                 time.sleep(interval)
         return n
+
+    def publish_status_snapshot(self) -> None:
+        """Atomically publish a dashboard-readable health projection when configured."""
+        status_file = os.getenv("AQ_ONCALL_STATUS_FILE")
+        if not status_file:
+            return
+        path = Path(status_file)
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump({**self.health_summary(), "codex_sessions": codex_session_sizes()}, fh, sort_keys=True)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
 
     def health_summary(self) -> Dict[str, Any]:
         """Return engine health metrics and active remediation counts."""
@@ -1009,6 +1029,7 @@ class OnCallDaemonEngine:
             "active_claims": counts["active_claims"],
             "staged_prs": counts["staged_prs"],
             "active_claim_ids": [c.claim_id for c in active],
+            "active_claim_records": [asdict(c) for c in active],
             "last_heartbeat": hb["last_heartbeat"],
         }
 
@@ -1046,5 +1067,62 @@ def health_summary(
     repo_root: Optional[Path] = None
 ) -> Dict[str, Any]:
     """Module-level health summary accessor for dashboard and aq-qa."""
+    status_file = os.getenv("AQ_ONCALL_STATUS_FILE")
+    if status_file and state_dir is None:
+        return _read_status_snapshot(Path(status_file))
     engine = OnCallDaemonEngine(repo_root=repo_root, state_dir=state_dir)
     return engine.health_summary()
+
+
+def codex_session_sizes(codex_dir: Path | None = None, threshold_mb: float = 2.5) -> dict[str, Any]:
+    """Sizes of the five most recent Codex sessions.
+
+    The dashboard sandbox cannot read ~/.codex, so only these totals are published: never
+    paths, titles or content. An unreadable store is reported as unavailable, not as zero.
+    """
+    database = (codex_dir or Path.home() / ".codex") / "state_5.sqlite"
+    if not database.is_file():
+        return {"available": False, "reason": "no_codex_state"}
+    try:
+        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True, timeout=2)) as conn:
+            rows = conn.execute("SELECT rollout_path FROM threads ORDER BY updated_at DESC LIMIT 5").fetchall()
+        sizes = [p.stat().st_size / (1024 * 1024) for p in (Path(r[0]) for r in rows if r[0]) if p.is_file()]
+    except (OSError, sqlite3.Error) as err:
+        logger.warning("codex session sizes unavailable: %s", err)
+        return {"available": False, "reason": "codex_state_unreadable"}
+    return {
+        "available": True,
+        "bloated_sessions": sum(size > threshold_mb for size in sizes),
+        "max_session_mb": round(max(sizes, default=0.0), 2),
+        "threshold_mb": threshold_mb,
+    }
+
+
+def _read_status_snapshot(path: Path) -> dict[str, Any]:
+    """Read a daemon health snapshot without opening the daemon database."""
+    try:
+        snapshot = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(snapshot, dict) or not isinstance(snapshot.get("heartbeat"), dict):
+            raise ValueError("invalid status snapshot")
+        heartbeat = dict(snapshot["heartbeat"])
+        timestamp = heartbeat.get("last_heartbeat")
+        if not isinstance(timestamp, str):
+            raise ValueError("missing heartbeat timestamp")
+        age_s = (datetime.now(UTC) - datetime.fromisoformat(timestamp)).total_seconds()
+        if age_s < 0:
+            raise ValueError("future heartbeat timestamp")
+        stale_after = float(os.getenv("AQ_ONCALL_HEARTBEAT_STALE_S", "120"))
+        heartbeat["state"] = "alive" if age_s <= stale_after else "stale"
+        heartbeat["age_s"] = round(age_s, 1)
+        snapshot["heartbeat"] = heartbeat
+        snapshot["last_heartbeat"] = timestamp
+        if heartbeat["state"] == "stale":
+            snapshot["status"] = "stale"
+            snapshot["heartbeat_status"] = "stale"
+        return snapshot
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return {
+            "available": False,
+            "status": "unverified",
+            "reason": "status_snapshot_invalid_or_unavailable",
+        }

@@ -19,8 +19,8 @@ def load_json(path: str):
 def assert_playwright_config(entry: dict) -> None:
     args = entry.get("args") or []
     joined = " ".join(args)
-    assert "@playwright/mcp@0.0.76" in args, "Playwright MCP must be pinned"
-    assert "@playwright/mcp@latest" not in joined, "Playwright MCP must not use @latest"
+    assert str(entry.get("command", "")).endswith("scripts/ai/mcp-playwright-sandboxed"), "Playwright must use the sandboxed launcher"
+    assert "-y" not in args and "@playwright/mcp" not in joined, "npx chain is obsolete; the server is the Nix playwright-mcp binary"
     assert "--allow-unrestricted-file-access" not in args, "unrestricted file access must remain disabled"
     assert "--no-sandbox" not in args, "browser sandbox must not be disabled"
     assert "--isolated" in args, "Playwright MCP must use isolated browser context"
@@ -29,44 +29,35 @@ def assert_playwright_config(entry: dict) -> None:
     assert "--allowed-origins" in args, "allowed origins must be explicit"
 
 
-def assert_playwright_quarantined(candidate: dict) -> None:
-    assert candidate["state"] == "quarantined", "Playwright must remain quarantined without enforce-mode confinement"
-    assert candidate["review_status"] == "incomplete", "Playwright must not claim acceptance while confinement is unavailable"
-    assert candidate["permissions"]["network"] is False, "quarantined Playwright must grant no network authority"
-    assert candidate.get("blocked_reason"), "quarantined Playwright must explain its confinement block"
-    assert candidate.get("unblock_condition"), "quarantined Playwright must define a future activation gate"
+def assert_playwright_enabled(candidate: dict) -> None:
+    assert candidate["state"] == "enabled"
+    assert candidate["review_status"] == "accepted-with-mitigations"
+    assert candidate["pinned_version"] == "nixpkgs"
+    assert not candidate.get("blocked_reason")
+    assert candidate["permissions"]["secrets"] is False
+    assert candidate["permissions"]["writes"] is False
 
     launcher = PLAYWRIGHT_LAUNCHER.read_text(encoding="utf-8")
-    assert "verify_apparmor_confinement" in launcher
-    assert 'grep -Fqx "${APPARMOR_PROFILE} (enforce)" "${APPARMOR_PROFILES_PATH}" 2>/dev/null' in launcher
-    assert 'exec aa-exec -p "${APPARMOR_PROFILE}" -- npx' in launcher
+    assert "verify_admission" in launcher and "verify_apparmor_confinement" in launcher
+    # The profiles list is root-only; confinement is proven by an attach probe.
+    assert 'aa-exec -p "${APPARMOR_PROFILE}" -- cat /proc/self/attr/apparmor/current' in launcher
+    assert '"${APPARMOR_PROFILE} (enforce)"' in launcher
+    assert 'catalog_doc.get("entries"' in launcher, "capability catalog key is `entries`"
+    assert '"${real_bin}" != /nix/store/*' in launcher, "server binary must resolve into /nix/store"
+    assert "npx" not in launcher.split("set -euo pipefail", 1)[1], "no npx execution path"
+    assert (
+        'aa-exec -p "${APPARMOR_PROFILE}" -- "${real_bin}" --output-dir "${run_home}/output" "$@"'
+        in launcher
+    ), "Playwright MCP must write output under its private AppArmor-permitted run home"
+    assert "lib/mcp_tool_filter.py" in launcher, "runtime tool_allowlist filter must wrap the server"
+    assert 'export HOME="${run_home}"' in launcher and "XDG_CONFIG_HOME" in launcher
     assert "exec systemd-run --user" not in launcher, "unverified user-scope fallback must not execute Playwright"
-    assert "verify_admission" in launcher
-    assert 'candidate.get("state") == "enabled"' in launcher
-    assert 'catalog.get("state") == "enabled"' in launcher
 
-    admitted = subprocess.run(
-        [str(PLAYWRIGHT_LAUNCHER), "--check-admission"],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=5,
+    stale = subprocess.run(
+        [str(PLAYWRIGHT_LAUNCHER), "-y", "@playwright/mcp@0.0.76", "--headless"],
+        cwd=ROOT, text=True, capture_output=True, check=False, timeout=10,
     )
-    assert admitted.returncode != 0, "quarantined Playwright must not pass the admission gate"
-    assert "ADMISSION UNAVAILABLE" in admitted.stderr, admitted.stderr
-
-    checked = subprocess.run(
-        [str(PLAYWRIGHT_LAUNCHER), "--check-confinement"],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=5,
-    )
-    assert checked.returncode != 0, "current quarantined Playwright launcher must refuse unavailable confinement"
-    assert "UNAVAILABLE" in checked.stderr, checked.stderr
-
+    assert stale.returncode != 0, "stale npx-style args must be refused"
 
 
 def assert_rea_config(entry: dict) -> None:
@@ -77,17 +68,21 @@ def assert_rea_config(entry: dict) -> None:
 def assert_semgrep_config(entry: dict) -> None:
     # Nix-provided `semgrep mcp`; the uvx semgrep-mcp package is deprecated upstream.
     env = entry.get("env") or {}
-    assert entry.get("command") == "/run/current-system/sw/bin/semgrep", "Semgrep MCP must use the Nix system binary"
-    assert entry.get("args") == ["mcp", "--transport", "stdio"], "Semgrep MCP must run `semgrep mcp` over stdio"
+    # The launcher execs the Nix `semgrep mcp` behind the runtime tool_allowlist filter.
+    assert str(entry.get("command", "")).endswith("scripts/ai/mcp-semgrep-filtered"), "Semgrep MCP must use the filtered launcher"
+    assert entry.get("args") == [], "Semgrep MCP launcher takes no args"
     assert "SEMGREP_APP_TOKEN" not in env, "Semgrep cloud token must not be configured"
     # Default tracing exports git user/repo/branch to Semgrep's collector.
     assert env.get("SEMGREP_MCP_DISABLE_TRACING") == "true", "Semgrep MCP tracing must be disabled"
     assert env.get("SEMGREP_SEND_METRICS") == "off", "Semgrep metrics must be off"
 
 
-def assert_enabled_candidate(entry: dict, pinned_version: str) -> None:
+def assert_enabled_candidate(entry: dict, update_plan: str) -> None:
+    # Assert the update mechanism, not a frozen version: a version literal here would be a pin
+    # with no update plan and break on every refresh (owner 2026-12-18).
     assert entry["state"] == "enabled"
-    assert entry["pinned_version"] == pinned_version
+    assert entry.get("pinned_version"), f"{entry['id']} must record its reviewed version"
+    assert entry.get("update_plan") == update_plan, f"{entry['id']} update_plan {entry.get('update_plan')!r} != {update_plan!r}"
     assert entry["review_status"] == "accepted-with-mitigations"
     assert entry.get("mitigations"), f"{entry['id']} must document mitigations"
 
@@ -141,29 +136,31 @@ def main() -> int:
     assert_semgrep_config(cont_semgrep)
 
     candidates = {item["id"]: item for item in registry["candidates"]}
-    assert_playwright_quarantined(candidates["playwright-mcp"])
-    assert "@playwright/mcp@0.0.76" in candidates["playwright-mcp"]["install"]["args"]
-    assert_enabled_candidate(candidates["github-mcp-readonly"], "0.20.2")
-    assert candidates["github-mcp-readonly"]["install"]["args"][0] == "--read-only"
+    assert_playwright_enabled(candidates["playwright-mcp"])
+    assert_playwright_config(candidates["playwright-mcp"]["install"])
+    assert_enabled_candidate(candidates["github-mcp-readonly"], "nixpkgs-flake-lock")
+    assert candidates["github-mcp-readonly"]["install"]["command"] == "scripts/ai/mcp-github-server"
+    assert "--read-only" in (ROOT / "scripts/ai/mcp-github-server").read_text()
     assert candidates["github-mcp-readonly"]["permissions"]["writes"] is False
-    assert_enabled_candidate(candidates["semgrep-mcp"], "nixpkgs")
-    assert candidates["semgrep-mcp"]["install"]["args"] == ["mcp", "--transport", "stdio"]
+    assert_enabled_candidate(candidates["semgrep-mcp"], "nixpkgs-flake-lock")
+    assert candidates["semgrep-mcp"]["install"]["command"] == "scripts/ai/mcp-semgrep-filtered"
+    assert "mcp --transport stdio" in (ROOT / "scripts/ai/mcp-semgrep-filtered").read_text()
     assert candidates["semgrep-mcp"]["permissions"]["secrets"] is False
-    assert_enabled_candidate(candidates["mcp-admission-controller"], "local-2026-06-28")
+    assert_enabled_candidate(candidates["mcp-admission-controller"], "in-repo")
     assert candidates["mcp-admission-controller"]["permissions"]["network"] is False
     assert candidates["mcp-admission-controller"]["permissions"]["secrets"] is False
-    assert_enabled_candidate(candidates["trivy"], "0.66.0")
+    assert_enabled_candidate(candidates["trivy"], "nixpkgs-flake-lock")
     assert "--skip-db-update" in candidates["trivy"]["install"]["args"]
     assert candidates["trivy"]["permissions"]["secrets"] is False
-    assert_enabled_candidate(candidates["observability-query-skill"], "local-2026-06-28")
+    assert_enabled_candidate(candidates["observability-query-skill"], "in-repo")
     assert candidates["observability-query-skill"]["install"]["command"] == "aq-report"
     assert candidates["observability-query-skill"]["permissions"]["network"] == "localhost"
-    assert_enabled_candidate(candidates["nixos-specialist-tool-pack"], "statix-0.5.8+deadnix-1.3.1")
+    assert_enabled_candidate(candidates["nixos-specialist-tool-pack"], "nixpkgs-flake-lock")
     assert candidates["nixos-specialist-tool-pack"]["install"]["command"] == "scripts/governance/nix-static-analysis.sh"
-    assert_enabled_candidate(candidates["osv-scanner"], "2.2.4")
+    assert_enabled_candidate(candidates["osv-scanner"], "nixpkgs-flake-lock")
     assert candidates["osv-scanner"]["install"]["command"] == "osv-scanner"
     assert candidates["osv-scanner"]["permissions"]["secrets"] is False
-    assert_enabled_candidate(candidates["syft-grype"], "syft-1.38.0+grype-0.104.1")
+    assert_enabled_candidate(candidates["syft-grype"], "nixpkgs-flake-lock")
     assert candidates["syft-grype"]["install"]["command"] == "syft"
     assert candidates["syft-grype"]["permissions"]["secrets"] is False
     # partial: queries live, graph stale pending regeneration (Rule: catalog honesty)

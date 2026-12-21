@@ -23,6 +23,17 @@ done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 cd "${REPO_ROOT}"
+# Agent launchers export PYTHONPATH pointing at the main checkout. Inherited here, it
+# makes a worktree gate import (and pass) main's code instead of the code under test.
+# Keep only immutable Nix store entries (dev-shell packages).
+if [[ -n "${PYTHONPATH:-}" ]]; then
+  _kept_pythonpath=""
+  IFS=: read -ra _pythonpath_entries <<<"${PYTHONPATH}"
+  for _entry in "${_pythonpath_entries[@]}"; do
+    [[ "${_entry}" == /nix/store/* ]] && _kept_pythonpath="${_kept_pythonpath:+${_kept_pythonpath}:}${_entry}"
+  done
+  if [[ -n "${_kept_pythonpath}" ]]; then export PYTHONPATH="${_kept_pythonpath}"; else unset PYTHONPATH; fi
+fi
 # shellcheck source=lib/clean-git-env.sh
 source "${SCRIPT_DIR}/lib/clean-git-env.sh"
 # shellcheck source=lib/qa-admission.sh

@@ -15,13 +15,17 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "maintenance" / "aq-auto-update"
 IN_WINDOW = "2026-10-04T02:30:00+00:00"      # Sunday 02:30 UTC
 OUT_WINDOW = "2026-10-05T02:30:00+00:00"     # Monday
-SIDE_EFFECTS = {"FLAKE_UPDATE", "PIN_WATCH", "STOP_LLAMA", "START_LLAMA", "BUILD", "SET_PROFILE",
+SIDE_EFFECTS = {"FETCH", "FLAKE_UPDATE", "PIN_WATCH", "STOP_LLAMA", "START_LLAMA", "BUILD", "SET_PROFILE",
                 "SWITCH", "RSI", "WATCHDOG_ARM", "WATCHDOG_DISARM"}
 
 STUB = """#!/bin/sh
 name="$1"; shift
 echo "$name $*" >> "$STUB_LOG"
 case "$name" in
+  FETCH) exit "${FETCH_RC:-0}" ;;
+  TARGET_REV) echo "$TARGET_REV" ;;
+  DEPLOYED_REV) echo "$DEPLOYED_REV" ;;
+  ANCESTOR) exit "${ANCESTOR_RC:-0}" ;;
   BUILD) ln -sfn "$NEW_CLOSURE" result ;;
   QA) grep '^SWITCH' "$STUB_LOG" | tail -1 | grep -q "$NEW_CLOSURE" && [ -n "$FAIL_AFTER_SWITCH" ] && exit 1 ;;
   SWITCH) [ -n "$SWITCH_RC" ] && exit "$SWITCH_RC" ;;
@@ -76,11 +80,13 @@ class Fx:
             "AQ_AUTO_UPDATE_MIN_FREE_ROOT_GB": "0", "AQ_AUTO_UPDATE_MIN_MEM_AVAILABLE_GB": "1",
             "AQ_AUTO_UPDATE_HEALTH_TIMEOUT": "0.3", "AQ_AUTO_UPDATE_HEALTH_INTERVAL": "0.05",
             "STUB_LOG": str(self.log), "NEW_CLOSURE": str(self.new),
+            "TARGET_REV": "a" * 40, "DEPLOYED_REV": "b" * 40,
         })
         if fail_after_switch:
             self.env["FAIL_AFTER_SWITCH"] = "1"
         for n in ("FLAKE_UPDATE", "PIN_WATCH", "STOP_LLAMA", "START_LLAMA", "BUILD", "SET_PROFILE", "SWITCH",
-                  "DIFF", "FAILED_UNITS", "QA", "RSI", "WATCHDOG_ARM", "WATCHDOG_DISARM"):
+                  "DIFF", "FAILED_UNITS", "QA", "RSI", "WATCHDOG_ARM", "WATCHDOG_DISARM",
+                  "FETCH", "TARGET_REV", "DEPLOYED_REV", "ANCESTOR"):
             self.env["AQ_AUTO_UPDATE_CMD_" + n] = f"{stub} {n} {{closure}}"
 
     def run(self, *args):
@@ -200,11 +206,15 @@ def t_dry_run_has_no_side_effects():
 
 def t_repo_helpers_run_as_owner():
     # Root must never execute user-writable repo helpers directly.
-    import importlib.machinery, importlib.util, os as _os
+    import importlib.machinery
+    import importlib.util
+    import os as _os
     from unittest import mock
     loader = importlib.machinery.SourceFileLoader("aq_auto_update_mod", str(SCRIPT))
     spec = importlib.util.spec_from_loader("aq_auto_update_mod", loader)
-    mod = importlib.util.module_from_spec(spec); loader.exec_module(mod)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
     calls = []
     fake = lambda argv, **kw: (calls.append(argv), subprocess.CompletedProcess(argv, 0, "", ""))[1]
     with mock.patch.dict(_os.environ, {"AQ_AUTO_UPDATE_RUN_AS": "owner"}), mock.patch.object(mod.subprocess, "run", fake):
@@ -214,6 +224,91 @@ def t_repo_helpers_run_as_owner():
         ctx.cmd("BUILD", ["nixos-rebuild", "build"], side_effect=False)
     assert all(c[:4] == ["runuser", "-u", "owner", "--"] for c in calls[:3]), calls
     assert calls[3][0] == "nixos-rebuild", calls[3]
+
+
+def t_build_stages_host_local_and_pins_rev():
+    # A git flake omits the gitignored deploy-options.local.nix; the unattended BUILD must stage it
+    # as input hostLocal and pin the target (deployRev), exactly like aq-deploy-current (2026-12-18).
+    import importlib.machinery
+    import importlib.util
+    import os as _os
+    from unittest import mock
+    loader = importlib.machinery.SourceFileLoader("aq_auto_update_bi", str(SCRIPT))
+    spec = importlib.util.spec_from_loader("aq_auto_update_bi", loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    with tempfile.TemporaryDirectory() as d:
+        repo, state = Path(d) / "repo", Path(d) / "state"
+        (repo / "nix" / "hosts" / "hyperd").mkdir(parents=True); state.mkdir()
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git[:3], "init", "-q"], check=True)
+        (repo / "README").write_text("x")
+        subprocess.run([*git, "add", "README"], check=True)
+        subprocess.run([*git, "commit", "-qm", "c"], check=True)
+        rev = subprocess.run([*git[:3], "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        local = repo / "nix" / "hosts" / "hyperd" / "deploy-options.local.nix"
+        local.write_text("{ }\n")
+        env = {"AQ_AUTO_UPDATE_REPO": str(repo), "AQ_AUTO_UPDATE_STATE_DIR": str(state),
+               "AQ_AUTO_UPDATE_FLAKE_ATTR": "hyperd-ai-dev", "AQ_AUTO_UPDATE_RUN_AS": ""}
+        with mock.patch.dict(_os.environ, env):
+            ctx = mod.Ctx()
+            flake, extra, stage = mod.build_inputs(ctx, rev)
+            check(flake == f"git+file://{repo}?rev={rev}", flake)
+            check(extra[:2] == ["--override-input", "hostLocal"] and extra[3:5] == ["--override-input", "deployRev"], extra)
+            check((stage / "hosts" / "hyperd" / "deploy-options.local.nix").read_text() == "{ }\n", "not staged")
+            check((stage / "rev" / "rev").read_text().strip() == rev, "rev not pinned")
+            check(all("{ }" not in ln for ln in ctx.log_lines), "host-local contents must never be logged")
+            local.unlink()
+            _, extra2, stage2 = mod.build_inputs(mod.Ctx(), rev)
+            check(extra2 == [] and stage2 is None, extra2)
+    src = SCRIPT.read_text()
+    check('f"{flake}#{{attr}}", *extra' in src, "BUILD argv must use build_inputs() flake ref + overrides")
+
+
+def t_unsafe_build_source_defers_before_llama_stop():
+    cases = {"git fetch origin main failed": {"FETCH_RC": "1"}, "not contained": {"ANCESTOR_RC": "1"},
+             "uncommitted changes": {"DEPLOYED_REV": "b" * 40 + "-dirty"},
+             "deployed revision unreadable": {"DEPLOYED_REV": "unknown"},
+             "origin/main revision unreadable": {"TARGET_REV": ""}}
+    for want, env in cases.items():
+        with tempfile.TemporaryDirectory() as d:
+            fx = Fx(d); fx.env.update(env)
+            fx.run("run")
+            st = fx.status()
+            check(st["outcome"] == "deferred" and want in st["reason"], (want, st))
+            check(not (SIDE_EFFECTS - {"FETCH"}) & set(fx.calls()), fx.calls())
+
+
+def t_target_is_fetched_main_not_checkout_head():
+    # Real git: checkout sits on an older commit while origin/main has moved on.
+    import importlib.machinery
+    import importlib.util
+    import os as _os
+    from unittest import mock
+    loader = importlib.machinery.SourceFileLoader("aq_auto_update_rt", str(SCRIPT))
+    spec = importlib.util.spec_from_loader("aq_auto_update_rt", loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    with tempfile.TemporaryDirectory() as d:
+        up, repo = Path(d) / "up", Path(d) / "repo"
+        g = lambda r, *a: subprocess.run(["git", "-C", str(r), "-c", "user.name=t", "-c", "user.email=t@t",
+                                          "-c", "commit.gpgsign=false", *a],
+                                         capture_output=True, text=True, check=True).stdout.strip()
+        up.mkdir(); g(up, "init", "-q", "-b", "main"); g(up, "commit", "-q", "--allow-empty", "-m", "old")
+        old = g(up, "rev-parse", "HEAD")
+        subprocess.run(["git", "clone", "-q", str(up), str(repo)], check=True)
+        g(up, "commit", "-q", "--allow-empty", "-m", "new"); new = g(up, "rev-parse", "HEAD")
+        env = {"AQ_AUTO_UPDATE_REPO": str(repo), "AQ_AUTO_UPDATE_RUN_AS": "",
+               "AQ_AUTO_UPDATE_CMD_DEPLOYED_REV": f"echo {old}"}
+        with mock.patch.dict(_os.environ, env):
+            check(mod.resolve_target(mod.Ctx()) == (new, ""), "must target fetched origin/main")
+            check(g(repo, "rev-parse", "HEAD") == old, "checkout HEAD must not move")
+            g(repo, "commit", "-q", "--allow-empty", "-m", "side"); side = g(repo, "rev-parse", "HEAD")
+            _os.environ["AQ_AUTO_UPDATE_CMD_DEPLOYED_REV"] = f"echo {side}"
+            rev, why = mod.resolve_target(mod.Ctx())
+            check(rev == "" and "would downgrade" in why, why)
 
 
 def t_check_escalates_running_kernel_past_reboot_sla():

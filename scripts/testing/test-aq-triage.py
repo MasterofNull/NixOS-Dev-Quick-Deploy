@@ -11,11 +11,14 @@ Exercises:
 """
 from __future__ import annotations
 
+import json
+import os
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # Add scripts/ai/lib to path
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -178,6 +181,52 @@ class TestAqTriage(unittest.TestCase):
         self.assertIn("cursor_tracked", summary)
         self.assertIn("total_classified", summary)
         self.assertIn("actionable_count", summary)
+
+    def _snapshot_env(self) -> Path:
+        path = self.state_dir / "triage-status.json"
+        patcher = mock.patch.dict(os.environ, {"AQ_TRIAGE_STATUS_FILE": str(path)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return path
+
+    def test_published_snapshot_is_the_only_source(self) -> None:
+        path = self._snapshot_env()
+        self.engine.ingest_entries([{"MESSAGE": "Traceback (most recent call last)", "__CURSOR": "c1", "unit": "a"}])
+        self.engine.publish_status_snapshot()
+        with mock.patch("sqlite3.connect", side_effect=AssertionError("reader opened the database")):
+            summary = health_summary()
+        self.assertEqual((summary["status"], summary["total_classified"]), ("ready", 1))
+        self.assertEqual([p.name for p in self.state_dir.glob(".triage-status*")], [])
+        for updated_at, status in ((time.time() - 3600, "stale"), (time.time() + 3600, "unverified"),
+                                   ("x", "unverified"), (float("nan"), "unverified")):
+            with self.subTest(updated_at=updated_at):
+                path.write_text(json.dumps({"status": "ready", "available": True, "updated_at": updated_at}))
+                self.assertEqual(health_summary()["status"], status)
+
+    def test_snapshot_refreshes_on_empty_and_failed_passes(self) -> None:
+        path = self._snapshot_env()
+        for result, status in (({"returncode": 0, "stdout": "", "stderr": ""}, "ready"),
+                               ({"returncode": 1, "stdout": "", "stderr": "denied"}, "degraded")):
+            with self.subTest(status=status), \
+                    mock.patch("triage_engine.subprocess.run", return_value=mock.Mock(**result)):
+                self.engine.ingest_live_journal()
+                self.assertEqual(json.loads(path.read_text())["status"], status)
+                path.unlink()
+
+    def test_reader_creates_nothing(self) -> None:
+        missing = self.state_dir / "repo"
+        with mock.patch.dict(os.environ):
+            os.environ.pop("AQ_TRIAGE_STATE_DIR", None)
+            os.environ.pop("AQ_TRIAGE_STATUS_FILE", None)
+            self.assertEqual(health_summary(repo_root=missing)["status"], "unverified")
+        self.assertFalse(missing.exists())
+
+    def test_fallback_is_reported(self) -> None:
+        blocked = self.state_dir / "file"
+        blocked.write_text("")
+        with self.assertLogs("triage_engine", "WARNING"):
+            engine = JournalStreamTriage(state_dir=blocked)
+        self.assertEqual(engine.health_summary()["status"], "degraded")
 
 
 def main() -> int:

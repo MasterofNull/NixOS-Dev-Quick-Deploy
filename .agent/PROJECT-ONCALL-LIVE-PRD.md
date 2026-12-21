@@ -1,0 +1,2 @@
+# On-call dashboard live proof
+Owner approved read-only status snapshot. Daemon writes atomic health summary alongside heartbeat. Dashboard reads it through module health_summary, recalculates freshness, fails closed on unavailable data. Expose only snapshot read permission. Bind the exact engine source in both service namespaces, leaving main untouched. Verify synthetic failures, Nix build and live dashboard counts, heartbeat and journal. No boot switch or commits.

@@ -60,6 +60,26 @@ GPU Support:
     else if enableCuda
     then prev.llama-cpp.override {cudaSupport = true;}
     else prev.llama-cpp;
+  # b13265+ builds a pinned Shaderc inside ggml-vulkan via FetchContent, which cannot
+  # download in the Nix sandbox. Pre-fetch the exact tarballs from the upstream manifest
+  # (ggml/src/ggml-vulkan/cmake/shaderc/sources.json) and hand them over as a local checkout.
+  needsShadercSource = enableVulkan && prev.lib.versionAtLeast selected.version "13265";
+  shadercSrc = let
+    fetch = repo: rev: sha256: prev.fetchurl {
+      url = "https://codeload.github.com/${repo}/tar.gz/${rev}";
+      inherit sha256;
+    };
+    shaderc = fetch "google/shaderc" "b64fd42c4a2a9d501c47aca5d3571f7673a5e9cc" "b0f73c2f50df5f24e78fae6d04f1e95131c65ea3ea13fd8998a317a5d632a51f";
+    glslang = fetch "KhronosGroup/glslang" "e1b562a8bed273a02f30b59b66a5d499793cede5" "907174a24713c6202c146f164bf81783f1fbc79c8cb821a30f18f159eb980312";
+    spirvTools = fetch "KhronosGroup/SPIRV-Tools" "ef96ed763b43b59b33b31b362f09a02b729fa1c9" "82c62146083fd558735a3171cf97cfc47903ca7d368482e87f94bd44883c0f00";
+    spirvHeaders = fetch "KhronosGroup/SPIRV-Headers" "04fd3caa1e8267e4d95c806cad901181728e1006" "392f4801409aad9c4f1b77745f179952fd6264e4c8bd0fc1bc45dfa6807bf6d0";
+  in prev.runCommand "ggml-vulkan-shaderc-src" {} ''
+    mkdir -p $out/third_party/glslang $out/third_party/spirv-tools $out/third_party/spirv-headers
+    tar -xzf ${shaderc} -C $out --strip-components=1
+    tar -xzf ${glslang} -C $out/third_party/glslang --strip-components=1
+    tar -xzf ${spirvTools} -C $out/third_party/spirv-tools --strip-components=1
+    tar -xzf ${spirvHeaders} -C $out/third_party/spirv-headers --strip-components=1
+  '';
 in {
   llama-cpp = baseLlamaCpp.overrideAttrs (oldAttrs: {
     version = selected.version;
@@ -103,6 +123,7 @@ in {
     cmakeFlags =
       stripConflicts (oldAttrs.cmakeFlags or [])
       ++ ["-DLLAMA_BUILD_UI=OFF"]
+      ++ prev.lib.optionals needsShadercSource ["-DGGML_VULKAN_SHADERC_SOURCE_DIR=${shadercSrc}"]
       ++ prev.lib.optionals (enableRocm && rocmGpuTargets != []) [
         "-DGPU_TARGETS=${prev.lib.concatStringsSep ";" rocmGpuTargets}"
       ];
@@ -116,7 +137,9 @@ in {
        else builtins.filter (d: (d.name or "") != "npm-config-hook") (oldAttrs.nativeBuildInputs or []))
       ++ (with prev; [
         glslang
-      ]);
+      ])
+      # Shaderc's CMake (setup_build.cmake) requires a Python interpreter.
+      ++ prev.lib.optionals needsShadercSource [prev.python3];
 
     buildInputs =
       (oldAttrs.buildInputs or [])

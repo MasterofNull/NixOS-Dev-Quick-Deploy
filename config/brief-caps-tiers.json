@@ -6,5 +6,10 @@
     "medium": {"input_tokens": 12000, "output_tokens": 4000, "max_turns": 8},
     "large": {"input_tokens": 24000, "output_tokens": 8000, "max_turns": 12}
   },
-  "lane_clamp": {"input_fraction": 0.5, "output_fraction": 0.25}
+  "lane_clamp": {"input_fraction": 0.5, "output_fraction": 0.25},
+  "lint": {
+    "_comment": "Pre-flight brief linter (brief_caps.py lint). max_tokens is the estimated-token (chars/4) cap per lane for LB001; raw_dump_lines is the LB005 threshold.",
+    "max_tokens": {"local": 4000, "sonnet": 8000, "codex": 8000, "gemini": 8000, "default": 8000},
+    "raw_dump_lines": 40
+  }
 }

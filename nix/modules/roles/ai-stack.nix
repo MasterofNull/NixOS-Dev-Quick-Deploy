@@ -2082,6 +2082,8 @@ in {
         (pkgs.callPackage ../../pkgs/harness-contracts.nix {})
         # Phase 164 Stage D: lean-ctx MCP server (62 tools, 10 read modes)
         (pkgs.callPackage ../../pkgs/lean-ctx.nix {})
+        # rea MCP server; must be on the system PATH because aq-confine runs it under bwrap --clearenv.
+        (pkgs.callPackage ../../pkgs/rea-agents.nix {})
         # OSINT tools (Phase 61 capability activation)
         pkgs.holehe
         pkgs.sherlock

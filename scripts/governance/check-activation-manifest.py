@@ -333,6 +333,11 @@ def added_lines_nix(repo, diff_args):
     for line in git(repo, "diff", "-U0", "--no-color", *diff_args, "--", "*.nix").splitlines():
         if line.startswith("+++ b/"):
             cur = line[6:]
+            # nix/tests/ holds NixOS VM-test fixtures: their node units run only inside the
+            # test VM and never deploy to the host, so they are not activation entrypoints.
+            if cur.startswith("nix/tests/"):
+                cur = None
+                continue
             result.setdefault(cur, set())
         elif line.startswith("@@") and cur:
             hunk = re.search(r"\+(\d+)", line)
@@ -372,7 +377,7 @@ def detect_new(repo, staged, base):
             found.append(("file", p))
     nix_adds = added_lines_nix(repo, diff_args)
     for p in untracked:
-        if p.endswith(".nix"):
+        if p.endswith(".nix") and not p.startswith("nix/tests/"):
             nix_adds[p] = set(range(1, len((read(repo, p) or "").splitlines()) + 1))
     units = set()
     for p, nos in nix_adds.items():

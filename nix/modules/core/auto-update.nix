@@ -37,6 +37,7 @@
       AQ_AUTO_UPDATE_REPO = repo;
       AQ_AUTO_UPDATE_STATE_DIR = acfg.stateDir;
       AQ_AUTO_UPDATE_FLAKE_ATTR = acfg.flakeAttr;
+      AQ_AUTO_UPDATE_HOST = cfg.hostName;
       AQ_AUTO_UPDATE_RUN_AS = cfg.primaryUser;
       AQ_AUTO_UPDATE_LLAMA_URL = "http://127.0.0.1:${toString cfg.aiStack.llamaCpp.port}";
       AQ_AUTO_UPDATE_COORDINATOR_URL = "http://127.0.0.1:${toString cfg.ports.mcpHybrid}";

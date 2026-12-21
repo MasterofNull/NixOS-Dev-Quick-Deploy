@@ -32,14 +32,102 @@ def run_json(*args: str) -> dict:
     return json.loads(proc.stdout)
 
 
+# Digests of empty input and all-zero placeholders: a pin equal to one of these
+# never verified anything (REA-FABRICATED-SUPPLY-CHAIN-PIN, 2026-12-17).
+PLACEHOLDER_DIGESTS = (
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+    "z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg/SpIdNs6c5H0NE8XYXysP+DGNKHfuwvY7kxvUdBeoGlODJ6+SfaPg==",
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "lib.fakeHash",
+    "lib.fakeSha256",
+)
+
+
+PIN_KEY_RE = r"(?i)(hash|sha256|sha512|integrity|digest|pin)"
+
+
+def _json_pin_values(node: object, key: str = ""):
+    """Yield (key, value) for string values under pin-like keys; prose fields are skipped."""
+    import re
+
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield from _json_pin_values(v, str(k))
+    elif isinstance(node, list):
+        for item in node:
+            yield from _json_pin_values(item, key)
+    elif isinstance(node, str) and re.search(PIN_KEY_RE, key) and "notes" not in key:
+        yield key, node
+
+
+def test_no_placeholder_digests() -> None:
+    """Supply-chain pins must never be empty-input or placeholder digests.
+
+    Matches pin assignments (Nix `x = ...;` outside comments, JSON pin-keyed
+    values, PINNED_* shell vars) so incident notes may still quote the bad value.
+    """
+    import re
+
+    offenders = []
+    for path in (REPO_ROOT / "nix").rglob("*.nix"):
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            code = line.split("#", 1)[0]
+            if any(d in code for d in PLACEHOLDER_DIGESTS):
+                offenders.append(f"{path.relative_to(REPO_ROOT)}:{n}")
+    for path in (REPO_ROOT / "config").rglob("*.json"):
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            continue
+        for key, value in _json_pin_values(doc):
+            if any(d in value for d in PLACEHOLDER_DIGESTS):
+                offenders.append(f"{path.relative_to(REPO_ROOT)}:{key}")
+    for path in (REPO_ROOT / "scripts" / "ai").iterdir():
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        for n, line in enumerate(text.splitlines(), 1):
+            if re.match(r"\s*(readonly\s+)?PINNED_\w+=", line) and any(d in line for d in PLACEHOLDER_DIGESTS):
+                offenders.append(f"{path.relative_to(REPO_ROOT)}:{n}")
+    assert not offenders, f"placeholder digests used as pins: {offenders}"
+    print("SUBPASS: no placeholder digests used as pins in nix/config/scripts/ai")
+
+
 def test_rea_candidate_pinned_and_no_floating_spec() -> None:
-    """W1-S1: Assert REA candidate is pinned and has no floating @latest spec."""
+    """REA pin, allowlist and invocation are checked against ground truth, not literals."""
+    import re
+
     registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
     candidates = {c["id"]: c for c in registry["candidates"]}
     rea = candidates.get("rea-reverse-engineering")
     assert rea is not None, "rea-reverse-engineering candidate must exist"
-    assert rea.get("pinned_version") == "0.1.0", "rea pinned_version must be 0.1.0"
-    assert rea.get("review_status") == "accepted-with-mitigations", "review_status must be accepted-with-mitigations"
+
+    pkg_text = (REPO_ROOT / "nix" / "pkgs" / "rea-agents.nix").read_text(encoding="utf-8")
+    match = re.search(r'^\s*version\s*=\s*"([^"]+)";', pkg_text, re.MULTILINE)
+    assert match, "rea-agents.nix must declare a version"
+    assert rea.get("pinned_version") == match.group(1), (
+        f"candidate pinned_version {rea.get('pinned_version')} != packaged {match.group(1)}"
+    )
+
+    snapshot = json.loads((REPO_ROOT / "config" / "snapshots" / "rea-agents-tools.json").read_text(encoding="utf-8"))
+    assert snapshot["version"] == match.group(1), "re-snapshot live rea tools/list after a version bump"
+    live_tools = set(snapshot["tools"])
+    unknown = sorted(set(rea.get("tool_allowlist", [])) - live_tools)
+    assert not unknown, f"tool_allowlist names not served by rea {match.group(1)}: {unknown}"
+
+    # `rea --transport stdio` was never a valid invocation; `rea mcp` is (verified live).
+    assert rea["install"]["args"] == ["rea", "mcp"], rea["install"]["args"]
+
+    catalog = json.loads((REPO_ROOT / "config" / "system-capability-catalog.json").read_text(encoding="utf-8"))
+    entry = next((e for e in catalog["entries"] if e.get("id") == "rea-reverse-engineering"), None)
+    assert entry is not None, "rea must exist in the capability catalog"
+    assert entry["state"] == rea["state"], "candidate/catalog state disagree"
+    assert entry["security"]["admission"] == rea["review_status"], "candidate/catalog admission disagree"
 
     # Check that SKILL.md does not contain floating npx @latest
     skill_path = REPO_ROOT / ".agent/skills/rea-reverse-engineering/SKILL.md"
@@ -47,6 +135,36 @@ def test_rea_candidate_pinned_and_no_floating_spec() -> None:
     skill_content = skill_path.read_text(encoding="utf-8")
     assert "@latest" not in skill_content, "REA SKILL.md must not contain floating @latest"
     print("SUBPASS: REA candidate pinned and no floating spec")
+
+
+def test_allowlists_match_live_snapshots_and_are_runtime_enforced() -> None:
+    """Allowlist names must exist on the live server, and enabled MCP launchers must enforce them.
+
+    Registry claims were never checked against the live server (fabricated rea tools,
+    stale semgrep/github names), and tool_allowlist was format-checked only at lease
+    issuance, never enforced at MCP runtime (2026-12-17).
+    """
+    registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+    for cand in registry["candidates"]:
+        cid = cand["id"]
+        snap_rel = cand.get("tool_snapshot")
+        if snap_rel:
+            snap = json.loads((REPO_ROOT / snap_rel).read_text(encoding="utf-8"))
+            assert snap["tool_count"] == len(snap["tools"]), f"{cid}: snapshot tool_count mismatch"
+            unknown = sorted(set(cand.get("tool_allowlist", [])) - set(snap["tools"]))
+            assert not unknown, f"{cid}: tool_allowlist names not served live: {unknown}"
+            if cand.get("pinned_version") != "nixpkgs":
+                assert cand.get("pinned_version") == snap["version"], (
+                    f"{cid}: pinned_version {cand.get('pinned_version')} != snapshot {snap['version']}"
+                )
+        command = (cand.get("install") or {}).get("command", "")
+        if cand.get("state") == "enabled" and cand.get("tool_allowlist") and command.startswith("scripts/ai/mcp-"):
+            assert snap_rel, f"{cid}: enabled MCP candidate with an allowlist needs a tool_snapshot"
+            launcher = (REPO_ROOT / command).read_text(encoding="utf-8")
+            assert "mcp_tool_filter.py" in launcher and f"--candidate {cid}" in launcher, (
+                f"{cid}: launcher {command} must exec mcp_tool_filter.py --candidate {cid}"
+            )
+    print("SUBPASS: allowlists match live snapshots and are runtime-enforced")
 
 def main() -> int:
     test_registry_schema()
@@ -67,25 +185,16 @@ def main() -> int:
     registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
     candidates = {item["id"]: item for item in registry["candidates"]}
     playwright = candidates["playwright-mcp"]
-    assert reports["playwright-mcp"]["admission"] == "review-recommended"
-    assert reports["playwright-mcp"]["state"] == "quarantined"
-    assert playwright["state"] == "quarantined"
-    assert playwright["review_status"] == "incomplete"
+    # Enabled 2026-12-18 via the nixpkgs playwright-mcp binary (W^X AppArmor + tool filter).
+    assert reports["playwright-mcp"]["admission"] == "accepted-with-mitigations"
+    assert reports["playwright-mcp"]["state"] == "enabled"
+    assert playwright["state"] == "enabled"
+    assert playwright["review_status"] == "accepted-with-mitigations"
+    assert playwright["pinned_version"] == "nixpkgs"
     assert playwright["permissions"]["network"] is False
-    assert playwright.get("blocked_reason") and playwright.get("unblock_condition")
+    assert not playwright.get("blocked_reason")
     assert "unpinned-version" not in reports["playwright-mcp"]["risk_flags"]
     assert "network-capable" not in reports["playwright-mcp"]["risk_flags"]
-    confinement = subprocess.run(
-        [str(REPO_ROOT / "scripts" / "ai" / "mcp-playwright-sandboxed"), "--check-confinement"],
-        cwd=REPO_ROOT,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-        timeout=5,
-    )
-    assert confinement.returncode != 0
-    assert "UNAVAILABLE" in confinement.stderr
     admission = subprocess.run(
         [str(REPO_ROOT / "scripts" / "ai" / "mcp-playwright-sandboxed"), "--check-admission"],
         cwd=REPO_ROOT,
@@ -95,8 +204,7 @@ def main() -> int:
         check=False,
         timeout=5,
     )
-    assert admission.returncode != 0
-    assert "ADMISSION UNAVAILABLE" in admission.stderr
+    assert admission.returncode == 0, admission.stderr
     assert reports["semgrep-mcp"]["admission"] == "accepted-with-mitigations"
     assert "unpinned-version" not in reports["semgrep-mcp"]["risk_flags"]
     assert reports["mcp-admission-controller"]["admission"] == "accepted-with-mitigations"
@@ -130,6 +238,8 @@ def main() -> int:
     test_auditor_fuzzy()
     test_mock_registry_checks()
     test_rea_candidate_pinned_and_no_floating_spec()
+    test_no_placeholder_digests()
+    test_allowlists_match_live_snapshots_and_are_runtime_enforced()
 
     print("PASS: capability intake checks")
     return 0

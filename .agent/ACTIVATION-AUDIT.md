@@ -57,6 +57,11 @@ implementation and independent review. Runtime activation/system rebuild are out
 and deferred as of 2026-10-11; current workflow reserves systemctl/rebuild to the owner. No E2E
 activation evidence or release-wide acceptance is recorded here.
 
+Update 2026-12-18: the CLI is packaged and the ai-dev profile now enables
+`networkPolicyObservability` (observe only, no policy enforcement). Pending owner rebuild, then
+validation by a network event or `sudo aq-network-policy observe`, and a dashboard read of
+`/run/aq-network-policy/health.json`. Not attested live yet.
+
 ## Multi-agent / fan-out / delegation domain (2026-07-09 audit)
 Applied the same lens to the flat-collaborative-factory (F1/F2/F3) work. Findings:
 

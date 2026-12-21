@@ -19,7 +19,6 @@ import json
 import logging
 import os
 import shutil
-import subprocess
 import sys
 import re
 from collections import Counter
@@ -741,12 +740,18 @@ class ContinuousLearningPipeline:
             + ".zst"
         )
         archive_path = archive_dir / archive_name
-        result = subprocess.run(
-            ["zstd", "-q", "--rm", str(path), "-o", str(archive_path)],
-            check=False,
-            timeout=60,
-        )
-        compressed = result.returncode == 0
+        # stdlib compression.zstd (3.14+): the service PATH carries no zstd binary.
+        try:
+            from compression import zstd
+
+            with path.open("rb") as src, zstd.ZstdFile(archive_path, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            path.unlink()
+            compressed = True
+        except (ImportError, OSError) as exc:
+            logger.warning("telemetry_compress_failed", path=str(path), error=str(exc))
+            archive_path.unlink(missing_ok=True)
+            compressed = False
         if not compressed:
             plain_name = archive_name.replace(".zst", "")
             archive_path = archive_dir / plain_name
@@ -785,8 +790,10 @@ class ContinuousLearningPipeline:
                 first_cycle = False
 
                 # 9.1.1: Disk pressure guard — skip cycle if < 2 GB free
-                _disk_check_path = Path("/var") if Path("/var").exists() else self.data_root
-                if self._check_disk_pressure(_disk_check_path):
+                _disk_check_path = (
+                    Path("/var") if await asyncio.to_thread(Path("/var").exists) else self.data_root
+                )
+                if await asyncio.to_thread(self._check_disk_pressure, _disk_check_path):
                     await asyncio.sleep(300)
                     continue
 
@@ -894,7 +901,7 @@ class ContinuousLearningPipeline:
 
         # Detect file rotation: stale checkpoint position exceeds current file size
         try:
-            file_size = os.path.getsize(telemetry_path)
+            file_size = await asyncio.to_thread(os.path.getsize, telemetry_path)
             if last_pos > file_size:
                 logger.info(
                     "telemetry_file_rotated",
@@ -1502,9 +1509,10 @@ class ContinuousLearningPipeline:
         """Export dataset in OpenAI fine-tuning format"""
         if output_path is None:
             output_path = Path(
-                os.path.expanduser(
+                await asyncio.to_thread(
+                    os.path.expanduser,
                     os.getenv("FINETUNE_EXPORT_PATH")
-                    or str(self.dataset_path.parent / "dataset_export.jsonl")
+                    or str(self.dataset_path.parent / "dataset_export.jsonl"),
                 )
             )
 

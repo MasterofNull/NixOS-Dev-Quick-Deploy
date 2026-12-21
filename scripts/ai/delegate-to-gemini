@@ -609,6 +609,10 @@ case "${SUBCMD:-}" in
             validate_durable_artifact_path "$PROMPT_FILE" "--prompt-file" "$DELEGATION_DIR" || exit 1
             [[ -f "$PROMPT_FILE" ]] || die "Prompt file not found: $PROMPT_FILE"
             PROMPT="$(cat "$PROMPT_FILE")"
+            # Zero-token pre-flight: lint (FAIL blocks from the date in brief_caps.py, else WARN once on stderr)
+            # and lean minimization of the outgoing brief; AQ_BRIEF_LEAN=0 sends it unchanged.
+            PROMPT="$(python3 "$SCRIPT_DIR/lib/brief_caps.py" preflight "$PROMPT_FILE" --tier gemini)" \
+                || die "Brief failed lint (see FAIL lines above): $PROMPT_FILE"
         fi
         [[ -n "$PROMPT" ]] || die "Provide --prompt TEXT or --prompt-file FILE (or --help)"
         case "$ROLE" in reviewer|review) _role_is_review=true ;; *) _role_is_review=false ;; esac

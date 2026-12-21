@@ -40,6 +40,20 @@ in {
       description = "Allow repair worktrees. Off: the daemon only records incidents (monitoring). Enable after the clone path is validated live (see evidence 2026-11-27-oncalld-activation.md).";
     };
 
+    statusFile = mkOption {
+      type = types.str;
+      default = "/run/aq-oncalld/status.json";
+      readOnly = true;
+      description = "Status snapshot the daemon publishes each pass. Readers (dashboard) use this file and get no access to the incident database.";
+    };
+
+    triageStatusFile = mkOption {
+      type = types.str;
+      default = "/run/aq-oncalld/triage-status.json";
+      readOnly = true;
+      description = "Journal triage snapshot the daemon publishes each pass; must share statusFile's directory (the unit's RuntimeDirectory).";
+    };
+
     interval = mkOption {
       type = types.int;
       default = 60;
@@ -59,6 +73,7 @@ in {
 
     systemd.tmpfiles.rules = [
       "d '${cfg.stateDir}' 0750 hyperd users - -"
+      "d '${cfg.stateDir}/triage' 0750 hyperd users - -"
       "d '${cfg.worktreesDir}' 0750 hyperd users - -"
       "d '${cfg.cloneDir}' 0750 hyperd users - -"
     ];
@@ -88,8 +103,12 @@ in {
           ${cfg.worktreesDir}/** rwk,
           /tmp/** rwk,
           ${cfg.cloneDir}/** rwk,
+          ${dirOf cfg.statusFile}/** rw,
 
           ${cfg.repoDir}/** r,
+          # Session sizes only are published to the dashboard (codex_session_sizes).
+          @{HOME}/.codex/state_5.sqlite* rk,
+          @{HOME}/.codex/**/*.jsonl r,
         }
       '';
     };
@@ -107,6 +126,10 @@ in {
         AQ_ONCALL_CLONE_DIR = cfg.cloneDir;
         AQ_ONCALL_SOURCE_REPO = cfg.repoDir;
         AQ_ONCALL_REPAIRS = if cfg.repairs.enable then "1" else "0";
+        AQ_ONCALL_STATUS_FILE = cfg.statusFile;
+        # The repo is read-only to this unit, so the engine's in-repo default cannot hold its cursor.
+        AQ_TRIAGE_STATE_DIR = "${cfg.stateDir}/triage";
+        AQ_TRIAGE_STATUS_FILE = cfg.triageStatusFile;
       };
 
       serviceConfig = {
@@ -117,6 +140,8 @@ in {
         WorkingDirectory = cfg.repoDir;
         Restart = "on-failure";
         RestartSec = "10s";
+        RuntimeDirectory = baseNameOf (dirOf cfg.statusFile);
+        RuntimeDirectoryMode = "0750";
 
         # Resource limits & isolation (Rule 14 & Rule 13)
         MemoryMax = "2G";

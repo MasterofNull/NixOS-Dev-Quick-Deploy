@@ -24,12 +24,13 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, LiteralString, Optional
 
 # Add lib to sys.path for LocalModelClient
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
@@ -71,6 +72,8 @@ class Settings:
     stale_min_token_len: int
     stale_max_rows_per_token: int
     stale_max_delete_total: int
+    qa_diagnosis_max: int
+    qa_diagnosis_budget_s: float
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -121,6 +124,11 @@ def _load_settings(args: argparse.Namespace) -> Settings:
         stale_min_token_len=max(3, _env_int("POST_DEPLOY_STALE_GAP_MIN_TOKEN_LEN", 12)),
         stale_max_rows_per_token=max(1, _env_int("POST_DEPLOY_STALE_GAP_MAX_ROWS_PER_TOKEN", 250)),
         stale_max_delete_total=max(1, _env_int("POST_DEPLOY_STALE_GAP_MAX_DELETE_TOTAL", 500)),
+        qa_diagnosis_max=max(0, _env_int("POST_DEPLOY_QA_DIAGNOSIS_MAX", 2)),
+        # Must stay below the converge step timeout (POST_DEPLOY_AQ_REPORT_TIMEOUT_SECONDS):
+        # local inference is ~5 tok/s, so unbounded serial diagnoses get the whole step killed
+        # before the summary is written.
+        qa_diagnosis_budget_s=max(0.0, _env_float("POST_DEPLOY_QA_DIAGNOSIS_BUDGET_SECONDS", 75.0)),
     )
 
 
@@ -323,7 +331,7 @@ def _extract_stale_tokens(recommendations: List[Any], min_len: int) -> List[str]
     return tokens
 
 
-def _pg_scalar_psycopg(dsn: str, query: str, params: tuple[Any, ...]) -> Optional[int]:
+def _pg_scalar_psycopg(dsn: str, query: LiteralString, params: tuple[Any, ...]) -> Optional[int]:
     try:
         import psycopg  # type: ignore[import-untyped]
     except Exception:  # noqa: BLE001
@@ -340,7 +348,7 @@ def _pg_scalar_psycopg(dsn: str, query: str, params: tuple[Any, ...]) -> Optiona
         return None
 
 
-def _pg_exec_psycopg(dsn: str, query: str, params: tuple[Any, ...]) -> Optional[int]:
+def _pg_exec_psycopg(dsn: str, query: LiteralString, params: tuple[Any, ...]) -> Optional[int]:
     try:
         import psycopg  # type: ignore[import-untyped]
     except Exception:  # noqa: BLE001
@@ -504,9 +512,20 @@ def remediate_qa_failures(settings: Settings) -> Dict[str, Any]:
         result["errors"].append("LocalModelClient not available")
         return result
         
+    if settings.dry_run:
+        result["skipped"] = [{"id": f.get("id"), "reason": "dry_run"} for f in failures]
+        return result
+
     client = LocalModelClient()
-    
-    for f in failures:
+    deadline = time.monotonic() + settings.qa_diagnosis_budget_s
+    result["skipped"] = []
+
+    for idx, f in enumerate(failures):
+        remaining = deadline - time.monotonic()
+        if idx >= settings.qa_diagnosis_max or remaining < 5:
+            result["skipped"].append({"id": f.get("id"), "reason": "budget"})
+            continue
+        client.timeout = remaining
         prompt = (
             "You are the AI Stack SRE. Diagnose the root cause of this QA failure "
             "and provide a specific shell command to fix it or a brief diagnostic step.\n\n"

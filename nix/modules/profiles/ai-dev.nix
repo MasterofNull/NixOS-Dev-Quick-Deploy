@@ -34,6 +34,8 @@ in {
     mySystem.deployment.mainSync.enable = lib.mkDefault true;
     mySystem.deployment.ledgerSync.enable = lib.mkDefault true;
     mySystem.localhostIsolation.enable = lib.mkDefault true;
+    # Enabled 2026-12-18 (26.11 bring-up): passive DNS/network health projection ON; mode stays legacy (never changes DNS).
+    mySystem.networkPolicyObservability.enable = lib.mkDefault true;
     mySystem.aiStack.switchboard.enable = lib.mkDefault true;
     # agent-auth AUTH-S2: shadow-only (never blocks); expiry is a runtime health signal.
     mySystem.aiStack.agentAuth.mode = lib.mkDefault "shadow";

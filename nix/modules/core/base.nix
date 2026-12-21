@@ -283,7 +283,7 @@ in {
     # Systemd-based initrd: no bash in initrd, ~20-30% faster boot.
     # Available on all supported kernels in 25.11. Safe default for EFI hosts;
     # BIOS hosts may need to set this false in local-overrides.nix.
-    boot.initrd.systemd.enable = lib.mkDefault true;
+    #boot.initrd.systemd.enable = lib.mkDefault true;
 
     # Keep /tmp on tmpfs by default (legacy template parity, opt-out via facts).
     boot.tmp.useTmpfs = lib.mkDefault cfg.deployment.tmpUseTmpfs;

@@ -472,6 +472,8 @@ in {
           AIDB_DB_USER = mcp.postgres.user;
           AIDB_DB_NAME = mcp.postgres.database;
           BASH_BIN = "${pkgs.bash}/bin/bash";
+          # Its git calls only read repo state; the sandbox denies the personal ~/.gitconfig.
+          GIT_CONFIG_GLOBAL = "/dev/null";
           PRSI_ACTION_QUEUE_PATH = "${mutableOptimizerDir}/prsi/action-queue.json";
           PRSI_ACTIONS_LOG_PATH = "${mutableLogDir}/prsi-actions.jsonl";
           PRSI_POLICY_FILE = "${mcp.repoPath}/config/runtime-prsi-policy.json";
@@ -492,9 +494,13 @@ in {
           AIDER_WRAPPER_API_KEY_FILE = secretPath sec.names.aiderWrapperApiKey;
           HYBRID_API_KEY_FILE = secretPath hybridApiKeySecret;
           POSTGRES_PASSWORD_FILE = secretPath sec.names.postgresPassword;
+        }
+        // lib.optionalAttrs config.services.aiOncalld.enable {
+          AQ_ONCALL_STATUS_FILE = config.services.aiOncalld.statusFile;
+          AQ_TRIAGE_STATUS_FILE = config.services.aiOncalld.triageStatusFile;
         };
       script = ''
-        export PYTHONPATH="${dashboardBackendRoot}"
+        export PYTHONPATH="${dashboardBackendRoot}:${dashboardRoot}"  # repo root: routes import scripts.ai.lib.*
         exec ${dashboardPython}/bin/uvicorn api.main:app \
           --host "${cc.bindAddress}" \
           --port "${toString cc.apiPort}"

@@ -31,7 +31,7 @@ from shared.path_validation import validate_filename, SafePathError
 import httpx
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
-from mcp.types import Tool, TextContent
+from mcp.types import CallToolResult, ListToolsResult, Tool, TextContent
 
 # Configure logging
 logging.basicConfig(
@@ -54,9 +54,6 @@ SERVICES = {
     "hybrid_coordinator": {"url": os.getenv("HYBRID_HEALTH_URL", f"{os.getenv('HYBRID_COORDINATOR_URL', 'http://127.0.0.1:8003')}/health"), "name": "Hybrid Coordinator"},
     "mindsdb": {"url": os.getenv("MINDSDB_HEALTH_URL", "http://127.0.0.1:47334"), "name": "MindsDB"},
 }
-
-# Create MCP server instance
-app = Server("health-monitor")
 
 
 class HealthMonitor:
@@ -185,7 +182,6 @@ monitor = HealthMonitor()
 
 # MCP Tool Definitions
 
-@app.list_tools()
 async def list_tools() -> List[Tool]:
     """List available health monitoring tools"""
     return [
@@ -261,7 +257,6 @@ async def list_tools() -> List[Tool]:
     ]
 
 
-@app.call_tool()
 async def call_tool(name: str, arguments: Dict[str, Any]) -> List[TextContent]:
     """Handle tool calls"""
 
@@ -334,6 +329,18 @@ async def call_tool(name: str, arguments: Dict[str, Any]) -> List[TextContent]:
     except Exception as e:
         logger.error(f"Tool execution error: {e}", exc_info=True)
         return [TextContent(type="text", text=json.dumps({"error": str(e)}))]
+
+
+# mcp>=2 registers handlers via Server(on_*=...) with (ctx, params) signatures.
+async def _on_list_tools(_ctx: Any, _params: Any) -> ListToolsResult:
+    return ListToolsResult(tools=await list_tools())
+
+
+async def _on_call_tool(_ctx: Any, params: Any) -> CallToolResult:
+    return CallToolResult(content=list(await call_tool(params.name, params.arguments or {})))
+
+
+app = Server("health-monitor", on_list_tools=_on_list_tools, on_call_tool=_on_call_tool)
 
 
 async def main():
