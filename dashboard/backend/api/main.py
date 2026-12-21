@@ -258,6 +258,9 @@ app.include_router(understand_mod.router, prefix="/api", tags=["understand"])
 from .routes import approval_inbox as approval_inbox_mod  # noqa: E402
 app.include_router(approval_inbox_mod.router, prefix="/api", tags=["approval-inbox"])
 
+from .routes import factory_scorecard as factory_scorecard_mod  # noqa: E402
+app.include_router(factory_scorecard_mod.router, prefix="/api", tags=["factory-scorecard"])
+
 
 # ── Direct routes — must be registered BEFORE the StaticFiles mount ──────────
 # app.mount("/", StaticFiles(...)) is a catch-all that shadows any route
