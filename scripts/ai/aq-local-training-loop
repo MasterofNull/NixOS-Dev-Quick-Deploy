@@ -100,6 +100,23 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def compute_eval_degraded(
+    scores: List[Dict], dry_run: bool = False, max_abstain_ratio: float = 0.25
+) -> tuple[bool, str | None]:
+    if dry_run or not scores:
+        return False, None
+    scored = [score for score in scores if not score.get("abstain")]
+    infra_fail = sum(
+        bool(score.get("abstain")) or score.get("error") in ("timeout_or_failed", "submit_failed")
+        for score in scores
+    )
+    if not scored:
+        return True, "no_scored_cases"
+    if infra_fail / len(scores) > max_abstain_ratio:
+        return True, "infra_failure_ratio_exceeded"
+    return False, None
+
+
 def _load_eval_pack(path: Path) -> List[Dict]:
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
@@ -1025,39 +1042,32 @@ class TrainingLoop:
         scored   = [s for s in scores if not s.get("abstain")]
         passing  = [s for s in scored if s.get("pass")]
         failing  = [s for s in scored if not s.get("pass")]
-        # Infra failures (dispatch timeout / submit failure) are NOT model misses.
-        infra_fail = [s for s in scores if s.get("error") in ("timeout_or_failed", "submit_failed")] + abstained
-        pass_rate = len(passing) / max(len(scored), 1)
-        print(f"[training-loop]   pass {len(passing)}/{len(scored)} ({pass_rate:.0%})"
-              + (f" [{len(abstained)} abstained/infra]" if abstained else "")
-              + (f" [scorer {'CERTIFIED' if getattr(self, '_scorer_certified', None) else 'UNCERTIFIED'}]"))
-        _write_progress(run_id, "improve", pass_count=len(passing), fail_count=len(failing), cases_total=len(scores))
-
-        # If infra failures dominate (contention/timeouts mid-run), this run is
-        # DEGRADED INFRA, not a model regression: record pass_rate=None so the
-        # health-spider / dashboard alarm does not fire a false collapse, and
-        # skip the improve/capture phases (nothing real to learn from noise).
-        _infra_degraded = (
-            not self.dry_run
-            and scores
-            and len(infra_fail) >= max(1, len(scores) // 2)
-            and len(passing) == 0
-        )
+        _infra_degraded, degraded_reason = compute_eval_degraded(scores, dry_run=self.dry_run)
         if _infra_degraded:
-            print(f"[training-loop] {len(infra_fail)}/{len(scores)} infra-failures with 0 passes — "
-                  f"recording DEGRADED_INFRA, not a regression", file=sys.stderr)
-            _write_progress(run_id, "degraded_infra", infra_failures=len(infra_fail), cases_total=len(scores))
+            infra_failures = len(abstained) + sum(
+                score.get("error") in ("timeout_or_failed", "submit_failed") for score in scored
+            )
+            print(f"[training-loop] {infra_failures}/{len(scores)} infra failures — "
+                  f"recording DEGRADED_INFRA ({degraded_reason})", file=sys.stderr)
+            _write_progress(run_id, "degraded_infra", infra_failures=infra_failures, cases_total=len(scores))
             report = {
                 "run_id": run_id, "timestamp": _now(), "eval_pack": str(self.eval_pack.name),
-                "status": "degraded_infra", "reason": "slot_contention_mid_run",
-                "cases_total": len(scores), "pass_count": 0,
-                "fail_count": 0, "infra_failures": len(infra_fail), "pass_rate": None,
+                "status": "degraded_infra", "reason": degraded_reason,
+                "cases_total": len(scores), "pass_count": len(passing),
+                "fail_count": 0, "infra_failures": infra_failures, "pass_rate": None,
+                "pass_rate_trusted": False,
                 "ingest": {"samples_added": ingest_report.get("positive_samples_added", 0),
                            "dataset_total": ingest_report.get("dataset_total", 0)},
                 "improvements_proposed": 0, "dry_run": self.dry_run,
             }
             _persist_result(report)
             return report
+
+        pass_rate = len(passing) / max(len(scored), 1)
+        print(f"[training-loop]   pass {len(passing)}/{len(scored)} ({pass_rate:.0%})"
+              + (f" [{len(abstained)} abstained/infra]" if abstained else "")
+              + (f" [scorer {'CERTIFIED' if getattr(self, '_scorer_certified', None) else 'UNCERTIFIED'}]"))
+        _write_progress(run_id, "improve", pass_count=len(passing), fail_count=len(failing), cases_total=len(scores))
 
         # ── 4. IMPROVE ─────────────────────────────────────────────────────────
         improvements: List[Dict] = []

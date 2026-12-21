@@ -23,6 +23,9 @@ sources:
   - {id: gepa,           name: "gepa-ai/gepa",                 kind: repo-releases,  url: "https://github.com/gepa-ai/gepa",                 pillar: agent-architecture, trust_tier: primary,   cadence: monthly, why: "reflective prompt optimizer (FE-2); our build-time compile candidate"}
   - {id: awesome-prm,    name: "Awesome-Process-Reward-Models",kind: aggregator,    url: "https://github.com/RyanLiu112/Awesome-Process-Reward-Models", pillar: agent-architecture, trust_tier: secondary, cadence: monthly, why: "curated PRM lead list (FE-1); resolve items to arxiv primaries"}
   - {id: anthropic-eng,  name: "Anthropic engineering blog",   kind: blog,           url: "https://www.anthropic.com/engineering",           pillar: agent-architecture, trust_tier: secondary, cadence: monthly, why: "agent/harness patterns from our flagship lane's authors"}
+  - {id: warp-open-factory-spec, name: "Warp Open Factory Spec", kind: spec, url: "https://github.com/warpdotdev/open-factory-spec", pillar: agent-architecture, trust_tier: primary, cadence: weekly, why: "open software factory specification"}
+  - {id: warp-factory-examples, name: "Warp Factory Examples", kind: repo-releases, url: "https://github.com/warpdotdev/warp-factory-examples", pillar: agent-architecture, trust_tier: primary, cadence: monthly, why: "reference implementations of factory workflows"}
+  - {id: pi-dev-agent, name: "Pi agent documentation", kind: docs, url: "https://pi.dev/", pillar: agent-architecture, trust_tier: primary, cadence: weekly, why: "first-party Pi agent documentation"}
 
   # ── Context / memory ─────────────────────────────────────────────────────
   - {id: arxiv-cs-cl,    name: "arXiv cs.CL (recent)",         kind: arxiv-feed,     url: "https://arxiv.org/list/cs.CL/recent",             pillar: context-memory,     trust_tier: primary,   cadence: weekly, why: "long-context, KV-cache compression, retrieval"}
@@ -44,6 +47,7 @@ sources:
   - {id: disko,          name: "nix-community/disko",          kind: repo-releases,  url: "https://github.com/nix-community/disko",          pillar: os-security,        trust_tier: primary,   cadence: monthly, why: "declarative partitioning for the P4 bare-metal installer path"}
   - {id: landlock,       name: "Landlock LSM (kernel docs)",   kind: docs,           url: "https://docs.kernel.org/userspace-api/landlock.html", pillar: os-security,    trust_tier: primary,   cadence: quarterly, why: "unprivileged sandboxing (FE-8) egress pin for untrusted MCP tools"}
   - {id: ebpf,           name: "cilium/ebpf",                  kind: repo-releases,  url: "https://github.com/cilium/ebpf",                  pillar: os-security,        trust_tier: primary,   cadence: quarterly, why: "programmable network/security filters for zero-trust tool gating"}
+  - {id: baarai-artex, name: "BaaRai ARTEX", kind: repo-releases, url: "https://github.com/BaaRai/ARTEX", pillar: os-security, trust_tier: primary, cadence: weekly, why: "track upstream ARTEX releases"}
 
   # ── Evaluation / benchmarks (the parity yardsticks) ──────────────────────
   - {id: swebench,       name: "SWE-bench",                    kind: benchmark,      url: "https://github.com/SWE-bench/SWE-bench",          pillar: evaluation,         trust_tier: primary,   cadence: monthly, why: "agentic-coding parity yardstick; compare our local agent"}
