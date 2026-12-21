@@ -2924,6 +2924,18 @@
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     },
     {
+      "id": "fresh-deploy-preflight-test",
+      "cmd": "scripts/testing/test-fresh-deploy-preflight.sh",
+      "paths": [
+        "nixos-quick-deploy.sh",
+        "scripts/testing/test-fresh-deploy-preflight.sh"
+      ],
+      "needs": [
+        "bash"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
       "id": "merge-claude-enabled-plugins-test",
       "cmd": "scripts/testing/test-merge-claude-enabled-plugins.sh",
       "paths": [

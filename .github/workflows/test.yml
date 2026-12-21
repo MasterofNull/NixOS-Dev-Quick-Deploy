@@ -767,6 +767,7 @@ jobs:
             --only sweep-lanes-test \
             --only tests-advisory-catalog \
             --only merge-claude-enabled-plugins-test \
+            --only fresh-deploy-preflight-test \
             --only tests-misc-a-c \
             --only tests-misc-d-h
 

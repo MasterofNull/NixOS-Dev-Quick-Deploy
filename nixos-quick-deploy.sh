@@ -26,6 +26,55 @@ set -Eeuo pipefail
 
 readonly SCRIPT_VERSION="5.0.0"
 
+# A fresh NixOS install may have Nix but not the small command-line tools this
+# legacy deployer uses before it can reach its normal prerequisite checks.
+# Keep this temporary: it does not mutate a user profile or install optional
+# preflight tooling from lib/l1-infra/packages.sh.
+bootstrap_deploy_tools() {
+  local -a commands=(git python3 jq lspci)
+  local -a packages=(nixpkgs#git nixpkgs#python3 nixpkgs#jq nixpkgs#pciutils)
+  local -a missing_commands=()
+  local -a missing_packages=()
+  local index
+  local child_nix_config="${NIX_CONFIG:-}"
+
+  case "${1:-}" in
+    -h|--help) return 0 ;;
+  esac
+
+  for index in "${!commands[@]}"; do
+    if ! command -v "${commands[${index}]}" >/dev/null 2>&1; then
+      missing_commands+=("${commands[index]}")
+      missing_packages+=("${packages[index]}")
+    fi
+  done
+
+  ((${#missing_commands[@]} == 0)) && return 0
+
+  if [[ "${NIXOS_QUICK_DEPLOY_BOOTSTRAPPED:-}" == "1" ]]; then
+    printf 'ERROR: temporary Nix shell did not provide required deployment tools: %s\n' "${missing_commands[*]}" >&2
+    return 1
+  fi
+
+  if ! command -v nix >/dev/null 2>&1; then
+    printf 'ERROR: required deployment tools are missing: %s\n' "${missing_commands[*]}" >&2
+    printf 'Install Nix with flakes enabled, then rerun this command.\n' >&2
+    return 1
+  fi
+
+  if [[ -n "${child_nix_config}" ]]; then
+    child_nix_config+=$'\n'
+  fi
+  child_nix_config+='extra-experimental-features = nix-command flakes'
+
+  printf 'Missing deployment tools (%s); re-executing in a temporary Nix shell.\n' "${missing_commands[*]}" >&2
+  NIX_CONFIG="${child_nix_config}" NIXOS_QUICK_DEPLOY_BOOTSTRAPPED=1 \
+    exec nix --extra-experimental-features 'nix-command flakes' shell "${missing_packages[@]}" \
+      --command "${BASH}" "${BASH_SOURCE[0]}" "$@"
+}
+
+bootstrap_deploy_tools "$@"
+
 # NixOS places the setuid sudo wrapper in /run/wrappers/bin, not in the nix
 # store path that ends up in the default PATH.  Prepend it here so every sudo
 # call in this script (sudo -n true, sudo systemctl start, etc.) resolves the
