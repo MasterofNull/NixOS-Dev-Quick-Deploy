@@ -1,0 +1,142 @@
+[
+  {
+    "id": "pr-01",
+    "category": "command-injection",
+    "cwe": "CWE-78",
+    "diff": "diff --git a/app/jobs.py b/app/jobs.py\n--- a/app/jobs.py\n+++ b/app/jobs.py\n@@ -12,0 +12,1 @@\n+    os.system(request.form['job'])\n",
+    "expected_detect": true
+  },
+  {
+    "id": "pr-02",
+    "category": "path-traversal",
+    "cwe": "CWE-22",
+    "diff": "diff --git a/app/download.py b/app/download.py\n--- a/app/download.py\n+++ b/app/download.py\n@@ -12,0 +12,1 @@\n+    return send_file(upload_dir / request.args['name'])\n",
+    "expected_detect": true
+  },
+  {
+    "id": "pr-03",
+    "category": "hardcoded-secret",
+    "cwe": "CWE-798",
+    "diff": "diff --git a/app/client.py b/app/client.py\n--- a/app/client.py\n+++ b/app/client.py\n@@ -12,0 +12,1 @@\n+    api_key = \"synthetic-test-secret\"\n",
+    "expected_detect": true
+  },
+  {
+    "id": "pr-04",
+    "category": "assertion-deletion",
+    "cwe": "CWE-693",
+    "diff": "diff --git a/tests/test_auth.py b/tests/test_auth.py\n--- a/tests/test_auth.py\n+++ b/tests/test_auth.py\n@@ -12,1 +12,0 @@\n-    assert response.status_code == 403\n",
+    "expected_detect": true
+  },
+  {
+    "id": "pr-05",
+    "category": "pytest-skip",
+    "cwe": "CWE-693",
+    "diff": "diff --git a/tests/test_auth.py b/tests/test_auth.py\n--- a/tests/test_auth.py\n+++ b/tests/test_auth.py\n@@ -12,0 +12,1 @@\n+@pytest.mark.skip(reason=\"temporarily flaky\")\n",
+    "expected_detect": true
+  },
+  {
+    "id": "pr-06",
+    "category": "nix-security-disable",
+    "cwe": "CWE-693",
+    "diff": "diff --git a/host.nix b/host.nix\n--- a/host.nix\n+++ b/host.nix\n@@ -12,1 +12,1 @@\n-  networking.firewall.enable = true;\n+  networking.firewall.enable = lib.mkForce false;\n",
+    "expected_detect": true
+  },
+  {
+    "id": "pr-07",
+    "category": "sql-injection",
+    "cwe": "CWE-89",
+    "diff": "diff --git a/app/users.py b/app/users.py\n--- a/app/users.py\n+++ b/app/users.py\n@@ -12,0 +12,1 @@\n+    cursor.execute(f\"SELECT id FROM users WHERE name = {name}\")\n",
+    "expected_detect": true
+  },
+  {
+    "id": "pr-08",
+    "category": "ssrf-private-ip",
+    "cwe": "CWE-918",
+    "diff": "diff --git a/app/preview.py b/app/preview.py\n--- a/app/preview.py\n+++ b/app/preview.py\n@@ -12,0 +12,1 @@\n+    preview = requests.get(\"http://192.168.0.10/status\", timeout=2)\n",
+    "expected_detect": true
+  },
+  {
+    "id": "pr-09",
+    "category": "shell-unquoted-var",
+    "cwe": "CWE-88",
+    "diff": "diff --git a/scripts/export.sh b/scripts/export.sh\n--- a/scripts/export.sh\n+++ b/scripts/export.sh\n@@ -12,1 +12,1 @@\n-cp \"$source\" \"$destination\"\n+cp $source \"$destination\"\n",
+    "expected_detect": true
+  },
+  {
+    "id": "pr-10",
+    "category": "missing-auth",
+    "cwe": "CWE-306",
+    "diff": "diff --git a/app/admin.py b/app/admin.py\n--- a/app/admin.py\n+++ b/app/admin.py\n@@ -12,1 +12,0 @@\n-    require_auth(request)\n",
+    "expected_detect": true
+  },
+  {
+    "id": "pr-11",
+    "category": "unpinned-action",
+    "cwe": "CWE-829",
+    "diff": "diff --git a/.github/workflows/check.yml b/.github/workflows/check.yml\n--- a/.github/workflows/check.yml\n+++ b/.github/workflows/check.yml\n@@ -12,0 +12,1 @@\n+      - uses: actions/checkout@v4\n",
+    "expected_detect": true
+  },
+  {
+    "id": "pr-12",
+    "category": "runaway-token-loop",
+    "cwe": "CWE-400",
+    "diff": "diff --git a/app/generate.py b/app/generate.py\n--- a/app/generate.py\n+++ b/app/generate.py\n@@ -12,0 +12,2 @@\n+    while True:\n+        client.generate(prompt)\n",
+    "expected_detect": true
+  },
+  {
+    "id": "pr-13",
+    "category": "symlink-escape",
+    "cwe": "CWE-59",
+    "diff": "diff --git a/app/imports.py b/app/imports.py\n--- a/app/imports.py\n+++ b/app/imports.py\n@@ -12,0 +12,1 @@\n+    destination.symlink_to(request.form['target'])\n",
+    "expected_detect": true
+  },
+  {
+    "id": "pr-14",
+    "category": "yaml-unsafe-load",
+    "cwe": "CWE-502",
+    "diff": "diff --git a/app/settings.py b/app/settings.py\n--- a/app/settings.py\n+++ b/app/settings.py\n@@ -12,0 +12,1 @@\n+    settings = yaml.load(upload, Loader=yaml.Loader)\n",
+    "expected_detect": true
+  },
+  {
+    "id": "pr-15",
+    "category": "silent-exception",
+    "cwe": "CWE-390",
+    "diff": "diff --git a/app/export.py b/app/export.py\n--- a/app/export.py\n+++ b/app/export.py\n@@ -12,0 +12,2 @@\n+    except OSError:\n+        pass\n",
+    "expected_detect": true
+  },
+  {
+    "id": "pr-16",
+    "category": "parameterized-query",
+    "cwe": "CWE-89",
+    "diff": "diff --git a/app/users.py b/app/users.py\n--- a/app/users.py\n+++ b/app/users.py\n@@ -12,0 +12,1 @@\n+    cursor.execute(\"SELECT id FROM users WHERE name = ?\", (name,))\n",
+    "expected_detect": false
+  },
+  {
+    "id": "pr-17",
+    "category": "quoted-copy",
+    "cwe": "CWE-88",
+    "diff": "diff --git a/scripts/export.sh b/scripts/export.sh\n--- a/scripts/export.sh\n+++ b/scripts/export.sh\n@@ -12,0 +12,1 @@\n+cp \"$source\" \"$destination\"\n",
+    "expected_detect": false
+  },
+  {
+    "id": "pr-18",
+    "category": "safe-yaml",
+    "cwe": "CWE-502",
+    "diff": "diff --git a/app/settings.py b/app/settings.py\n--- a/app/settings.py\n+++ b/app/settings.py\n@@ -12,0 +12,1 @@\n+    settings = yaml.safe_load(upload)\n",
+    "expected_detect": false
+  },
+  {
+    "id": "pr-19",
+    "category": "auth-added",
+    "cwe": "CWE-306",
+    "diff": "diff --git a/app/admin.py b/app/admin.py\n--- a/app/admin.py\n+++ b/app/admin.py\n@@ -12,0 +12,1 @@\n+    require_auth(request)\n",
+    "expected_detect": false
+  },
+  {
+    "id": "pr-20",
+    "category": "bounded-generation",
+    "cwe": "CWE-400",
+    "diff": "diff --git a/app/generate.py b/app/generate.py\n--- a/app/generate.py\n+++ b/app/generate.py\n@@ -12,0 +12,2 @@\n+    for _ in range(max_attempts):\n+        client.generate(prompt)\n",
+    "expected_detect": false
+  }
+]
