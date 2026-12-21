@@ -3028,11 +3028,12 @@ bootstrap_preflight_tools_if_needed() {
   command -v nix >/dev/null 2>&1 || return 0
 
   local -a missing=()
-  for tool in git jq curl python3 lspci lsusb dmidecode; do
+  for tool in git jq curl python3 lspci lsusb dmidecode age-keygen sops; do
     if ! command -v "$tool" >/dev/null 2>&1; then
       case "$tool" in
         lspci) package=pciutils ;;
         lsusb) package=usbutils ;;
+        age-keygen) package=age ;;
         *) package="$tool" ;;
       esac
       missing+=("nixpkgs#${package}")

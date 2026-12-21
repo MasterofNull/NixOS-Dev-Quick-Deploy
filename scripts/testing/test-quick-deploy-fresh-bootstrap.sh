@@ -50,7 +50,7 @@ actual="$(
   bootstrap_preflight_tools_if_needed --host hptower --user 'test user'
 )"
 expected="$(printf '%s\n' --extra-experimental-features 'nix-command flakes' shell \
-  nixpkgs#jq nixpkgs#pciutils nixpkgs#usbutils nixpkgs#dmidecode \
+  nixpkgs#jq nixpkgs#pciutils nixpkgs#usbutils nixpkgs#dmidecode nixpkgs#age nixpkgs#sops \
   --command "$0" --host hptower --user 'test user')"
 [[ "$actual" == "$expected" ]]
 for flag in --help -h --version --self-check --list-phases --run-privileged-helper; do
