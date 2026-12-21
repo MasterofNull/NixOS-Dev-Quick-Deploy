@@ -460,6 +460,7 @@ let
 in {
   home.stateVersion = "25.11";
   programs.home-manager.enable = true;
+  programs.aqHerdr.enable = lib.mkDefault true;
 
   # ---- XDG user directories -----------------------------------------------
   xdg = {
@@ -580,6 +581,7 @@ in {
     wget
     curl
     socat
+    github-mcp-server # GitHub MCP server for Claude/Codex agent GitHub tool access
 
     # System inspection / modern CLI tools
     htop
@@ -758,9 +760,9 @@ in {
       gd = "git diff";
       gl = "git log --oneline --graph --decorate -20";
       # NixOS rebuild shortcuts — nrs runs preflight first (which now includes checkout check)
-      nrs = "scripts/governance/check-deploy-source.sh && scripts/governance/pre-rebuild-preflight.sh && sudo nixos-rebuild switch --flake .#hyperd-ai-dev";
-      nrb = "scripts/governance/check-deploy-source.sh && sudo nixos-rebuild boot --flake .#hyperd-ai-dev";
-      nrd = "sudo nixos-rebuild dry-build --flake .#hyperd-ai-dev";
+      nrs = "scripts/governance/check-deploy-source.sh && scripts/governance/pre-rebuild-preflight.sh && sudo nixos-rebuild switch --flake .#$(hostname)-ai-dev";
+      nrb = "scripts/governance/check-deploy-source.sh && sudo nixos-rebuild boot --flake .#$(hostname)-ai-dev";
+      nrd = "sudo nixos-rebuild dry-build --flake .#$(hostname)-ai-dev";
       # AI CLI tools. No alias named `continue`: it shadows the shell keyword, so an
       # interactive `for ...; do ... || continue; done` launched the Continue CLI (cn).
       # Agentic CLI Tools (Token-optimized)
@@ -814,7 +816,7 @@ in {
         local _repo="''${REPO:-.}"
         bash "$_repo/scripts/governance/check-deploy-source.sh" "$_repo" || return $?
         bash "$_repo/scripts/governance/check-checkout-fresh.sh" || return $?
-        sudo nixos-rebuild switch --flake "$_repo#hyperd-ai-dev"
+        sudo nixos-rebuild switch --flake "$_repo#$(hostname)-ai-dev"
       }
 
       # hms: home-manager switch with checkout freshness guard
@@ -822,7 +824,7 @@ in {
         local _repo="''${REPO:-.}"
         bash "$_repo/scripts/governance/check-deploy-source.sh" "$_repo" || return $?
         bash "$_repo/scripts/governance/check-checkout-fresh.sh" || return $?
-        home-manager switch --flake "$_repo#hyperd"
+        home-manager switch --flake "$_repo#${config.home.username}-$(hostname)"
       }
 
       # Phase 86 — HITL alert indicator
