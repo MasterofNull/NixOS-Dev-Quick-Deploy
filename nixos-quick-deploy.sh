@@ -123,7 +123,18 @@ ALLOW_GUI_SWITCH="${ALLOW_GUI_SWITCH:-true}"
 HOME_MANAGER_BACKUP_EXTENSION="${HOME_MANAGER_BACKUP_EXTENSION:-backup-$(date +%Y%m%d%H%M%S)}"
 REQUIRE_HOME_MANAGER_CLI="${REQUIRE_HOME_MANAGER_CLI:-false}"
 PREFER_NIX_RUN_HOME_MANAGER="${PREFER_NIX_RUN_HOME_MANAGER:-true}"
-HOME_MANAGER_NIX_RUN_REF="${HOME_MANAGER_NIX_RUN_REF:-github:nix-community/home-manager/release-26.11#home-manager}"
+resolve_home_manager_nix_run_ref() {
+  local hm_url=""
+  if [[ -f "${REPO_ROOT}/flake.nix" ]]; then
+    hm_url="$(sed -nE 's|.*"(github:nix-community/home-manager/[^"]+)".*|\1|p' "${REPO_ROOT}/flake.nix" | head -n 1)"
+  fi
+  if [[ -n "${hm_url}" ]]; then
+    printf '%s#home-manager\n' "${hm_url}"
+  else
+    printf '%s\n' "github:nix-community/home-manager/release-26.11#home-manager"
+  fi
+}
+HOME_MANAGER_NIX_RUN_REF="${HOME_MANAGER_NIX_RUN_REF:-$(resolve_home_manager_nix_run_ref)}"
 AI_SECRETS_BOOTSTRAP_STATUS="not-evaluated"
 SUDO_KEEPALIVE_PID=""
 AI_STACK_DATA_DIR="${AI_STACK_DATA_DIR:-/var/lib/ai-stack}"

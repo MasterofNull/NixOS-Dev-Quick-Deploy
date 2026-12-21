@@ -11,6 +11,7 @@ printf 'PASS: deployment script syntax\n'
 # Load only the functions under test so deployment side effects cannot run.
 source <(sed -n '
   /^configure_nix_experimental_features() {$/,/^}$/p
+  /^resolve_home_manager_nix_run_ref() {$/,/^}$/p
   /^bootstrap_preflight_tools_if_needed() {$/,/^}$/p
   /^ensure_new_host_scaffold() {$/,/^}$/p
 ' "$deploy")
@@ -75,3 +76,9 @@ printf '# local customization\n' > "$host/home.nix"
 ensure_new_host_scaffold
 [[ "$(cat "$host/home.nix")" == '# local customization' ]]
 printf 'PASS: fresh host scaffold and preservation on rerun\n'
+
+REPO_ROOT="$PWD"
+hm_from_flake="$(sed -nE 's|.*"(github:nix-community/home-manager/[^"]+)".*|\1|p' flake.nix | head -n 1)#home-manager"
+[[ "$(resolve_home_manager_nix_run_ref)" == "$hm_from_flake" ]]
+! rg -q '\b(userName|userEmail)\b' nix/hosts/_example/home.nix.sample scripts/governance/discover-system-facts.sh
+printf 'PASS: flake.nix Home Manager SSOT derivation and 26.11 template hygiene\n'
