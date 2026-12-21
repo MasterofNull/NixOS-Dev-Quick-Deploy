@@ -27,10 +27,10 @@ sections=(openssh pgvector openai-chatgpt continue-vsix max-ss-cyberpunk-theme l
 
 missing=()
 for f in "${pinned[@]}"; do
-  rg -qF "# pin: $f" "$MANIFEST" || missing+=("$f")
+  grep -qF "# pin: $f" "$MANIFEST" || missing+=("$f")
 done
 for s in "${sections[@]}"; do
-  rg -q "^\[$s\]\s*$" "$MANIFEST" || missing+=("section [$s]")
+  grep -qE "^\[$s\][[:space:]]*$" "$MANIFEST" || missing+=("section [$s]")
 done
 
 if ((${#missing[@]})); then

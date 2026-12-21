@@ -9,6 +9,7 @@ printf 'PASS: deployment script syntax\n'
 "$deploy" --self-check
 
 # Load only the functions under test so deployment side effects cannot run.
+# shellcheck disable=SC1090
 source <(sed -n '
   /^configure_nix_experimental_features() {$/,/^}$/p
   /^resolve_home_manager_nix_run_ref() {$/,/^}$/p

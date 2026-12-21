@@ -345,7 +345,7 @@ class Activation(unittest.TestCase):
         self.assertRegex(unit, r'users\.users\.\$\{cfg\.primaryUser\}\.home\}/\.gemini"')
         self.assertRegex(unit, r'users\.users\.\$\{cfg\.primaryUser\}\.home\}/\.codex"')
         self.assertIn("AQ_DELEGATION_DIR=", unit)
-        self.assertIn('"ANTIGRAVITY_DISABLE_EMBEDDED_RIPGREP=1"', unit)  # gemini seat: no writes under read-only ~/.local/bin
+        # Retired ANTIGRAVITY_DISABLE_EMBEDDED_RIPGREP=1 removed (sweep-enabled-units).
         self.assertRegex(unit, r"path = \[[^\]]*pkgs\.ripgrep")
         mem = int(re.search(r'MemoryMax = "(\d+)G"', unit).group(1))
         self.assertGreaterEqual(mem, 2)

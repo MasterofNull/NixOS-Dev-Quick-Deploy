@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 import yaml
 from fastapi import APIRouter
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -37,8 +39,9 @@ def _read_ratchet(root: Path) -> dict[str, Any]:
             "generated_at": data.get("generated_at"),
             "metrics": data.get("metrics") or {},
         }
-    except Exception as exc:
-        return {"available": False, "error": str(exc)}
+    except Exception:
+        logger.warning("Failed to read factory scorecard artifact", exc_info=True)
+        return {"available": False, "error": "read_failed"}
 
 
 def _read_workflow_dag(root: Path) -> dict[str, Any]:
@@ -57,8 +60,9 @@ def _read_workflow_dag(root: Path) -> dict[str, Any]:
             "worker_count": len(workers),
             "edge_count": len(edges),
         }
-    except Exception as exc:
-        return {"available": False, "error": str(exc)}
+    except Exception:
+        logger.warning("Failed to read factory scorecard artifact", exc_info=True)
+        return {"available": False, "error": "read_failed"}
 
 
 def _read_halt_state(halt_dir: Path) -> dict[str, Any]:
@@ -74,8 +78,9 @@ def _read_halt_state(halt_dir: Path) -> dict[str, Any]:
             "reason": data.get("reason"),
             "timestamp": data.get("timestamp"),
         }
-    except Exception as exc:
-        return {"available": False, "halted": False, "error": str(exc)}
+    except Exception:
+        logger.warning("Failed to read factory halt state", exc_info=True)
+        return {"available": False, "halted": False, "error": "read_failed"}
 
 
 def _read_taint_rules(root: Path) -> dict[str, Any]:
@@ -87,8 +92,9 @@ def _read_taint_rules(root: Path) -> dict[str, Any]:
         rules = data.get("rules") or []
         rule_ids = [r.get("id") for r in rules if isinstance(r, dict) and r.get("id")]
         return {"available": True, "rule_count": len(rule_ids), "rule_ids": rule_ids}
-    except Exception as exc:
-        return {"available": False, "rule_count": 0, "rule_ids": [], "error": str(exc)}
+    except Exception:
+        logger.warning("Failed to read factory taint rules", exc_info=True)
+        return {"available": False, "rule_count": 0, "rule_ids": [], "error": "read_failed"}
 
 
 def _read_calibration(root: Path) -> dict[str, Any]:
@@ -108,8 +114,9 @@ def _read_calibration(root: Path) -> dict[str, Any]:
             "poisoned_count": poisoned,
             "benign_count": benign,
         }
-    except Exception as exc:
-        return {"available": False, "total_fixtures": 0, "poisoned_count": 0, "benign_count": 0, "error": str(exc)}
+    except Exception:
+        logger.warning("Failed to read factory calibration fixtures", exc_info=True)
+        return {"available": False, "total_fixtures": 0, "poisoned_count": 0, "benign_count": 0, "error": "read_failed"}
 
 
 @router.get("/factory/scorecard")
