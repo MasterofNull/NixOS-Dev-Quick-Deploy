@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+"""Regression tests for ai-local-training-loop abstain-floor degradation."""
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path

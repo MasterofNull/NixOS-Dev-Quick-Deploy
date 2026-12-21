@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+"""Regression tests for S5 sandbox, prompt sanitizer, and aq-halt."""
 import json
 import os
 from pathlib import Path
