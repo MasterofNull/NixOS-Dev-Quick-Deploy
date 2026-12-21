@@ -933,8 +933,10 @@ let
     };
   };
 in {
-  imports = [../services/sota-factory-toolchain.nix];
-
+  imports = [
+    ../services/sota-factory-toolchain.nix
+    ../services/ai-sandbox.nix
+  ];
   config = lib.mkMerge [
     (lib.mkIf (roleEnabled && ai.models != []) {
       warnings = [

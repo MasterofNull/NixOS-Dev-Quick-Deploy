@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Persist and inspect the AI stack emergency halt independently of the queue."""
+try:  # aq-usage-hook
+    import importlib.util as _aqu, os as _aqo
+    _aqs = _aqu.spec_from_file_location("aq_usage", _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"))
+    _aqm = _aqu.module_from_spec(_aqs); _aqs.loader.exec_module(_aqm); _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+def digest(value):
+    return hashlib.sha256(encode(value)).hexdigest()
+
+
+def sync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def read_audit(path):
+    states = [{"active": False, "epoch": 0, "reason": "", "timestamp": None}]
+    states[0]["sha256"] = digest(states[0])
+    previous = None
+    try:
+        stream = path.open("rb")
+    except FileNotFoundError:
+        return states, previous
+    with stream:
+        for number, line in enumerate(stream, 1):
+            entry = json.loads(line)
+            checksum = entry.pop("entry_sha256")
+            state = entry["state"]
+            fields = {key: value for key, value in state.items() if key != "sha256"}
+            if (
+                not line.endswith(b"\n")
+                or entry["prev_sha256"] != previous
+                or checksum != digest(entry)
+                or state["sha256"] != digest(fields)
+                or state["epoch"] != number
+                or type(state["active"]) is not bool
+            ):
+                raise ValueError(f"invalid audit entry {number}")
+            states.append(state)
+            previous = checksum
+    return states, previous
+
+
+def run(args, directory):
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (directory / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        audit = directory / "halt-audit.jsonl"
+        snapshot = directory / "halt-state.json"
+        states, previous = read_audit(audit)
+        state = states[-1]
+        if snapshot.exists() and json.loads(snapshot.read_bytes()) not in states:
+            raise ValueError("state snapshot disagrees with audit history")
+
+        if args.command == "verify-audit":
+            print(f"Audit verified ({state['epoch']} entries)")
+            return 0
+
+        if args.command == "status":
+            if args.json:
+                print(encode(state).decode())
+            else:
+                print("halted" if state["active"] else "clear")
+            return 2 if state["active"] else 0
+
+        state = {
+            "active": args.command == "trigger",
+            "epoch": state["epoch"] + 1,
+            "reason": args.reason,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        state["sha256"] = digest(state)
+        entry = {"state": state, "prev_sha256": previous, "action": args.command}
+        if args.command == "reset":
+            entry["authorized_by"] = args.authorized_by
+        entry["entry_sha256"] = digest(entry)
+
+        # Commit the transition to the audit first. The snapshot can lag after a crash.
+        with audit.open("ab") as stream:
+            stream.write(encode(entry) + b"\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        sync_directory(directory)
+        temporary = directory / ".halt-state.json.tmp"
+        with temporary.open("wb") as stream:
+            stream.write(encode(state) + b"\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(snapshot)
+        sync_directory(directory)
+        return 0
+
+
+def nonblank(value):
+    if not value.strip():
+        raise argparse.ArgumentTypeError("value must contain non-whitespace characters")
+    return value
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("trigger").add_argument("--reason", required=True, type=nonblank)
+    commands.add_parser("status").add_argument("--json", action="store_true")
+    reset = commands.add_parser("reset")
+    reset.add_argument("--reason", required=True, type=nonblank)
+    reset.add_argument("--authorized-by", required=True, type=nonblank)
+    commands.add_parser("verify-audit")
+    args = parser.parse_args()
+    os.umask(0o077)
+    directory = Path(os.environ.get("AQ_HALT_STATE_DIR", "/var/lib/ai-stack/halt"))
+    try:
+        return run(args, directory)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        print(f"aq-halt: {error}", file=sys.stderr)
+        if args.command == "status":
+            if args.json:
+                print(json.dumps({"active": True, "error": str(error)}))
+            else:
+                print("halted (state unavailable)")
+            return 2
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
