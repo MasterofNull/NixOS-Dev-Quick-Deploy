@@ -10299,10 +10299,36 @@ async function updateMissionCockpitTelemetry() {
   }
 }
 
+async function loadFactoryScorecard() {
+  const setTxt = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  try {
+    const res = await fetch("/api/factory/scorecard", { cache: "no-store" });
+    if (!res.ok) return;
+    const d = await res.json();
+    const h = d.halt_state || {};
+    setTxt("fs-halt", h.available ? (h.halted ? `HALTED (e${h.epoch})` : `CLEAR (e${h.epoch})`) : "--");
+    const r = d.ratchet || {};
+    setTxt("fs-ratchet", r.available && r.metrics ? `${r.metrics.aq_qa_pass_count ?? "--"} pass` : "--");
+    const t = d.taint_rules || {};
+    setTxt("fs-taint", t.available ? `${t.rule_count} rules` : "--");
+    const c = d.calibration || {};
+    setTxt("fs-calibration", c.available ? `${c.poisoned_count}P / ${c.benign_count}B` : "--");
+    const g = d.workflow_dag || {};
+    setTxt("fs-dag", g.available ? `${g.stage_count} stages` : "--");
+  } catch (_) {
+    // Non-fatal scorecard fetch
+  }
+}
+
 // Initial cockpit sync and recurring ticker
 if (typeof window !== "undefined") {
   setTimeout(updateMissionCockpitTelemetry, 1500);
+  setTimeout(loadFactoryScorecard, 2000);
   setInterval(updateMissionCockpitTelemetry, 10000);
+  setInterval(loadFactoryScorecard, 30000);
 }
 
 // Global hotkeys for operator cockpit
