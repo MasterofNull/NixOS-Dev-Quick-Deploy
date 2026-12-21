@@ -15,9 +15,9 @@
   # Required for git commits.  Overrides the "NixOS User / user@localhost"
   # placeholders in nix/home/base.nix.
   # =========================================================================
-  programs.git = {
-    userName  = lib.mkDefault "Your Name";
-    userEmail = lib.mkDefault "you@example.com";
+  programs.git.settings = {
+    user.name  = lib.mkDefault "NixOS User";
+    user.email = lib.mkDefault "user@localhost";
   };
 
   # =========================================================================
