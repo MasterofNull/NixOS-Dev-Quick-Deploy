@@ -791,6 +791,21 @@
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },
     {
+      "id": "quick-deploy-fresh-bootstrap-test",
+      "cmd": "scripts/testing/test-quick-deploy-fresh-bootstrap.sh",
+      "paths": [
+        "nixos-quick-deploy.sh",
+        "nix/hosts/_example/**",
+        "scripts/testing/test-quick-deploy-fresh-bootstrap.sh",
+        "config/ci-checks.json"
+      ],
+      "needs": [
+        "bash",
+        "rg"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#syntax"
+    },
+    {
       "id": "mcp-integrity-unit-path-test",
       "cmd": "scripts/testing/test-mcp-integrity-unit-path.sh",
       "paths": [

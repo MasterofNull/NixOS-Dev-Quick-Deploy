@@ -36,6 +36,32 @@ if [[ -d /run/wrappers/bin ]]; then
   export PATH
 fi
 
+configure_nix_experimental_features() {
+  local line features=""
+  local feature_setting='^[[:blank:]]*(extra-)?experimental-features[[:blank:]]*=(.*)$'
+  while IFS= read -r line; do
+    line="${line%%#*}"
+    if [[ "$line" =~ $feature_setting ]]; then
+      if [[ -z "${BASH_REMATCH[1]}" ]]; then
+        features=""
+      fi
+      features+=" ${BASH_REMATCH[2]}"
+    fi
+  done <<< "${NIX_CONFIG:-}"
+
+  if [[ ! "$features" =~ (^|[[:space:]])nix-command([[:space:]]|$) ||
+        ! "$features" =~ (^|[[:space:]])flakes([[:space:]]|$) ]]; then
+    if [[ -n "${NIX_CONFIG:-}" ]]; then
+      NIX_CONFIG+=$'\nextra-experimental-features = nix-command flakes'
+    else
+      NIX_CONFIG='experimental-features = nix-command flakes'
+    fi
+  fi
+  export NIX_CONFIG
+}
+
+configure_nix_experimental_features
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -f "${SCRIPT_DIR}/flake.nix" && -d "${SCRIPT_DIR}/nix" ]]; then
   REPO_ROOT="${SCRIPT_DIR}"
@@ -1609,7 +1635,7 @@ resolve_host_from_flake_if_needed() {
 
 list_configuration_names() {
   local attrset="$1"
-  nix eval --json "${FLAKE_REF}#${attrset}" --apply 'x: builtins.attrNames x' 2>/dev/null \
+  nix --extra-experimental-features "nix-command flakes" eval --json "${FLAKE_REF}#${attrset}" --apply 'x: builtins.attrNames x' 2>/dev/null \
     | tr -d '[]\" ' | tr ',' ' '
 }
 
@@ -1622,7 +1648,7 @@ has_configuration_name() {
       ;;
     homeConfigurations)
       run_nix_eval_with_timeout \
-        nix eval --json \
+        nix --extra-experimental-features "nix-command flakes" eval --json \
         "${FLAKE_REF}#homeConfigurations.\"${target}\".activationPackage.type" \
         >/dev/null 2>&1
       ;;
@@ -2687,7 +2713,7 @@ verify_home_manager_cli_post_switch() {
   fi
 
   if [[ "${PREFER_NIX_RUN_HOME_MANAGER}" == "true" ]] && command -v nix >/dev/null 2>&1; then
-    if nix run --accept-flake-config "${HOME_MANAGER_NIX_RUN_REF}" -- --version >/dev/null 2>&1; then
+    if nix --extra-experimental-features "nix-command flakes" run --accept-flake-config "${HOME_MANAGER_NIX_RUN_REF}" -- --version >/dev/null 2>&1; then
       log "home-manager CLI is not in PATH yet. You can run it via: nix run --accept-flake-config ${HOME_MANAGER_NIX_RUN_REF} -- <args>"
       return 0
     fi
@@ -2710,7 +2736,7 @@ home_switch() {
   fi
 
   if [[ "${PREFER_NIX_RUN_HOME_MANAGER}" == "true" ]] && command -v nix >/dev/null 2>&1; then
-    if nix run --accept-flake-config "${HOME_MANAGER_NIX_RUN_REF}" -- switch -b "${HOME_MANAGER_BACKUP_EXTENSION}" --flake "${FLAKE_REF}#${hm_target}"; then
+    if nix --extra-experimental-features "nix-command flakes" run --accept-flake-config "${HOME_MANAGER_NIX_RUN_REF}" -- switch -b "${HOME_MANAGER_BACKUP_EXTENSION}" --flake "${FLAKE_REF}#${hm_target}"; then
       verify_home_manager_cli_post_switch
       return
     fi
@@ -2719,7 +2745,7 @@ home_switch() {
 
   local out_link
   out_link="/tmp/home-activation-${hm_target//[^a-zA-Z0-9_.-]/_}-$$"
-  nix build --out-link "$out_link" "${FLAKE_REF}#homeConfigurations.\"${hm_target}\".activationPackage"
+  nix --extra-experimental-features "nix-command flakes" build --out-link "$out_link" "${FLAKE_REF}#homeConfigurations.\"${hm_target}\".activationPackage"
   # home-manager CLI may be unavailable on fresh systems; mirror `-b <ext>` by
   # exporting HOME_MANAGER_BACKUP_EXT for direct activationPackage execution.
   HOME_MANAGER_BACKUP_EXT="${HOME_MANAGER_BACKUP_EXTENSION}" "${out_link}/activate"
@@ -2843,7 +2869,31 @@ EOF
   fi
 }
 
+ensure_new_host_scaffold() {
+  [[ "$HOST_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || die "Invalid hostname: ${HOST_NAME}"
+  local host_dir="${REPO_ROOT}/nix/hosts/${HOST_NAME}"
+  local example_dir="${REPO_ROOT}/nix/hosts/_example"
+  local hardware_source="${HOST_HARDWARE_CONFIG_SOURCE:-/etc/nixos/hardware-configuration.nix}"
+  local hardware_target="${host_dir}/hardware-configuration.nix"
+
+  [[ ! -e "${host_dir}/default.nix" && -f "${example_dir}/default.nix.sample" ]] || return 0
+  mkdir -p -- "$host_dir"
+  if [[ ! -e "${host_dir}/home.nix" && -f "${example_dir}/home.nix.sample" ]]; then
+    cp -- "${example_dir}/home.nix.sample" "${host_dir}/home.nix"
+  fi
+  if [[ ! -e "$hardware_target" && -f "$hardware_source" ]]; then
+    if [[ -r "$hardware_source" ]]; then
+      cp -- "$hardware_source" "$hardware_target"
+    else
+      run_privileged cp -- "$hardware_source" "$hardware_target"
+      run_privileged chown -- "$PRIMARY_USER" "$hardware_target"
+    fi
+  fi
+  cp -- "${example_dir}/default.nix.sample" "${host_dir}/default.nix"
+}
+
 run_discovery_step() {
+  ensure_new_host_scaffold
   if should_skip_discovery_by_cache; then
     log "Skipping hardware discovery (cache hit, TTL ${DISCOVERY_CACHE_TTL_SECONDS}s)"
     return 0
@@ -2964,6 +3014,37 @@ PYEOF
 
   mark_discovery_cache
 }
+
+bootstrap_preflight_tools_if_needed() {
+  [[ "${NIXOS_QUICK_DEPLOY_BOOTSTRAPPED:-}" != 1 ]] || return 0
+  local arg tool package
+  for arg in "$@"; do
+    case "$arg" in
+      --help|-h|--version|-V|version|--self-check|--list-phases|--run-privileged-helper)
+        return 0
+        ;;
+    esac
+  done
+  command -v nix >/dev/null 2>&1 || return 0
+
+  local -a missing=()
+  for tool in git jq curl python3 lspci lsusb dmidecode; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      case "$tool" in
+        lspci) package=pciutils ;;
+        lsusb) package=usbutils ;;
+        *) package="$tool" ;;
+      esac
+      missing+=("nixpkgs#${package}")
+    fi
+  done
+  if (( ${#missing[@]} > 0 )); then
+    export NIXOS_QUICK_DEPLOY_BOOTSTRAPPED=1
+    exec nix --extra-experimental-features "nix-command flakes" shell "${missing[@]}" --command "$0" "$@"
+  fi
+}
+
+bootstrap_preflight_tools_if_needed "$@"
 
 setup_ui
 
@@ -3921,6 +4002,8 @@ run_preflight_phase() {
   section "Preflight Validation"
   if [[ "${RUN_DISCOVERY}" == true ]]; then
     run_timed_step "Hardware Discovery" run_discovery_step
+  else
+    ensure_new_host_scaffold
   fi
 
   prepare_filtered_flake_projection

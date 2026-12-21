@@ -689,6 +689,7 @@ jobs:
             --only delegate-to-claude-lifecycle-test \
             --only qa-provider-probe-lifecycle-test \
             --only tier0-qa-admission-test \
+            --only quick-deploy-fresh-bootstrap-test \
             --only mcp-integrity-unit-path-test \
             --only sweep-dashboard-test \
             --only tests-misc-i-m \
