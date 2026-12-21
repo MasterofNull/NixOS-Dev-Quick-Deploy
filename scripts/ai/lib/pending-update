@@ -11,9 +11,12 @@ Usage:
   pending-update partial-success ID
   pending-update cancelled ID
   pending-update list
+  pending-update reap [--max-age-hours N]
 """
 
+import argparse
 import json
+import math
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,12 +41,39 @@ def _load() -> dict:
     return {"in_flight": [], "updated_at": ""}
 
 
-_MAX_COMPLETED = 750   # max completed/failed entries to retain in PENDING.json
+_MAX_COMPLETED = 100   # max finished entries to retain in PENDING.json
+_STALE_RUNNING_MAX_AGE_HOURS = 24
 _MAX_HANDOFF_LINES = 300  # max delegation tracking lines to retain in HANDOFF.md
 
 
-def _decay(data: dict) -> dict:
-    """Cap completed/failed tasks at _MAX_COMPLETED (newest first). Never drops running tasks."""
+def reap_stale_running(
+    data: dict, *, now: datetime | None = None,
+    max_age_hours: float = _STALE_RUNNING_MAX_AGE_HOURS,
+) -> int:
+    """Expire running tasks with a stale or invalid dispatch timestamp."""
+    now = now or datetime.now(timezone.utc)
+    expired_at = now.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    reaped = 0
+    for task in data.get("in_flight", []):
+        if task.get("status") != "running":
+            continue
+        try:
+            dispatched_at = datetime.fromisoformat(task["dispatched_at"].replace("Z", "+00:00"))
+            age_hours = (now - dispatched_at).total_seconds() / 3600
+        except (AttributeError, KeyError, TypeError, ValueError):
+            pass
+        else:
+            if age_hours <= max_age_hours:
+                continue
+        task["status"] = "expired"
+        task["expired_at"] = expired_at
+        reaped += 1
+    return reaped
+
+
+def _decay(data: dict, *, max_age_hours: float = _STALE_RUNNING_MAX_AGE_HOURS) -> dict:
+    """Expire stale tasks before retaining active tasks and the newest finished entries."""
+    reap_stale_running(data, max_age_hours=max_age_hours)
     running = [t for t in data.get("in_flight", []) if t.get("status") == "running"]
     finished = [t for t in data.get("in_flight", []) if t.get("status") != "running"]
     # Keep the most recent finished entries
@@ -64,8 +94,8 @@ def _decay_handoff() -> None:
     _HANDOFF.write_text("\n".join(static_lines + trimmed) + "\n")
 
 
-def _save(data: dict) -> None:
-    data = _decay(data)
+def _save(data: dict, *, max_age_hours: float = _STALE_RUNNING_MAX_AGE_HOURS) -> None:
+    data = _decay(data, max_age_hours=max_age_hours)
     data["updated_at"] = _now()
     _PENDING.parent.mkdir(parents=True, exist_ok=True)
     _PENDING.write_text(json.dumps(data, indent=2) + "\n")
@@ -142,6 +172,18 @@ def main() -> None:
 
     elif cmd == "list":
         cmd_list()
+
+    elif cmd == "reap":
+        parser = argparse.ArgumentParser(prog="pending-update reap")
+        parser.add_argument("--max-age-hours", type=float, default=_STALE_RUNNING_MAX_AGE_HOURS)
+        args = parser.parse_args(sys.argv[2:])
+        if not math.isfinite(args.max_age_hours) or args.max_age_hours < 0:
+            parser.error("--max-age-hours must be finite and non-negative")
+        data = _load()
+        before = sum(t.get("status") == "running" for t in data.get("in_flight", []))
+        _save(data, max_age_hours=args.max_age_hours)
+        after = sum(t.get("status") == "running" for t in data["in_flight"])
+        print(f"Reaped {before - after} stale running tasks.")
 
     else:
         print(f"Unknown command: {cmd}", file=sys.stderr)
