@@ -57,6 +57,11 @@ if [[ "${#changed_files[@]}" -eq 0 && "${#missing_files[@]}" -eq 0 ]]; then
     echo "[mcp-integrity] ERROR: baseline $BASELINE_FILE is empty or malformed (verified=$verified malformed=$malformed) - integrity NOT verified (regenerate with scripts/security/update-mcp-integrity-baseline.sh as root)" >&2
     exit 2
   fi
+  state_dir="${STATE_DIRECTORY:-${ALERT_DIR%/*}}"
+  if [[ -n "$state_dir" && -d "$state_dir" && -w "$state_dir" ]]; then
+    printf '{"timestamp":"%s","file_count":%d,"status":"pass"}\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$verified" 2>/dev/null > "$state_dir/last-pass.json" || true
+  fi
   echo "[mcp-integrity] PASS — all $verified source files match baseline"
   exit 0
 fi

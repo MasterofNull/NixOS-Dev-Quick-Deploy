@@ -2897,7 +2897,6 @@ in {
             "AQ_DELEGATION_DIR=${mutableOptimizerDir}/prsi/delegation"
             # The gemini CLI (~/.local/bin/agy) otherwise extracts/links its embedded ripgrep under the read-only
             # home (~/.cache, ~/.local/bin/vendor/ripgrep) and fails; with this set it uses the `rg` on PATH.
-            "ANTIGRAVITY_DISABLE_EMBEDDED_RIPGREP=1"
             "PRSI_ACTION_QUEUE_PATH=${mutableOptimizerDir}/prsi/action-queue.json"
             "PRSI_ACTIONS_LOG_PATH=${mutableLogDir}/prsi-actions.jsonl"
             "PRSI_POLICY_FILE=${cfg.mcpServers.repoPath}/config/runtime-prsi-policy.json"
