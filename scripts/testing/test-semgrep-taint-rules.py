@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Check the AQ OS taint configuration and its synthetic fixtures."""
 
 import json

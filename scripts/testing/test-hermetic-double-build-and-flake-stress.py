@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Exercise the verification CLI without building a Nix closure."""
 
 import json

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Check the AQ-OS factory layout and its declarative security constraints."""
 
 import re

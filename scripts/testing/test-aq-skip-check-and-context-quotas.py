@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Exercise the review classifier and context packet through their CLI entry points."""
 
 import json

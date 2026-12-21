@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Exercise the ratchet and calibration through their command-line entry points."""
 
 import json
