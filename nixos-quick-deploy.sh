@@ -123,7 +123,7 @@ ALLOW_GUI_SWITCH="${ALLOW_GUI_SWITCH:-true}"
 HOME_MANAGER_BACKUP_EXTENSION="${HOME_MANAGER_BACKUP_EXTENSION:-backup-$(date +%Y%m%d%H%M%S)}"
 REQUIRE_HOME_MANAGER_CLI="${REQUIRE_HOME_MANAGER_CLI:-false}"
 PREFER_NIX_RUN_HOME_MANAGER="${PREFER_NIX_RUN_HOME_MANAGER:-true}"
-HOME_MANAGER_NIX_RUN_REF="${HOME_MANAGER_NIX_RUN_REF:-github:nix-community/home-manager/release-25.11#home-manager}"
+HOME_MANAGER_NIX_RUN_REF="${HOME_MANAGER_NIX_RUN_REF:-github:nix-community/home-manager/release-26.11#home-manager}"
 AI_SECRETS_BOOTSTRAP_STATUS="not-evaluated"
 SUDO_KEEPALIVE_PID=""
 AI_STACK_DATA_DIR="${AI_STACK_DATA_DIR:-/var/lib/ai-stack}"
@@ -280,7 +280,7 @@ Environment overrides:
                             Require home-manager command in PATH (disable fallback paths)
   PREFER_NIX_RUN_HOME_MANAGER=true
                             Try `nix run` home-manager before activation fallback when CLI missing
-  HOME_MANAGER_NIX_RUN_REF=github:nix-community/home-manager/release-25.11#home-manager
+  HOME_MANAGER_NIX_RUN_REF=github:nix-community/home-manager/release-26.11#home-manager
                             Flake ref used for nix-run Home Manager fallback
   POST_FLIGHT_MODE=declarative
                             Post-flight behavior: declarative|inline|both
