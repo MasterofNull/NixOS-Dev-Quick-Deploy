@@ -3593,57 +3593,55 @@ prompt_model_selection() {
   local download_chat=false
   local download_embed=false
 
-  if [[ "$new_chat_key" != "$current_chat_key" ]]; then
-    if [[ -n "$new_chat_key" && "$new_chat_key" != "none" && "$new_chat_key" != "null" ]]; then
-      download_chat=true
-      log "→ Chat model changed: ${current_chat_key:-none} → $new_chat_key — will download"
-    else
-      log "  Chat model removed from config"
-    fi
-  else
-    # Same model — check if file is already on disk
-    local chat_info=""
-    if [[ -n "$new_chat_key" ]]; then
-      chat_info="${MODEL_CATALOG_CHAT[$new_chat_key]:-}"
-    fi
+  _model_file_on_disk() {
+    local p="$1"
+    [[ -n "$p" ]] || return 1
+    [[ -s "$p" ]] && return 0
+    run_privileged test -s "$p" 2>/dev/null
+  }
+
+  if [[ -n "$new_chat_key" && "$new_chat_key" != "none" && "$new_chat_key" != "null" ]]; then
+    local chat_info="${MODEL_CATALOG_CHAT[$new_chat_key]:-}"
     if [[ -n "$chat_info" ]]; then
       local chat_file="${chat_info#*|}"; chat_file="${chat_file%%|*}"
-      if [[ -f "/var/lib/llama-cpp/models/$chat_file" ]]; then
+      if _model_file_on_disk "/var/lib/llama-cpp/models/$chat_file"; then
         log "  Chat model already on disk at $chat_file — skipping download"
       else
         download_chat=true
-        log "  Chat model file missing — will download"
+        if [[ "$new_chat_key" != "$current_chat_key" ]]; then
+          log "→ Chat model changed: ${current_chat_key:-none} → $new_chat_key — will download"
+        else
+          log "  Chat model file missing — will download"
+        fi
       fi
     else
       log "  Chat model key unresolved — leaving current on-disk model unchanged"
     fi
+  elif [[ "$new_chat_key" != "$current_chat_key" ]]; then
+    log "  Chat model removed from config"
   fi
 
-  if [[ "$new_embed_key" != "$current_embed_key" ]]; then
-    if [[ -n "$new_embed_key" && "$new_embed_key" != "none" && "$new_embed_key" != "null" ]]; then
-      download_embed=true
-      log "→ Embedding model changed: ${current_embed_key:-none} → $new_embed_key — will download"
-    else
-      log "  Embedding model removed from config"
-    fi
-  else
-    local embed_info=""
-    if [[ -n "$new_embed_key" ]]; then
-      embed_info="${MODEL_CATALOG_EMBED[$new_embed_key]:-}"
-    fi
+  if [[ -n "$new_embed_key" && "$new_embed_key" != "none" && "$new_embed_key" != "null" ]]; then
+    local embed_info="${MODEL_CATALOG_EMBED[$new_embed_key]:-}"
     if [[ -n "$embed_info" ]]; then
       local embed_file="${embed_info#*|}"; embed_file="${embed_file%%|*}"
       local embed_dest=""
       embed_dest="$(embed_model_store_path "$embed_file")"
-      if [[ -f "$embed_dest" ]]; then
+      if _model_file_on_disk "$embed_dest" || _model_file_on_disk "/var/lib/llama-cpp/models/$embed_file"; then
         log "  Embedding model already on disk at $(basename "$embed_dest") — skipping download"
       else
         download_embed=true
-        log "  Embedding model file missing — will download"
+        if [[ "$new_embed_key" != "$current_embed_key" ]]; then
+          log "→ Embedding model changed: ${current_embed_key:-none} → $new_embed_key — will download"
+        else
+          log "  Embedding model file missing — will download"
+        fi
       fi
     else
       log "  Embedding model key unresolved — leaving current on-disk model unchanged"
     fi
+  elif [[ "$new_embed_key" != "$current_embed_key" ]]; then
+    log "  Embedding model removed from config"
   fi
 
   echo ""
