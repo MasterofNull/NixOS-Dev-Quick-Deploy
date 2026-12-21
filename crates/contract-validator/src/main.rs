@@ -1,6 +1,7 @@
 mod boundaries;
 mod contracts;
 mod decisions;
+mod factory_contracts;
 mod guard;
 mod json;
 mod registry;
@@ -123,6 +124,29 @@ fn guard_subcommand(args: &[String]) -> Result<Option<(Option<String>, usize)>, 
 }
 
 fn run_cli(args: Vec<String>) -> Result<String, Vec<String>> {
+    match args.first().map(String::as_str) {
+        Some("validate-factory-contract") if args.len() == 2 => {
+            let input = std::io::read_to_string(std::io::stdin())
+                .map_err(|err| vec![format!("cannot read contract: {err}")])?;
+            factory_contracts::validate(&args[1], &input).map_err(|err| vec![err])?;
+            return Ok("valid".to_string());
+        }
+        Some("classify-paths") => {
+            let paths: Vec<_> = args[1..].iter().map(String::as_str).collect();
+            return Ok(factory_contracts::classify_paths(&paths).to_string());
+        }
+        Some("check-test-tampering") if args.len() == 2 => {
+            let diff = std::io::read_to_string(std::io::stdin())
+                .map_err(|err| vec![format!("cannot read diff: {err}")])?;
+            factory_contracts::check_diff_for_test_tampering(&diff, &args[1])?;
+            return Ok("no test tampering detected".to_string());
+        }
+        Some("validate-factory-contract" | "check-test-tampering") => {
+            return Err(vec![format!("{} requires exactly one argument", args[0])]);
+        }
+        _ => {}
+    }
+
     // Capability probe that reads no registry: a binary without the guard subcommands rejects this flag.
     if args.first().map(String::as_str) == Some("--guard-version") {
         return Ok("contract-guard 1".to_string());
