@@ -933,6 +933,7 @@ let
     };
   };
 in {
+  imports = [ ../services/ai-sandbox.nix ];
   config = lib.mkMerge [
     (lib.mkIf (roleEnabled && ai.models != []) {
       warnings = [
