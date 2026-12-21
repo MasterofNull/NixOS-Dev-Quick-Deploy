@@ -42,6 +42,8 @@ STATUSES = {
     "running",
     "succeeded",
     "failed",
+    "cancelled",
+    "error",
     "blocked",
     "skipped",
     "no_data",
@@ -148,7 +150,7 @@ def make_event(
         "model": model,
         "tool_name": tool_name,
         "spec": _normalize_spec(spec),
-        "tokens": _normalize_tokens(tokens),
+        "tokens": _normalize_tokens(tokens, status),
         "cost": _normalize_cost(cost),
         "artifact": _normalize_artifact(artifact),
         "producer_evidence": dict(producer_evidence or {}),
@@ -174,7 +176,7 @@ def _normalize_spec(spec: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def _normalize_tokens(tokens: dict[str, Any] | None) -> dict[str, Any]:
+def _normalize_tokens(tokens: dict[str, Any] | None, status: str) -> dict[str, Any]:
     tokens = dict(tokens or {})
     total = tokens.get("total")
     if total is None:
@@ -185,6 +187,12 @@ def _normalize_tokens(tokens: dict[str, Any] | None) -> dict[str, Any]:
     accepted = tokens.get("accepted_artifact")
     if useful_ratio is None and isinstance(accepted, int) and isinstance(total, int) and total > 0:
         useful_ratio = round(min(max(accepted / total, 0), 1), 4)
+    if accepted is None:
+        output = tokens.get("output")
+        if status == "succeeded" and isinstance(output, int) and output > 0:
+            accepted = output
+        elif total is not None and status in ("failed", "cancelled", "error"):
+            accepted = 0
     return {
         "input": tokens.get("input"),
         "output": tokens.get("output"),

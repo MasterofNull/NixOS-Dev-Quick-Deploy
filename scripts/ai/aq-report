@@ -8168,6 +8168,9 @@ def useful_token_metrics(since_dt: Optional[datetime] = None) -> Dict[str, Any]:
     final_output_tokens = 0
     accepted_artifact_tokens = 0
     rework_tokens = 0
+    has_accepted_attribution = False
+    terminal_total = 0
+    successful_output = 0
     useful_ratios: List[float] = []
 
     for ev in token_events:
@@ -8177,17 +8180,29 @@ def useful_token_metrics(since_dt: Optional[datetime] = None) -> Dict[str, Any]:
         tool_output_tokens += tok.get("tool_output") or 0
         final_output_tokens += tok.get("output") or 0
         accepted_artifact_tokens += tok.get("accepted_artifact") or 0
+        if tok.get("accepted_artifact") is not None:
+            has_accepted_attribution = True
+        event_total = tok.get("total") or 0
+        status = ev.get("status")
+        if event_total > 0 and status in ("succeeded", "failed", "cancelled", "error"):
+            terminal_total += event_total
+            if status == "succeeded":
+                successful_output += tok.get("output") or event_total
         rework_tokens += tok.get("rework") or 0
         if tok.get("useful_ratio") is not None:
             useful_ratios.append(tok["useful_ratio"])
 
-    # Derive aggregate useful_ratio if per-event ratios exist
     aggregate_useful_ratio: Optional[float] = None
     if useful_ratios:
         aggregate_useful_ratio = round(sum(useful_ratios) / len(useful_ratios), 4)
-    elif total_tokens > 0 and accepted_artifact_tokens > 0:
+    elif total_tokens > 0 and has_accepted_attribution:
         aggregate_useful_ratio = round(
             min(max(accepted_artifact_tokens / total_tokens, 0), 1), 4
+        )
+
+    elif terminal_total > 0:
+        aggregate_useful_ratio = round(
+            min(max(successful_output / terminal_total, 0), 1), 4
         )
 
     # Waste buckets: sum payload fields named for waste types when present
