@@ -24,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 
 def _service_state(unit: str) -> tuple[bool, str]:
     """Return (is_enabled, active_state) so crashed enabled units fail instead of skipping."""
+    enabled = False
     try:
         en = subprocess.run(
             ["systemctl", "is-enabled", unit],
@@ -32,6 +33,9 @@ def _service_state(unit: str) -> tuple[bool, str]:
             timeout=5,
         )
         enabled = en.returncode == 0 or en.stdout.strip() in ("enabled", "static", "linked")
+    except Exception:
+        return False, "error"
+    try:
         act = subprocess.run(
             ["systemctl", "is-active", unit],
             capture_output=True,
@@ -41,7 +45,7 @@ def _service_state(unit: str) -> tuple[bool, str]:
         state = (act.stdout or "").strip() or "unknown"
         return enabled, state
     except Exception:
-        return False, "error"
+        return enabled, "error"
 
 
 def _service_active(unit: str) -> bool:

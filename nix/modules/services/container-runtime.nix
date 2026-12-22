@@ -34,15 +34,16 @@ let
           "--uts=",
           "--ipc=",
           "--cgroupns=",
-          "--net=host",
-          "--network=host",
+          "--net=",
+          "--network=",
           "--volume-driver",
           "--volumes-from",
           "--mount-host",
       )
       BLOCKED_FLAGS_EXACT = {
           "--privileged", "--cap-add", "--device", "--security-opt",
-          "--userns", "--pid", "--uts", "--ipc", "--cgroupns", "--volumes-from",
+          "--userns", "--pid", "--uts", "--ipc", "--cgroupns",
+          "--net", "--network", "--volumes-from",
       }
 
       def check_host_path(raw: str) -> None:
