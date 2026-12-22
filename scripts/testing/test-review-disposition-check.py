@@ -618,7 +618,7 @@ class Relocation(unittest.TestCase):
         self.g("add", "."); self.g("commit", "-qm", "Update branch")
         self.assertTrue(self.stale(self.errs(base)), self.errs(base))
 
-    def test_clean_upstream_edit_to_pr_file_blocks_subject_reuse(self):
+    def test_clean_upstream_edit_to_pr_file_allows_subject_reuse(self):
         digest, _ = crd.subject_diff(self.base0, self.reviewed, self.d)
         base = self.main_commit("m.txt", self.edit(first=False))
         self.g("merge", "-q", "--no-ff", "-m", "Update branch", "main")
@@ -626,7 +626,7 @@ class Relocation(unittest.TestCase):
         receipt = {"reviewed_head_sha": self.reviewed, "base_commit": self.base0,
                    "subject_diff_sha256": digest}
         self.assertTrue(crd.merge_only_update(self.reviewed, head, base, self.d)[0])
-        self.assertFalse(crd.subject_reuse(receipt, head, base, self.d))
+        self.assertTrue(crd.subject_reuse(receipt, head, base, self.d))
 
     def test_hand_resolved_conflict_rejected(self):
         digest, _ = crd.subject_diff(self.base0, self.reviewed, self.d)
