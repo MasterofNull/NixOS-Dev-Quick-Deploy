@@ -27,7 +27,7 @@ ARTIFACTS = (
 )
 SENSITIVE = re.compile(
     r"BEGIN[^\r\n]*PRIVATE KEY"
-    r"|(?:ghp_|sk-|AIza|AKIA)[A-Za-z0-9_-]+"
+    r"|(?<![A-Za-z0-9_-])(?:ghp_|sk-|AIza|AKIA)[A-Za-z0-9_-]{16,}"
     r"|/home/[^/\s\"']+"
 )
 
