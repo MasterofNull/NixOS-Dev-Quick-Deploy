@@ -1,0 +1,21 @@
+{
+  "schema": 2,
+  "pr": 984,
+  "reviewed_head_sha": "85442354643a977e3fa42c913c66ad641b28daf8",
+  "run_id": "gemini-20261221-163426-r6moxd",
+  "reviewer_lane": "gemini",
+  "author_lane": "codex",
+  "verdict": "PASS_WITH_FOLLOWUPS",
+  "reviewer_instance": "Simurg@gemini/unknown#gemini-2",
+  "author_instance": "Simurg@codex/unknown",
+  "output_file": ".agents/delegation/outputs/gemini-20261221-163426-r6moxd.log",
+  "output_sha256": "90d60808107b45be0fe002d629e3bb65976717dd7daae39ed088febcac1da53a",
+  "output_bytes": 2997,
+  "registry_output_sha256": "90d60808107b45be0fe002d629e3bb65976717dd7daae39ed088febcac1da53a",
+  "created_at": "2026-12-22T00:43:01Z",
+  "repo": "MasterofNull/NixOS-Dev-Quick-Deploy",
+  "policy_version": "review-receipts/1",
+  "tree": "b1c9797fe5181bed8cadeb0572f24a882461e863",
+  "base_commit": "3b18e251b59f2c29dcf8f665fae004334219d789",
+  "subject_diff_sha256": "fd5b36b59a0feb3887044900ed8e096cdef70a51d3bd7d7048ca5a1d970c68fb"
+}
