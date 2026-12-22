@@ -1,3 +1,5 @@
+#![cfg_attr(test, allow(clippy::assert_is_empty))]
+
 mod boundaries;
 mod contracts;
 mod decisions;

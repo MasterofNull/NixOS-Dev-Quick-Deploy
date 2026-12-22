@@ -640,13 +640,13 @@
           (python3.withPackages (ps:
             with ps; [
               bandit
-              safety
+              pip-audit
             ]))
         ];
         shellHook = ''
           export SECURITY_DOMAIN_SHELL=1
           export AIDB_NAMESPACE=security-findings
-          echo "security-systems shell: semgrep, trivy, shellcheck, cppcheck, bandit, safety"
+          echo "security-systems shell: semgrep, trivy, shellcheck, cppcheck, bandit, pip-audit"
           echo "AIDB namespace: security-findings | Route: remote-reasoning (policy) / local-tool-calling (scans)"
         '';
       };
@@ -922,7 +922,7 @@
             with ps; [
               # Security
               bandit
-              safety
+              pip-audit
               # Data / ML
               pandas
               sqlalchemy

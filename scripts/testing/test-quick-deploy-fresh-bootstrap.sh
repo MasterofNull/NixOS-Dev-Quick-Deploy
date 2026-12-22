@@ -35,7 +35,7 @@ for call in \
   'run --accept-flake-config "${HOME_MANAGER_NIX_RUN_REF}" -- --version' \
   'run --accept-flake-config "${HOME_MANAGER_NIX_RUN_REF}" -- switch' \
   'build --out-link "$out_link"'; do
-  rg -Fq -- "$flags $call" "$deploy"
+  grep -Fq -- "$flags $call" "$deploy"
 done
 printf 'PASS: NIX_CONFIG export and five explicit Nix feature flags\n'
 
@@ -81,5 +81,5 @@ printf 'PASS: fresh host scaffold and preservation on rerun\n'
 REPO_ROOT="$PWD"
 hm_from_flake="$(sed -nE 's|.*"(github:nix-community/home-manager/[^"]+)".*|\1|p' flake.nix | head -n 1)#home-manager"
 [[ "$(resolve_home_manager_nix_run_ref)" == "$hm_from_flake" ]]
-! rg -q '\b(userName|userEmail)\b' nix/hosts/_example/home.nix.sample scripts/governance/discover-system-facts.sh
+! grep -qE '(^|[^[:alnum:]_])(userName|userEmail)([^[:alnum:]_]|$)' nix/hosts/_example/home.nix.sample scripts/governance/discover-system-facts.sh
 printf 'PASS: flake.nix Home Manager SSOT derivation and 26.11 template hygiene\n'

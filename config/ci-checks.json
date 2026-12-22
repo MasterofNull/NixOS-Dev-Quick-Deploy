@@ -812,8 +812,7 @@
         "config/ci-checks.json"
       ],
       "needs": [
-        "bash",
-        "rg"
+        "bash"
       ],
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },

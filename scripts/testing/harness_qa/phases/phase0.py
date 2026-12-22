@@ -3935,25 +3935,30 @@ def _check_graphrag(ctx: RunContext) -> list[CheckResult]:
         else:
             results.append(passed(4, "63.3", "rag_augmentor.graph_augment() (knowledge_lookup + systems_software gates)"))
 
-    # 63.4 — NixOS impermanence: option declared + host-class wired
-    if not host_class.exists():
-        results.append(failed(4, "63.4", "impermanence host-class config", "p14s-amd-ai-workstation.nix missing"))
+    # 63.4 — NixOS impermanence: option declared + ai-dev profile wired
+    ai_dev_profile = REPO_ROOT / "nix/modules/profiles/ai-dev.nix"
+    if not ai_dev_profile.exists():
+        results.append(failed(4, "63.4", "impermanence host-class config", "ai-dev.nix missing"))
     else:
-        text = host_class.read_text()
+        ai_dev_text = ai_dev_profile.read_text()
         checks = {
-            "environment.persistence block": "environment.persistence" in text,
-            "/var/lib/ai-stack in persist": "/var/lib/ai-stack" in text,
-            "/var/lib/nixos-system-dashboard in persist": "/var/lib/nixos-system-dashboard" in text,
-            "impermanence.enable guard": "impermanence.enable" in text,
-            "hideMounts": "hideMounts" in text,
+            "environment.persistence block": "environment.persistence" in ai_dev_text,
+            "/var/lib/ai-stack in persist": "/var/lib/ai-stack" in ai_dev_text,
+            "/var/lib/nixos-system-dashboard in persist": "/var/lib/nixos-system-dashboard" in ai_dev_text,
+            "impermanence.enable guard": "impermanence.enable" in ai_dev_text,
+            "hideMounts": "hideMounts" in ai_dev_text,
         }
         missing = [k for k, v in checks.items() if not v]
         if missing:
             results.append(failed(4, "63.4", "impermanence host-class", f"missing: {', '.join(missing)}"))
         else:
             # /persist not required to exist here — it's a nixos-rebuild gate
-            results.append(passed(4, "63.4", "impermanence declared in host-class (enable-flag guarded, /persist optional)"))
+            results.append(passed(4, "63.4", "impermanence declared in ai-dev profile (enable-flag guarded, /persist optional)"))
 
+    if not host_class.exists():
+        results.append(failed(4, "63.5", "GL9750 microSD quirk", "p14s-amd-ai-workstation.nix missing"))
+    else:
+        text = host_class.read_text()
         # 63.5 — GL9750 microSD data-integrity workaround stays host-class scoped.
         if text.count('"sdhci.debug_quirks=0x60"') != 1:
             results.append(failed(4, "63.5", "P14s GL9750 microSD quirk", "expected one host-scoped sdhci.debug_quirks=0x60"))

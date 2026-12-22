@@ -17,7 +17,7 @@ pinned=()
 while IFS= read -r f; do
   pinned+=("$f")
 done < <(
-  { rg -l '^\s*(version|rev|tag)\s*=\s*"' nix/pkgs --glob '*.nix' | xargs -r rg -l 'fetchFromGitHub|fetchurl|fetchgit|fetchTree'
+  { grep -rlE '^[[:space:]]*(version|rev|tag)[[:space:]]*=[[:space:]]*"' nix/pkgs --include='*.nix' | xargs -r grep -lE 'fetchFromGitHub|fetchurl|fetchgit|fetchTree'
     printf '%s\n' nix/overlays/security-fixes.nix nix/pins/llama-cpp.json nix/home/base.nix
   } | sort -u
 )
