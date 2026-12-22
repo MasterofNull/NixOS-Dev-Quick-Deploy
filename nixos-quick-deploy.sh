@@ -95,6 +95,7 @@ RUN_READINESS_ANALYSIS=true
 RUN_AI_SECRETS_BOOTSTRAP=true
 FORCE_AI_SECRETS_BOOTSTRAP=false
 SKIP_MODEL_SELECTION="${SKIP_MODEL_SELECTION:-false}"
+SKIP_MODEL_DOWNLOAD="${SKIP_MODEL_DOWNLOAD:-false}"
 ENFORCE_PRE_DEPLOY_DRY_RUN=true
 ENFORCE_PRE_DEPLOY_HOME_DRY_RUN=true
 PRE_DEPLOY_PREFLIGHT_ONLY=false
@@ -214,6 +215,7 @@ Options:
   --skip-flatpak-sync     Skip declarative Flatpak profile sync
   --skip-readiness-check  Skip bootstrap/deploy readiness analysis preflight
   --skip-model-selection  Keep current model selections; do not prompt in Phase 1
+  --skip-model-download   Skip Phase 1 and post-switch model downloads (use existing models)
   --skip-ai-secrets-bootstrap
                           Skip interactive AI stack secrets bootstrap prompt
   --ai-secrets-bootstrap  Enable interactive AI stack secrets bootstrap prompt
@@ -272,6 +274,7 @@ Environment overrides:
   PRECHECK_SHADOW_WITH_SUDO_PROMPT=false
                             Allow password prompt for /etc/shadow prechecks
   SKIP_MODEL_SELECTION=false
+  SKIP_MODEL_DOWNLOAD=false
                             Keep current model selections and skip the Phase 1
                             interactive prompt when set to true.
   MIN_ACTIVATION_MEM_AVAILABLE_MB=1024
@@ -3155,6 +3158,10 @@ while [[ $# -gt 0 ]]; do
       SKIP_MODEL_SELECTION=true
       shift
       ;;
+    --skip-model-download)
+      SKIP_MODEL_DOWNLOAD=true
+      shift
+      ;;
     --skip-ai-secrets-bootstrap)
       RUN_AI_SECRETS_BOOTSTRAP=false
       shift
@@ -3684,7 +3691,9 @@ prompt_model_selection() {
   # ── HuggingFace authentication check ─────────────────────────────────────
   # If downloads are required, ensure we have a HuggingFace token.
   # Some models (e.g., Gemma 4) are gated and require authentication.
-  if [[ "$download_chat" == true || "$download_embed" == true ]]; then
+  if [[ "${SKIP_MODEL_DOWNLOAD}" == true ]]; then
+    log "Skipping Phase 1 model download (--skip-model-download)"
+  elif [[ "$download_chat" == true || "$download_embed" == true ]]; then
     local hf_token="${HF_TOKEN:-}"
     local hf_token_file="${HOME}/.cache/huggingface/token"
 
@@ -3887,7 +3896,9 @@ PYEOF
   # verifies models are present, it does not re-download.
   # NOTE: /var/lib/llama-cpp/models is root-owned, so we download to /tmp first
   # then use run_privileged to move files into place.
-  if [[ "$download_chat" == true || "$download_embed" == true ]]; then
+  if [[ "${SKIP_MODEL_DOWNLOAD}" == true ]]; then
+    log "Skipping Phase 1 model download (--skip-model-download)"
+  elif [[ "$download_chat" == true || "$download_embed" == true ]]; then
     log "Model download: preparing selected models before rebuild..."
     local dl_tmp_dir="/var/tmp"
     [[ -d "$dl_tmp_dir" && -w "$dl_tmp_dir" ]] || dl_tmp_dir="${HOME}/.cache/nixos-quick-deploy-tmp"
@@ -4250,6 +4261,10 @@ pre_rebuild_model_download() {
 # Primary download: Phase 1 (prompt_model_selection) - before rebuild
 # Fallback download: systemd services (llama-cpp-model-fetch) - post-switch
 verify_or_download_ai_models() {
+  if [[ "${SKIP_MODEL_DOWNLOAD}" == true ]]; then
+    log "Skipping post-switch model verification/download (--skip-model-download)"
+    return 0
+  fi
   section "Model Verification"
 
   # Extract actual model paths from the Nix-generated systemd units.
@@ -4284,16 +4299,8 @@ verify_or_download_ai_models() {
   log "Model verification: chat model target = $chat_model_path"
   log "Model verification: embedding model target = $embed_model_path"
 
-  # Remove stale metadata from previous configs so the fetch service
-  # does a fresh comparison against the NEW config.
-  if [[ -f "$chat_meta_path" ]]; then
-    log "Model verification: removing stale chat model metadata"
-    run_privileged rm -f "$chat_meta_path"
-  fi
-  if [[ -f "$embed_meta_path" ]]; then
-    log "Model verification: removing stale embedding model metadata"
-    run_privileged rm -f "$embed_meta_path"
-  fi
+  # Preserve valid .source-meta stamps written by Phase 1 or llama-cpp-model-fetch
+  # so subsequent switches never re-download already-converged models.
 
   # Also remove old model files at default paths that may be from a different config
   # (e.g. old Qwen3 model.gguf when new config uses gemma4-e4b at a different path)
