@@ -805,6 +805,84 @@
         "tool_allowlist is ENFORCED at MCP runtime by scripts/ai/lib/mcp_tool_filter.py (outside the sandbox): tools/list is filtered to the allowlist and any other tools/call is refused with -32601; every name is verified to exist in the live rea tools/list by test-capability-intake.py (live 2026-12-17: 288 catalog -> 178 family-filtered -> 39 exposed)"
       ],
       "tool_snapshot": "config/snapshots/rea-agents-tools.json"
+    },
+    {
+      "id": "artex-defensive",
+      "name": "BaaRai/ARTEX defensive self-audit & upstream reciprocity harness",
+      "category": "security-redteam",
+      "source_url": "https://github.com/BaaRai/ARTEX",
+      "maturity": "third-party-dual-use",
+      "priority": "high",
+      "state": "ready-scope-gated",
+      "review_status": "accepted-with-mitigations",
+      "pinned_version": "v0.7.2",
+      "update_plan": "manual review-by: 2027-03-21 check upstream BaaRai/ARTEX releases >= 0.7.2, diff changes, re-run aq-capability-intake",
+      "mitigations": [
+        "defensive_only mode enforced via config/artex-defensive-intake.yaml",
+        "allow_live_network_targets=false",
+        "upstream_reciprocity_policy=propose_not_push",
+        "aq-artex-audit fail-closed allowlist guard"
+      ],
+      "blocked_reason": "Active ARTEX runtime awaits Nix packaging and SBOM review; defensive allowlist facade aq-artex-audit is live.",
+      "unblock_condition": "Package pinned v0.7.2 in Nix after SBOM/AGPL-3.0 review, keeping active scans behind local scope receipts.",
+      "install": {
+        "type": "disabled-external-repo",
+        "command": "disabled-until-intake",
+        "args": []
+      },
+      "tool_allowlist": [
+        "artex_defensive_audit_plan"
+      ],
+      "permissions": {
+        "network": false,
+        "filesystem": "quarantine-read",
+        "writes": "scope-receipts-and-reports",
+        "secrets": false
+      },
+      "value": "Autonomous defensive self-auditing of AQ-OS artifacts and upstream dependencies under Laws of Reciprocity (propose-not-push).",
+      "risks": [
+        "dual-use-offensive-security",
+        "agpl-license-obligations",
+        "network-active-scanning"
+      ],
+      "activation_notes": "Scope-gated defensive facade enabled via aq-artex-audit and config/artex-defensive-intake.yaml; active runtime remains disabled until Nix packaging."
+    },
+    {
+      "id": "openclaw-nix",
+      "name": "OpenClaw autonomous agent framework (openclaw/nix-openclaw)",
+      "category": "operations",
+      "source_url": "https://github.com/openclaw/nix-openclaw",
+      "maturity": "official",
+      "priority": "high",
+      "state": "proposed",
+      "review_status": "incomplete",
+      "pinned_version": "v2026.12.17",
+      "update_plan": "manual review-by: 2027-03-21 check openclaw/nix-openclaw mirror commit bfecef4e2ab4 and openclaw/openclaw releases, verify OPENCLAW_NIX_MODE=1 immutability",
+      "mitigations": [
+        "OPENCLAW_NIX_MODE=1 disables self-mutation and auto-update",
+        "default-OFF NixOS module nix/modules/services/openclaw.nix with DynamicUser, ProtectSystem=strict, IPAddressDeny=any, IPAddressAllow=localhost"
+      ],
+      "blocked_reason": "Flake input pin and SBOM/parity audit pending before enabling mySystem.aiStack.openclaw.enable.",
+      "unblock_condition": "Pin openclaw/nix-openclaw flake input, complete SBOM + parity review, and verify sandboxed loopback-only startup.",
+      "install": {
+        "type": "disabled-external-repo",
+        "command": "disabled-until-intake",
+        "args": []
+      },
+      "tool_allowlist": [],
+      "permissions": {
+        "network": "localhost",
+        "filesystem": "none",
+        "writes": false,
+        "secrets": false
+      },
+      "value": "First-party MIT autonomous agent runtime with native Nix immutable mode (OPENCLAW_NIX_MODE=1) to offload runtime maintenance.",
+      "risks": [
+        "tool-execution",
+        "authority-duplication",
+        "external-integration"
+      ],
+      "activation_notes": "Default-OFF NixOS module nix/modules/services/openclaw.nix staged; runtime stays disabled until flake input pin and parity review complete."
     }
   ]
 }

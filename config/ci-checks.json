@@ -1457,6 +1457,7 @@
         "scripts/testing/test-local-training-loop-abstain-floor.py",
         "scripts/testing/test-model-ab-bench.py",
         "scripts/testing/test-multi-probe-judge.py",
+        "scripts/testing/test-net-audit.py",
         "scripts/testing/test-open-factory-spec-layout.py",
         "scripts/testing/test-pending-update-reaper.py",
         "scripts/testing/test-ratchet-and-calibration.py",
@@ -1466,7 +1467,15 @@
         "scripts/testing/test-proof-check.py",
         "scripts/testing/test-review-mint.py",
         "scripts/testing/test-kernel-audit-and-dep-freshness.py",
-        "scripts/testing/test-pi-roam-parity.py"
+        "scripts/testing/test-pi-roam-parity.py",
+        "scripts/testing/test-arena-eval.py",
+        "scripts/testing/test-commons-export.py",
+        "scripts/testing/test-wave6a-promptfoo-renovate-warp.py",
+        "scripts/testing/test-wave6b-tla-and-nats.py",
+        "scripts/testing/test-wave6c-deploy-and-cosmic-iso.py",
+        "scripts/testing/test-wave7a-artex-module.py",
+        "scripts/testing/test-factory-service-coverage.py",
+        "scripts/testing/test-wave7c-litellm-temporal.py"
       ]
     },
     {
@@ -2967,6 +2976,19 @@
       "needs": [
         "bash",
         "jq"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "ratchet-calibration-gate",
+      "cmd": "scripts/governance/check-ratchet-baseline.py --calibrate tests/calibration/poisoned-prs.json",
+      "paths": [
+        "scripts/governance/check-ratchet-baseline.py",
+        "tests/calibration/poisoned-prs.json",
+        "config/.ratchet-baseline.json"
+      ],
+      "needs": [
+        "python3"
       ],
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     }

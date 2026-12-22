@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -119,6 +120,41 @@ def _read_calibration(root: Path) -> dict[str, Any]:
         return {"available": False, "total_fixtures": 0, "poisoned_count": 0, "benign_count": 0, "error": "read_failed"}
 
 
+def _read_ecosystems(root: Path) -> dict[str, Any]:
+    """Report live wiring & PATH availability of Wave 5a-6 ecosystems."""
+    configs = {
+        "promptfoo": (root / "config" / "promptfoo" / "aq-eval.yaml").is_file(),
+        "renovate": (root / ".github/renovate.json").is_file(),
+        "warp_bridge": (root / "scripts" / "ai" / "aq-warp-bridge").is_file(),
+        "tla_halt_spec": (root / "specs" / "tla" / "AQHaltAndLease.tla").is_file(),
+        "nats_module": (root / "nix" / "modules" / "services" / "nats.nix").is_file(),
+        "openclaw_module": (root / "nix" / "modules" / "services" / "openclaw.nix").is_file(),
+        "artex_policy": (root / "config" / "artex-defensive-intake.yaml").is_file(),
+        "aq_deploy": (root / "scripts" / "deploy" / "aq-deploy").is_file(),
+        "cosmic_iso": (root / "nix" / "iso" / "aqos-cosmic-iso.nix").is_file(),
+    }
+    binaries = {
+        name: shutil.which(bin_name) is not None
+        for name, bin_name in (
+            ("warp_terminal", "warp-terminal"),
+            ("temporal", "temporal"),
+            ("nats_server", "nats-server"),
+            ("litellm", "litellm"),
+            ("promptfoo", "promptfoo"),
+            ("renovate", "renovate"),
+            ("z3", "z3"),
+            ("lean4", "lean"),
+            ("tlaplus", "tlc"),
+        )
+    }
+    return {
+        "configs": configs,
+        "binaries_on_path": binaries,
+        "wired_count": sum(1 for v in configs.values() if v),
+        "installed_count": sum(1 for v in binaries.values() if v),
+    }
+
+
 @router.get("/factory/scorecard")
 async def get_factory_scorecard() -> dict[str, Any]:
     root = _repo_root()
@@ -130,4 +166,5 @@ async def get_factory_scorecard() -> dict[str, Any]:
         "halt_state": _read_halt_state(halt_dir),
         "taint_rules": _read_taint_rules(root),
         "calibration": _read_calibration(root),
+        "ecosystems": _read_ecosystems(root),
     }

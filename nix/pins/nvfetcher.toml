@@ -91,3 +91,9 @@ fetch.url = "https://open-vsx.org/api/Continue/continue/linux-x64/$ver/file/Cont
 [max-ss-cyberpunk-theme]
 src.openvsx = "max-SS.Cyberpunk"
 fetch.url = "https://open-vsx.org/api/max-SS/Cyberpunk/universal/$ver/file/max-SS.Cyberpunk-$ver.vsix"
+
+# pin: nix/pkgs/artex.nix
+# update: manual review-by: 2027-03-21 bump BaaRai/ARTEX tag & vendorHash after AGPL/SBOM review
+[artex]
+src.github = "BaaRai/ARTEX"
+fetch.github = "BaaRai/ARTEX"

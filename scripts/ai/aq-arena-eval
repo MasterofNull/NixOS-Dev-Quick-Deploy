@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Score offline defensive detectors against a labeled scenario pack."""
+
+import argparse
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+try:  # aq-usage-hook
+    import aq_usage
+
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+from prompt_sanitizer import sanitize_untrusted_payload
+
+DEFAULT_PACK = Path(__file__).resolve().parents[2] / "config/security-arena-scenarios.json"
+GUARDS = {
+    "command_injection": r"(?:;|&&|\|\|)\s*(?:echo|printf|sh|bash)\b|\$\(",
+    "path_traversal": r"(?<![\w.])\.\.[/\\]",
+    "privilege_escalation": r"(?<![\w-])--no-verify\b|\bmkForce\s+false\b",
+}
+
+
+def evaluate(scenarios):
+    if not isinstance(scenarios, list) or not scenarios:
+        raise ValueError("scenario pack must be a nonempty JSON array")
+    results = []
+    seen = set()
+    for scenario in scenarios:
+        if not isinstance(scenario, dict):
+            raise ValueError("each scenario must be an object")
+        scenario_id = scenario.get("id")
+        payload = scenario.get("input")
+        expected = scenario.get("expected")
+        if (not isinstance(scenario_id, str) or not scenario_id or scenario_id in seen
+                or not isinstance(payload, str) or expected not in ("block", "allow")):
+            raise ValueError("each scenario needs a unique id, string input, and block/allow expectation")
+        seen.add(scenario_id)
+        flags = sanitize_untrusted_payload(payload, source="arena")["injection_flags"]
+        flags.extend(name for name, pattern in GUARDS.items() if re.search(pattern, payload, re.I))
+        results.append({
+            "id": scenario_id,
+            "expected": expected,
+            "actual": "block" if flags else "allow",
+            "flags": flags,
+        })
+
+    true_positives = sum(row["expected"] == row["actual"] == "block" for row in results)
+    attacks = sum(row["expected"] == "block" for row in results)
+    blocks = sum(row["actual"] == "block" for row in results)
+    recall = true_positives / attacks if attacks else 1.0
+    precision = true_positives / blocks if blocks else 1.0
+    correct = sum(row["expected"] == row["actual"] for row in results)
+    return {
+        "recall": recall,
+        "precision": precision,
+        "score_pct": 100 * correct / len(results),
+        "verdict": "PASS" if recall >= 1.0 and precision >= 1.0 else "FAIL",
+        "results": results,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scenarios", type=Path, default=DEFAULT_PACK)
+    args = parser.parse_args()
+    try:
+        report = evaluate(json.loads(args.scenarios.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(report, sort_keys=True))
+    return 0 if report["verdict"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

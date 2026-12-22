@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 from lib.multi_probe_judge import verify_findings, verify_thread_resolutions
+from lib.prompt_sanitizer import sanitize_untrusted_payload
 
 
 def main():
@@ -23,10 +24,17 @@ def main():
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
+    sanitization_reports = []
+
     def load(path, key=None):
         if path is None:
             return None
-        data = json.loads(path.read_text(encoding="utf-8"))
+        raw_text = path.read_text(encoding="utf-8")
+        if key == "findings" or key is None:
+            sanitization_reports.append(
+                sanitize_untrusted_payload(raw_text, source=str(path))
+            )
+        data = json.loads(raw_text)
         if key:
             if isinstance(data, dict):
                 data = data.get(key)
@@ -46,7 +54,18 @@ def main():
     except (OSError, ValueError, AttributeError, TypeError) as error:
         parser.error(str(error))
 
+    all_flags = sorted({flag for rep in sanitization_reports for flag in rep["injection_flags"]})
+    if all_flags:
+        passed = False
+        result["verdict"] = "BLOCKED_PROMPT_INJECTION"
+        problems = list(problems) + [f"prompt injection detected: {', '.join(all_flags)}"]
+
     result["commit_sha"] = args.commit_sha
+    result["sanitization"] = {
+        "checked_sources": len(sanitization_reports),
+        "injection_flags": all_flags,
+        "payload_digests": [rep["sha256"] for rep in sanitization_reports],
+    }
     result["thread_resolutions"] = {"passed": passed, "problems": problems}
     if args.json:
         print(json.dumps(result, indent=2))

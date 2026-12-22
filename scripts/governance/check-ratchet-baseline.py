@@ -41,6 +41,19 @@ def metrics(data):
     return values
 
 
+def _parse_version(raw: str) -> tuple[int, ...]:
+    parts = re.findall(r"\d+", str(raw))
+    if not parts:
+        raise ValueError(f"invalid version string: {raw!r}")
+    return tuple(int(p) for p in parts)
+
+
+VERSION_FLOORS = (
+    ("min_nixos_release", "nixos_release"),
+    ("min_kernel_version", "kernel_version"),
+)
+
+
 def check_ratchet(baseline, current):
     if baseline["schema_version"] != "ratchet.baseline.v1":
         raise ValueError("unsupported baseline schema")
@@ -49,8 +62,14 @@ def check_ratchet(baseline, current):
     regressions = [key for key in WARNING_METRICS if measured[key] > floors[key]]
     if measured[PASS_METRIC] < floors[PASS_METRIC]:
         regressions.append(PASS_METRIC)
+    for floor_key, cur_key in VERSION_FLOORS:
+        if floor_key in baseline and cur_key in current:
+            if _parse_version(current[cur_key]) < _parse_version(baseline[floor_key]):
+                regressions.append(cur_key)
+                print(f"{cur_key} regressed from {baseline[floor_key]} to {current[cur_key]}")
     for key in regressions:
-        print(f"{key} regressed from {floors[key]} to {measured[key]}")
+        if key in floors:
+            print(f"{key} regressed from {floors[key]} to {measured[key]}")
     return int(bool(regressions))
 
 

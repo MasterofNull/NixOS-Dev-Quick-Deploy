@@ -3604,28 +3604,13 @@ prompt_model_selection() {
   # ── Compare and decide what to download ──────────────────────────────────
   local download_chat=false
   local download_embed=false
-
-  _model_file_on_disk() {
-    local p="$1"
-    [[ -n "$p" ]] || return 1
-    [[ -s "$p" ]] && return 0
-    run_privileged test -s "$p" 2>/dev/null
-  }
+  local chat_file="" chat_dest="" embed_file="" embed_dest="" embed_alt=""
 
   if [[ -n "$new_chat_key" && "$new_chat_key" != "none" && "$new_chat_key" != "null" ]]; then
     local chat_info="${MODEL_CATALOG_CHAT[$new_chat_key]:-}"
     if [[ -n "$chat_info" ]]; then
-      local chat_file="${chat_info#*|}"; chat_file="${chat_file%%|*}"
-      if _model_file_on_disk "/var/lib/llama-cpp/models/$chat_file"; then
-        log "  Chat model already on disk at $chat_file — skipping download"
-      else
-        download_chat=true
-        if [[ "$new_chat_key" != "$current_chat_key" ]]; then
-          log "→ Chat model changed: ${current_chat_key:-none} → $new_chat_key — will download"
-        else
-          log "  Chat model file missing — will download"
-        fi
-      fi
+      chat_file="${chat_info#*|}"; chat_file="${chat_file%%|*}"
+      chat_dest="/var/lib/llama-cpp/models/$chat_file"
     else
       log "  Chat model key unresolved — leaving current on-disk model unchanged"
     fi
@@ -3636,24 +3621,59 @@ prompt_model_selection() {
   if [[ -n "$new_embed_key" && "$new_embed_key" != "none" && "$new_embed_key" != "null" ]]; then
     local embed_info="${MODEL_CATALOG_EMBED[$new_embed_key]:-}"
     if [[ -n "$embed_info" ]]; then
-      local embed_file="${embed_info#*|}"; embed_file="${embed_file%%|*}"
-      local embed_dest=""
+      embed_file="${embed_info#*|}"; embed_file="${embed_file%%|*}"
       embed_dest="$(embed_model_store_path "$embed_file")"
-      if _model_file_on_disk "$embed_dest" || _model_file_on_disk "/var/lib/llama-cpp/models/$embed_file"; then
-        log "  Embedding model already on disk at $(basename "$embed_dest") — skipping download"
-      else
-        download_embed=true
-        if [[ "$new_embed_key" != "$current_embed_key" ]]; then
-          log "→ Embedding model changed: ${current_embed_key:-none} → $new_embed_key — will download"
-        else
-          log "  Embedding model file missing — will download"
-        fi
-      fi
+      embed_alt="/var/lib/llama-cpp/models/$embed_file"
     else
       log "  Embedding model key unresolved — leaving current on-disk model unchanged"
     fi
   elif [[ "$new_embed_key" != "$current_embed_key" ]]; then
     log "  Embedding model removed from config"
+  fi
+
+  # Check on-disk model presence with at most ONE sudo invocation (timestamp_timeout=0 friendly;
+  # never redirect stderr so any sudo password prompt stays visible).
+  local chat_on_disk=false embed_on_disk=false
+  [[ -n "$chat_dest" && -s "$chat_dest" ]] && chat_on_disk=true
+  [[ -n "$embed_dest" && ( -s "$embed_dest" || -s "$embed_alt" ) ]] && embed_on_disk=true
+  if [[ ( -n "$chat_dest" && "$chat_on_disk" == false ) || ( -n "$embed_dest" && "$embed_on_disk" == false ) ]]; then
+    local probe_out=""
+    probe_out="$(run_privileged sh -c '
+      c=0; e=0
+      [ -n "$1" ] && [ -s "$1" ] && c=1
+      if [ -n "$2" ] && { [ -s "$2" ] || { [ -n "$3" ] && [ -s "$3" ]; }; }; then e=1; fi
+      printf "%s %s\n" "$c" "$e"
+    ' _ "$chat_dest" "$embed_dest" "$embed_alt" || true)"
+    local p_chat p_embed
+    read -r p_chat p_embed <<< "$probe_out"
+    [[ "${p_chat:-0}" == "1" ]] && chat_on_disk=true
+    [[ "${p_embed:-0}" == "1" ]] && embed_on_disk=true
+  fi
+
+  if [[ -n "$chat_dest" ]]; then
+    if [[ "$chat_on_disk" == true ]]; then
+      log "  Chat model already on disk at $chat_file — skipping download"
+    else
+      download_chat=true
+      if [[ "$new_chat_key" != "$current_chat_key" ]]; then
+        log "→ Chat model changed: ${current_chat_key:-none} → $new_chat_key — will download"
+      else
+        log "  Chat model file missing — will download"
+      fi
+    fi
+  fi
+
+  if [[ -n "$embed_dest" ]]; then
+    if [[ "$embed_on_disk" == true ]]; then
+      log "  Embedding model already on disk at $(basename "$embed_dest") — skipping download"
+    else
+      download_embed=true
+      if [[ "$new_embed_key" != "$current_embed_key" ]]; then
+        log "→ Embedding model changed: ${current_embed_key:-none} → $new_embed_key — will download"
+      else
+        log "  Embedding model file missing — will download"
+      fi
+    fi
   fi
 
   echo ""
@@ -3819,14 +3839,24 @@ PYEOF
     local file="$2"
     local cache_dir="${HOME}/.cache/huggingface/hub"
 
-    # HuggingFace cache structure: models--{owner}_{repo}/snapshots/{hash}/{file}
-    local repo_dir="models--${repo//\//_}"
+    # Real HuggingFace hub cache uses models--{owner}--{repo}/snapshots/{hash}/{file}
+    # where snapshot entries are symlinks into ../../blobs/<sha256>. Support legacy
+    # underscore layout too and follow symlinks with `find -L`.
+    local candidate_dir cached_file
+    for candidate_dir in "models--${repo//\//--}" "models--${repo//\//_}"; do
+      if [[ -d "$cache_dir/$candidate_dir/snapshots" ]]; then
+        cached_file="$(find -L "$cache_dir/$candidate_dir/snapshots" -name "$file" -type f -size +0c 2>/dev/null | head -1 || true)"
+        if [[ -n "$cached_file" && -s "$cached_file" ]]; then
+          echo "$cached_file"
+          return 0
+        fi
+      fi
+    done
 
-    # Find the file in any snapshot
-    if [[ -d "$cache_dir/$repo_dir/snapshots" ]]; then
-      local cached_file
-      cached_file=$(find "$cache_dir/$repo_dir/snapshots" -name "$file" -type f 2>/dev/null | head -1)
-      if [[ -n "$cached_file" && -f "$cached_file" ]]; then
+    # Fallback: search anywhere under ~/.cache/huggingface for exact filename.
+    if [[ -d "${HOME}/.cache/huggingface" ]]; then
+      cached_file="$(find -L "${HOME}/.cache/huggingface" -name "$file" -type f -size +0c 2>/dev/null | head -1 || true)"
+      if [[ -n "$cached_file" && -s "$cached_file" ]]; then
         echo "$cached_file"
         return 0
       fi
@@ -3838,11 +3868,13 @@ PYEOF
   copy_from_hf_cache() {
     local cached_file="$1"
     local dest="$2"
+    local meta_ref="${3:-}"
+    local human_sz
+    human_sz="$(du -hL "$cached_file" 2>/dev/null | cut -f1 || echo unknown)"
 
-    log "  Found in HuggingFace cache, copying instead of re-downloading..."
-    if run_privileged cp "$cached_file" "$dest"; then
-      run_privileged chmod 0644 "$dest"
-      log "  ✓ Model copied from cache: $(run_privileged du -h "$dest" | cut -f1)"
+    log "  Found in HuggingFace cache ($human_sz), copying instead of re-downloading..."
+    if run_privileged sh -c 'mkdir -p "$(dirname "$2")" && cp -L "$1" "$2" && chmod 0644 "$2" && if [ -n "$3" ]; then printf "%s\n" "$3" > "$2.source-meta" && chmod 0644 "$2.source-meta"; fi' _ "$cached_file" "$dest" "$meta_ref"; then
+      log "  ✓ Model copied from cache: ${human_sz}"
       return 0
     fi
     log_warn "  Failed to copy from cache, will download instead"
@@ -3856,8 +3888,10 @@ PYEOF
   # NOTE: /var/lib/llama-cpp/models is root-owned, so we download to /tmp first
   # then use run_privileged to move files into place.
   if [[ "$download_chat" == true || "$download_embed" == true ]]; then
-    log "Model download: starting downloads before rebuild..."
-    run_privileged mkdir -p /var/lib/llama-cpp/models
+    log "Model download: preparing selected models before rebuild..."
+    local dl_tmp_dir="/var/tmp"
+    [[ -d "$dl_tmp_dir" && -w "$dl_tmp_dir" ]] || dl_tmp_dir="${HOME}/.cache/nixos-quick-deploy-tmp"
+    mkdir -p "$dl_tmp_dir"
 
     # HuggingFace authentication: check for token in standard locations
     # Priority: HF_TOKEN env > ~/.cache/huggingface/token file
@@ -3878,47 +3912,40 @@ PYEOF
       local chat_file="${chat_info%%|*}"
       local chat_dest="/var/lib/llama-cpp/models/$chat_file"
 
-      if ! run_privileged test -f "$chat_dest"; then
-        # Check HuggingFace cache first
-        local cached_model
-        if cached_model=$(check_hf_cache "$chat_repo" "$chat_file"); then
-          log "Chat model $chat_file found in HuggingFace cache"
-          if copy_from_hf_cache "$cached_model" "$chat_dest"; then
-            run_privileged sh -c "printf '%s\n' '${chat_repo}:${chat_file}:cached' > '${chat_dest}.source-meta'"
-            run_privileged chmod 0644 "${chat_dest}.source-meta"
-          fi
-        else
-          # Model not in cache, download
-          log "Downloading chat model: $chat_repo / $chat_file"
-          local tmp_model
-          tmp_model="$(mktemp "/tmp/.dl-chat-model-XXXXXX")"
-          if curl -fL "${hf_auth_args[@]}" --retry 5 --retry-delay 10 --connect-timeout 30 --max-time 7200 \
-              -o "$tmp_model" \
-              "https://huggingface.co/${chat_repo}/resolve/main/${chat_file}" 2>&1; then
-            local sz
-            sz="$(stat -c%s "$tmp_model" 2>/dev/null || echo 0)"
-            if [[ "$sz" -gt 10485760 ]]; then
-              run_privileged mv "$tmp_model" "$chat_dest"
-              run_privileged chmod 0644 "$chat_dest"
-              local actual_sha
-              actual_sha="$(run_privileged sha256sum "$chat_dest" | awk '{print $1}')"
-              log "  Chat model downloaded: $(run_privileged du -h "$chat_dest" | cut -f1) (sha256: ${actual_sha:0:16}...)"
-              run_privileged sh -c "printf '%s\n' '${chat_repo}:${chat_file}:${actual_sha}' > '${chat_dest}.source-meta'"
-              run_privileged chmod 0644 "${chat_dest}.source-meta"
-            else
-              rm -f "$tmp_model"
-              log_warn "  Chat model download produced a small file ($sz bytes) — likely corrupt"
-            fi
+      # Check HuggingFace cache first
+      local cached_model
+      if cached_model=$(check_hf_cache "$chat_repo" "$chat_file"); then
+        log "Chat model $chat_file found in HuggingFace cache"
+        copy_from_hf_cache "$cached_model" "$chat_dest" "${chat_repo}:${chat_file}:cached" || true
+      else
+        # Model not in cache, download to disk-backed /var/tmp (never RAM-capped /tmp tmpfs)
+        log "Downloading chat model: $chat_repo / $chat_file"
+        local tmp_model
+        tmp_model="$(mktemp "${dl_tmp_dir}/.dl-chat-model-XXXXXX")"
+        if curl -fL "${hf_auth_args[@]}" --retry 5 --retry-delay 10 --connect-timeout 30 --max-time 7200 \
+            -o "$tmp_model" \
+            "https://huggingface.co/${chat_repo}/resolve/main/${chat_file}" 2>&1; then
+          local sz
+          sz="$(stat -c%s "$tmp_model" 2>/dev/null || echo 0)"
+          if [[ "$sz" -gt 10485760 ]]; then
+            local actual_sha human_sz
+            actual_sha="$(sha256sum "$tmp_model" | awk '{print $1}')"
+            human_sz="$(du -h "$tmp_model" | cut -f1)"
+            run_privileged sh -c 'mkdir -p "$(dirname "$2")" && mv "$1" "$2" && chmod 0644 "$2" && printf "%s\n" "$3" > "$2.source-meta" && chmod 0644 "$2.source-meta"' _ "$tmp_model" "$chat_dest" "${chat_repo}:${chat_file}:${actual_sha}"
+            log "  Chat model downloaded: ${human_sz} (sha256: ${actual_sha:0:16}...)"
           else
             rm -f "$tmp_model"
-            if [[ -z "$hf_token" ]]; then
-              log_warn "  Chat model download failed — may require HuggingFace authentication"
-              log_warn "  To authenticate: huggingface-cli login  OR  export HF_TOKEN=hf_..."
-            else
-              log_warn "  Chat model download failed (network error or invalid token)"
-            fi
+            log_warn "  Chat model download produced a small file ($sz bytes) — likely corrupt"
           fi
-        fi  # close check_hf_cache if
+        else
+          rm -f "$tmp_model"
+          if [[ -z "$hf_token" ]]; then
+            log_warn "  Chat model download failed — may require HuggingFace authentication"
+            log_warn "  To authenticate: huggingface-cli login  OR  export HF_TOKEN=hf_..."
+          else
+            log_warn "  Chat model download failed (network error or invalid token)"
+          fi
+        fi
       fi
     fi
 
@@ -3929,33 +3956,27 @@ PYEOF
       local embed_dest=""
       embed_dest="$(embed_model_store_path "$embed_file")"
 
-      if ! run_privileged test -f "$embed_dest"; then
-        # Check HuggingFace cache first
-        local cached_model
-        if cached_model=$(check_hf_cache "$embed_repo" "$embed_file"); then
-          log "Embedding model $embed_file found in HuggingFace cache"
-          if copy_from_hf_cache "$cached_model" "$embed_dest"; then
-            run_privileged sh -c "printf '%s\n' '${embed_repo}:${embed_file}:cached' > '${embed_dest}.source-meta'"
-            run_privileged chmod 0644 "${embed_dest}.source-meta"
-          fi
-        else
-          # Model not in cache, download
-          log "Downloading embedding model: $embed_repo / $embed_file"
-          local tmp_model
-          tmp_model="$(mktemp "/tmp/.dl-embed-model-XXXXXX")"
+      # Check HuggingFace cache first
+      local cached_model
+      if cached_model=$(check_hf_cache "$embed_repo" "$embed_file"); then
+        log "Embedding model $embed_file found in HuggingFace cache"
+        copy_from_hf_cache "$cached_model" "$embed_dest" "${embed_repo}:${embed_file}:cached" || true
+      else
+        # Model not in cache, download to disk-backed /var/tmp
+        log "Downloading embedding model: $embed_repo / $embed_file"
+        local tmp_model
+        tmp_model="$(mktemp "${dl_tmp_dir}/.dl-embed-model-XXXXXX")"
         if curl -fL "${hf_auth_args[@]}" --retry 5 --retry-delay 10 --connect-timeout 30 --max-time 3600 \
             -o "$tmp_model" \
             "https://huggingface.co/${embed_repo}/resolve/main/${embed_file}" 2>&1; then
           local sz
           sz="$(stat -c%s "$tmp_model" 2>/dev/null || echo 0)"
           if [[ "$sz" -gt 1048576 ]]; then
-            run_privileged mv "$tmp_model" "$embed_dest"
-            run_privileged chmod 0644 "$embed_dest"
-            local actual_sha
-            actual_sha="$(run_privileged sha256sum "$embed_dest" | awk '{print $1}')"
-            log "  Embedding model downloaded: $(run_privileged du -h "$embed_dest" | cut -f1) (sha256: ${actual_sha:0:16}...)"
-            run_privileged sh -c "printf '%s\n' '${embed_repo}:${embed_file}:${actual_sha}' > '${embed_dest}.source-meta'"
-            run_privileged chmod 0644 "${embed_dest}.source-meta"
+            local actual_sha human_sz
+            actual_sha="$(sha256sum "$tmp_model" | awk '{print $1}')"
+            human_sz="$(du -h "$tmp_model" | cut -f1)"
+            run_privileged sh -c 'mkdir -p "$(dirname "$2")" && mv "$1" "$2" && chmod 0644 "$2" && printf "%s\n" "$3" > "$2.source-meta" && chmod 0644 "$2.source-meta"' _ "$tmp_model" "$embed_dest" "${embed_repo}:${embed_file}:${actual_sha}"
+            log "  Embedding model downloaded: ${human_sz} (sha256: ${actual_sha:0:16}...)"
           else
             rm -f "$tmp_model"
             log_warn "  Embedding model download produced a small file ($sz bytes)"
@@ -3969,7 +3990,6 @@ PYEOF
             log_warn "  Embedding model download failed (network error or invalid token)"
           fi
         fi
-        fi  # close check_hf_cache if for embedding
       fi
     fi
   else

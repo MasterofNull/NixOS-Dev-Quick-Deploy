@@ -9910,3 +9910,23 @@ File: scripts/ai/lib/worktree-isolation.sh; scripts/automation/prsi-orchestrator
 
 - [OPEN 2026-12-18] DASHBOARD-STALE-STANDALONE-TESTS — 8 standalone tests fail identically at 6fe131c19 and after the dashboard async fix: test-attention-notifications, test-c6a-launch-dashboard-runtime-probe, test-dashboard-orchestration-api-base, test-dashboard-orchestration-sessions, test-dashboard-phase5-7-integration, test-dashboard-qa-provider-probe, test-dashboard-routing-posture-ui, test-orchestration-visibility — suspected root cause: they assert dashboard markup/fetch strings that no longer match, and tier0 did not flag them (per-test cause not yet diagnosed); Severity: medium; Action: for each, decide whether the panel was lost (restore it) or moved (update the test), then run them in the gate; File: scripts/testing/
 - [FIXED 2026-12-18, pending rebuild] DASHBOARD-ASYNC-BLOCKING-FILE-IO — 27 blocking pathlib calls in async routes, newly detected by ruff 0.17.4 (ASYNC240) from the 26.11 pin — moved to asyncio.to_thread / module constant; Severity: medium; File: dashboard/backend/api/routes/aistack.py
+
+[OPEN] rsi-2dd70f937288271f1e9a0792 — github-actions failure in ci-checks-cmd-token0-script. Root cause evidence: producer=github-actions; path=config/ci-checks.json; authority=agent-reported; os_error=ratchet-calibration-gate failed shard 3 & 4: script not found: python3. Detected=2026-12-22T01:55:14.517634Z.
+  Severity: medium
+  Action: Never prefix config/ci-checks.json cmd with python3; use chmod +x script path and verify with test-ci-checks-manifest.py
+  File: config/ci-checks.json
+
+[OPEN] rsi-00a556b9b913a5c92fc90b94 — github-actions failure in review-disposition-clean-merge-stale. Root cause evidence: producer=github-actions; path=scripts/governance/_review_subject.py; authority=agent-reported; os_error=review-disposition rejected valid receipt 49607fc0cddd after PR #984 clean merge to main (8bc00fe509bd). Detected=2026-12-22T01:55:16.116456Z.
+  Severity: high
+  Action: Land fix/review-subject-reuse-clean-merge (41157a96b) so clean automatic merges touching shared files reuse receipts via merge_only_update
+  File: scripts/governance/_review_subject.py
+
+[OPEN] rsi-26c4a934da3954344a1ad171 — pip-audit failure in pip-audit-pillow-cve-2026-137940. Root cause evidence: producer=pip-audit; path=config/security-exceptions.json; authority=agent-reported; os_error=pip-audit blocked on pillow 13.0.0 CVE-2026-137940 (no fix version released). Detected=2026-12-22T01:55:17.150589Z.
+  Severity: medium
+  Action: Apply Dependency Hygiene Ladder Step 2 (mitigate + <=90d exception) until upstream pillow releases fix
+  File: config/security-exceptions.json
+
+[OPEN] rsi-63da174e78966f02d3025127 — owner failure in quick-deploy-hf-cache-and-tmpfs-crash. Root cause evidence: producer=owner; path=nixos-quick-deploy.sh; authority=agent-reported; os_error=nixos-quick-deploy.sh missed HuggingFace hub symlinks (underscore repo_dir + find -type f) and crashed downloading 24.5GB GGUFs into /tmp tmpfs. Detected=2026-12-22T05:23:39.374857Z.
+  Severity: high
+  Action: Use models--owner--repo with find -L and cp -L in check_hf_cache/copy_from_hf_cache, and download to disk-backed /var/tmp instead of RAM-capped /tmp tmpfs
+  File: nixos-quick-deploy.sh

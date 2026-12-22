@@ -25,6 +25,10 @@ sources:
   - {id: anthropic-eng,  name: "Anthropic engineering blog",   kind: blog,           url: "https://www.anthropic.com/engineering",           pillar: agent-architecture, trust_tier: secondary, cadence: monthly, why: "agent/harness patterns from our flagship lane's authors"}
   - {id: warp-open-factory-spec, name: "Warp Open Factory Spec", kind: spec, url: "https://github.com/warpdotdev/open-factory-spec", pillar: agent-architecture, trust_tier: primary, cadence: weekly, why: "open software factory specification"}
   - {id: warp-factory-examples, name: "Warp Factory Examples", kind: repo-releases, url: "https://github.com/warpdotdev/warp-factory-examples", pillar: agent-architecture, trust_tier: primary, cadence: monthly, why: "reference implementations of factory workflows"}
+  - {id: warp-factory-components, name: "Warp Factory Components", kind: repo-releases, url: "https://github.com/warpdotdev/factory-components", pillar: agent-architecture, trust_tier: primary, cadence: weekly, why: "reusable software factory components published by Warp"}
+  - {id: warp-oz-agent-worker, name: "Warp Oz Agent Worker", kind: repo-releases, url: "https://github.com/warpdotdev/oz-agent-worker", pillar: agent-architecture, trust_tier: primary, cadence: weekly, why: "self-hosted Go agent worker with orchestration and observability"}
+  - {id: warp-claude-code-warp, name: "Warp Claude Code Integration", kind: repo-releases, url: "https://github.com/warpdotdev/claude-code-warp", pillar: agent-architecture, trust_tier: primary, cadence: monthly, why: "official Warp terminal integration and notifications for Claude Code"}
+  - {id: warp-opencode-warp, name: "Warp OpenCode Plugin", kind: repo-releases, url: "https://github.com/warpdotdev/opencode-warp", pillar: agent-architecture, trust_tier: primary, cadence: monthly, why: "official Warp plugin for OpenCode"}
   - {id: pi-dev-agent, name: "Pi agent documentation", kind: docs, url: "https://pi.dev/", pillar: agent-architecture, trust_tier: primary, cadence: weekly, why: "first-party Pi agent documentation"}
 
   # ── Context / memory ─────────────────────────────────────────────────────

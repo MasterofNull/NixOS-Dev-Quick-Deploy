@@ -1,0 +1,31 @@
+{
+  "model_list": [
+    {
+      "model_name": "local-chat",
+      "litellm_params": {
+        "model": "openai/local-chat",
+        "api_base": "http://127.0.0.1:8080/v1",
+        "api_key": "os.environ/LITELLM_LOCAL_KEY"
+      }
+    },
+    {
+      "model_name": "local-embed",
+      "litellm_params": {
+        "model": "openai/local-embed",
+        "api_base": "http://127.0.0.1:8081/v1",
+        "api_key": "os.environ/LITELLM_LOCAL_KEY"
+      }
+    },
+    {
+      "model_name": "local-small",
+      "litellm_params": {
+        "model": "openai/local-small",
+        "api_base": "http://127.0.0.1:8082/v1",
+        "api_key": "os.environ/LITELLM_LOCAL_KEY"
+      }
+    }
+  ],
+  "general_settings": {
+    "store_model_in_db": false
+  }
+}

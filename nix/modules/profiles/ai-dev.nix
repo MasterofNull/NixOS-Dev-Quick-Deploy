@@ -108,6 +108,11 @@ in {
     mySystem.aiStack.ui.enable = lib.mkDefault true;
     mySystem.aiStack.vectorDb.enable = lib.mkDefault true;
     mySystem.aiStack.listenOnLan = lib.mkDefault false;
+    # Wave 6-8b loopback event bus, durable workflow, sandboxed defensive ARTEX, and OpenClaw ON by default for ai-dev
+    mySystem.aiStack.nats.enable = lib.mkDefault true;
+    mySystem.aiStack.temporal.enable = lib.mkDefault true;
+    mySystem.aiStack.artex.enable = lib.mkDefault true;
+    mySystem.aiStack.openclaw.enable = lib.mkDefault true;
 
     mySystem.secrets.enable = lib.mkDefault true;
     mySystem.secrets.sopsFile =

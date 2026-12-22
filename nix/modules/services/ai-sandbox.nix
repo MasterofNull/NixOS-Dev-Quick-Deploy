@@ -19,6 +19,18 @@ in {
   };
 
   config = lib.mkIf cfg.enable {
+    environment.etc."aq-sandbox/workers/probe" = {
+      mode = "0755";
+      text = ''
+        #!/bin/sh
+        set -eu
+        if [ -f /var/lib/ai-stack/halt/halt-state.json ]; then
+          echo "aq-sandbox-worker@probe: halt state present" >&2
+          exit 2
+        fi
+        echo "aq-sandbox-worker@probe: ok ports=''${AQ_SANDBOX_LOOPBACK_PORTS:-}"
+      '';
+    };
     systemd.slices.aq-sandbox.description = "AI sandbox workers";
     systemd.services."aq-sandbox-worker@" = {
       description = "AI sandbox worker %i";

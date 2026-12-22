@@ -45,6 +45,19 @@
       nix-update
       gatus
       vector
+
+      # Wave 5a — Larger SOTA Upstream Ecosystems (Parity-First Offload)
+      warp-terminal
+      temporal-cli
+      nats-server
+      litellm
+      promptfoo
+      renovate
+
+      # Wave 5a — Layer 12 Formal Verification Tooling
+      z3
+      lean4
+      tlaplus
     ];
   };
 }

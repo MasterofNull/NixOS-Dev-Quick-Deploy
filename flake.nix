@@ -37,6 +37,10 @@
       url = "github:nix-community/nix-index-database";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    nix-openclaw = {
+      url = "github:openclaw/nix-openclaw/bfecef4e2ab4";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     treefmt-nix = {
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -188,6 +192,7 @@
     in
       lib.nixosSystem {
         system = system';
+        specialArgs = { inherit inputs; };
         modules = [
           # Layering contract:
           # 1. facts.nix: discovered machine facts only
@@ -425,6 +430,10 @@
     formatter.x86_64-linux = treefmtEval.config.build.wrapper;
     packages = lib.genAttrs devSystems (system': {
       harness-contracts = (mkPkgs nixpkgs system').callPackage ./nix/pkgs/harness-contracts.nix {};
+      aqos-cosmic-iso = (nixpkgs.lib.nixosSystem {
+        system = system';
+        modules = [./nix/iso/aqos-cosmic-iso.nix];
+      }).config.system.build.isoImage;
     });
     # s1a disk/install MECHANICS proof (rootless, no sudo — see
     # .agents/plans/aqos-installer-experience/END-TO-END-BARE-METAL-PLAN.md

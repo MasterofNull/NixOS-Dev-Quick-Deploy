@@ -264,6 +264,7 @@ def test_registry_schema() -> None:
         "nixos-specialist-tool-pack", "code-intelligence-graph-layer", "t3mp3st",
         "piyaz-patterns", "sn1per-reference", "raptor-loop-hunt-reference",
         "herdr-agent-multiplexer", "ecc-reference", "rea-reverse-engineering",
+        "artex-defensive", "openclaw-nix",
     }
     assert len(candidates[:11]) == 11
     assert candidates[10]["id"] == "t3mp3st"

@@ -2313,6 +2313,20 @@ if changed:
     fi
   '';
 
+  # Project AQ-OS Open Factory Spec stages into Warp terminal workflows on switch.
+  home.activation.aqWarpWorkflows = lib.hm.dag.entryAfter ["writeBoundary"] ''
+    _repo="$HOME/Documents/NixOS-Dev-Quick-Deploy"
+    if [[ -x "$_repo/scripts/ai/aq-warp-bridge" && -f "$_repo/factory/factory.yaml" ]]; then
+      mkdir -p "$HOME/.local/share/warp-terminal/workflows" "$HOME/.warp/workflows"
+      ${pkgs.python3}/bin/python3 "$_repo/scripts/ai/aq-warp-bridge" \
+        --factory "$_repo/factory/factory.yaml" \
+        --out-dir "$HOME/.local/share/warp-terminal/workflows" >/dev/null 2>&1 || true
+      ${pkgs.python3}/bin/python3 "$_repo/scripts/ai/aq-warp-bridge" \
+        --factory "$_repo/factory/factory.yaml" \
+        --out-dir "$HOME/.warp/workflows" >/dev/null 2>&1 || true
+    fi
+  '';
+
   # Ensure degraded checks at reload time don't see stale failed font units.
   home.activation.preReloadResetCosmicFontUnits = lib.hm.dag.entryBefore ["reloadSystemd"] ''
     if command -v systemctl >/dev/null 2>&1; then
