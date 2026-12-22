@@ -10318,6 +10318,11 @@ async function loadFactoryScorecard() {
     setTxt("fs-calibration", c.available ? `${c.poisoned_count}P / ${c.benign_count}B` : "--");
     const g = d.workflow_dag || {};
     setTxt("fs-dag", g.available ? `${g.stage_count} stages` : "--");
+    const eco = d.ecosystems || {};
+    const fmt = (k) => (eco[k] && eco[k].active ? "ON" : eco[k] && eco[k].installed ? "READY" : "OFF");
+    setTxt("fs-eco-bus", eco.nats || eco.temporal ? `${fmt("nats")} / ${fmt("temporal")}` : "--");
+    setTxt("fs-eco-agents", eco.artex || eco.openclaw ? `${fmt("artex")} / ${fmt("openclaw")}` : "--");
+    setTxt("fs-eco-tools", eco.warp || eco.proof_checkers ? `${fmt("warp")} / ${fmt("proof_checkers")}` : "--");
   } catch (_) {
     // Non-fatal scorecard fetch
   }

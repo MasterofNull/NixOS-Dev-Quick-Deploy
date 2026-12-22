@@ -1,0 +1,158 @@
+"""Phase 74 checks — SOTA 20-Layer Factory & Wave 8 Sandboxed Ecosystem Integration.
+
+74.1  NATS (:4222) live pub/sub round-trip (SUB/PUB/PING -> MSG + PONG)
+74.2  Temporal (:7233) live default namespace describe via temporal CLI
+74.3  ARTEX (:8097) live /api/health (200 ok) + /api/tasks fail-closed auth (401)
+74.4  OpenClaw (:18789) live loopback gateway listener check (HTTP 200)
+74.5  SOTA Factory QA & Layer 12 proof toolchain (aq-factory-qa --json PASS)
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import socket
+import subprocess
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from ..core.context import RunContext
+from ..core.result import CheckResult, failed, passed, skipped
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+def _service_active(unit: str) -> bool:
+    try:
+        res = subprocess.run(
+            ["systemctl", "is-active", "--quiet", unit],
+            capture_output=True,
+            timeout=5,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def _http_status(url: str, timeout: float = 3.0) -> tuple[int, str]:
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read(256).decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, ""
+    except Exception as exc:
+        return 0, str(exc)
+
+
+def _check_74_1(ctx: RunContext) -> CheckResult:
+    """74.1: NATS (:4222) live pub/sub round-trip."""
+    if not _service_active("ai-nats.service"):
+        return skipped(1, "74.1", "NATS pub/sub E2E", "ai-nats.service not active on this host", phase="74")
+    try:
+        with socket.create_connection(("127.0.0.1", 4222), timeout=3) as sock:
+            sock.settimeout(3.0)
+            info = sock.recv(4096).decode("utf-8", errors="replace")
+            if not info.startswith("INFO "):
+                return failed(1, "74.1", "NATS pub/sub E2E", f"unexpected banner: {info[:80]}", phase="74")
+            sock.sendall(
+                b'CONNECT {"verbose":false,"pedantic":false}\r\n'
+                b"SUB aq.qa.phase74 1\r\n"
+                b"PUB aq.qa.phase74 4\r\npong\r\n"
+                b"PING\r\n"
+            )
+            buf = b""
+            while b"PONG" not in buf:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+            decoded = buf.decode("utf-8", errors="replace")
+            if "MSG aq.qa.phase74" in decoded and "pong" in decoded:
+                return passed(1, "74.1", "NATS :4222 live pub/sub round-trip PASS", phase="74")
+            return failed(1, "74.1", "NATS pub/sub E2E", f"missing MSG/pong in {decoded!r}", phase="74")
+    except Exception as exc:
+        return failed(1, "74.1", "NATS pub/sub E2E", str(exc), phase="74")
+
+
+def _check_74_2(ctx: RunContext) -> CheckResult:
+    """74.2: Temporal (:7233) live namespace describe."""
+    if not _service_active("ai-temporal.service"):
+        return skipped(1, "74.2", "Temporal namespace E2E", "ai-temporal.service not active on this host", phase="74")
+    temporal_bin = shutil.which("temporal")
+    if not temporal_bin:
+        return failed(1, "74.2", "Temporal namespace E2E", "temporal CLI not on PATH", phase="74")
+    try:
+        res = subprocess.run(
+            [temporal_bin, "operator", "namespace", "describe", "--namespace", "default", "--address", "127.0.0.1:7233"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if res.returncode == 0 and "default" in res.stdout:
+            return passed(1, "74.2", "Temporal :7233 default namespace live PASS", phase="74")
+        return failed(1, "74.2", "Temporal namespace E2E", (res.stderr or res.stdout)[:160], phase="74")
+    except Exception as exc:
+        return failed(1, "74.2", "Temporal namespace E2E", str(exc), phase="74")
+
+
+def _check_74_3(ctx: RunContext) -> CheckResult:
+    """74.3: ARTEX (:8097) live /api/health (200) and /api/tasks fail-closed (401)."""
+    if not _service_active("ai-artex.service"):
+        return skipped(1, "74.3", "ARTEX defensive API E2E", "ai-artex.service not active on this host", phase="74")
+    health_code, body = _http_status("http://127.0.0.1:8097/api/health")
+    tasks_code, _ = _http_status("http://127.0.0.1:8097/api/tasks")
+    if health_code == 200 and '"ok":true' in body and tasks_code == 401:
+        return passed(1, "74.3", "ARTEX :8097 /api/health=200 & /api/tasks=401 (fail-closed) PASS", phase="74")
+    return failed(
+        1,
+        "74.3",
+        "ARTEX defensive API E2E",
+        f"health={health_code} ({body[:60]}), tasks={tasks_code} (expected 401)",
+        phase="74",
+    )
+
+
+def _check_74_4(ctx: RunContext) -> CheckResult:
+    """74.4: OpenClaw (:18789) live loopback gateway listener."""
+    if not _service_active("ai-openclaw.service"):
+        return skipped(1, "74.4", "OpenClaw gateway E2E", "ai-openclaw.service not active on this host", phase="74")
+    code, _ = _http_status("http://127.0.0.1:18789/")
+    if code in (200, 401, 403):
+        return passed(1, "74.4", f"OpenClaw :18789 loopback gateway live (HTTP {code})", phase="74")
+    return failed(1, "74.4", "OpenClaw gateway E2E", f"unexpected HTTP status {code}", phase="74")
+
+
+def _check_74_5(ctx: RunContext) -> CheckResult:
+    """74.5: SOTA Factory QA suite (aq-factory-qa --json PASS)."""
+    script = REPO_ROOT / "scripts/ai/aq-factory-qa"
+    if not script.exists():
+        return failed(2, "74.5", "SOTA Factory QA", "scripts/ai/aq-factory-qa missing", phase="74")
+    try:
+        res = subprocess.run(
+            [str(script), "--repo-root", str(REPO_ROOT), "--json"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        data = json.loads(res.stdout)
+        if res.returncode == 0 and data.get("verdict") == "PASS":
+            return passed(
+                2,
+                "74.5",
+                f"aq-factory-qa PASS ({data.get('passed_count', 0)}/{data.get('passed_count', 0)} checks)",
+                phase="74",
+            )
+        return failed(2, "74.5", "SOTA Factory QA", f"verdict={data.get('verdict')} failed={data.get('failed_count')}", phase="74")
+    except Exception as exc:
+        return failed(2, "74.5", "SOTA Factory QA", str(exc), phase="74")
+
+
+def run(ctx: RunContext) -> list[CheckResult]:
+    return [
+        _check_74_1(ctx),
+        _check_74_2(ctx),
+        _check_74_3(ctx),
+        _check_74_4(ctx),
+        _check_74_5(ctx),
+    ]
