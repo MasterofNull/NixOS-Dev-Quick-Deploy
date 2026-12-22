@@ -1030,6 +1030,8 @@ way so any other lane can resume, finish, review, or hand off a slice when a ses
 token limit is hit, or a lane is unavailable. These steps were previously held only in one lane's private
 memory; that is why another lane committed straight into the main checkout. They are canon now.
 
+- **Owner Prototype-First SOP (2026-12-21)** — Rapid multi-agent prototyping in isolated worktrees → owner rebuilds and switches locally → validate live while active → full Tier-0 and CI vetting and PR to main.
+
 ### 1. Isolate every slice
 - One branch + one git worktree per slice, created from `origin/main`:
   `git fetch origin && git worktree add -b <type>/<slug>-<YYYYMMDD> <scratch>/wt-<slug> origin/main`.
