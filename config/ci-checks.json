@@ -2959,6 +2959,19 @@
         "jq"
       ],
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "ratchet-calibration-gate",
+      "cmd": "python3 scripts/governance/check-ratchet-baseline.py --calibrate tests/calibration/poisoned-prs.json",
+      "paths": [
+        "scripts/governance/check-ratchet-baseline.py",
+        "tests/calibration/poisoned-prs.json",
+        "config/.ratchet-baseline.json"
+      ],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     }
   ],
   "ci_exempt": [

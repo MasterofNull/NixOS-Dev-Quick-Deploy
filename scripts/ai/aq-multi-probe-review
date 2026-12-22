@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 from lib.multi_probe_judge import verify_findings, verify_thread_resolutions
+from lib.prompt_sanitizer import sanitize_untrusted_payload
 
 
 def main():
@@ -26,7 +27,10 @@ def main():
     def load(path, key=None):
         if path is None:
             return None
-        data = json.loads(path.read_text(encoding="utf-8"))
+        raw_text = path.read_text(encoding="utf-8")
+        if key == "findings" or key is None:
+            sanitize_untrusted_payload(raw_text, source=str(path))
+        data = json.loads(raw_text)
         if key:
             if isinstance(data, dict):
                 data = data.get(key)
