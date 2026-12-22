@@ -225,6 +225,23 @@ def _check_74_9(ctx: RunContext) -> CheckResult:
         return failed(2, "74.9", "Game-Dev Cell E2E", str(exc), phase="74")
 
 
+def _check_74_10(ctx: RunContext) -> CheckResult:
+    """74.10: Distributed Compute Fabric (/etc/aq-fabric/topology.json + aq-fabric status)."""
+    topo = Path("/etc/aq-fabric/topology.json")
+    if not topo.is_file():
+        return skipped(2, "74.10", "Compute Fabric E2E", "/etc/aq-fabric/topology.json not present yet (pending rebuild)", phase="74")
+    script = REPO_ROOT / "scripts/ai/aq-fabric"
+    try:
+        res = subprocess.run([str(script), "status", "--json"], capture_output=True, text=True, timeout=10)
+        data = json.loads(res.stdout)
+        if res.returncode == 0 and data.get("topology_file_present") and data.get("local_inference_ok"):
+            peer = (data.get("topology") or {}).get("peer_host") or "unpaired"
+            return passed(2, "74.10", f"Compute Fabric live (local_llama=ok, peer={peer})", phase="74")
+        return failed(2, "74.10", "Compute Fabric E2E", str(data)[:160], phase="74")
+    except Exception as exc:
+        return failed(2, "74.10", "Compute Fabric E2E", str(exc), phase="74")
+
+
 def run(ctx: RunContext) -> list[CheckResult]:
     return [
         _check_74_1(ctx),
@@ -236,4 +253,5 @@ def run(ctx: RunContext) -> list[CheckResult]:
         _check_74_7(ctx),
         _check_74_8(ctx),
         _check_74_9(ctx),
+        _check_74_10(ctx),
     ]

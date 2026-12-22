@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""AQ-OS Distributed Compute Fabric CLI — inspect local/peer GPU & Nix remote-builder fabric."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import urllib.request
+
+# aq-usage-hook
+try:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+    import aq_usage
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+TOPOLOGY_PATH = Path("/etc/aq-fabric/topology.json")
+
+
+def probe_http(host: str, port: int, path: str = "/health", timeout: float = 1.5) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://{host}:{port}{path}", timeout=timeout) as resp:
+            return 200 <= resp.status < 400
+    except Exception:
+        return False
+
+
+def probe_tcp(host: str, port: int, timeout: float = 1.5) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def tailscale_peers() -> list[dict]:
+    ts = shutil.which("tailscale")
+    if not ts:
+        return []
+    try:
+        res = subprocess.run([ts, "status", "--json"], capture_output=True, text=True, timeout=3)
+        if res.returncode != 0:
+            return []
+        data = json.loads(res.stdout)
+        peers = []
+        for p in (data.get("Peer") or {}).values():
+            ips = p.get("TailscaleIPs") or []
+            peers.append(
+                {
+                    "hostname": p.get("HostName", ""),
+                    "online": bool(p.get("Online", False)),
+                    "ip": ips[0] if ips else "",
+                }
+            )
+        return peers
+    except Exception:
+        return []
+
+
+def load_topology() -> dict:
+    if TOPOLOGY_PATH.is_file():
+        try:
+            return json.loads(TOPOLOGY_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {
+        "schema_version": "aq.fabric.v1",
+        "local_host": socket.gethostname(),
+        "role": "hybrid",
+        "peer_host": None,
+        "peer_inference_port": 8080,
+        "peer_switchboard_port": 8085,
+        "remote_builder_enabled": False,
+    }
+
+
+def probe_peer(peer: str, inf_port: int = 8080, swb_port: int = 8085) -> dict:
+    return {
+        "peer": peer,
+        "ssh_22": probe_tcp(peer, 22),
+        "llama_cpp": probe_http(peer, inf_port, "/health"),
+        "switchboard": probe_http(peer, swb_port, "/health"),
+        "litellm": probe_http(peer, 4000, "/health/liveliness"),
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="cmd")
+
+    p_status = sub.add_parser("status", help="Show local compute fabric topology and discovered peers")
+    p_status.add_argument("--json", action="store_true")
+
+    p_probe = sub.add_parser("probe", help="Probe a peer host (e.g. hptower) for GPU inference + remote builder")
+    p_probe.add_argument("peer", help="Peer hostname or Tailscale/WireGuard IP")
+    p_probe.add_argument("--inference-port", type=int, default=8080)
+    p_probe.add_argument("--switchboard-port", type=int, default=8085)
+    p_probe.add_argument("--json", action="store_true")
+
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    cmd = args.cmd or "status"
+
+    if cmd == "probe":
+        res = probe_peer(args.peer, args.inference_port, args.switchboard_port)
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(
+                f"[aq-fabric] peer={res['peer']} ssh={res['ssh_22']} "
+                f"llama_cpp={res['llama_cpp']} switchboard={res['switchboard']} litellm={res['litellm']}"
+            )
+            print("Declarative pairing snippet (nix/hosts/<host>/default.nix):")
+            print(f'  mySystem.aiStack.computeFabric.peerHost = "{res["peer"]}";')
+            print("  mySystem.aiStack.computeFabric.enableRemoteBuilder = true;")
+        return 0
+
+    topo = load_topology()
+    peers = tailscale_peers()
+    report = {
+        "topology_file_present": TOPOLOGY_PATH.is_file(),
+        "topology": topo,
+        "local_inference_ok": probe_http("127.0.0.1", 8080, "/health"),
+        "local_switchboard_ok": probe_http("127.0.0.1", 8085, "/health"),
+        "peer_probe": probe_peer(
+            topo["peer_host"],
+            int(topo.get("peer_inference_port", 8080)),
+            int(topo.get("peer_switchboard_port", 8085)),
+        )
+        if topo.get("peer_host")
+        else None,
+        "tailscale_peers": peers,
+    }
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(
+            f"[aq-fabric] host={topo.get('local_host')} role={topo.get('role')} "
+            f"peer={topo.get('peer_host') or 'unpaired'} "
+            f"remote_builder={topo.get('remote_builder_enabled')} "
+            f"local_llama={report['local_inference_ok']} tailscale_peers={len(peers)}"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

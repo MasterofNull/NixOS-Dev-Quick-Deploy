@@ -117,6 +117,7 @@ in {
     mySystem.aiStack.litellm.enable = lib.mkDefault true;
     mySystem.aiStack.factoryRunner.enable = lib.mkDefault true;
     mySystem.aiStack.gameDevCell.enable = lib.mkDefault true;
+    mySystem.aiStack.computeFabric.enable = lib.mkDefault true;
 
     mySystem.secrets.enable = lib.mkDefault true;
     mySystem.secrets.sopsFile =

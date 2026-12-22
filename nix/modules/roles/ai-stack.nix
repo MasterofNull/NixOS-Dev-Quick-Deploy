@@ -956,6 +956,7 @@ in {
     ../services/litellm.nix
     ../services/factory-runner.nix
     ../services/game-dev-cell.nix
+    ../services/compute-fabric.nix
   ];
   config = lib.mkMerge [
     (lib.mkIf (roleEnabled && ai.models != []) {
