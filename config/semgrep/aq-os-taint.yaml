@@ -89,4 +89,4 @@ rules:
       - pattern-inside: |
           except Exception as $E:
               ...
-      - pattern: return {"error": str($E)}
+      - pattern: 'return {"error": str($E)}'
