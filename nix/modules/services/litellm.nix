@@ -76,7 +76,17 @@ in
       };
 
       serviceConfig = {
-        ExecStart = "${lib.getExe pkgs.litellm} --config ${litellmConfig} --host ${cfg.listenAddress} --port ${toString cfg.port}";
+        ExecStart = pkgs.writeShellScript "ai-litellm-start" ''
+          set -euo pipefail
+          KEY_FILE="/var/lib/ai-litellm/master.key"
+          if [[ ! -s "$KEY_FILE" ]]; then
+            umask 077
+            printf 'sk-%s\n' "$(${pkgs.openssl}/bin/openssl rand -hex 32)" > "$KEY_FILE"
+          fi
+          export LITELLM_MASTER_KEY
+          LITELLM_MASTER_KEY="$(tr -d '[:space:]' < "$KEY_FILE")"
+          exec ${lib.getExe pkgs.litellm} --config ${litellmConfig} --host ${cfg.listenAddress} --port ${toString cfg.port}
+        '';
         DynamicUser = true;
         StateDirectory = "ai-litellm";
         StateDirectoryMode = "0750";
