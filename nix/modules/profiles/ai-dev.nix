@@ -113,6 +113,7 @@ in {
     mySystem.aiStack.temporal.enable = lib.mkDefault true;
     mySystem.aiStack.artex.enable = lib.mkDefault true;
     mySystem.aiStack.openclaw.enable = lib.mkDefault true;
+    mySystem.aiStack.containerRuntime.enable = lib.mkDefault true;
 
     mySystem.secrets.enable = lib.mkDefault true;
     mySystem.secrets.sopsFile =

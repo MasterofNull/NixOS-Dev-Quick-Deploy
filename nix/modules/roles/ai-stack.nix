@@ -952,6 +952,7 @@ in {
     ../services/openclaw.nix
     ../services/artex.nix
     ../services/temporal.nix
+    ../services/container-runtime.nix
   ];
   config = lib.mkMerge [
     (lib.mkIf (roleEnabled && ai.models != []) {
