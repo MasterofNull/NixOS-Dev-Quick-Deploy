@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Evaluate Section 7 promotion gates with recorded metrics or a live candidate."""
+import argparse
+import json
+import math
+import os
+import sys
+import time
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+try:  # aq-usage-hook
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    import aq_usage
+
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+
+def metric(value):
+    if type(value) in (int, float) and 0 <= value < math.inf:
+        return value
+    return None
+
+
+def evaluate(data):
+    limits = {
+        "free_ram_gib": 3.0,
+        "swap_rate_mib_per_min": 50.0,
+        "dashboard_metrics_p95_s": 2.0,
+    }
+    metrics = {
+        name: metric(data.get(name))
+        for name in (*limits, "baseline_tokps", "candidate_tokps")
+    }
+    ram, swap, dashboard, baseline, candidate = metrics.values()
+    gates = {
+        "free_ram_gib": ram is not None and ram >= limits["free_ram_gib"],
+        "swap_rate_mib_per_min": swap is not None and swap <= limits["swap_rate_mib_per_min"],
+        "candidate_tokps": baseline is not None and candidate is not None and candidate >= baseline,
+        "dashboard_metrics_p95_s": dashboard is not None and dashboard <= limits["dashboard_metrics_p95_s"],
+    }
+    failed = [name for name, passed in gates.items() if not passed]
+    return {"verdict": "FAIL" if failed else "PASS", "failed_gates": failed, "metrics": metrics}
+
+
+def host_sample():
+    meminfo = Path("/proc/meminfo").read_text().splitlines()
+    available = next(int(line.split()[1]) for line in meminfo if line.startswith("MemAvailable:"))
+    vmstat = dict(line.split() for line in Path("/proc/vmstat").read_text().splitlines())
+    swap_pages = int(vmstat["pswpin"]) + int(vmstat["pswpout"])
+    return available / (1024 ** 2), swap_pages, time.monotonic()
+
+
+def probe(llama_url, dashboard_url, baseline_tokps):
+    ram_before, swap_before, start = host_sample()
+    request = Request(
+        llama_url.rstrip("/") + "/v1/chat/completions",
+        data=json.dumps({
+            "messages": [{"role": "user", "content": "List the integers from 1 to 100."}],
+            "max_tokens": 128,
+            "temperature": 0,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urlopen(request, timeout=120) as response:
+        candidate_tokps = json.load(response)["timings"]["predicted_per_second"]
+    latencies = []
+    for _ in range(20):
+        request_start = time.monotonic()
+        with urlopen(dashboard_url.rstrip("/") + "/api/metrics", timeout=10) as response:
+            response.read()
+        latencies.append(time.monotonic() - request_start)
+    ram_after, swap_after, end = host_sample()
+    return {
+        "free_ram_gib": min(ram_before, ram_after),
+        "swap_rate_mib_per_min": (swap_after - swap_before) * os.sysconf("SC_PAGE_SIZE")
+        / (1024 ** 2) * 60 / (end - start),
+        "baseline_tokps": baseline_tokps,
+        "candidate_tokps": candidate_tokps,
+        "dashboard_metrics_p95_s": sorted(latencies)[math.ceil(0.95 * len(latencies)) - 1],
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--evaluate-json", type=Path, help="JSON object with the five gate metrics")
+    modes.add_argument("--live-probe", action="store_true")
+    parser.add_argument("--llama-url", default=os.getenv("LLAMA_URL"))
+    parser.add_argument("--dashboard-url", default=os.getenv("DASHBOARD_URL"))
+    parser.add_argument("--baseline-tokps", type=float, help="Recorded baseline for the same workload")
+    args = parser.parse_args()
+    try:
+        if args.live_probe:
+            if not args.llama_url or not args.dashboard_url or metric(args.baseline_tokps) is None:
+                raise ValueError("live probe needs --llama-url, --dashboard-url and --baseline-tokps")
+            data = probe(args.llama_url, args.dashboard_url, args.baseline_tokps)
+        else:
+            data = json.loads(args.evaluate_json.read_text())
+            if not isinstance(data, dict):
+                raise ValueError("metrics JSON must be an object")
+    except (OSError, ValueError, TypeError, KeyError, StopIteration) as exc:
+        print(f"aq-model-ab-bench: {exc}", file=sys.stderr)
+        data = {}
+    result = evaluate(data)
+    print(json.dumps(result, sort_keys=True, allow_nan=False))
+    return int(result["verdict"] == "FAIL")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

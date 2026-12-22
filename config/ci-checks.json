@@ -1424,7 +1424,9 @@
         "scripts/testing/test-factory-kit-k7.py",
         "scripts/testing/test-factory-kit-k8.py",
         "scripts/testing/test-factory-kit-k9.py",
-        "scripts/testing/test-factory-start-enforcement.py"
+        "scripts/testing/test-factory-start-enforcement.py",
+        "scripts/ai/aq-model-ab-bench",
+        "scripts/testing/test-model-ab-bench.py"
       ],
       "needs": [
         "python3",
@@ -1451,6 +1453,7 @@
         "scripts/testing/test-dashboard-factory-scorecard.py",
         "scripts/testing/test-hermetic-double-build-and-flake-stress.py",
         "scripts/testing/test-local-training-loop-abstain-floor.py",
+        "scripts/testing/test-model-ab-bench.py",
         "scripts/testing/test-multi-probe-judge.py",
         "scripts/testing/test-open-factory-spec-layout.py",
         "scripts/testing/test-pending-update-reaper.py",
