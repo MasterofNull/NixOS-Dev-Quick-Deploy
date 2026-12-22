@@ -3936,7 +3936,7 @@ def _check_graphrag(ctx: RunContext) -> list[CheckResult]:
             results.append(passed(4, "63.3", "rag_augmentor.graph_augment() (knowledge_lookup + systems_software gates)"))
 
     # 63.4 — NixOS impermanence: option declared + ai-dev profile wired
-    ai_dev_profile = REPO_ROOT / "nix/modules/profiles/ai-dev.nix"
+    ai_dev_profile = host_class.parents[1] / "profiles/ai-dev.nix"
     if not ai_dev_profile.exists():
         results.append(failed(4, "63.4", "impermanence host-class config", "ai-dev.nix missing"))
     else:

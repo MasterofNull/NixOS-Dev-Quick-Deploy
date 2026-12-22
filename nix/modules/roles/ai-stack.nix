@@ -121,8 +121,20 @@ let
         return 1
       fi
       if [ "$current" != "$desired" ]; then
-        [ -z "$current" ] || return 1
-        [ -n "$pin" ] || [ "$(basename -- "$model")" = "$filename" ] || return 1
+        if [ -n "$pin" ]; then
+          # Pinned sha256 already verified above ($actual == $pin); refresh metadata in place.
+          :
+        elif [ -n "$current" ]; then
+          # Unpinned model: accept existing file when source-meta matches repo:filename:*
+          # (nixos-quick-deploy.sh stamps repo:file:<actual_sha> or repo:file:cached,
+          # while unpinned desired_ref is repo:file:).
+          case "$current" in
+            "''${repo}:''${filename}:"*) ;;
+            *) return 1 ;;
+          esac
+        else
+          [ "$(basename -- "$model")" = "$filename" ] || return 1
+        fi
       fi
 
       if trusted_model_file "$model" && trusted_model_file "$meta" &&
