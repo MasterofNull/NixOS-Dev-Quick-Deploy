@@ -1,23 +1,11 @@
 # LOCAL-AGENT.md — Local Inference Agent (Model-Agnostic)
-
-This file provides guidance to whichever locally hosted model fills the **local agent** role.
-**Canonical workflow reference → `.agent/WORKFLOW-CANON.md`** (read for full contract)
-
-**Currently running:** Qwen3-35B (unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q4_K_XL)
-**Full policy, workflow contracts → `AGENTS.md` (repo root)**
+Guidance for whichever locally hosted model fills the **local agent** role. **Canonical workflow → `.agent/WORKFLOW-CANON.md`** · **Full policy → `AGENTS.md`**
+**Currently running:** Qwen3-35B (`unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q4_K_XL`)
 
 <!-- lane:begin -->
 ## Hardware Floor (Never Changes on This Machine)
-
-Physical limits of the AMD Ryzen 7 PRO 5850U (Renoir APU), independent of model; exceeding them causes OOM kills or thermal shutdowns.
-
-Limits: Usable RAM ~27 GB (4 GB VRAM ceiling), GPU layers **12 max**, KV cache 1.0 GB, max quant Q4_K_XL. Thermal: optimal <=70C, warm <=85C, critical >=85C, shutdown >=95C. Details: `.agent/lanes/local-reference.md`.
-
-**Hard rules (always, any model):**
-- Never suggest `n_gpu_layers` > 12 anywhere in config or code
-- Never add model quants larger than Q4_K_XL
-- Never set context > 8192 without explicit KV budget math
-- Service baseline ~4 GB — account for it in any memory sizing suggestion
+Limits (AMD Ryzen 7 PRO 5850U): Usable RAM ~27 GB (4 GB VRAM ceiling), GPU layers **12 max**, KV cache 1.0 GB, max quant Q4_K_XL. Thermal: optimal <=70C, warm <=85C, critical >=85C, shutdown >=95C. Details: `.agent/lanes/local-reference.md`.
+- Hard rules: never `n_gpu_layers > 12`, never quant > Q4_K_XL, never context > 8192 without KV math, account for ~4 GB service baseline.
 
 ## Current Model Config
 
@@ -185,8 +173,8 @@ Enforcement, injection variants and the `FABLE_PARITY=0` kill switch: `.agent/FA
 <!-- canon:begin dependency-hygiene -->
 ## Dependency Hygiene (Canonical — all agents)
 
-- **Security ladder** applies only to the package failing a security gate. (1) Fixed release → raise floor. (2) Active upstream, unreleased fix → mitigate with exception ≤90d. (3) Abandoned/stale (>18m no commits) → maintained replacement/stdlib. (4) Propose upstream PRs for owner authorship.
-- **Every version change** (pin, flake, package, model) requires full-range upstream notes (flags, defaults, migrations) before landing/rebuild, config changes in the same PR, live config validation and "Upstream changes reviewed" in the PR. Each pin needs a live update mechanism (`check-pin-manifest`). Test plans rather than versions. Full text: `canon/blocks/dependency-hygiene.md`
+- **Security ladder** — **Trigger:** failing security gate only, scoped to implicated package. (1) Fixed release → bump floor. (2) Upstream fix merged/in-progress → do not redo; exception ≤90d until release. (3) Stale (>18m) → maintained replacement. (4) No upstream fix → author, test, patch locally, propose sterilized upstream PR.
+- **Version changes** (pin/flake/package/model): review full-range upstream notes (flags/defaults/migrations) before landing/rebuild, adapt in same PR, validate live, list "Upstream changes reviewed". Pins need live update plans (`check-pin-manifest`). Full: `canon/blocks/dependency-hygiene.md`
 <!-- canon:end dependency-hygiene -->
 <!-- canon:begin language-by-role -->
 ## Language by Role (Canonical — all agents)

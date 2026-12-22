@@ -1169,7 +1169,7 @@ ONLY a failing security gate (pip-audit, npm audit, grype, dependency-cve), stri
 3. **Abandoned / Stale Upstream** (no release/commits >18 months, archived repo, OpenSSF Scorecard `Maintained` low, or unresolved maintenance issue):
    - Migrate to an **actively maintained replacement** with equivalent parity (maintained fork, standard alternative, or standard library for minimal footprints).
    - Bridge with mitigation + time-boxed exception until migration lands.
-4. **Upstream Contribution**: Upstream PRs/help for active open-source projects must be owner-authored and adhere to a propose-not-push policy.
+4. **Upstream Contribution & No Redundant Rework (owner directive 2026-12-22)**: Check upstream before authoring a CVE patch. Never redo work already merged or in progress upstream (bridge with a time-boxed exception and bump once released). Only when no upstream fix or updated version exists yet: author the fix locally, test it end-to-end, patch locally, and prepare a clean, sterilized owner-authored upstream proposal (propose-not-push).
 
 ### Release-Note Review on Every Version Change (owner directive 2026-11-19)
 This applies to every pin bump (`nix/pins/*.json`), flake input refresh (`aq-update`, `flake.lock`), and package or model swap, not only to security-gate work. Do it before the change lands and before any rebuild or reboot.
