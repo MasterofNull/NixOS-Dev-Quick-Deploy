@@ -1461,7 +1461,9 @@
         "scripts/testing/test-pending-update-reaper.py",
         "scripts/testing/test-ratchet-and-calibration.py",
         "scripts/testing/test-s5-sandbox-sanitizer-halt.py",
-        "scripts/testing/test-semgrep-taint-rules.py"
+        "scripts/testing/test-semgrep-taint-rules.py",
+        "scripts/testing/test-factory-init.py",
+        "scripts/testing/test-proof-check.py"
       ]
     },
     {
