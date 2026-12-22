@@ -101,10 +101,18 @@ in
       default = "2";
       description = "Default CPU limit enforced by aq-container-run.";
     };
+
+    enableIncus = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Enable Incus native Linux system containers alongside rootless Podman.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
     virtualisation.containers.enable = true;
+    virtualisation.incus.enable = lib.mkIf cfg.enableIncus (lib.mkDefault true);
+    users.users.${config.mySystem.primaryUser}.extraGroups = lib.mkIf cfg.enableIncus [ "incus-admin" ];
     virtualisation.podman = {
       enable = true;
       dockerCompat = lib.mkDefault true;

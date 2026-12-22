@@ -148,6 +148,41 @@ def _check_74_5(ctx: RunContext) -> CheckResult:
         return failed(2, "74.5", "SOTA Factory QA", str(exc), phase="74")
 
 
+def _check_74_6(ctx: RunContext) -> CheckResult:
+    """74.6: Container runtime (Incus + Podman) and aq-container-run fail-closed policy."""
+    wrapper = shutil.which("aq-container-run")
+    if not wrapper:
+        return skipped(1, "74.6", "Container runtime & policy", "aq-container-run not on PATH yet (pending rebuild)", phase="74")
+    try:
+        res = subprocess.run(
+            [wrapper, "-v", "/etc:/mnt", "alpine", "true"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if res.returncode != 0 and "BLOCKED" in (res.stderr + res.stdout):
+            incus_ok = _service_active("incus.service")
+            return passed(
+                1,
+                "74.6",
+                f"aq-container-run blocked /etc mount (fail-closed) · incus={'active' if incus_ok else 'inactive'}",
+                phase="74",
+            )
+        return failed(1, "74.6", "Container runtime & policy", f"expected BLOCKED, got rc={res.returncode}", phase="74")
+    except Exception as exc:
+        return failed(1, "74.6", "Container runtime & policy", str(exc), phase="74")
+
+
+def _check_74_7(ctx: RunContext) -> CheckResult:
+    """74.7: LiteLLM (:4000) live loopback proxy check."""
+    if not _service_active("ai-litellm.service"):
+        return skipped(1, "74.7", "LiteLLM proxy E2E", "ai-litellm.service not active on this host", phase="74")
+    code, body = _http_status("http://127.0.0.1:4000/health/liveliness", timeout=5.0)
+    if code == 200:
+        return passed(1, "74.7", "LiteLLM :4000 /health/liveliness=200 PASS", phase="74")
+    return failed(1, "74.7", "LiteLLM proxy E2E", f"HTTP {code}: {body[:80]}", phase="74")
+
+
 def run(ctx: RunContext) -> list[CheckResult]:
     return [
         _check_74_1(ctx),
@@ -155,4 +190,6 @@ def run(ctx: RunContext) -> list[CheckResult]:
         _check_74_3(ctx),
         _check_74_4(ctx),
         _check_74_5(ctx),
+        _check_74_6(ctx),
+        _check_74_7(ctx),
     ]

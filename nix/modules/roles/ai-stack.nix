@@ -953,6 +953,7 @@ in {
     ../services/artex.nix
     ../services/temporal.nix
     ../services/container-runtime.nix
+    ../services/litellm.nix
   ];
   config = lib.mkMerge [
     (lib.mkIf (roleEnabled && ai.models != []) {
