@@ -182,8 +182,8 @@ Enforcement, injection variants and the `FABLE_PARITY=0` kill switch: `.agent/FA
 <!-- canon:begin dependency-hygiene -->
 ## Dependency Hygiene (Canonical — all agents)
 
-- **Security ladder** applies only to the package failing a security gate. (1) Fixed release → raise floor. (2) Active upstream, unreleased fix → mitigate with exception ≤90d. (3) Abandoned/stale (>18m no commits) → maintained replacement/stdlib. (4) Propose upstream PRs for owner authorship.
-- **Every version change** (pin, flake, package, model) requires full-range upstream notes (flags, defaults, migrations) before landing/rebuild, config changes in the same PR, live config validation and "Upstream changes reviewed" in the PR. Each pin needs a live update mechanism (`check-pin-manifest`). Test plans rather than versions. Full text: `canon/blocks/dependency-hygiene.md`
+- **Security ladder** — **Trigger:** failing security gate only, scoped to implicated package. (1) Fixed release → bump floor. (2) Upstream fix merged/in-progress → do not redo; exception ≤90d until release. (3) Stale (>18m) → maintained replacement. (4) No upstream fix → author, test, patch locally, propose sterilized upstream PR.
+- **Version changes** (pin/flake/package/model): review full-range upstream notes (flags/defaults/migrations) before landing/rebuild, adapt in same PR, validate live, list "Upstream changes reviewed". Pins need live update plans (`check-pin-manifest`). Full: `canon/blocks/dependency-hygiene.md`
 <!-- canon:end dependency-hygiene -->
 <!-- canon:begin language-by-role -->
 ## Language by Role (Canonical — all agents)
