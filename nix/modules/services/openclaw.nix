@@ -1,15 +1,20 @@
-{ config, lib, pkgs, inputs ? {}, ... }:
-let
-  cfg = config.mySystem.aiStack.openclaw;
-in
 {
+  config,
+  lib,
+  pkgs,
+  inputs ? {},
+  ...
+}: let
+  cfg = config.mySystem.aiStack.openclaw;
+in {
   options.mySystem.aiStack.openclaw = {
     enable = lib.mkEnableOption "OpenClaw sandboxed agent runtime (OPENCLAW_NIX_MODE=1)";
 
     package = lib.mkOption {
       type = lib.types.nullOr lib.types.package;
       default =
-        if inputs ? nix-openclaw
+        if
+          inputs ? nix-openclaw
           && inputs.nix-openclaw ? packages
           && builtins.hasAttr pkgs.stdenv.hostPlatform.system inputs.nix-openclaw.packages
           && inputs.nix-openclaw.packages.${pkgs.stdenv.hostPlatform.system} ? openclaw
@@ -26,11 +31,11 @@ in
   };
 
   config = lib.mkIf (cfg.enable && cfg.package != null) {
-    environment.systemPackages = [ cfg.package ];
+    environment.systemPackages = [cfg.package];
 
     systemd.services.ai-openclaw = {
       description = "Sandboxed OpenClaw agent runtime";
-      wantedBy = [ "multi-user.target" ];
+      wantedBy = ["multi-user.target"];
       environment = {
         OPENCLAW_NIX_MODE = "1";
         HOME = "/var/lib/ai-openclaw";

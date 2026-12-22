@@ -32,9 +32,19 @@ let
   sec = cfg.secrets;
   llama = ai.llamaCpp;
   localShellToolPath = lib.makeBinPath [
-    hybridPython pkgs.bash pkgs.coreutils pkgs.git pkgs.curl pkgs.jq
-    pkgs.ripgrep pkgs.findutils pkgs.gnugrep pkgs.gnused pkgs.gawk
-    pkgs.systemd pkgs.nix
+    hybridPython
+    pkgs.bash
+    pkgs.coreutils
+    pkgs.git
+    pkgs.curl
+    pkgs.jq
+    pkgs.ripgrep
+    pkgs.findutils
+    pkgs.gnugrep
+    pkgs.gnused
+    pkgs.gawk
+    pkgs.systemd
+    pkgs.nix
   ];
   svcUser = cfg.primaryUser;
   svcGroup = lib.attrByPath ["users" "users" svcUser "group"] "users" config;
@@ -83,9 +93,11 @@ let
         name = "nixos-quick-deploy-repo";
       };
 
-  ownerAcceptanceAllowlistSource = builtins.readFile
+  ownerAcceptanceAllowlistSource =
+    builtins.readFile
     "${toString repoSource}/config/pm-tracker-unbacked-owner-acceptances.json";
-  ownerAcceptanceAllowlist = pkgs.writeText "pm-tracker-unbacked-owner-acceptances.json"
+  ownerAcceptanceAllowlist =
+    pkgs.writeText "pm-tracker-unbacked-owner-acceptances.json"
     ownerAcceptanceAllowlistSource;
   ownerAcceptanceAllowlistSha256 = builtins.hashString "sha256" ownerAcceptanceAllowlistSource;
 
@@ -902,7 +914,7 @@ in {
     (lib.mkIf (active && mcp.postgres.enable) {
       services.postgresql = {
         enable = lib.mkDefault true;
-        extensions = ps: [ pkgs.postgresql.pkgs.pgvector ];
+        extensions = ps: [pkgs.postgresql.pkgs.pgvector];
         ensureDatabases = [mcp.postgres.database];
         ensureUsers = [
           {
@@ -1556,12 +1568,13 @@ in {
             # live repo under /home/hyperd/. Without this override, attention_queue._ensure_dirs()
             # and file writes both fail with EPERM, causing aq-qa check 86.2 to abort the script
             # (set -euo pipefail) → empty stdout + exit 1 on every run_qa_check call.
-            ReadWritePaths = serviceWritablePaths ++ [
-              "${mcp.repoPath}/.agents/attention"
-            ];
+            ReadWritePaths =
+              serviceWritablePaths
+              ++ [
+                "${mcp.repoPath}/.agents/attention"
+              ];
           };
       };
-
     })
 
     # ── Ralph Wiggum — loop orchestrator + agent chain execution ─────────────
@@ -1960,15 +1973,15 @@ in {
         "z ${dataDir}/hybrid/telemetry/latest-aq-report.json 0664 ${svcUser} ${aiGroup} -"
         # Phase 115.2 — system-state artifact: written by ai-hybrid (hybridUser owns telemetry dir);
         # readable by ai-stack group (0640) so dashboard + coordinator MCP tool can read it.
-          "f ${dataDir}/hybrid/telemetry/latest-system-state.json 0640 ${hybridUser} ${aiGroup} -"
-          "z ${dataDir}/hybrid/telemetry/latest-system-state.json 0640 ${hybridUser} ${aiGroup} -"
-          "f ${dataDir}/hybrid/telemetry/training-loop-results.jsonl 0660 ${hybridUser} ${aiGroup} -"
-          "z ${dataDir}/hybrid/telemetry/training-loop-results.jsonl 0660 ${hybridUser} ${aiGroup} -"
-          "f ${dataDir}/hybrid/telemetry/training-loop-progress.json 0660 ${hybridUser} ${aiGroup} -"
-          "z ${dataDir}/hybrid/telemetry/training-loop-progress.json 0660 ${hybridUser} ${aiGroup} -"
-          # Phase 117.2/117.3 — mirror files for ai-system-state fallback reads.
-          # attention-snapshot: written by attention_queue.py (various callers); 0664 so both
-          #   ai-hybrid and hyperd can write; ai-stack group can read.
+        "f ${dataDir}/hybrid/telemetry/latest-system-state.json 0640 ${hybridUser} ${aiGroup} -"
+        "z ${dataDir}/hybrid/telemetry/latest-system-state.json 0640 ${hybridUser} ${aiGroup} -"
+        "f ${dataDir}/hybrid/telemetry/training-loop-results.jsonl 0660 ${hybridUser} ${aiGroup} -"
+        "z ${dataDir}/hybrid/telemetry/training-loop-results.jsonl 0660 ${hybridUser} ${aiGroup} -"
+        "f ${dataDir}/hybrid/telemetry/training-loop-progress.json 0660 ${hybridUser} ${aiGroup} -"
+        "z ${dataDir}/hybrid/telemetry/training-loop-progress.json 0660 ${hybridUser} ${aiGroup} -"
+        # Phase 117.2/117.3 — mirror files for ai-system-state fallback reads.
+        # attention-snapshot: written by attention_queue.py (various callers); 0664 so both
+        #   ai-hybrid and hyperd can write; ai-stack group can read.
         # agent-resume: written by aq-session-start (runs as hyperd); 0640 so ai-hybrid
         #   (in ai-stack group) can read it.
         "f ${dataDir}/hybrid/telemetry/attention-snapshot.json 0664 ${hybridUser} ${aiGroup} -"
@@ -2035,10 +2048,12 @@ in {
             RestartSec = "5s";
             # ReadWritePaths: scoped to only the paths the daemon actually writes.
             # Principle of least privilege — do not grant write to the entire repo.
-            ReadWritePaths = serviceWritablePaths ++ [
-              "${mcp.repoPath}/.agents/drops"      # task files: read, archive, delete
-              "${mcp.repoPath}/.agents/attention"  # attention_queue alerts
-            ];
+            ReadWritePaths =
+              serviceWritablePaths
+              ++ [
+                "${mcp.repoPath}/.agents/drops" # task files: read, archive, delete
+                "${mcp.repoPath}/.agents/attention" # attention_queue alerts
+              ];
             Environment = [
               "LLAMA_URL=http://127.0.0.1:${toString ports.llamaCpp}"
               "HYBRID_URL=http://127.0.0.1:${toString ports.mcpHybrid}"
@@ -2092,14 +2107,16 @@ in {
             # commonServiceConfig sets ProtectHome="read-only" which blocks writes to
             # /home/hyperd/... even when REPO_ROOT points there.  Add explicit ReadWritePaths
             # so training_ingest.py can write harness-prompt-extensions.json.
-            ReadWritePaths = serviceWritablePaths ++ [
-              "${mcp.repoPath}/config"
-              "${mcp.repoPath}/.agents/attention"
-              # Phase 157: candidate_lifecycle.save() creates .agents/improvement/candidates.lock
-              # (fcntl LOCK_EX cross-process safety). AppArmor 'k' on this path is satisfied
-              # by the existing NixOS-managed file-lock syscall allowance in hardenedBase.
-              "${mcp.repoPath}/.agents/improvement"
-            ];
+            ReadWritePaths =
+              serviceWritablePaths
+              ++ [
+                "${mcp.repoPath}/config"
+                "${mcp.repoPath}/.agents/attention"
+                # Phase 157: candidate_lifecycle.save() creates .agents/improvement/candidates.lock
+                # (fcntl LOCK_EX cross-process safety). AppArmor 'k' on this path is satisfied
+                # by the existing NixOS-managed file-lock syscall allowance in hardenedBase.
+                "${mcp.repoPath}/.agents/improvement"
+              ];
           };
       };
 
@@ -2158,12 +2175,14 @@ in {
               "LLAMA_URL=http://127.0.0.1:${toString ports.llamaCpp}"
               "ATTENTION_QUEUE_DIR=${mcp.repoPath}/.agents/attention"
             ];
-            ReadWritePaths = serviceWritablePaths ++ [
-              "${mcp.repoPath}/.agent/collaboration"
-              "${mcp.repoPath}/.agents/attention"
-              "${mcp.repoPath}/.agents/delegation"
-              "${mcp.repoPath}/config"
-            ];
+            ReadWritePaths =
+              serviceWritablePaths
+              ++ [
+                "${mcp.repoPath}/.agent/collaboration"
+                "${mcp.repoPath}/.agents/attention"
+                "${mcp.repoPath}/.agents/delegation"
+                "${mcp.repoPath}/config"
+              ];
           };
       };
 

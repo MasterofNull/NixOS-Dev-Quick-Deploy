@@ -1,14 +1,17 @@
 # Rootless OCI Container Runtime & Safe-Mount Wrapper
 # Adapted from MasterofNull/Hyper-NixOS (container-support + docker-enhanced security policy)
 # Hardened for AQ-OS: rootless Podman + strict forbidden-mount enforcement + no-new-privileges.
-{ config, lib, pkgs, ... }:
-
-let
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}: let
   cfg = config.mySystem.aiStack.containerRuntime;
 
   aqContainerRun = pkgs.writeShellApplication {
     name = "aq-container-run";
-    runtimeInputs = with pkgs; [ podman coreutils python3 ];
+    runtimeInputs = with pkgs; [podman coreutils python3];
     text = ''
       set -euo pipefail
       # Fail-closed container policy: narrow allowlist of safe mount roots + block all
@@ -106,8 +109,7 @@ let
         "$@"
     '';
   };
-in
-{
+in {
   options.mySystem.aiStack.containerRuntime = {
     enable = lib.mkEnableOption "Rootless Podman OCI container runtime + aq-container-run safe wrapper (adapted from Hyper-NixOS)";
 
@@ -133,7 +135,7 @@ in
   config = lib.mkIf cfg.enable {
     virtualisation.containers.enable = true;
     virtualisation.incus.enable = lib.mkIf cfg.enableIncus (lib.mkDefault true);
-    users.users.${config.mySystem.primaryUser}.extraGroups = lib.mkIf cfg.enableIncus [ "incus-admin" ];
+    users.users.${config.mySystem.primaryUser}.extraGroups = lib.mkIf cfg.enableIncus ["incus-admin"];
     virtualisation.podman = {
       enable = true;
       dockerCompat = lib.mkDefault true;

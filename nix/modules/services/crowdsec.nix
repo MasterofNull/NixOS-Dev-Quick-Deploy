@@ -68,26 +68,26 @@ in {
           enable = true;
           listen_uri = "127.0.0.1:8088";
         };
-        acquisitions = lib.optionals cs.watchSshd [
+        acquisitions =
+          lib.optionals cs.watchSshd [
             {
-                source = "journalctl";
-                journalctl_filter = ["_SYSTEMD_UNIT=sshd.service"];
-                labels.type = "syslog";
+              source = "journalctl";
+              journalctl_filter = ["_SYSTEMD_UNIT=sshd.service"];
+              labels.type = "syslog";
             }
-            ]
-            ++ lib.optionals cs.watchNginx [
+          ]
+          ++ lib.optionals cs.watchNginx [
             {
-                source = "file";
-                filenames = ["/var/log/nginx/access.log"];
-                labels.type = "nginx";
+              source = "file";
+              filenames = ["/var/log/nginx/access.log"];
+              labels.type = "nginx";
             }
             {
-                source = "file";
-                filenames = ["/var/log/nginx/error.log"];
-                labels.type = "nginx";
+              source = "file";
+              filenames = ["/var/log/nginx/error.log"];
+              labels.type = "nginx";
             }
-            ];
-
+          ];
       };
 
       # Acquisitions: which log sources to monitor

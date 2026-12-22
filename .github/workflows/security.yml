@@ -199,10 +199,10 @@ jobs:
           sudo fallocate -l 4G /swapfile-ci && sudo chmod 600 /swapfile-ci
           sudo mkswap /swapfile-ci >/dev/null && sudo swapon /swapfile-ci
           free -g
-          nix build .#nixosConfigurations.hyperd-ai-dev.pkgs.llama-cpp \
+          nix build .#nixosConfigurations.aqos-vm-ai-dev.pkgs.llama-cpp \
             --max-jobs 1 --cores 2 --no-link --print-build-logs
 
-      - name: Build hyperd-ai-dev system closure
+      - name: Build aqos-vm-ai-dev system closure
         run: |
           # CI-VULN-SCAN-RUNNER-LOST diagnosis: one sample line per 60s to this step's log
           # (the last line before a lost runner shows the pressure) and to a file.
@@ -218,7 +218,9 @@ jobs:
           # Bounded parallelism: llama-cpp's Vulkan shader generation forks many compilers per
           # job; the hosted runner's default (max-jobs=auto x all cores) exhausted it
           # ("Failed to fork process", then ld failure) on 2026-10-02.
-          nix build .#nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel \
+          # Build aqos-vm-ai-dev (identical AI stack/packages, binary-cached kernel) so hosted
+          # 4-vCPU runners do not hit the 120m timeout compiling hyperd's custom linux-7.4 kernel.
+          nix build .#nixosConfigurations.aqos-vm-ai-dev.config.system.build.toplevel \
             --max-jobs 2 --cores 2 \
             --print-build-logs --out-link result-toplevel
           test -e result-toplevel

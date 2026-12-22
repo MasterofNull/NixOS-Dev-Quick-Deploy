@@ -1,19 +1,25 @@
-{ config, lib, ... }:
-let
+{
+  config,
+  lib,
+  ...
+}: let
   system = config.mySystem;
   cfg = system.aiStack.sandbox;
   aidbPort = system.mcpServers.aidbPort;
-  loopbackPorts = lib.filter (port: cfg.allowAidbForBuilders || port != aidbPort)
+  loopbackPorts =
+    lib.filter (port: cfg.allowAidbForBuilders || port != aidbPort)
     cfg.allowedLoopbackPorts;
 in {
   options.mySystem.aiStack.sandbox = {
-    enable = lib.mkEnableOption "the AI sandbox worker profile" // {
-      default = system.roles.aiStack.enable;
-    };
+    enable =
+      lib.mkEnableOption "the AI sandbox worker profile"
+      // {
+        default = system.roles.aiStack.enable;
+      };
     allowAidbForBuilders = lib.mkEnableOption "advertising AIDB to sandbox builders";
     allowedLoopbackPorts = lib.mkOption {
       type = lib.types.listOf lib.types.port;
-      default = [ system.aiStack.switchboard.port aidbPort ];
+      default = [system.aiStack.switchboard.port aidbPort];
       description = "Loopback service ports advertised to sandbox workers.";
     };
   };
@@ -47,7 +53,7 @@ in {
         MemoryDenyWriteExecute = true;
         PrivateUsers = true;
         RestrictNamespaces = true;
-        RestrictAddressFamilies = [ "AF_INET" "AF_INET6" ];
+        RestrictAddressFamilies = ["AF_INET" "AF_INET6"];
         IPAddressDeny = "any";
         IPAddressAllow = "localhost";
         SystemCallFilter = [
@@ -58,7 +64,7 @@ in {
           "~io_uring_enter"
           "~io_uring_register"
         ];
-        InaccessiblePaths = [ "-/run/secrets" ];
+        InaccessiblePaths = ["-/run/secrets"];
       };
     };
   };

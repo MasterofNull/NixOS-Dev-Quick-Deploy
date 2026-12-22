@@ -1,9 +1,12 @@
 # Distributed Compute Fabric — Multi-Machine AI Inference & Nix Remote-Builder Topology
 # Pairs a mobile control plane (e.g. hyperd) with a desktop GPU worker (e.g. hptower)
 # over Tailscale/WireGuard without hardcoding LAN IPs or credentials.
-{ config, lib, pkgs, ... }:
-
-let
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}: let
   cfg = config.mySystem.aiStack.computeFabric;
   hostName = config.networking.hostName;
   topologyJson = builtins.toJSON {
@@ -16,13 +19,12 @@ let
     remote_builder_enabled = cfg.enableRemoteBuilder && (cfg.peerHost != null);
     max_remote_jobs = cfg.maxRemoteJobs;
   };
-in
-{
+in {
   options.mySystem.aiStack.computeFabric = {
     enable = lib.mkEnableOption "Distributed AQ-OS compute fabric (multi-machine GPU offload + Nix remote builder)";
 
     role = lib.mkOption {
-      type = lib.types.enum [ "control-plane" "gpu-worker" "hybrid" ];
+      type = lib.types.enum ["control-plane" "gpu-worker" "hybrid"];
       default = "hybrid";
       description = "Role of this host in the AQ-OS compute fabric.";
     };
@@ -76,7 +78,7 @@ in
         sshUser = cfg.remoteBuilderUser;
         maxJobs = cfg.maxRemoteJobs;
         speedFactor = 4;
-        supportedFeatures = [ "nixos-test" "benchmark" "big-parallel" "kvm" ];
+        supportedFeatures = ["nixos-test" "benchmark" "big-parallel" "kvm"];
       }
     ];
   };

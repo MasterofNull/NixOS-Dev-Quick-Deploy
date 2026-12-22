@@ -1,8 +1,11 @@
 # Sandboxed Loopback LiteLLM Proxy Service
 # Provides a unified OpenAI-compatible gateway over local llama.cpp / switchboard lanes.
-{ config, lib, pkgs, ... }:
-
-let
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}: let
   cfg = config.mySystem.aiStack.litellm;
   ports = config.mySystem.ports;
 
@@ -38,8 +41,7 @@ let
       disable_spend_logs = true;
     };
   });
-in
-{
+in {
   options.mySystem.aiStack.litellm = {
     enable = lib.mkEnableOption "Sandboxed loopback LiteLLM proxy over local AI lanes";
 
@@ -59,16 +61,16 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = builtins.elem cfg.listenAddress [ "127.0.0.1" "::1" ];
+        assertion = builtins.elem cfg.listenAddress ["127.0.0.1" "::1"];
         message = "mySystem.aiStack.litellm.listenAddress must be a loopback address.";
       }
     ];
 
     systemd.services.ai-litellm = {
       description = "Sandboxed loopback LiteLLM proxy";
-      wantedBy = [ "multi-user.target" ];
-      after = [ "network.target" "ai-switchboard.service" ];
-      wants = [ "ai-switchboard.service" ];
+      wantedBy = ["multi-user.target"];
+      after = ["network.target" "ai-switchboard.service"];
+      wants = ["ai-switchboard.service"];
 
       environment = {
         HOME = "/var/lib/ai-litellm";

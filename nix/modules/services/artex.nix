@@ -1,9 +1,11 @@
-{ config, lib, pkgs, ... }:
-
-let
-  cfg = config.mySystem.aiStack.artex;
-in
 {
+  config,
+  lib,
+  pkgs,
+  ...
+}: let
+  cfg = config.mySystem.aiStack.artex;
+in {
   options.mySystem.aiStack.artex = {
     enable = lib.mkEnableOption "Sandboxed defensive BaaRai/ARTEX self-audit runner (allowlist-only, propose-not-push)";
 
@@ -39,12 +41,12 @@ in
         message = "mySystem.aiStack.artex.allowLiveNetworkTargets must remain false.";
       }
       {
-        assertion = builtins.elem cfg.listenAddress [ "127.0.0.1" "::1" ];
+        assertion = builtins.elem cfg.listenAddress ["127.0.0.1" "::1"];
         message = "mySystem.aiStack.artex.listenAddress must be a loopback address.";
       }
     ];
 
-    environment.systemPackages = lib.mkIf (cfg.enable && cfg.package != null) [ cfg.package ];
+    environment.systemPackages = lib.mkIf (cfg.enable && cfg.package != null) [cfg.package];
 
     users.users.artex = lib.mkIf (cfg.enable && cfg.package != null) {
       isSystemUser = true;
@@ -55,7 +57,7 @@ in
 
     services.postgresql = lib.mkIf (cfg.enable && cfg.package != null) {
       enable = lib.mkDefault true;
-      ensureDatabases = [ "artex" ];
+      ensureDatabases = ["artex"];
       ensureUsers = [
         {
           name = "artex";
@@ -69,9 +71,9 @@ in
 
     systemd.services.ai-artex = lib.mkIf (cfg.enable && cfg.package != null) {
       description = "Sandboxed ARTEX self-audit runner";
-      wantedBy = [ "multi-user.target" ];
-      after = [ "postgresql.service" "postgresql-setup.service" ];
-      wants = [ "postgresql.service" ];
+      wantedBy = ["multi-user.target"];
+      after = ["postgresql.service" "postgresql-setup.service"];
+      wants = ["postgresql.service"];
 
       environment = {
         ARTEX_MODE = "defensive_only";
@@ -92,7 +94,10 @@ in
         Group = "artex";
         WorkingDirectory = "/var/lib/ai-artex";
         ExecStart = let
-          bindHost = if cfg.listenAddress == "::1" then "[::1]" else cfg.listenAddress;
+          bindHost =
+            if cfg.listenAddress == "::1"
+            then "[::1]"
+            else cfg.listenAddress;
         in "${lib.getExe cfg.package} -addr ${bindHost}:${toString cfg.port} -data /var/lib/ai-artex -proxy \"\"";
         NoNewPrivileges = true;
         PrivateTmp = true;

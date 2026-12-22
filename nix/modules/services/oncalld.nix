@@ -1,10 +1,12 @@
 # nix/modules/services/oncalld.nix
 # Autonomous On-Call Incident Daemon (`aq-oncalld`, Slice W2-S3)
-{ config, lib, pkgs, ... }:
-
-with lib;
-
-let
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+with lib; let
   cfg = config.services.aiOncalld;
 in {
   options.services.aiOncalld = {
@@ -63,13 +65,16 @@ in {
 
   config = mkIf cfg.enable {
     # The engine derives the worktree root from AQ_DELEGATION_DIR + "/worktrees"; keep them in step.
-    assertions = [{
-      assertion = cfg.cloneDir != cfg.repoDir;
-      message = "services.aiOncalld.cloneDir must differ from repoDir (the owner checkout is never written).";
-    } {
-      assertion = baseNameOf cfg.worktreesDir == "worktrees";
-      message = "services.aiOncalld.worktreesDir must end in /worktrees (engine appends it to AQ_DELEGATION_DIR).";
-    }];
+    assertions = [
+      {
+        assertion = cfg.cloneDir != cfg.repoDir;
+        message = "services.aiOncalld.cloneDir must differ from repoDir (the owner checkout is never written).";
+      }
+      {
+        assertion = baseNameOf cfg.worktreesDir == "worktrees";
+        message = "services.aiOncalld.worktreesDir must end in /worktrees (engine appends it to AQ_DELEGATION_DIR).";
+      }
+    ];
 
     systemd.tmpfiles.rules = [
       "d '${cfg.stateDir}' 0750 hyperd users - -"
@@ -115,17 +120,20 @@ in {
 
     systemd.services.ai-oncalld = {
       description = "Autonomous On-Call Incident Daemon (aq-oncalld)";
-      after = [ "network.target" ];
-      wantedBy = [ "multi-user.target" ];
+      after = ["network.target"];
+      wantedBy = ["multi-user.target"];
 
       # git: clone + worktree creation; bubblewrap + bash: confined reproduction. Without git here
       # every claim failed with ENOENT 'git' (unit PATH is not the login PATH).
-      path = [ pkgs.git pkgs.bubblewrap pkgs.bash ];
+      path = [pkgs.git pkgs.bubblewrap pkgs.bash];
       environment = {
         AQ_DELEGATION_DIR = dirOf cfg.worktreesDir;
         AQ_ONCALL_CLONE_DIR = cfg.cloneDir;
         AQ_ONCALL_SOURCE_REPO = cfg.repoDir;
-        AQ_ONCALL_REPAIRS = if cfg.repairs.enable then "1" else "0";
+        AQ_ONCALL_REPAIRS =
+          if cfg.repairs.enable
+          then "1"
+          else "0";
         AQ_ONCALL_STATUS_FILE = cfg.statusFile;
         # The repo is read-only to this unit, so the engine's in-repo default cannot hold its cursor.
         AQ_TRIAGE_STATE_DIR = "${cfg.stateDir}/triage";

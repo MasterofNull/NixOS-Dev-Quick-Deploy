@@ -1,7 +1,13 @@
-{ config, lib, pkgs, ... }:
 {
-  options.mySystem.aiStack.factoryToolchain.enable = lib.mkEnableOption
-    "the factory toolchain" // {
+  config,
+  lib,
+  pkgs,
+  ...
+}: {
+  options.mySystem.aiStack.factoryToolchain.enable =
+    lib.mkEnableOption
+    "the factory toolchain"
+    // {
       default = config.mySystem.roles.aiStack.enable;
       defaultText = lib.literalExpression "config.mySystem.roles.aiStack.enable";
     };

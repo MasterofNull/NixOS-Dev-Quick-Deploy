@@ -1,12 +1,14 @@
 # Sandboxed Durable Factory Runner Service (Temporal :7233 + NATS :4222 + factory/factory.yaml)
-{ config, lib, pkgs, ... }:
-
-let
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}: let
   cfg = config.mySystem.aiStack.factoryRunner;
   factoryYaml = ../../../factory/factory.yaml;
   runnerScript = ../../../scripts/ai/aq-factory-runner;
-in
-{
+in {
   options.mySystem.aiStack.factoryRunner = {
     enable = lib.mkEnableOption "Durable SOTA Factory Runner bridging factory.yaml, Temporal, and NATS";
 
@@ -26,16 +28,16 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = builtins.elem cfg.listenAddress [ "127.0.0.1" "::1" ];
+        assertion = builtins.elem cfg.listenAddress ["127.0.0.1" "::1"];
         message = "mySystem.aiStack.factoryRunner.listenAddress must be a loopback address.";
       }
     ];
 
     systemd.services.ai-factory-runner = {
       description = "Sandboxed Durable Factory Runner (Temporal + NATS + factory.yaml)";
-      wantedBy = [ "multi-user.target" ];
-      after = [ "network.target" "ai-nats.service" "ai-temporal.service" ];
-      wants = [ "ai-nats.service" "ai-temporal.service" ];
+      wantedBy = ["multi-user.target"];
+      after = ["network.target" "ai-nats.service" "ai-temporal.service"];
+      wants = ["ai-nats.service" "ai-temporal.service"];
 
       environment = {
         AQ_FACTORY_RUNNER_STATE = "/var/lib/ai-factory-runner";

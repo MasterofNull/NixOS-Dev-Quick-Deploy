@@ -1,9 +1,11 @@
-{ modulesPath, pkgs, ... }:
-
-let
+{
+  modulesPath,
+  pkgs,
+  ...
+}: let
   aqosInstallFlake = pkgs.writeShellApplication {
     name = "aqos-install-flake";
-    runtimeInputs = with pkgs; [ git jq curl sops age nix coreutils ];
+    runtimeInputs = with pkgs; [git jq curl sops age nix coreutils];
     text = ''
       set -euo pipefail
       PROFILE="''${1:-ai-dev}"
@@ -48,16 +50,15 @@ let
     exec = "cosmic-term -e aqos-install-flake";
     icon = "system-software-install";
     terminal = false;
-    categories = [ "System" "Utility" ];
+    categories = ["System" "Utility"];
   };
-in
-{
+in {
   imports = [
     (modulesPath + "/installer/cd-dvd/installation-cd-graphical-calamares.nix")
   ];
 
   isoImage.volumeID = "AQOS_COSMIC_26_11";
-  nix.settings.experimental-features = [ "nix-command" "flakes" ];
+  nix.settings.experimental-features = ["nix-command" "flakes"];
   services.desktopManager.cosmic.enable = true;
   services.displayManager.cosmic-greeter.enable = true;
 

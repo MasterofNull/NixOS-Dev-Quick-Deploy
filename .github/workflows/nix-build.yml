@@ -78,13 +78,15 @@ jobs:
         # fork process" -> missing matmul shader symbols -> ld failure, 2026-10-02). Swap
         # (provisioned above) plus a solo build removes the contention; the system build then reuses it.
         run: |
-          nix build .#nixosConfigurations.hyperd-ai-dev.pkgs.llama-cpp \
+          nix build .#nixosConfigurations.aqos-vm-ai-dev.pkgs.llama-cpp \
             --max-jobs 1 --cores 2 --no-link --print-build-logs
 
-      - name: Build hyperd-ai-dev configuration
+      - name: Build aqos-vm-ai-dev configuration
         run: |
           # No `|| true`: a failed system build must fail this job (it previously always passed).
-          nix build .#nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel \
+          # Uses aqos-vm-ai-dev (identical AI stack/packages, binary-cached kernel) so hosted
+          # 4-vCPU runners do not spend 90m+ compiling hyperd's custom linux-7.4 kernel from source.
+          nix build .#nixosConfigurations.aqos-vm-ai-dev.config.system.build.toplevel \
             --max-jobs 2 --cores 2 --print-build-logs
       
       - name: Build Summary
@@ -95,7 +97,7 @@ jobs:
           echo "**Status:** ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "Built configurations:" >> $GITHUB_STEP_SUMMARY
-          echo "- hyperd-ai-dev configuration" >> $GITHUB_STEP_SUMMARY
+          echo "- aqos-vm-ai-dev configuration" >> $GITHUB_STEP_SUMMARY
 
   nix-diff:
     name: Closure diff vs base
