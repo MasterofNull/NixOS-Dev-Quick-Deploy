@@ -1410,6 +1410,7 @@
       "cmd": "scripts/testing/run-test-group.py tests-factory",
       "paths": [
         "scripts/testing/run-test-group.py",
+        "scripts/testing/test-artex-audit.py",
         "scripts/testing/test-factory-cd-pack.py",
         "scripts/testing/test-factory-ci-pack.py",
         "scripts/testing/test-factory-gate-capability-manifest.py",
@@ -1434,6 +1435,7 @@
       ],
       "ci_workflow": ".github/workflows/test.yml#syntax",
       "tests": [
+        "scripts/testing/test-artex-audit.py",
         "scripts/testing/test-factory-cd-pack.py",
         "scripts/testing/test-factory-ci-pack.py",
         "scripts/testing/test-factory-gate-capability-manifest.py",
