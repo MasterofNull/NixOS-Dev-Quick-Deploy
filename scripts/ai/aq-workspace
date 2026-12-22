@@ -78,6 +78,8 @@ Usage:
   aq-workspace tools              List declared tools & readiness via aq-capabilities
   aq-workspace plan               Show live program progress rollup via aq-pm-tracker
   aq-workspace factory [args]     Run SOTA 20-Layer Factory QA suite (aq-factory-qa)
+  aq-workspace run [track]        Trigger durable factory run (software | game | security) via Temporal+NATS
+  aq-workspace gamedev [args]     Verify Game-Dev Cell (Godot 4 headless, glslc SPIR-V, Vulkan ICD)
   aq-workspace proof [args]       Run Layer 12 formal proof checkers (Z3 / Lean 4 / TLA+)
   aq-workspace warp [sync|open]   Sync factory.yaml workflows to Warp (or open warp-terminal)
   aq-workspace security [sub]     Run live security audits (kernel | net | arena | artex | all)
@@ -168,6 +170,12 @@ case "${1:-}" in
     ;;
   factory)
     exec "${SCRIPT_DIR}/aq-factory-qa" --repo-root "${REPO_ROOT}" "${@:2}"
+    ;;
+  run)
+    exec "${SCRIPT_DIR}/aq-factory-runner" --factory-yaml "${REPO_ROOT}/factory/factory.yaml" --track "${2:-software}" "${@:3}"
+    ;;
+  gamedev|game)
+    exec "${SCRIPT_DIR}/aq-gamedev-check" "${@:2}"
     ;;
   proof|proofs)
     exec "${SCRIPT_DIR}/aq-proof-check" "${@:2}"

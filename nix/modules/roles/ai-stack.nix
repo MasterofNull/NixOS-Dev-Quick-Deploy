@@ -954,6 +954,8 @@ in {
     ../services/temporal.nix
     ../services/container-runtime.nix
     ../services/litellm.nix
+    ../services/factory-runner.nix
+    ../services/game-dev-cell.nix
   ];
   config = lib.mkMerge [
     (lib.mkIf (roleEnabled && ai.models != []) {

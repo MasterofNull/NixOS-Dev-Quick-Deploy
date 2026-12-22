@@ -115,6 +115,8 @@ in {
     mySystem.aiStack.openclaw.enable = lib.mkDefault true;
     mySystem.aiStack.containerRuntime.enable = lib.mkDefault true;
     mySystem.aiStack.litellm.enable = lib.mkDefault true;
+    mySystem.aiStack.factoryRunner.enable = lib.mkDefault true;
+    mySystem.aiStack.gameDevCell.enable = lib.mkDefault true;
 
     mySystem.secrets.enable = lib.mkDefault true;
     mySystem.secrets.sopsFile =

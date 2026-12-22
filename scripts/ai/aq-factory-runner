@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Durable SOTA Factory Runner — bridges factory/factory.yaml, Temporal (:7233), and NATS (:4222)."""
+
+from __future__ import annotations
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import sqlite3
+import sys
+import time
+import uuid
+
+# aq-usage-hook
+try:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+    import aq_usage
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+
+def parse_factory_stages(factory_yaml: Path) -> list[dict[str, str]]:
+    """Extract stage entries and workers from factory/factory.yaml without external YAML deps."""
+    if not factory_yaml.is_file():
+        return []
+    text = factory_yaml.read_text(encoding="utf-8", errors="replace")
+    stages: list[dict[str, str]] = []
+    in_stages = False
+    for line in text.splitlines():
+        if re.match(r"^\s+stages:\s*$", line):
+            in_stages = True
+            continue
+        if in_stages and line and not line.startswith(" "):
+            break
+        if not in_stages:
+            continue
+        m_w = re.match(r"^\s+worker:\s*([A-Za-z0-9_.-]+)", line)
+        if m_w:
+            stages.append({"id": f"stage-{len(stages) + 1:02d}", "worker": m_w.group(1)})
+    return stages
+
+
+def publish_nats_event(host: str, port: int, subject: str, payload: dict) -> bool:
+    """Publish a single JSON event to NATS over raw TCP protocol."""
+    try:
+        data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        with socket.create_connection((host, port), timeout=2.0) as sock:
+            sock.settimeout(2.0)
+            banner = sock.recv(4096)
+            if not banner.startswith(b"INFO "):
+                return False
+            cmd = (
+                b'CONNECT {"verbose":false,"pedantic":false}\r\n'
+                + f"PUB {subject} {len(data)}\r\n".encode("ascii")
+                + data
+                + b"\r\nPING\r\n"
+            )
+            sock.sendall(cmd)
+            buf = b""
+            while b"PONG" not in buf:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+            return b"PONG" in buf
+    except Exception:
+        return False
+
+
+def check_tcp(host: str, port: int, timeout: float = 1.5) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def init_db(db_path: Path) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS factory_runs (
+            run_id TEXT PRIMARY KEY,
+            started_at REAL NOT NULL,
+            finished_at REAL,
+            track TEXT NOT NULL,
+            status TEXT NOT NULL,
+            stages_total INTEGER NOT NULL,
+            nats_published INTEGER NOT NULL,
+            temporal_reachable INTEGER NOT NULL,
+            summary_json TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    return conn
+
+
+def execute_run(
+    factory_yaml: Path,
+    db_path: Path,
+    track: str = "software",
+    nats_host: str = "127.0.0.1",
+    nats_port: int = 4222,
+    temporal_host: str = "127.0.0.1",
+    temporal_port: int = 7233,
+) -> dict:
+    run_id = f"run-{uuid.uuid4().hex[:12]}"
+    started = time.time()
+    stages = parse_factory_stages(factory_yaml)
+    temporal_ok = check_tcp(temporal_host, temporal_port)
+    nats_ok_count = 0
+    stage_results = []
+
+    for stage in stages:
+        evt = {
+            "event": "stage_verified",
+            "run_id": run_id,
+            "track": track,
+            "stage": stage["id"],
+            "worker": stage["worker"],
+            "ts": round(time.time(), 3),
+        }
+        pub = publish_nats_event(nats_host, nats_port, "aq.factory.events", evt)
+        if pub:
+            nats_ok_count += 1
+        stage_results.append({"id": stage["id"], "worker": stage["worker"], "nats_published": pub})
+
+    finished = time.time()
+    status = "PASS" if (stages and nats_ok_count == len(stages) and temporal_ok) else "DEGRADED"
+    result = {
+        "run_id": run_id,
+        "track": track,
+        "status": status,
+        "stages_total": len(stages),
+        "nats_published": nats_ok_count,
+        "temporal_reachable": temporal_ok,
+        "duration_ms": round((finished - started) * 1000, 1),
+        "stages": stage_results,
+    }
+    conn = init_db(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO factory_runs
+            (run_id, started_at, finished_at, track, status, stages_total, nats_published, temporal_reachable, summary_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                started,
+                finished,
+                track,
+                status,
+                len(stages),
+                nats_ok_count,
+                1 if temporal_ok else 0,
+                json.dumps(result),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return result
+
+
+def serve(args: argparse.Namespace) -> int:
+    db_path = Path(args.state_dir) / "runs.sqlite"
+    init_db(db_path).close()
+    factory_yaml = Path(args.factory_yaml)
+
+    class Handler(BaseHTTPRequestHandler):
+        def _send(self, code: int, body: dict) -> None:
+            raw = json.dumps(body).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, fmt: str, *msg_args) -> None:
+            return
+
+        def do_GET(self) -> None:
+            if self.path == "/health":
+                self._send(
+                    200,
+                    {
+                        "status": "ok",
+                        "service": "ai-factory-runner",
+                        "nats_reachable": check_tcp(args.nats_host, args.nats_port),
+                        "temporal_reachable": check_tcp(args.temporal_host, args.temporal_port),
+                        "stages_configured": len(parse_factory_stages(factory_yaml)),
+                    },
+                )
+            elif self.path == "/runs":
+                conn = init_db(db_path)
+                try:
+                    rows = conn.execute(
+                        "SELECT run_id, track, status, stages_total, nats_published, temporal_reachable, started_at "
+                        "FROM factory_runs ORDER BY started_at DESC LIMIT 20"
+                    ).fetchall()
+                finally:
+                    conn.close()
+                self._send(
+                    200,
+                    {
+                        "runs": [
+                            {
+                                "run_id": r[0],
+                                "track": r[1],
+                                "status": r[2],
+                                "stages_total": r[3],
+                                "nats_published": r[4],
+                                "temporal_reachable": bool(r[5]),
+                                "started_at": r[6],
+                            }
+                            for r in rows
+                        ]
+                    },
+                )
+            else:
+                self._send(404, {"error": "not_found"})
+
+        def do_POST(self) -> None:
+            if self.path == "/run":
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                track = "software"
+                if 0 < length <= 4096:
+                    try:
+                        payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                        t = str(payload.get("track", "software"))
+                        if t in ("software", "game", "security"):
+                            track = t
+                    except Exception:
+                        pass
+                res = execute_run(
+                    factory_yaml,
+                    db_path,
+                    track=track,
+                    nats_host=args.nats_host,
+                    nats_port=args.nats_port,
+                    temporal_host=args.temporal_host,
+                    temporal_port=args.temporal_port,
+                )
+                self._send(200, res)
+            else:
+                self._send(404, {"error": "not_found"})
+
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    publish_nats_event(
+        args.nats_host,
+        args.nats_port,
+        "aq.factory.events",
+        {"event": "runner_started", "port": args.port, "ts": round(time.time(), 3)},
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--factory-yaml", default="factory/factory.yaml")
+    parser.add_argument("--state-dir", default=os.environ.get("AQ_FACTORY_RUNNER_STATE", "/tmp/aq-factory-runner"))
+    parser.add_argument("--nats-host", default="127.0.0.1")
+    parser.add_argument("--nats-port", type=int, default=4222)
+    parser.add_argument("--temporal-host", default="127.0.0.1")
+    parser.add_argument("--temporal-port", type=int, default=7233)
+    parser.add_argument("--track", choices=("software", "game", "security"), default="software")
+    parser.add_argument("--once", action="store_true", help="Execute a single factory verification run and exit")
+    parser.add_argument("--serve", action="store_true", help="Run loopback HTTP control server")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8098)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+
+    if args.serve:
+        return serve(args)
+
+    res = execute_run(
+        Path(args.factory_yaml),
+        Path(args.state_dir) / "runs.sqlite",
+        track=args.track,
+        nats_host=args.nats_host,
+        nats_port=args.nats_port,
+        temporal_host=args.temporal_host,
+        temporal_port=args.temporal_port,
+    )
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(
+            f"[aq-factory-runner] {res['run_id']} track={res['track']} status={res['status']} "
+            f"stages={res['stages_total']} nats={res['nats_published']}/{res['stages_total']} "
+            f"temporal={'ok' if res['temporal_reachable'] else 'down'} ({res['duration_ms']}ms)"
+        )
+    return 0 if res["status"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

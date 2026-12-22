@@ -183,6 +183,48 @@ def _check_74_7(ctx: RunContext) -> CheckResult:
     return failed(1, "74.7", "LiteLLM proxy E2E", f"HTTP {code}: {body[:80]}", phase="74")
 
 
+def _check_74_8(ctx: RunContext) -> CheckResult:
+    """74.8: Durable Factory Runner (:8098) live Temporal+NATS run E2E."""
+    if not _service_active("ai-factory-runner.service"):
+        return skipped(1, "74.8", "Factory Runner E2E", "ai-factory-runner.service not active on this host", phase="74")
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:8098/run",
+            data=json.dumps({"track": "software"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if data.get("status") == "PASS" and data.get("temporal_reachable") and data.get("nats_published", 0) > 0:
+            return passed(
+                1,
+                "74.8",
+                f"Factory Runner :8098 E2E PASS ({data.get('nats_published')}/{data.get('stages_total')} NATS stages, Temporal ok)",
+                phase="74",
+            )
+        return failed(1, "74.8", "Factory Runner E2E", f"unexpected response: {data}", phase="74")
+    except Exception as exc:
+        return failed(1, "74.8", "Factory Runner E2E", str(exc), phase="74")
+
+
+def _check_74_9(ctx: RunContext) -> CheckResult:
+    """74.9: Game-Dev Execution Cell (glslc SPIR-V + Godot 4 headless + Vulkan ICD)."""
+    script = REPO_ROOT / "scripts/ai/aq-gamedev-check"
+    if not script.exists():
+        return failed(2, "74.9", "Game-Dev Cell E2E", "scripts/ai/aq-gamedev-check missing", phase="74")
+    if not shutil.which("glslc") and not shutil.which("godot4"):
+        return skipped(2, "74.9", "Game-Dev Cell E2E", "game-dev-cell packages not on PATH yet (pending rebuild)", phase="74")
+    try:
+        res = subprocess.run([str(script), "--json"], capture_output=True, text=True, timeout=20)
+        data = json.loads(res.stdout)
+        if res.returncode == 0 and data.get("verdict") == "PASS":
+            return passed(2, "74.9", f"Game-Dev Cell E2E PASS ({data.get('passed_count')}/{data.get('total_count')})", phase="74")
+        return failed(2, "74.9", "Game-Dev Cell E2E", json.dumps(data.get("checks", {}))[:160], phase="74")
+    except Exception as exc:
+        return failed(2, "74.9", "Game-Dev Cell E2E", str(exc), phase="74")
+
+
 def run(ctx: RunContext) -> list[CheckResult]:
     return [
         _check_74_1(ctx),
@@ -192,4 +234,6 @@ def run(ctx: RunContext) -> list[CheckResult]:
         _check_74_5(ctx),
         _check_74_6(ctx),
         _check_74_7(ctx),
+        _check_74_8(ctx),
+        _check_74_9(ctx),
     ]

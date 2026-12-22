@@ -92,6 +92,7 @@ def get_services_status() -> List[Dict[str, Any]]:
         {"name": "ARTEX", "port": int(os.getenv("ARTEX_PORT", "8097")), "type": "http", "path": "/api/health"},
         {"name": "OpenClaw", "port": int(os.getenv("OPENCLAW_PORT", "18789")), "type": "http", "path": "/"},
         {"name": "LiteLLM", "port": int(os.getenv("LITELLM_PORT", "4000")), "type": "http", "path": "/health/liveliness"},
+        {"name": "Factory", "port": int(os.getenv("FACTORY_RUNNER_PORT", "8098")), "type": "http", "path": "/health"},
     ]
 
     results = []
