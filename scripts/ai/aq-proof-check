@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Inventory formal verification tools and flag weakening in unified diffs."""
+
+try:  # aq-usage-hook
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    import aq_usage
+
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+from collections.abc import Iterable
+import json
+import re
+import shutil
+
+TOOLS = ("z3", "kani", "lean", "lake", "tlc", "cbmc", "dafny", "verus")
+HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+RULES = (
+    (".lean", "lean-sorry", r"\bsorry\b"),
+    (".lean", "lean-axiom", r"\baxiom\s+"),
+    (".v", "coq-admit", r"\b(?:admit|Admitted)\b"),
+    (".rs", "kani-assume", r"\bkani\s*::\s*assume\s*\("),
+    (".rs", "proof-assume", r"(?<![:.\w])assume\s*\("),
+    (".dfy", "proof-assume", r"(?<![:.\w])assume\s*(?:\(|\b)"),
+    (".rs", "rust-allow-unsafe-code", r"#\s*\[\s*allow\s*\(\s*unsafe_code\s*[,)]"),
+)
+
+
+def scan_diff(lines: Iterable[str]) -> list[dict]:
+    findings = []
+    file = ""
+    old_remaining = new_remaining = line_number = 0
+    for line in lines:
+        if old_remaining or new_remaining:
+            if line.startswith("+"):
+                snippet = line[1:].strip()
+                for suffix, rule, pattern in RULES:
+                    if file.endswith(suffix) and re.search(pattern, snippet):
+                        findings.append({
+                            "file": file,
+                            "line": line_number,
+                            "rule": rule,
+                            "snippet": snippet,
+                        })
+            if line.startswith(("+", " ")):
+                new_remaining -= 1
+                line_number += 1
+            if line.startswith(("-", " ")):
+                old_remaining -= 1
+            continue
+
+        if line.startswith("+++ "):
+            file = line[4:].rstrip("\n").split("\t", 1)[0].removeprefix("b/")
+        elif match := HUNK.match(line):
+            old_count, start, new_count = match.groups()
+            old_remaining = int(old_count or "1")
+            new_remaining = int(new_count or "1")
+            line_number = int(start)
+    return findings
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--inventory", action="store_true")
+    mode.add_argument("--check-diff", metavar="DIFF_FILE")
+    args = parser.parse_args()
+    if args.inventory:
+        print(json.dumps({tool: shutil.which(tool) is not None for tool in TOOLS}, sort_keys=True))
+        return 0
+    try:
+        if args.check_diff == "-":
+            findings = scan_diff(sys.stdin)
+        else:
+            with open(args.check_diff, encoding="utf-8") as diff:
+                findings = scan_diff(diff)
+    except (OSError, UnicodeError) as error:
+        parser.error(str(error))
+    print(json.dumps({"verdict": "FAIL" if findings else "PASS", "findings": findings}))
+    return int(bool(findings))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
