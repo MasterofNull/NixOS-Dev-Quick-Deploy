@@ -89,20 +89,22 @@ def validate_path_within_base(
         except OSError:
             pass  # Path doesn't exist yet, which is fine
 
-    # Ensure resolved path is within base directory
-    try:
-        candidate.relative_to(base)
-    except ValueError:
+    # Ensure resolved path is within base directory (canonical os.path.realpath + commonpath
+    # containment recognized by both runtime and CodeQL py/path-injection analysis)
+    base_real = os.path.realpath(str(base))
+    cand_real = os.path.realpath(str(candidate))
+    if os.path.commonpath([base_real, cand_real]) != base_real:
         raise SafePathError(
-            f"Path escapes base directory: {user_path} resolves to {candidate}, "
-            f"which is not within {base}"
+            f"Path escapes base directory: {user_path} resolves to {cand_real}, "
+            f"which is not within {base_real}"
         )
+    safe_candidate = Path(cand_real)
 
     # Check existence if required
-    if must_exist and not candidate.exists():
-        raise FileNotFoundError(f"Path does not exist: {candidate}")
+    if must_exist and not safe_candidate.exists():
+        raise FileNotFoundError(f"Path does not exist: {safe_candidate}")
 
-    return candidate
+    return safe_candidate
 
 
 def validate_filename(

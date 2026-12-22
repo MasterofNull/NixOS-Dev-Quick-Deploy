@@ -12,6 +12,7 @@ except Exception:
 import argparse
 import ipaddress
 import json
+import sys
 import re
 import urllib.error
 import urllib.request
@@ -109,6 +110,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("urls", nargs="*", help="Loopback/private HTTP(S) URLs to inspect")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--stdin-json", action="store_true", help="Read urls/timeout/max_bytes as JSON from stdin")
     parser.add_argument("--timeout", type=float, default=3.0)
     parser.add_argument("--max-bytes", type=int, default=65536)
     return parser
@@ -116,8 +118,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    urls = args.urls or DEFAULT_URLS
-    results = [scan_url(url, args.timeout, args.max_bytes) for url in urls]
+    if args.stdin_json:
+        raw = json.loads(sys.stdin.read() or "{}")
+        urls = raw.get("urls") or DEFAULT_URLS
+        timeout = float(raw.get("timeout", args.timeout))
+        max_bytes = int(raw.get("max_bytes", args.max_bytes))
+    else:
+        urls = args.urls or DEFAULT_URLS
+        timeout = args.timeout
+        max_bytes = args.max_bytes
+    results = [scan_url(url, timeout, max_bytes) for url in urls]
     payload = {
         "policy": "authorized-local-private-http-only",
         "count": len(results),

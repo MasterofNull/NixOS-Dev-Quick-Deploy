@@ -645,7 +645,8 @@ def main():
     import argparse
 
     parser = argparse.ArgumentParser(description="Audit event logger")
-    parser.add_argument("--action", required=True, choices=[
+    parser.add_argument("--stdin-json", action="store_true", help="Read action and filter parameters as JSON from stdin")
+    parser.add_argument("--action", choices=[
         "log", "query", "verify", "enforce-retention", "stats"
     ], help="Action to perform")
 
@@ -662,6 +663,17 @@ def main():
     parser.add_argument("--offset", type=int, default=0, help="Query offset")
 
     args = parser.parse_args()
+    if args.stdin_json:
+        import sys as _sys
+        raw = json.loads(_sys.stdin.read() or "{}")
+        args.action = raw.get("action")
+        args.event_type = raw.get("event_type")
+        args.actor = raw.get("actor")
+        args.severity = raw.get("severity")
+        args.limit = int(raw.get("limit", 100))
+        args.offset = int(raw.get("offset", 0))
+    if not args.action:
+        parser.error("--action is required (or pass action in --stdin-json)")
 
     # Create logger
     audit_logger = AuditLogger()

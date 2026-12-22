@@ -57,22 +57,16 @@ def run_security_scanner(command: List[str]) -> dict:
         return {"error": "Scanner timed out"}
     except Exception as e:
         logger.error(f"Scanner execution failed: {e}")
-        return {"error": str(e)}
+        return {"error": "scanner_execution_failed"}
 
 
 def run_audit_logger(action: str, **kwargs) -> dict:
-    """Run audit logger Python script"""
-    query_flags = {
-        "event_type": "--event-type",
-        "actor": "--actor",
-        "severity": "--severity",
-        "limit": "--limit",
-        "offset": "--offset",
-    }
-    if action == "query" and kwargs.keys() <= query_flags.keys():
-        cmd = ["python3", str(AUDIT_LOGGER_SCRIPT), "--action", "query"]
+    """Run audit logger Python script using static argv + validated stdin JSON (no user data in argv)."""
+    allowed_keys = {"event_type", "actor", "severity", "limit", "offset"}
+    if action == "query" and kwargs.keys() <= allowed_keys:
+        payload: dict = {"action": "query"}
     elif action == "stats" and not kwargs:
-        cmd = ["python3", str(AUDIT_LOGGER_SCRIPT), "--action", "stats"]
+        payload = {"action": "stats"}
     else:
         return {"error": "Unsupported audit logger action or option"}
 
@@ -87,11 +81,12 @@ def run_audit_logger(action: str, **kwargs) -> dict:
             valid = isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_@./:+][A-Za-z0-9_@./:+ -]*", value)
         if not valid:
             return {"error": f"Invalid audit logger {key}"}
-        cmd.extend([query_flags[key], str(value)])
+        payload[key] = value
 
     try:
         result = subprocess.run(
-            cmd,
+            ["python3", str(AUDIT_LOGGER_SCRIPT), "--stdin-json"],
+            input=json.dumps(payload),
             capture_output=True,
             text=True,
             timeout=10,
@@ -101,7 +96,7 @@ def run_audit_logger(action: str, **kwargs) -> dict:
 
         if result.returncode != 0:
             logger.error(f"Audit logger failed: {result.stderr}")
-            return {"error": result.stderr}
+            return {"error": "audit_logger_failed"}
 
         try:
             return json.loads(result.stdout)
@@ -110,7 +105,7 @@ def run_audit_logger(action: str, **kwargs) -> dict:
 
     except Exception as e:
         logger.error(f"Audit logger execution failed: {e}")
-        return {"error": str(e)}
+        return {"error": "audit_logger_execution_failed"}
 
 
 # ============================================================================
