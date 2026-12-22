@@ -11,37 +11,57 @@ let
     runtimeInputs = with pkgs; [ podman coreutils python3 ];
     text = ''
       set -euo pipefail
-      # Validate all bind mounts (-v/--volume/--mount) via Python so flag forms
-      # like -v/etc:/x, --volume=/root:/x, and --mount=type=bind,source=/etc cannot bypass policy.
+      # Fail-closed container policy: narrow allowlist of safe mount roots + block all
+      # host-escape flags (--privileged, --cap-add, --device, --security-opt, host namespaces).
       python3 - "$@" <<'PY'
       import os, sys
 
-      FORBIDDEN_EXACT = {"/"}
-      FORBIDDEN_PREFIXES = (
-          "/etc",
-          "/root",
-          "/sys",
-          "/proc",
-          "/run/secrets",
-      )
+      CWD = os.path.realpath(os.getcwd())
+      HOME = os.path.realpath(os.path.expanduser("~"))
+      # Only allow mounts strictly inside /tmp, /var/tmp, /workspace, or CWD (never HOME root or system dirs)
+      ALLOWED_ROOTS = ["/tmp", "/var/tmp", "/workspace"]
+      if CWD != "/" and CWD != HOME and not CWD.startswith(("/etc", "/root", "/sys", "/proc", "/run/secrets")):
+          ALLOWED_ROOTS.append(CWD)
+
       HOME_FORBIDDEN = (".ssh", ".aws", ".gnupg", ".config/sops")
+      BLOCKED_FLAG_PREFIXES = (
+          "--privileged",
+          "--cap-add",
+          "--device",
+          "--security-opt",
+          "--userns",
+          "--pid=",
+          "--uts=",
+          "--ipc=",
+          "--cgroupns=",
+          "--net=host",
+          "--network=host",
+          "--volume-driver",
+          "--volumes-from",
+          "--mount-host",
+      )
+      BLOCKED_FLAGS_EXACT = {
+          "--privileged", "--cap-add", "--device", "--security-opt",
+          "--userns", "--pid", "--uts", "--ipc", "--cgroupns", "--volumes-from",
+      }
 
       def check_host_path(raw: str) -> None:
-          if not raw or "/" not in raw and not raw.startswith("."):
-              # Named volume (no slash, not relative path)
+          if not raw or ("/" not in raw and not raw.startswith(".")):
               return
           real = os.path.realpath(os.path.expanduser(raw))
-          if real in FORBIDDEN_EXACT:
-              raise SystemExit(f"aq-container-run: BLOCKED mount of forbidden host path: {real}")
-          for pref in FORBIDDEN_PREFIXES:
-              if real == pref or real.startswith(pref + "/"):
-                  raise SystemExit(f"aq-container-run: BLOCKED mount of forbidden host path: {real}")
+          # Block secret subtrees under any /home/<user> or ancestor directories containing them
           parts = real.strip("/").split("/")
+          if real == "/" or (len(parts) <= 2 and parts[0] == "home"):
+              raise SystemExit(f"aq-container-run: BLOCKED mount of broad/home root path: {real}")
           if len(parts) >= 3 and parts[0] == "home":
               rel = "/".join(parts[2:])
               for hf in HOME_FORBIDDEN:
                   if rel == hf or rel.startswith(hf + "/"):
                       raise SystemExit(f"aq-container-run: BLOCKED mount of secret user path: {real}")
+          if not any(real == r or real.startswith(r + "/") for r in ALLOWED_ROOTS):
+              raise SystemExit(
+                  f"aq-container-run: BLOCKED mount outside allowed roots ({', '.join(ALLOWED_ROOTS)}): {real}"
+              )
 
       args = sys.argv[1:]
       i = 0
@@ -49,6 +69,8 @@ let
           a = args[i]
           if a == "--":
               break
+          if a in BLOCKED_FLAGS_EXACT or any(a.startswith(p) for p in BLOCKED_FLAG_PREFIXES):
+              raise SystemExit(f"aq-container-run: BLOCKED unsafe container flag: {a}")
           if a in ("-v", "--volume") and i + 1 < len(args):
               spec = args[i + 1]
               if ":" in spec:
@@ -73,8 +95,6 @@ let
               for kv in a.split("=", 1)[1].split(","):
                   if kv.startswith(("src=", "source=")):
                       check_host_path(kv.split("=", 1)[1])
-          elif a in ("--privileged", "--pid=host", "--net=host", "--network=host"):
-              raise SystemExit(f"aq-container-run: BLOCKED unsafe flag: {a}")
           i += 1
       PY
 

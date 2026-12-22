@@ -513,7 +513,7 @@ async def main():
             elif cmd == "/temporal":
                 subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "temporal", *parts[1:]])
             elif cmd == "/eval":
-                subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "eval", *parts[1:]])
+                subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "evals", *parts[1:]])
             elif cmd == "/bench":
                 subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "bench", *parts[1:]])
             elif cmd == "/halt":

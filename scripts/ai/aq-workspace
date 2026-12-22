@@ -87,7 +87,7 @@ Usage:
   aq-workspace container [sub]    Manage Incus Linux containers, rootless Podman, or aq-container-run
   aq-workspace openclaw [args]    Interact with sandboxed OpenClaw gateway (:18789)
   aq-workspace temporal [args]    Interact with local Temporal workflow server (:7233)
-  aq-workspace eval [args]        Run promptfoo evaluation suite against local switchboard
+  aq-workspace evals [args]       Run promptfoo evaluation suite against local switchboard
   aq-workspace bench [args]       Run local model A/B benchmark (aq-model-ab-bench)
   aq-workspace review [args]      Mint sanctioned peer-review receipt (aq-review-mint)
   aq-workspace halt [args]        Emergency factory halt / lease revocation control (aq-halt)
@@ -233,7 +233,7 @@ case "${1:-}" in
   temporal)
     exec temporal "${@:2}" --address 127.0.0.1:7233
     ;;
-  eval|promptfoo)
+  evals|promptfoo)
     exec promptfoo eval -c "${REPO_ROOT}/config/promptfoo/aq-eval.yaml" -j 1 "${@:2}"
     ;;
   bench)

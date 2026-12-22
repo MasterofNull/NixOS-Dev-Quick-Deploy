@@ -16,6 +16,14 @@
       "owner": "hyperd",
       "approved": "2026-10-14 chat",
       "expires": "2026-11-13"
+    },
+    {
+      "id": "CVE-2026-137940",
+      "package": "pillow",
+      "reason": "pillow 13.0.0 has no released fix version on PyPI yet (Fix versions: empty). Dependency Hygiene Ladder Step 2 time-boxed exception: pillow is not exposed to untrusted external image uploads on loopback-only AI stack services. Remove when fixed pillow release publishes.",
+      "owner": "hyperd",
+      "approved": "2026-12-22 chat",
+      "expires": "2027-03-20"
     }
   ]
 }

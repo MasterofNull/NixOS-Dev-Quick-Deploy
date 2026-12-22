@@ -22,16 +22,41 @@ from ..core.result import CheckResult, failed, passed, skipped
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
-def _service_active(unit: str) -> bool:
+def _service_state(unit: str) -> tuple[bool, str]:
+    """Return (is_enabled, active_state) so crashed enabled units fail instead of skipping."""
     try:
-        res = subprocess.run(
-            ["systemctl", "is-active", "--quiet", unit],
+        en = subprocess.run(
+            ["systemctl", "is-enabled", unit],
             capture_output=True,
+            text=True,
             timeout=5,
         )
-        return res.returncode == 0
+        enabled = en.returncode == 0 or en.stdout.strip() in ("enabled", "static", "linked")
+        act = subprocess.run(
+            ["systemctl", "is-active", unit],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        state = (act.stdout or "").strip() or "unknown"
+        return enabled, state
     except Exception:
-        return False
+        return False, "error"
+
+
+def _service_active(unit: str) -> bool:
+    _, state = _service_state(unit)
+    return state == "active"
+
+
+def _require_unit(layer: int, check_id: str, title: str, unit: str) -> CheckResult | None:
+    """Return skipped if unit is not enabled, failed if enabled but not active, else None."""
+    enabled, state = _service_state(unit)
+    if state == "active":
+        return None
+    if enabled:
+        return failed(layer, check_id, title, f"{unit} is enabled but state={state}", phase="74")
+    return skipped(layer, check_id, title, f"{unit} not enabled on this host (state={state})", phase="74")
 
 
 def _http_status(url: str, timeout: float = 3.0) -> tuple[int, str]:
@@ -47,8 +72,9 @@ def _http_status(url: str, timeout: float = 3.0) -> tuple[int, str]:
 
 def _check_74_1(ctx: RunContext) -> CheckResult:
     """74.1: NATS (:4222) live pub/sub round-trip."""
-    if not _service_active("ai-nats.service"):
-        return skipped(1, "74.1", "NATS pub/sub E2E", "ai-nats.service not active on this host", phase="74")
+    gate = _require_unit(1, "74.1", "NATS pub/sub E2E", "ai-nats.service")
+    if gate is not None:
+        return gate
     try:
         with socket.create_connection(("127.0.0.1", 4222), timeout=3) as sock:
             sock.settimeout(3.0)
@@ -77,8 +103,9 @@ def _check_74_1(ctx: RunContext) -> CheckResult:
 
 def _check_74_2(ctx: RunContext) -> CheckResult:
     """74.2: Temporal (:7233) live namespace describe."""
-    if not _service_active("ai-temporal.service"):
-        return skipped(1, "74.2", "Temporal namespace E2E", "ai-temporal.service not active on this host", phase="74")
+    gate = _require_unit(1, "74.2", "Temporal namespace E2E", "ai-temporal.service")
+    if gate is not None:
+        return gate
     temporal_bin = shutil.which("temporal")
     if not temporal_bin:
         return failed(1, "74.2", "Temporal namespace E2E", "temporal CLI not on PATH", phase="74")
@@ -98,8 +125,9 @@ def _check_74_2(ctx: RunContext) -> CheckResult:
 
 def _check_74_3(ctx: RunContext) -> CheckResult:
     """74.3: ARTEX (:8097) live /api/health (200) and /api/tasks fail-closed (401)."""
-    if not _service_active("ai-artex.service"):
-        return skipped(1, "74.3", "ARTEX defensive API E2E", "ai-artex.service not active on this host", phase="74")
+    gate = _require_unit(1, "74.3", "ARTEX defensive API E2E", "ai-artex.service")
+    if gate is not None:
+        return gate
     health_code, body = _http_status("http://127.0.0.1:8097/api/health")
     tasks_code, _ = _http_status("http://127.0.0.1:8097/api/tasks")
     if health_code == 200 and '"ok":true' in body and tasks_code == 401:
@@ -115,8 +143,9 @@ def _check_74_3(ctx: RunContext) -> CheckResult:
 
 def _check_74_4(ctx: RunContext) -> CheckResult:
     """74.4: OpenClaw (:18789) live loopback gateway listener."""
-    if not _service_active("ai-openclaw.service"):
-        return skipped(1, "74.4", "OpenClaw gateway E2E", "ai-openclaw.service not active on this host", phase="74")
+    gate = _require_unit(1, "74.4", "OpenClaw gateway E2E", "ai-openclaw.service")
+    if gate is not None:
+        return gate
     code, _ = _http_status("http://127.0.0.1:18789/")
     if code in (200, 401, 403):
         return passed(1, "74.4", f"OpenClaw :18789 loopback gateway live (HTTP {code})", phase="74")
@@ -175,8 +204,9 @@ def _check_74_6(ctx: RunContext) -> CheckResult:
 
 def _check_74_7(ctx: RunContext) -> CheckResult:
     """74.7: LiteLLM (:4000) live loopback proxy check."""
-    if not _service_active("ai-litellm.service"):
-        return skipped(1, "74.7", "LiteLLM proxy E2E", "ai-litellm.service not active on this host", phase="74")
+    gate = _require_unit(1, "74.7", "LiteLLM proxy E2E", "ai-litellm.service")
+    if gate is not None:
+        return gate
     code, body = _http_status("http://127.0.0.1:4000/health/liveliness", timeout=5.0)
     if code == 200:
         return passed(1, "74.7", "LiteLLM :4000 /health/liveliness=200 PASS", phase="74")
@@ -185,8 +215,9 @@ def _check_74_7(ctx: RunContext) -> CheckResult:
 
 def _check_74_8(ctx: RunContext) -> CheckResult:
     """74.8: Durable Factory Runner (:8098) live Temporal+NATS run E2E."""
-    if not _service_active("ai-factory-runner.service"):
-        return skipped(1, "74.8", "Factory Runner E2E", "ai-factory-runner.service not active on this host", phase="74")
+    gate = _require_unit(1, "74.8", "Factory Runner E2E", "ai-factory-runner.service")
+    if gate is not None:
+        return gate
     try:
         req = urllib.request.Request(
             "http://127.0.0.1:8098/run",

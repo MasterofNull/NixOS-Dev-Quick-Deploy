@@ -91,7 +91,9 @@ in
         User = "artex";
         Group = "artex";
         WorkingDirectory = "/var/lib/ai-artex";
-        ExecStart = "${lib.getExe cfg.package} -addr ${cfg.listenAddress}:${toString cfg.port} -data /var/lib/ai-artex -proxy \"\"";
+        ExecStart = let
+          bindHost = if cfg.listenAddress == "::1" then "[::1]" else cfg.listenAddress;
+        in "${lib.getExe cfg.package} -addr ${bindHost}:${toString cfg.port} -data /var/lib/ai-artex -proxy \"\"";
         NoNewPrivileges = true;
         PrivateTmp = true;
         ProtectSystem = "strict";
