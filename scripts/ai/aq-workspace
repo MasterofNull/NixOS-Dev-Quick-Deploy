@@ -77,6 +77,18 @@ Usage:
   aq-workspace status             Show live AI stack & telemetry status
   aq-workspace tools              List declared tools & readiness via aq-capabilities
   aq-workspace plan               Show live program progress rollup via aq-pm-tracker
+  aq-workspace factory [args]     Run SOTA 20-Layer Factory QA suite (aq-factory-qa)
+  aq-workspace proof [args]       Run Layer 12 formal proof checkers (Z3 / Lean 4 / TLA+)
+  aq-workspace warp [sync|open]   Sync factory.yaml workflows to Warp (or open warp-terminal)
+  aq-workspace security [sub]     Run live security audits (kernel | net | arena | artex | all)
+  aq-workspace container [sub]    Manage Incus Linux containers, rootless Podman, or aq-container-run
+  aq-workspace openclaw [args]    Interact with sandboxed OpenClaw gateway (:18789)
+  aq-workspace temporal [args]    Interact with local Temporal workflow server (:7233)
+  aq-workspace eval [args]        Run promptfoo evaluation suite against local switchboard
+  aq-workspace bench [args]       Run local model A/B benchmark (aq-model-ab-bench)
+  aq-workspace review [args]      Mint sanctioned peer-review receipt (aq-review-mint)
+  aq-workspace halt [args]        Emergency factory halt / lease revocation control (aq-halt)
+  aq-workspace qa [phase]         Run aq-qa live integration suite (default: phase 74)
   aq-workspace compact [agent]    Read-only session size diagnostics
   aq-workspace reap               Reap detached/orphaned background agent daemons & monitors
   aq-workspace list               List all active agentic workspace sessions
@@ -153,6 +165,76 @@ case "${1:-}" in
     ;;
   plan|tracker|pm)
     exec python3 "${SCRIPT_DIR}/aq-pm-tracker" "${2:---all}" "${@:3}"
+    ;;
+  factory)
+    exec "${SCRIPT_DIR}/aq-factory-qa" --repo-root "${REPO_ROOT}" "${@:2}"
+    ;;
+  proof|proofs)
+    exec "${SCRIPT_DIR}/aq-proof-check" "${@:2}"
+    ;;
+  warp)
+    if [[ "${2:-sync}" == "open" ]]; then
+      exec warp-terminal "${@:3}"
+    else
+      exec "${SCRIPT_DIR}/aq-warp-bridge" --repo-root "${REPO_ROOT}" "${@:2}"
+    fi
+    ;;
+  security|sec)
+    case "${2:-all}" in
+      kernel) exec "${SCRIPT_DIR}/aq-kernel-audit" --live "${@:3}" ;;
+      net)    exec "${SCRIPT_DIR}/aq-net-audit" --live "${@:3}" ;;
+      arena)  exec "${SCRIPT_DIR}/aq-arena-eval" "${@:3}" ;;
+      artex)  exec "${SCRIPT_DIR}/aq-artex-audit" "${@:3}" ;;
+      all)
+        "${SCRIPT_DIR}/aq-kernel-audit" --live
+        "${SCRIPT_DIR}/aq-net-audit" --live
+        "${SCRIPT_DIR}/aq-arena-eval"
+        exit 0
+        ;;
+      *)
+        echo "Usage: aq-workspace security [kernel|net|arena|artex|all]" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  container|containers)
+    case "${2:-status}" in
+      run)    exec aq-container-run "${@:3}" ;;
+      incus)  exec incus "${@:3}" ;;
+      podman) exec podman "${@:3}" ;;
+      status)
+        echo "=== Incus (Linux System Containers) ==="
+        incus list 2>&1 || systemctl status incus.service --no-pager -l | head -n 6
+        echo "=== Rootless Podman (OCI Containers) ==="
+        podman ps -a 2>&1 || true
+        exit 0
+        ;;
+      *)
+        echo "Usage: aq-workspace container [status|run <args>|incus <args>|podman <args>]" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  openclaw)
+    exec openclaw "${@:2}"
+    ;;
+  temporal)
+    exec temporal "${@:2}" --address 127.0.0.1:7233
+    ;;
+  eval|promptfoo)
+    exec promptfoo eval -c "${REPO_ROOT}/config/promptfoo/aq-eval.yaml" -j 1 "${@:2}"
+    ;;
+  bench)
+    exec "${SCRIPT_DIR}/aq-model-ab-bench" "${@:2}"
+    ;;
+  review)
+    exec "${SCRIPT_DIR}/aq-review-mint" "${@:2}"
+    ;;
+  halt)
+    exec "${SCRIPT_DIR}/aq-halt" "${@:2}"
+    ;;
+  qa)
+    exec env PYTHONPATH="${REPO_ROOT}/scripts/testing${PYTHONPATH:+:${PYTHONPATH}}" python3 -m harness_qa.main "${2:-74}" "${@:3}"
     ;;
   compact|autocompact)
     exec python3 "${SCRIPT_DIR}/aq-session-compact" "${@:2}"
