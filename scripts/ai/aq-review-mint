@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Mint and publish an independent review receipt, then update its PR."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+
+try:  # aq-usage-hook
+    sys.path.insert(0, str(HERE / "lib"))
+    import aq_usage
+
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+REVIEWERS = {
+    "claude": ("claude", "--role", "review", "--model-tier", "balanced"),
+    "codex": ("codex", "--role", "review", "--mode", "safe", "--shared"),
+    "gemini": ("gemini", "--role", "reviewer", "--mode", "plan"),
+    "local": ("local", "--mode", "direct", "--role", "reviewer", "--max-tokens", "900"),
+}
+
+
+def upsert_review_fields(body: str, fields: dict[str, str]) -> str:
+    """Replace the first occurrence of each field and discard duplicates."""
+    lines = []
+    seen = set()
+    for line in body.splitlines(keepends=True):
+        key, separator, _ = line.partition(":")
+        if not separator or key not in fields:
+            lines.append(line)
+        elif key not in seen:
+            ending = line[len(line.rstrip("\r\n")):]
+            lines.append(f"{key}: {fields[key]}{ending}")
+            seen.add(key)
+
+    updated = "".join(lines)
+    missing = [f"{key}: {value}" for key, value in fields.items() if key not in seen]
+    if not missing:
+        return updated
+    prefix = updated.rstrip("\r\n")
+    if prefix:
+        prefix += "\n" if seen else "\n\n"
+    return prefix + "\n".join(missing) + "\n"
+
+
+def reviewer_command(args):
+    lane, *options = REVIEWERS[args.reviewer_lane]
+    prompt = f"""Independently review PR #{args.pr} at head {args.head} against {args.base}.
+Review the committed diff (git diff <base>...<head>) and relevant files at that head.
+Start with a ## Findings heading. List each finding as - <severity> <file>:<line> - <issue>.
+If there are none, write No findings. then Reviewed files: and list every changed
+file using its full repository-relative path.
+End with exactly these two lines:
+Reviewed-head-sha: {args.head}
+Review-Disposition: <PASS|PASS_WITH_FOLLOWUPS|REQUEST_CHANGES>
+Replace the disposition placeholder with one value."""
+    return [str(HERE / f"delegate-to-{lane}"), *options, "--wait", "--prompt", prompt]
+
+
+def make_plan(args, receipt, base, tool):
+    pr = str(args.pr)
+    return [
+        [tool, "mint", "--run-id", args.run_id, "--pr", pr, "--head", args.head,
+         "--author-lane", args.author_lane, "--base", base, "--out", receipt],
+        [tool, "publish", receipt],
+        ["gh", "pr", "edit", pr, "--repo", "<receipt-repo>", "--body-file", "-"],
+    ]
+
+
+def run(command, **kwargs):
+    result = subprocess.run(
+        command, cwd=ROOT, check=True, text=True, capture_output=True, **kwargs
+    )
+    return result.stdout
+
+
+def prepare_pr_edit(args, receipt, edit):
+    repo = receipt["repo"]
+    view = ["gh", "pr", "view", str(args.pr), "--repo", repo, "--json", "body,headRefOid"]
+    pr = json.loads(run(view, timeout=60))
+    if pr["headRefOid"] != args.head:
+        raise ValueError("PR head differs from --head")
+    fields = {
+        "Author-lane": receipt["author_lane"],
+        "Reviewed-by": args.reviewer_lane,
+        "Review-Disposition": receipt["verdict"],
+        "Reviewed-head-sha": receipt["reviewed_head_sha"],
+        "Reviewed-subject-sha256": receipt["subject_diff_sha256"],
+    }
+    return [repo if part == "<receipt-repo>" else part for part in edit], upsert_review_fields(pr["body"], fields)
+
+
+def execute(args):
+    base = run(["git", "merge-base", "--", args.base, args.head], timeout=60).strip()
+    with tempfile.TemporaryDirectory(prefix="aq-review-mint-") as directory:
+        path = Path(directory) / "receipt.json"
+        mint, publish, edit = make_plan(args, str(path), base, str(HERE / "aq-review-receipt"))
+        run(mint, timeout=300)
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+        if " ".join(receipt["reviewer_lane"].lower().split()) != args.reviewer_lane:
+            raise ValueError("recorded reviewer lane differs from --reviewer-lane")
+        edit, body = prepare_pr_edit(args, receipt, edit)
+        run(publish, timeout=1800)
+        return run(edit, input=body, timeout=60).strip()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pr", required=True, type=int)
+    parser.add_argument("--head", required=True)
+    parser.add_argument("--author-lane", required=True, type=str.strip)
+    parser.add_argument("--reviewer-lane", required=True, type=lambda s: s.strip().lower())
+    parser.add_argument("--run-id")
+    parser.add_argument("--base", default="origin/main")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    args.author_lane = " ".join(args.author_lane.lower().split())
+    if not args.author_lane or not args.reviewer_lane:
+        parser.error("author and reviewer lanes must be nonempty")
+    if args.reviewer_lane == args.author_lane:
+        parser.error("reviewer lane must differ from author lane")
+    if not re.fullmatch(r"[0-9a-f]{40}", args.head):
+        parser.error("--head must be 40 lowercase hex characters")
+    if args.pr <= 0:
+        parser.error("--pr must be positive")
+
+    if not args.run_id:
+        if args.reviewer_lane not in REVIEWERS:
+            parser.error("supply --run-id for this reviewer lane")
+        command = reviewer_command(args)
+        print(json.dumps({"reviewer_command": command}) if args.json else shlex.join(command))
+    elif args.dry_run:
+        plan = make_plan(args, "<receipt-file>", args.base, "aq-review-receipt")
+        print(json.dumps({"plan": plan}) if args.json else "\n".join(map(shlex.join, plan)))
+    else:
+        try:
+            url = execute(args)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            detail = getattr(exc, "stderr", None) or str(exc)
+            print(f"aq-review-mint: {detail.strip()}", file=sys.stderr)
+            return 1
+        print(json.dumps({"pr": args.pr, "url": url}) if args.json else url)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

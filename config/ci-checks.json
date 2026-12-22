@@ -1463,7 +1463,10 @@
         "scripts/testing/test-s5-sandbox-sanitizer-halt.py",
         "scripts/testing/test-semgrep-taint-rules.py",
         "scripts/testing/test-factory-init.py",
-        "scripts/testing/test-proof-check.py"
+        "scripts/testing/test-proof-check.py",
+        "scripts/testing/test-review-mint.py",
+        "scripts/testing/test-kernel-audit-and-dep-freshness.py",
+        "scripts/testing/test-pi-roam-parity.py"
       ]
     },
     {

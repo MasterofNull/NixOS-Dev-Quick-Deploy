@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Report dependency pins older than the configured freshness window."""
+import argparse
+from datetime import date, datetime, timezone
+import json
+from pathlib import Path
+import re
+import sys
+
+# aq-usage-hook
+try:
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    import aq_usage
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+ROOT = Path(__file__).resolve().parents[2]
+ISO_DATE = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
+
+
+def pin_date(pin):
+    for key in ("date", "pin_date", "pinned_at", "pinned_date", "lastUpdated", "updated_at"):
+        if key in pin:
+            return date.fromisoformat(str(pin[key])[:10])
+    if "age_days" not in pin:
+        match = ISO_DATE.search(str(pin.get("pinned_version", "")))
+        if match:
+            return date.fromisoformat(match.group())
+    return None
+
+
+def pins(path):
+    data = json.loads(path.read_text())
+    if "candidates" in data:
+        for candidate in data["candidates"]:
+            if candidate.get("pinned_version"):
+                yield candidate["id"], candidate
+    else:
+        current = {**data.get("_meta", {}), **data, **data.get("current", {})}
+        yield current.get("name", path.stem), current
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pins-dir", type=Path, help="Scan this directory instead of repository manifests")
+    parser.add_argument("--max-age-days", type=int, default=90)
+    parser.add_argument("--draft-pr-body", metavar="PIN")
+    args = parser.parse_args()
+    if args.max_age_days < 0:
+        parser.error("--max-age-days must be nonnegative")
+    if args.draft_pr_body is not None:
+        pin = " ".join(args.draft_pr_body.split())
+        print(f"## Dependency Hygiene — {pin}\n\n"
+              "- [ ] Upstream changes reviewed across the full version range (flags, defaults, migrations).\n"
+              "- [ ] Adapted affected settings and validated the live config.\n"
+              "- [ ] Confirmed the pin has an active update plan.\n"
+              "- [ ] Upstream contributions follow propose-not-push.")
+        return
+
+    directory = args.pins_dir if args.pins_dir is not None else ROOT / "nix/pins"
+    if not directory.is_dir():
+        parser.error(f"pin directory does not exist: {directory}")
+    paths = sorted(directory.glob("*.json"))
+    if args.pins_dir is None:
+        paths.append(ROOT / "config/agent-capability-intake-candidates.json")
+
+    today = datetime.now(timezone.utc).date()
+    stale, fresh = [], []
+    for path in paths:
+        try:
+            for name, pin in pins(path):
+                pinned = pin_date(pin)
+                age = (today - pinned).days if pinned is not None else pin.get("age_days")
+                if age is not None and type(age) is not int:
+                    raise ValueError(f"{name}: age_days must be an integer")
+                record = dict(name=name, date=pinned.isoformat() if pinned else None, age_days=age)
+                if age is None or age < 0:
+                    record["reason"] = "missing_pin_date" if age is None else "future_pin_date"
+                    stale.append(record)
+                elif age > args.max_age_days:
+                    stale.append(record)
+                else:
+                    fresh.append(record)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            parser.error(f"{path}: {exc}")
+
+    print(json.dumps(dict(stale_pins=stale, fresh_pins=fresh,
+                          reciprocity_policy="propose-not-push"), indent=2))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

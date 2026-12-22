@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Inventory AQ-OS, pi, and Roam for parity-first adoption."""
+
+import argparse
+import json
+from pathlib import Path
+import shutil
+import sys
+
+try:  # aq-usage-hook
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    import aq_usage
+
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+
+CAPABILITIES = (
+    "aq-hints",
+    "aq-qa",
+    "aq-halt",
+    "harness-contracts",
+    "aq-multi-probe-review",
+    "aq-model-ab-bench",
+)
+# Keep control and contract surfaces out of availability-only A/B screening.
+HARNESS_CONTROLS = {"aq-halt", "harness-contracts"}
+
+
+def audit(repo_root):
+    external = {name: shutil.which(name) for name in ("pi", "roam")}
+    matrix = {}
+    for name in CAPABILITIES:
+        local_path = repo_root / "scripts" / "ai" / name
+        aq_path = shutil.which(str(local_path)) or shutil.which(name)
+        if name == "harness-contracts":
+            declaration = repo_root / "nix" / "pkgs" / "harness-contracts.nix"
+            if declaration.is_file():
+                aq_path = str(declaration)
+
+        if not any(external.values()):
+            classification = "missing_external"
+        elif name in HARNESS_CONTROLS or not aq_path:
+            classification = "retain_aq_shim"
+        else:
+            classification = "parity_candidate"
+
+        matrix[name] = {
+            "aq_path": aq_path,
+            "classification": classification,
+            "upstream_parity_proven": False,
+        }
+
+    return {
+        "external": external,
+        "capabilities": matrix,
+        "migration_ready": all(row["upstream_parity_proven"] for row in matrix.values()),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo-root", type=Path, default=Path.cwd())
+    parser.add_argument("--json", action="store_true", help="Emit the full matrix as JSON")
+    args = parser.parse_args()
+    report = audit(args.repo_root.resolve())
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        for name, row in report["capabilities"].items():
+            print(f"{name}\t{row['classification']}")
+        print(f"migration_ready\t{str(report['migration_ready']).lower()}")
+
+
+if __name__ == "__main__":
+    main()
