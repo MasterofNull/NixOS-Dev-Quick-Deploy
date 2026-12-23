@@ -48,7 +48,8 @@ let
     else "";
   mutableOptimizerDir = cfg.deployment.mutableSpaces.aiStackOptimizerDir;
   repoPath = cfg.mcpServers.repoPath;
-  localAgentStateDir = "/home/${cfg.primaryUser}/.local/share/nixos-ai-stack/local-agents";
+  primaryHome = lib.attrByPath ["users" "users" cfg.primaryUser "home"] "/home/${cfg.primaryUser}" config;
+  localAgentStateDir = "${primaryHome}/.local/share/nixos-ai-stack/local-agents";
   remoteBudgetStatePath = "${mutableOptimizerDir}/switchboard-remote-budget.json";
   defaultProfileCard = ''
     /no_think
@@ -602,6 +603,17 @@ in {
         RestrictNamespaces = true;
       };
     };
+
+    # Ensure localAgentStateDir exists before ai-switchboard starts so
+    # ReadWritePaths mount namespacing does not fail (status=226/NAMESPACE) on fresh hosts.
+    systemd.tmpfiles.rules = let
+      primaryGroup = lib.attrByPath ["users" "users" cfg.primaryUser "group"] "users" config;
+    in [
+      "d ${primaryHome}/.local 0750 ${cfg.primaryUser} ${primaryGroup} -"
+      "d ${primaryHome}/.local/share 0750 ${cfg.primaryUser} ${primaryGroup} -"
+      "d ${primaryHome}/.local/share/nixos-ai-stack 0750 ${cfg.primaryUser} ${primaryGroup} -"
+      "d ${localAgentStateDir} 0750 ${cfg.primaryUser} ${primaryGroup} -"
+    ];
 
     networking.firewall.allowedTCPPorts =
       lib.mkIf ai.listenOnLan [swb.port];

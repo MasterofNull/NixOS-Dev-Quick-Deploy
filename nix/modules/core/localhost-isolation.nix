@@ -1,6 +1,7 @@
 {
   lib,
   config,
+  pkgs,
   ...
 }: let
   cfg = config.mySystem;
@@ -12,11 +13,14 @@
     else lib.attrByPath ["users" "groups" primaryGroupName "gid"] null config;
   prometheusGroupGid =
     lib.attrByPath ["users" "groups" "prometheus" "gid"] null config;
+  aiStackGroupGid =
+    lib.attrByPath ["users" "groups" "ai-stack" "gid"] null config;
 
   effectiveAllowedGids = lib.unique (
     cfg.localhostIsolation.allowedServiceGids
     ++ lib.optional (primaryGroupGid != null) primaryGroupGid
     ++ lib.optional (prometheusGroupGid != null) prometheusGroupGid
+    ++ lib.optional (aiStackGroupGid != null) aiStackGroupGid
   );
 
   protectedPorts = lib.unique [
@@ -31,6 +35,23 @@
 
   portSet = lib.concatStringsSep ", " (map toString protectedPorts);
   gidSet = lib.concatStringsSep ", " (map toString effectiveAllowedGids);
+
+  # Dynamic runtime groups (e.g. ai-stack, prometheus) may have host-allocated GIDs
+  # in /etc/group that differ from static Nix defaults. Populate their live GIDs on
+  # nftables start and reload so localhost isolation works on both fresh and existing hosts.
+  dynamicAllowedGroups = lib.unique (
+    ["ai-stack" "prometheus" "postgres" "redis" "qdrant" "llama"]
+    ++ lib.optional (primaryGroupName != null) primaryGroupName
+  );
+  syncAllowedGids = pkgs.writeShellScript "nftables-sync-ai-localhost-gids" ''
+    set -euo pipefail
+    for grp in ${lib.concatMapStringsSep " " lib.escapeShellArg dynamicAllowedGroups}; do
+      gid="$(${pkgs.glibc.getent}/bin/getent group "$grp" 2>/dev/null | ${pkgs.coreutils}/bin/cut -d: -f3 || true)"
+      if [[ -n "$gid" ]]; then
+        ${pkgs.nftables}/bin/nft add element inet ai_localhost_isolation allowed_service_gids "{ $gid }" 2>/dev/null || true
+      fi
+    done
+  '';
 in {
   config = lib.mkIf cfg.localhostIsolation.enable {
     networking.nftables.enable = true;
@@ -39,11 +60,20 @@ in {
     # Restricts connection attempts to protected ports to service groups only.
     networking.nftables.ruleset = lib.mkAfter ''
       table inet ai_localhost_isolation {
+        set allowed_service_gids {
+          type gid
+          elements = { ${gidSet} }
+        }
         chain output {
           type filter hook output priority 0; policy accept;
-          oifname "lo" tcp dport { ${portSet} } meta skgid != { ${gidSet} } counter reject with icmpx type admin-prohibited
+          oifname "lo" tcp dport { ${portSet} } meta skgid != @allowed_service_gids counter reject with icmpx type admin-prohibited
         }
       }
     '';
+
+    systemd.services.nftables.serviceConfig = {
+      ExecStartPost = lib.mkAfter ["${syncAllowedGids}"];
+      ExecReload = lib.mkAfter ["${syncAllowedGids}"];
+    };
   };
 }
