@@ -2096,6 +2096,18 @@ bootstrap_ai_stack_secrets_if_needed() {
   if [[ "${secrets_enabled}" == "true" && "${FORCE_AI_SECRETS_BOOTSTRAP}" != "true" ]]; then
     if [[ -x "${manage_secrets_cmd}" ]]; then
       "${manage_secrets_cmd}" ensure-local-config --host "${HOST_NAME}" >/dev/null 2>&1 || true
+      # Backfill any newly required core secrets (non-destructive: preserves existing keys)
+      # so upgrades or partial bundles never fail sops-install-secrets at switch time.
+      local _secrets_core_ready="unknown"
+      _secrets_core_ready="$("${manage_secrets_cmd}" status --host "${HOST_NAME}" --format json 2>/dev/null \
+        | python3 -c 'import json,sys; d=json.load(sys.stdin); print("true" if d.get("core_ready") else "false")' 2>/dev/null || echo "unknown")"
+      if [[ "${_secrets_core_ready}" == "false" ]]; then
+        log "AI stack secrets bundle is missing required core keys; backfilling via manage-secrets.sh"
+        "${manage_secrets_cmd}" bootstrap --host "${HOST_NAME}" --mode auto \
+          || die "AI stack secrets backfill failed."
+        AI_SECRETS_BOOTSTRAP_STATUS="backfilled"
+        return 0
+      fi
     fi
     log "AI stack secrets already enabled; skipping bootstrap prompt."
     AI_SECRETS_BOOTSTRAP_STATUS="skipped:already-enabled"
@@ -3336,8 +3348,9 @@ declare -A MODEL_CATALOG_CHAT=(
   ["qwen2.5-1.5b"]="Qwen/Qwen2.5-1.5B-Instruct-GGUF|qwen2.5-1.5b-instruct-q4_k_m.gguf|~1.5 GB|1.5B / 32K ctx|Qwen 2.5 1.5B [MICRO] — 2-4GB RAM, SBC, light coding"
   ["phi4-mini"]="unsloth/phi-4-mini-instruct-GGUF|phi-4-mini-instruct-Q4_K_M.gguf|~2.5 GB|3.8B / 128K ctx|Phi-4 Mini [MICRO] — 4-8GB RAM, reasoning"
 
-  # Small tier (2-6GB) - Laptops 8-16GB RAM
+  # Small tier (2-6GB) - Laptops 8-16GB RAM, fits 4GB VRAM dGPUs
   ["gemma4-e2b"]="bartowski/google_gemma-4-E2B-it-GGUF|google_gemma-4-E2B-it-Q4_K_M.gguf|~2.5 GB|2.3B active / 128K ctx|Gemma 4 E2B [SMALL] — 8GB RAM, fast general use"
+  ["qwen3.5-4b"]="unsloth/Qwen3.5-4B-GGUF|Qwen3.5-4B-UD-Q4_K_XL.gguf|~2.7 GB|4B / 262K ctx|Qwen3.5 4B [SMALL/4GB-VRAM] — fits fully in 4GB VRAM, 262K context"
   ["qwen3-4b"]="unsloth/Qwen3-4B-Instruct-2507-GGUF|Qwen3-4B-Instruct-2507-Q4_K_M.gguf|~2.5 GB|4B / 262K ctx|Qwen3 4B [SMALL] — 8GB RAM, 262K context"
   ["llama-3.2-3b"]="bartowski/Llama-3.2-3B-Instruct-GGUF|Llama-3.2-3B-Instruct-Q4_K_M.gguf|~2.5 GB|3B / 131K ctx|Llama 3.2 3B [SMALL] — 8GB RAM, fast responses"
   ["gemma3-4b"]="bartowski/gemma-3-4b-it-GGUF|gemma-3-4b-it-Q4_K_M.gguf|~3.5 GB|4B / 128K ctx|Gemma3 4B [SMALL] — 8GB RAM, 128K context"
@@ -3346,14 +3359,20 @@ declare -A MODEL_CATALOG_CHAT=(
 
   # Medium tier (6-12GB) - Laptops 16-24GB RAM, workstations
   ["gemma4-e4b"]="bartowski/google_gemma-4-E4B-it-GGUF|google_gemma-4-E4B-it-Q4_K_M.gguf|~5.2 GB|4.5B active / 128K ctx|Gemma 4 E4B [MEDIUM] — 16GB RAM, balanced performance"
+  ["qwen3.5-9b"]="unsloth/Qwen3.5-9B-GGUF|Qwen3.5-9B-UD-Q4_K_XL.gguf|~5.6 GB|9B / 262K ctx|Qwen3.5 9B [MEDIUM] — 16GB RAM, strong dense coding/reasoning"
   ["qwen3-8b"]="unsloth/Qwen3-8B-Instruct-GGUF|Qwen3-8B-Instruct-Q4_K_M.gguf|~5 GB|8B / 40K ctx|Qwen3 8B [MEDIUM] — 16GB RAM, stronger reasoning"
   ["qwen3.6-14b"]="unsloth/Qwen3.6-14B-A2B-GGUF|Qwen3.6-14B-A2B-UD-Q4_K_M.gguf|~8 GB|14B (2B active MoE) / 262K ctx|Qwen3.6 14B A2B [MEDIUM/MoE] — 16-24GB RAM, 262K context, faster than 35B"
+  ["gpt-oss-20b"]="unsloth/gpt-oss-20b-GGUF|gpt-oss-20b-UD-Q4_K_XL.gguf|~11.1 GB|21B (3.6B active MoE) / 128K ctx|GPT-OSS 20B [MEDIUM/MoE] — 16-24GB RAM, fast OpenAI open-weight MoE"
   ["qwen2.5-coder-14b"]="Qwen/Qwen2.5-Coder-14B-Instruct-GGUF|qwen2.5-coder-14b-instruct-q4_k_m.gguf|~9 GB|14B / 131K ctx|Qwen 2.5 Coder 14B [MEDIUM/CODING] — 16-24GB RAM, complex coding"
   ["deepseek-r1-distill-14b"]="bartowski/DeepSeek-R1-Distill-Qwen-14B-GGUF|DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf|~9 GB|14B / 32K ctx|DeepSeek R1 14B [MEDIUM/REASONING] — 16-24GB RAM, best medium reasoning"
   ["phi-4"]="bartowski/phi-4-GGUF|phi-4-Q4_K_M.gguf|~9 GB|14B / 16K ctx|Phi-4 [MEDIUM/STEM] — 16-24GB RAM, math & structured output"
   ["gemma3-12b"]="bartowski/gemma-3-12b-it-GGUF|gemma-3-12b-it-Q4_K_M.gguf|~8 GB|12B / 128K ctx|Gemma3 12B [MEDIUM] — 16-24GB RAM, long context"
 
-  # Large tier (20GB+) - Workstations 32GB+ RAM, servers
+  # Large tier (16GB+) - Workstations 32GB+ RAM, servers (MoE models run fast on CPU+Vulkan)
+  ["gemma4-26b-a4b"]="unsloth/gemma-4-26B-A4B-it-GGUF|gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf|~15.8 GB|26B (4B active MoE) / 256K ctx|Gemma 4 26B A4B [LARGE/MoE] — 32GB+ RAM, fast Google MoE with tool calling"
+  ["qwen3-coder-30b-a3b"]="unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF|Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL.gguf|~16.5 GB|30B (3B active MoE) / 262K ctx|Qwen3 Coder 30B A3B [LARGE/MoE/CODING] — 32GB+ RAM, fast agentic coding specialist"
+  ["glm-4.7-flash"]="unsloth/GLM-4.7-Flash-GGUF|GLM-4.7-Flash-UD-Q4_K_XL.gguf|~16.3 GB|30B (3B active MoE) / 200K ctx|GLM-4.7-Flash [LARGE/MoE] — 32GB+ RAM, fast agentic coding & tool use"
+  ["nemotron-3-nano-30b"]="unsloth/Nemotron-3-Nano-30B-A3B-GGUF|Nemotron-3-Nano-30B-A3B-UD-Q4_K_XL.gguf|~21.3 GB|30B (3B active MoE) / 256K ctx|Nemotron-3-Nano 30B A3B [LARGE/MoE] — 32GB+ RAM, NVIDIA hybrid reasoning MoE"
   ["qwen2.5-coder-32b"]="Qwen/Qwen2.5-Coder-32B-Instruct-GGUF|qwen2.5-coder-32b-instruct-q4_k_m.gguf|~20 GB|32B / 131K ctx|Qwen 2.5 Coder 32B [LARGE/CODING] — 32GB+ RAM, production coding"
   ["qwen3.6-35b"]="unsloth/Qwen3.6-35B-A3B-GGUF|Qwen3.6-35B-A3B-UD-Q4_K_M.gguf|~22 GB|35B (3B active MoE) / 262K ctx|Qwen3.6 35B A3B [LARGE/MoE] — 32GB+ RAM, 262K context reasoning"
   ["qwen3.6-35b-mtp"]="unsloth/Qwen3.6-35B-A3B-MTP-GGUF|Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf|~22.5 GB|35B (3B active MoE) + MTP heads / 262K ctx|Qwen3.6 35B A3B MTP [LARGE/MoE/FAST] — 32GB+ RAM, 1.5-2x faster via speculative decoding"
@@ -3364,6 +3383,8 @@ declare -A MODEL_CATALOG_EMBED=(
   # High-quality embedding models for RAG and semantic search
   ["nomic-embed"]="nomic-ai/nomic-embed-text-v1.5-GGUF|nomic-embed-text-v1.5.Q8_0.gguf|~0.5 GB|768-dim / 8K ctx|Nomic Embed v1.5 [RECOMMENDED] — Fast, matryoshka embeddings, all tiers"
   ["bge-m3"]="gpustack/bge-m3-GGUF|bge-m3-Q8_0.gguf|~0.6 GB|1024-dim / 8K ctx|BGE-M3 [ADVANCED] — Dense+sparse+colbert, best retrieval quality, 16GB+ RAM"
+  ["qwen3-embed-0.6b"]="Qwen/Qwen3-Embedding-0.6B-GGUF|Qwen3-Embedding-0.6B-Q8_0.gguf|~0.6 GB|1024-dim / 32K ctx|Qwen3 Embedding 0.6B [RECOMMENDED/NEW] — MTEB-leading compact 1024-dim, 32K ctx"
+  ["qwen3-embed-4b"]="Qwen/Qwen3-Embedding-4B-GGUF|Qwen3-Embedding-4B-Q4_K_M.gguf|~2.3 GB|2560-dim / 32K ctx|Qwen3 Embedding 4B [HIGH-ACCURACY] — Top-tier RAG embeddings, 32GB+ RAM"
   ["jina-v3"]="jinaai/jina-embeddings-v3-GGUF|jina-embeddings-v3-Q8_0.gguf|~0.8 GB|1024-dim / 8K ctx|Jina v3 [LONG-CONTEXT] — Excellent for documents, 16GB+ RAM"
   ["all-minilm"]="sentence-transformers/all-MiniLM-L6-v2|all-MiniLM-L6-v2|~0.1 GB|384-dim / 512 ctx|all-MiniLM-L6-v2 [LEGACY] — Ultra-minimal, embedded only, 512 token limit"
 )
@@ -3518,7 +3539,7 @@ prompt_model_selection() {
   log "┌─ SMALL tier (8-16GB RAM) ─────────────────────────────────────────────┐"
   log "│  For: Laptops, desktops with 8-16GB RAM                               │"
   log "└────────────────────────────────────────────────────────────────────────┘"
-  for key in "gemma4-e2b" "qwen3-4b" "llama-3.2-3b" "gemma3-4b" "qwen2.5-coder-7b" "deepseek-r1-distill-7b"; do
+  for key in "gemma4-e2b" "qwen3.5-4b" "qwen3-4b" "llama-3.2-3b" "gemma3-4b" "qwen2.5-coder-7b" "deepseek-r1-distill-7b"; do
     local info="${MODEL_CATALOG_CHAT[$key]}"
     local repo="${info%%|*}"; info="${info#*|}"
     local file="${info%%|*}"; info="${info#*|}"
@@ -3533,7 +3554,7 @@ prompt_model_selection() {
   log "┌─ MEDIUM tier (16-24GB RAM) ───────────────────────────────────────────┐"
   log "│  For: Workstations, gaming PCs with 16-24GB RAM                       │"
   log "└────────────────────────────────────────────────────────────────────────┘"
-  for key in "gemma4-e4b" "qwen3-8b" "qwen3.6-14b" "qwen2.5-coder-14b" "deepseek-r1-distill-14b" "phi-4" "gemma3-12b"; do
+  for key in "gemma4-e4b" "qwen3.5-9b" "qwen3-8b" "qwen3.6-14b" "gpt-oss-20b" "qwen2.5-coder-14b" "deepseek-r1-distill-14b" "phi-4" "gemma3-12b"; do
     local info="${MODEL_CATALOG_CHAT[$key]}"
     local repo="${info%%|*}"; info="${info#*|}"
     local file="${info%%|*}"; info="${info#*|}"
@@ -3548,7 +3569,7 @@ prompt_model_selection() {
   log "┌─ LARGE tier (32GB+ RAM) ──────────────────────────────────────────────┐"
   log "│  For: High-end workstations, servers with 32GB+ RAM                   │"
   log "└────────────────────────────────────────────────────────────────────────┘"
-  for key in "qwen2.5-coder-32b" "qwen3.6-35b" "qwen3.6-35b-mtp" "deepseek-r1-distill-32b" "llama-3.3-70b-iq2"; do
+  for key in "gemma4-26b-a4b" "qwen3-coder-30b-a3b" "glm-4.7-flash" "nemotron-3-nano-30b" "qwen3.6-35b-mtp" "qwen3.6-35b" "qwen2.5-coder-32b" "deepseek-r1-distill-32b" "llama-3.3-70b-iq2"; do
     local info="${MODEL_CATALOG_CHAT[$key]}"
     local repo="${info%%|*}"; info="${info#*|}"
     local file="${info%%|*}"; info="${info#*|}"
@@ -3567,7 +3588,7 @@ prompt_model_selection() {
   log "║  For: RAG (Retrieval Augmented Generation), semantic search, vectors  ║"
   log "╚════════════════════════════════════════════════════════════════════════╝"
   log ""
-  for key in "nomic-embed" "bge-m3" "jina-v3" "all-minilm"; do
+  for key in "nomic-embed" "bge-m3" "qwen3-embed-0.6b" "qwen3-embed-4b" "jina-v3" "all-minilm"; do
     local info="${MODEL_CATALOG_EMBED[$key]}"
     local repo="${info%%|*}"; info="${info#*|}"
     local file="${info%%|*}"; info="${info#*|}"
@@ -4531,11 +4552,19 @@ verify_or_download_ai_models() {
   # Final verification
   if [[ -f "$chat_model_path" ]]; then
     log "Model download: chat model ready at $chat_model_path ($(du -hL "$chat_model_path" 2>/dev/null | cut -f1))"
+    if ! systemctl is-active --quiet llama-cpp.service 2>/dev/null; then
+      log "Starting llama-cpp.service now that chat model is present"
+      run_privileged systemctl start --no-block llama-cpp.service || true
+    fi
   elif [[ "$chat_model_present" != true ]]; then
     log_warn "Model download: chat model file still missing after download attempt"
   fi
   if [[ -f "$embed_model_path" ]]; then
     log "Model download: embedding model ready at $embed_model_path ($(du -hL "$embed_model_path" 2>/dev/null | cut -f1))"
+    if ! systemctl is-active --quiet llama-cpp-embed.service 2>/dev/null; then
+      log "Starting llama-cpp-embed.service now that embedding model is present"
+      run_privileged systemctl start --no-block llama-cpp-embed.service || true
+    fi
   elif [[ "$embed_model_present" != true ]]; then
     log_warn "Model download: embedding model file still missing after download attempt"
   fi
@@ -4607,6 +4636,13 @@ run_post_switch_validations() {
 
   if [[ "${SKIP_HOME_SWITCH}" == false && -n "${HOME_GENERATION_BEFORE}" && -n "${HOME_GENERATION_AFTER}" && "${HOME_GENERATION_BEFORE}" == "${HOME_GENERATION_AFTER}" ]]; then
     log "Home Manager generation link unchanged after switch (${HOME_GENERATION_AFTER}); this is expected when there are no Home Manager config changes."
+  fi
+
+  # Seed initial MCP source integrity baseline on fresh hosts so
+  # ai-mcp-integrity-check.service does not fail after first deploy.
+  if [[ "${SKIP_SYSTEM_SWITCH}" == false && ! -f /var/lib/nixos-ai-stack/mcp-source-baseline.sha256 && -f "${REPO_ROOT}/scripts/security/update-mcp-integrity-baseline.sh" ]]; then
+    log "Initializing MCP source integrity baseline on fresh host"
+    run_privileged bash "${REPO_ROOT}/scripts/security/update-mcp-integrity-baseline.sh" || log_warn "MCP integrity baseline initialization failed (non-fatal)"
   fi
 
   restart_repo_backed_ai_services_if_needed
