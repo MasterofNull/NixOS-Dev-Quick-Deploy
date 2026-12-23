@@ -935,21 +935,27 @@ in {
 
       # Refresh database collations after glibc upgrades (e.g. 2.42 -> 2.44) so
       # postgresql-setup's ensureDatabases does not fail on template1 mismatch.
+      # Skip cleanly on read-only standbys and propagate psql enumeration failures.
       systemd.services.postgresql-setup.preStart = lib.mkBefore ''
-        while IFS= read -r dbname; do
-          [[ -n "$dbname" ]] || continue
-          echo "Refreshing PostgreSQL collation version for database: $dbname"
-          psql -v ON_ERROR_STOP=1 -v db="$dbname" --dbname "$dbname" <<<'REINDEX DATABASE :"db";'
-          psql -v ON_ERROR_STOP=1 -v db="$dbname" --dbname postgres <<<'ALTER DATABASE :"db" REFRESH COLLATION VERSION;'
-        done < <(
-          psql -At --dbname postgres -c "
-            SELECT datname FROM pg_database
-            WHERE datallowconn
-              AND datcollversion IS NOT NULL
-              AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid)
-            ORDER BY (datname = 'template1') DESC, datname;
-          "
-        )
+        if [[ "$(psql -At --dbname postgres -c "SELECT pg_is_in_recovery();" 2>/dev/null || echo f)" == "t" ]]; then
+          echo "PostgreSQL is in recovery (standby); skipping collation refresh."
+        else
+          mismatched_dbs="$(
+            psql -v ON_ERROR_STOP=1 -At --dbname postgres -c "
+              SELECT datname FROM pg_database
+              WHERE datallowconn
+                AND datcollversion IS NOT NULL
+                AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid)
+              ORDER BY (datname = 'template1') DESC, datname;
+            "
+          )"
+          while IFS= read -r dbname; do
+            [[ -n "$dbname" ]] || continue
+            echo "Refreshing PostgreSQL collation version for database: $dbname"
+            psql -v ON_ERROR_STOP=1 -v db="$dbname" --dbname "$dbname" <<<'REINDEX DATABASE :"db";'
+            psql -v ON_ERROR_STOP=1 -v db="$dbname" --dbname postgres <<<'ALTER DATABASE :"db" REFRESH COLLATION VERSION;'
+          done <<< "$mismatched_dbs"
+        fi
       '';
 
       systemd.services.ai-pgvector-bootstrap = {

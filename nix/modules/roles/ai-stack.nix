@@ -1555,9 +1555,14 @@ in {
                 echo "llama-cpp: downloading model from $hf_url"
                 echo "llama-cpp: destination: $model"
 
-                # Deterministic .part path allows resuming multi-GB downloads across transient
-                # CDN drops instead of discarding gigabytes of progress.
-                tmp="$model.part"
+                # Key the resumable .part filename to source ref + expected sha256 so changing
+                # sources never resumes bytes from a different artifact.
+                part_key="$(printf '%s' "$desired_ref:${
+                  if hfSha256Valid
+                  then hfSha256
+                  else "unpinned"
+                }" | ${pkgs.coreutils}/bin/sha256sum | ${pkgs.coreutils}/bin/cut -c1-12)"
+                tmp="$model.$part_key.part"
 
                 # HuggingFace authentication: check for token in standard locations
                 hf_token="''${HF_TOKEN:-}"
@@ -1609,6 +1614,7 @@ in {
                       echo "llama-cpp: SHA256 mismatch for downloaded model" >&2
                       echo "expected: $expected_sha" >&2
                       echo "actual:   $actual_sha" >&2
+                      rm -f "$tmp"
                       exit 1
                     fi
                     echo "llama-cpp: SHA256 verified"
@@ -1765,7 +1771,12 @@ in {
                 echo "llama-cpp-embed: downloading from $hf_url"
                 echo "llama-cpp-embed: destination: $model"
 
-                tmp="$model.part"
+                part_key="$(printf '%s' "$desired_ref:${
+                  if embedHfSha256Valid
+                  then embedHfSha256
+                  else "unpinned"
+                }" | ${pkgs.coreutils}/bin/sha256sum | ${pkgs.coreutils}/bin/cut -c1-12)"
+                tmp="$model.$part_key.part"
 
                 # HuggingFace authentication: check for token in standard locations
                 hf_token="''${HF_TOKEN:-}"
@@ -1815,6 +1826,7 @@ in {
                       echo "llama-cpp-embed: SHA256 mismatch for downloaded model" >&2
                       echo "expected: $expected_sha" >&2
                       echo "actual:   $actual_sha" >&2
+                      rm -f "$tmp"
                       exit 1
                     fi
                     echo "llama-cpp-embed: SHA256 verified"

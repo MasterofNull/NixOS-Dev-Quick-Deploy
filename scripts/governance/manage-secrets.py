@@ -693,6 +693,11 @@ def bootstrap_payload(args: argparse.Namespace, existing: Dict[str, str]) -> Dic
         for spec in specs:
             if spec["name"] in payload and payload[spec["name"]] and not args.force:
                 continue
+            # Typed cryptographic signing keys (ed25519_hex) must never share a human password;
+            # generate an independent 32-byte key per role automatically.
+            if spec["kind"] == "ed25519_hex":
+                payload[spec["name"]] = random_secret("ed25519_hex")
+                continue
             payload[spec["name"]] = shared_value or prompt_secret(spec["label"])
         return payload
 

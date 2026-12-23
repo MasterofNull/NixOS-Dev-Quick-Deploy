@@ -36,11 +36,11 @@
   portSet = lib.concatStringsSep ", " (map toString protectedPorts);
   gidSet = lib.concatStringsSep ", " (map toString effectiveAllowedGids);
 
-  # Dynamic runtime groups (e.g. ai-stack, prometheus) may have host-allocated GIDs
-  # in /etc/group that differ from static Nix defaults. Populate their live GIDs on
-  # nftables start and reload so localhost isolation works on both fresh and existing hosts.
+  # Dynamic runtime groups (e.g. ai-stack, prometheus, primary user group) may have
+  # host-allocated GIDs in /etc/group that differ from static Nix defaults.
+  # Restrict to explicitly authorized service groups (do not widen to db/cache daemons).
   dynamicAllowedGroups = lib.unique (
-    ["ai-stack" "prometheus" "postgres" "redis" "qdrant" "llama"]
+    ["ai-stack" "prometheus"]
     ++ lib.optional (primaryGroupName != null) primaryGroupName
   );
   syncAllowedGids = pkgs.writeShellScript "nftables-sync-ai-localhost-gids" ''
@@ -48,7 +48,10 @@
     for grp in ${lib.concatMapStringsSep " " lib.escapeShellArg dynamicAllowedGroups}; do
       gid="$(${pkgs.glibc.getent}/bin/getent group "$grp" 2>/dev/null | ${pkgs.coreutils}/bin/cut -d: -f3 || true)"
       if [[ -n "$gid" ]]; then
-        ${pkgs.nftables}/bin/nft add element inet ai_localhost_isolation allowed_service_gids "{ $gid }" 2>/dev/null || true
+        if ! ${pkgs.nftables}/bin/nft add element inet ai_localhost_isolation allowed_service_gids "{ $gid }"; then
+          echo "localhost-isolation: failed to add GID $gid (group $grp) to allowed_service_gids" >&2
+          exit 1
+        fi
       fi
     done
   '';
