@@ -119,9 +119,23 @@ class WorkflowStateStore:
             raise ValueError(f"Unsupported backend: {self.backend}")
 
     # JSON backend implementation
+    def _safe_json_path(self, execution_id: str) -> str:
+        """Validate execution_id and return a contained JSON file path under storage_dir."""
+        import os as _os
+        import re as _re
+
+        if not isinstance(execution_id, str) or not _re.fullmatch(r"[A-Za-z0-9._-]{1,128}", execution_id) or ".." in execution_id:
+            raise ValueError(f"Invalid execution_id: {execution_id!r}")
+        base_real = _os.path.realpath(str(self.storage_dir))
+        base_prefix = base_real if base_real.endswith(_os.sep) else base_real + _os.sep
+        cand_real = _os.path.realpath(_os.path.join(base_real, f"{execution_id}.json"))
+        if not cand_real.startswith(base_prefix):
+            raise ValueError(f"Execution state path escapes storage_dir: {execution_id!r}")
+        return cand_real
+
     async def _save_json(self, execution_id: str, state: Dict[str, Any]) -> None:
         """Save state to JSON file."""
-        state_file = self.storage_dir / f"{execution_id}.json"
+        state_file = self._safe_json_path(execution_id)
 
         # Serialize workflow object if present
         serialized_state = state.copy()
@@ -135,9 +149,12 @@ class WorkflowStateStore:
 
     async def _load_json(self, execution_id: str) -> Optional[Dict[str, Any]]:
         """Load state from JSON file."""
-        state_file = self.storage_dir / f"{execution_id}.json"
+        import asyncio as _asyncio
+        import os as _os
 
-        if not state_file.exists():
+        state_file = self._safe_json_path(execution_id)
+
+        if not await _asyncio.to_thread(_os.path.exists, state_file):
             return None
 
         with open(state_file, "r") as f:

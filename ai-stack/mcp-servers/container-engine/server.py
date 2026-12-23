@@ -576,9 +576,23 @@ async def validate_dockerfile(dockerfile_path: str) -> Dict[str, Any]:
     except FileNotFoundError:
         return {"error": "Dockerfile not found", "dockerfile": dockerfile_path}
 
+    def _read_contained_dockerfile(path_obj: Path, allowed_root: str) -> str | None:
+        base_real = os.path.realpath(allowed_root)
+        base_prefix = base_real if base_real.endswith(os.sep) else base_real + os.sep
+        safe_path_str = os.path.realpath(str(path_obj))
+        if not safe_path_str.startswith(base_prefix):
+            return None
+        with open(safe_path_str, encoding="utf-8") as fh:
+            return fh.read()
+
     try:
-        with open(safe_path, "r", encoding="utf-8") as f:
-            content = f.read()
+        content = await asyncio.to_thread(_read_contained_dockerfile, safe_path, base_dir)
+        if content is None:
+            return {
+                "error": "Path validation failed",
+                "dockerfile": dockerfile_path,
+                "security": "Path must be within allowed base directory",
+            }
 
         issues = []
         warnings = []
