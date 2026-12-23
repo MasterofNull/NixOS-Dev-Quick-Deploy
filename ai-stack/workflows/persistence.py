@@ -109,9 +109,11 @@ class WorkflowStateStore:
             True if deleted, False if not found
         """
         if self.backend == "json":
-            state_file = self.storage_dir / f"{execution_id}.json"
-            if state_file.exists():
-                state_file.unlink()
+            import asyncio as _asyncio
+
+            state_file = self._safe_json_path(execution_id)
+            if await _asyncio.to_thread(os.path.exists, state_file):
+                await _asyncio.to_thread(os.unlink, state_file)
                 logger.info(f"Deleted execution state: {execution_id}")
                 return True
             return False

@@ -76,6 +76,7 @@ def cmd_list_pipelines(args: argparse.Namespace) -> int:
     res = subprocess.run(
         [
             _podman(), "run", "--rm", "--network=none",
+            "--cap-drop=ALL",
             "--security-opt=no-new-privileges:true",
             args.image,
             "bash", "-lc", "set -o pipefail && ls -1 /opt/noaa/viame/configs/pipelines/*.pipe | sort",
@@ -125,6 +126,11 @@ def cmd_run_pipeline(args: argparse.Namespace) -> int:
     out_dir = Path(args.output_dir).resolve()
     if not in_dir.is_dir():
         raise ValueError(f"input_dir is not a directory: {in_dir}")
+    # ':' is the field separator of podman's -v spec; a path containing it can alter the mount.
+    for label, path in (("input_dir", in_dir), ("output_dir", out_dir)):
+        if ":" in str(path):
+            print(f"aq-viame: {label} must not contain ':': {path}", file=sys.stderr)
+            return 2
     if _dirs_overlap(in_dir, out_dir):
         print(
             f"aq-viame: output_dir ({out_dir}) must not equal or overlap input_dir ({in_dir}) "
@@ -138,6 +144,7 @@ def cmd_run_pipeline(args: argparse.Namespace) -> int:
     container_cmd = [
         _podman(), "run", "--rm",
         "--network=none",
+        "--cap-drop=ALL",
         "--security-opt=no-new-privileges:true",
         "--memory", args.memory,
         "--cpus", str(args.cpus),
@@ -219,6 +226,9 @@ def cmd_summarize(args: argparse.Namespace) -> int:
         "total_detections": total_rows,
         "unique_tracks": len(tracks),
         "population_by_species": species_counts,
+        "tracks": {
+            tid: {"species": t["species"], "max_diag_px": t["max_diag_px"]} for tid, t in tracks.items()
+        },
         "warnings": warnings,
     }
     print(json.dumps(summary, indent=2, sort_keys=True))
