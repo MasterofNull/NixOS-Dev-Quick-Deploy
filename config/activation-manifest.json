@@ -403,6 +403,13 @@
       "health_signal": "scripts/ai/aq-threat-attrib:cmd_status",
       "state": "live: invoked via aq-workspace defense [status|lookup|draft-report] and verified by aq-qa phase 75.",
       "observed_by": "scripts/ai/aq-workspace defense status --json; scripts/ai/aq-qa 75",
+"feature": "KiroCrew sandboxed persistent agent gateway wrapper (aq-kirocrew)",
+      "entrypoint": "scripts/ai/aq-kirocrew",
+      "live_caller": "scripts/ai/aq-workspace",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-kirocrew:cmd_status",
+      "state": "live: invoked via aq-workspace kiro [status|verify-attestation|pull|start|stop|logs|token|login|whoami|mcp-bridge]; runs rootless Podman bound to 127.0.0.1:5476.",
+      "observed_by": "scripts/ai/aq-workspace kiro status --json",
       "consumers": [
         {
           "path": "scripts/ai/aq-workspace",
@@ -412,7 +419,8 @@
         {
           "path": "scripts/testing/harness_qa/phases/phase75.py",
           "kind": "test-only",
-          "ref": "aq-threat-attrib"
+          "ref": "aq-threat-attrib",
+"ref": "aq-kirocrew"
         }
       ]
     }
