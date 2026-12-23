@@ -43,9 +43,9 @@ with lib; let
     MIRROR="${cfg.mirrorPath}"
     SOURCE="${mirrorSourceRepo}"
     if [ ! -d "$MIRROR" ]; then
-      "$GIT" clone --bare "$SOURCE" "$MIRROR"
+      "$GIT" -c "safe.directory=$SOURCE" -c "safe.directory=$SOURCE/.git" clone --bare "$SOURCE" "$MIRROR"
     else
-      "$GIT" --git-dir="$MIRROR" fetch "$SOURCE" '+refs/heads/*:refs/heads/*'
+      "$GIT" -c "safe.directory=$SOURCE" -c "safe.directory=$SOURCE/.git" --git-dir="$MIRROR" fetch "$SOURCE" '+refs/heads/*:refs/heads/*'
     fi
     chown -R aq-execution-cell-runner:aq-execution-cell-runner "$MIRROR"
   '';

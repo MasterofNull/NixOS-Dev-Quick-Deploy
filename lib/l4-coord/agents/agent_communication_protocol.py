@@ -21,6 +21,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
+import os
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Set, Deque
 
@@ -214,7 +215,8 @@ class AgentCommunicationProtocol:
 
     def __init__(self, state_dir: Optional[Path] = None):
         """Initialize communication protocol."""
-        self.state_dir = state_dir or Path.home() / ".cache" / "ai-harness" / "communication"
+        cache_root = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+        self.state_dir = state_dir or cache_root / "ai-harness" / "communication"
         self.state_dir.mkdir(parents=True, exist_ok=True)
 
         self.message_queues: Dict[str, MessageQueue] = {}
