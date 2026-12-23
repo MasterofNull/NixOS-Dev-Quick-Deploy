@@ -1182,6 +1182,7 @@
       "id": "tests-aqos",
       "cmd": "scripts/testing/run-test-group.py tests-aqos",
       "paths": [
+        "scripts/testing/test-aqos-cosmic-iso-installer.sh",
         "scripts/testing/run-test-group.py",
         "scripts/testing/test-aqos-adapter-parity.py",
         "scripts/testing/test-aqos-ai-proposal.py",
@@ -1203,6 +1204,7 @@
       ],
       "ci_workflow": ".github/workflows/test.yml#syntax",
       "tests": [
+        "scripts/testing/test-aqos-cosmic-iso-installer.sh",
         "scripts/testing/test-aqos-adapter-parity.py",
         "scripts/testing/test-aqos-ai-proposal.py",
         "scripts/testing/test-aqos-ai-propose.py",
