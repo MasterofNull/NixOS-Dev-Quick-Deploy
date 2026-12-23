@@ -371,10 +371,15 @@ PYEOF
 }
 
 resolve_context_profile() {
-    local requested="${1:-auto}" role="${2:-implement}" prompt="${3:-}"
+    local requested="${1:-auto}" role="${2:-implement}" prompt="${3:-}" mode="${4:-plan}"
     case "$requested" in
         full|lean) echo "$requested"; return 0 ;;
     esac
+    # Never auto-downgrade write modes (yolo/auto_edit) to lean: full harness constraints apply.
+    if [[ "$mode" != "plan" ]]; then
+        echo full
+        return 0
+    fi
     local threshold="${DELEGATE_GEMINI_LEAN_PROMPT_CHARS:-1800}"
     if [[ "$role" == *review* || "${#prompt}" -lt "$threshold" ]]; then
         echo lean
@@ -389,7 +394,8 @@ build_gemini_prompt() {
         local header="=== HARNESS CONSTRAINTS (lean profile; zero-token cache & lean-ctx active) ===
 1. SCOPE LOCK: edit only stated surfaces; no unsolicited refactors/cleanups.
 2. TOKEN EFFICIENCY: use lean-ctx (ctx_read/ctx_search/ctx_shell) & AIDB/MemoryBroker (:8003) before raw full-file reads.
-3. NO DELETE: archive instead of rm/rmdir. Never skip git hooks. Report exact commands + outputs."
+3. NO COMMIT / NO DELETE: DO NOT commit (orchestrator reviews and commits); archive instead of rm/rmdir; never skip git hooks.
+4. PORTS & HARDWARE: ports SSOT nix/modules/core/options.nix; GPU layers <= 12."
         printf '%s\n\n[ROLE: %s]\n\n%s%s' "$header" "$role" "$findings_block" "$prompt"
         return 0
     fi
@@ -400,7 +406,7 @@ build_gemini_prompt() {
 2. PRD GATE: Write a brief plan (problem/goal/files/validation) to .agent/collaboration/PULSE.log
    BEFORE editing any file. Format: [ISO-timestamp] [gemini] [plan]: <scope> — <approach>
 3. PORT POLICY: NEVER hardcode ports or URLs. Source of truth: nix/modules/core/options.nix.
-   Python reads from env vars; shell uses \${PORT:-default}. Known ports: llama=8080,
+   Python reads from env vars; shell uses ${PORT:-default}. Known ports: llama=8080,
    embed=8081, aidb=8002, coordinator=8003, switchboard=8085, dashboard=8889.
 4. HARDWARE: GPU layers ceiling = 12 (Renoir APU). enable_thinking: false in ALL llama.cpp
    requests. Never suggest n_gpu_layers > 12.
@@ -453,7 +459,7 @@ scripts/ai/aq-ledger finding --id ${id} --kind <root_cause|fix|test|fact> --fact
 "
     fi
 
-    local eff_profile; eff_profile="$(resolve_context_profile "$context_profile" "$role" "$prompt")"
+    local eff_profile; eff_profile="$(resolve_context_profile "$context_profile" "$role" "$prompt" "$mode")"
     local full_prompt; full_prompt="$(build_gemini_prompt "$eff_profile" "$role" "$findings_block" "$prompt"; printf x)"; full_prompt="${full_prompt%x}"
 
     check_prompt_size "$full_prompt"
@@ -645,22 +651,6 @@ case "${SUBCMD:-}" in
                 || die "Brief failed lint (see FAIL lines above): $PROMPT_FILE"
         fi
         [[ -n "$PROMPT" ]] || die "Provide --prompt TEXT or --prompt-file FILE (or --help)"
-        # Zero-token pre-flight brief linter (parity with delegate-to-codex/claude; opt-out DELEGATE_BRIEF_LINT=0)
-        if [[ "${DELEGATE_BRIEF_LINT:-1}" != "0" && -f "${SCRIPT_DIR}/lib/brief_lint.py" ]]; then
-            _lint_mode="safe"
-            case "$ROLE" in
-                *review*|plan|research) _lint_mode="plan" ;;
-            esac
-            printf '%s' "$PROMPT" | python3 "${SCRIPT_DIR}/lib/brief_lint.py" --mode "$_lint_mode" \
-                --repo-root "${AQ_DELEGATE_CWD:-$REPO_ROOT}" || exit 2
-        fi
-        if [[ "$PRINT_PROMPT" == "true" ]]; then
-            _pp="$(resolve_context_profile "$CONTEXT_PROFILE" "$ROLE" "$PROMPT")"
-            _fp="$(build_gemini_prompt "$_pp" "$ROLE" "" "$PROMPT"; printf x)"; _fp="${_fp%x}"
-            printf '%s\n' "$_fp"
-            printf 'profile=%s injected_bytes=%d est_tokens=%d\n' "$_pp" "$(( ${#_fp} - ${#PROMPT} ))" "$(( (${#_fp} - ${#PROMPT}) / 4 ))" >&2
-            exit 0
-        fi
         case "$ROLE" in reviewer|review) _role_is_review=true ;; *) _role_is_review=false ;; esac
         if [[ "$_role_is_review" == "true" && "$MODE" != "plan" ]]; then
             die "Refusing --mode $MODE with --role $ROLE: a reviewer must not hold write, edit or shell approval. Use --mode plan (read-only)."
@@ -676,6 +666,22 @@ case "${SUBCMD:-}" in
                 MODE="yolo"
             fi
             info "Approval mode defaulted to '$MODE' (role=$ROLE, explicit role: $ROLE_EXPLICIT)"
+        fi
+        # Zero-token pre-flight brief linter (parity with delegate-to-codex/claude; opt-out AQ_BRIEF_LINT=0 or DELEGATE_BRIEF_LINT=0)
+        if [[ "${AQ_BRIEF_LINT:-${DELEGATE_BRIEF_LINT:-1}}" != "0" && -f "${SCRIPT_DIR}/lib/brief_lint.py" ]]; then
+            _lint_mode="full-auto"
+            case "$MODE" in
+                plan) _lint_mode="plan" ;;
+            esac
+            printf '%s' "$PROMPT" | python3 "${SCRIPT_DIR}/lib/brief_lint.py" --mode "$_lint_mode" \
+                --repo-root "${AQ_DELEGATE_CWD:-$REPO_ROOT}" || exit 2
+        fi
+        if [[ "$PRINT_PROMPT" == "true" ]]; then
+            _pp="$(resolve_context_profile "$CONTEXT_PROFILE" "$ROLE" "$PROMPT" "$MODE")"
+            _fp="$(build_gemini_prompt "$_pp" "$ROLE" "" "$PROMPT"; printf x)"; _fp="${_fp%x}"
+            printf '%s\n' "$_fp"
+            printf 'profile=%s injected_bytes=%d est_tokens=%d\n' "$_pp" "$(( ${#_fp} - ${#PROMPT} ))" "$(( (${#_fp} - ${#PROMPT}) / 4 ))" >&2
+            exit 0
         fi
         cmd_delegate "$PROMPT" "$MODE" "$MODEL" "$WAIT" "$ROLE" "$CONTEXT_PROFILE"
         ;;

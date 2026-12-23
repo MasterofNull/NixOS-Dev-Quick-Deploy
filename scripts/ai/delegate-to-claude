@@ -687,9 +687,9 @@ case "${SUBCMD:-}" in
             PROMPT="$(cat "$PROMPT_FILE")"
         fi
         [[ -n "$PROMPT" ]] || die "Provide --prompt TEXT or --prompt-file FILE (or --help)"
-        # Zero-token pre-flight brief linter (parity with delegate-to-codex; opt-out DELEGATE_BRIEF_LINT=0)
-        if [[ "${DELEGATE_BRIEF_LINT:-1}" != "0" && -f "${SCRIPT_DIR}/lib/brief_lint.py" ]]; then
-            _lint_mode="safe"
+        # Zero-token pre-flight brief linter (parity with delegate-to-codex; opt-out AQ_BRIEF_LINT=0 or DELEGATE_BRIEF_LINT=0)
+        if [[ "${AQ_BRIEF_LINT:-${DELEGATE_BRIEF_LINT:-1}}" != "0" && -f "${SCRIPT_DIR}/lib/brief_lint.py" ]]; then
+            _lint_mode="full-auto"
             case "$ROLE" in
                 *review*|plan|research) _lint_mode="plan" ;;
             esac

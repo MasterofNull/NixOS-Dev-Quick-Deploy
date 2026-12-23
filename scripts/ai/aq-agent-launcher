@@ -286,7 +286,11 @@ check_session_token_safety() {
       local lines
       lines="$(wc -l < "$latest_gemini" 2>/dev/null || echo 0)"
       local session_id
-      session_id="$(basename "$(dirname "$(dirname "$(dirname "$latest_gemini")")")")"
+      if [[ "$latest_gemini" == */chats/*.json ]]; then
+        session_id="$(basename "$latest_gemini" .json)"
+      else
+        session_id="$(basename "$(dirname "$(dirname "$(dirname "$latest_gemini")")")")"
+      fi
       if [ "$size_mb" -gt 2 ] || [ "$lines" -gt 1500 ]; then
         echo ""
         echo -e "\033[1;31m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m"

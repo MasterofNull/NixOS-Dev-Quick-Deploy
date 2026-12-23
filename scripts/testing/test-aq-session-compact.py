@@ -160,12 +160,17 @@ class SessionCompactTests(unittest.TestCase):
             tx = home / ".gemini" / "antigravity-cli" / "brain" / "conv-123" / ".system_generated" / "logs" / "transcript.jsonl"
             tx.parent.mkdir(parents=True)
             tx.write_text("x" * 200, encoding="utf-8")
+            chat = home / ".gemini" / "tmp" / "proj" / "chats" / "chat-456.json"
+            chat.parent.mkdir(parents=True)
+            chat.write_text("y" * 200, encoding="utf-8")
+            sym = home / ".gemini" / "tmp" / "proj" / "chats" / "sym-789.json"
+            sym.symlink_to(chat)
             small = home / ".gemini" / "antigravity-cli" / "brain" / "conv-small" / ".system_generated" / "logs" / "transcript.jsonl"
             small.parent.mkdir(parents=True)
             small.write_text("hi", encoding="utf-8")
             results = COMPACTOR.scan_gemini(home, repo, 50)
-            self.assertEqual([r["session_id"] for r in results], ["conv-123"])
-            self.assertEqual(results[0]["agent"], "gemini")
+            self.assertEqual([r["session_id"] for r in results], ["conv-123", "chat-456"])
+            self.assertTrue(all(r["agent"] == "gemini" for r in results))
 
 
 if __name__ == "__main__":

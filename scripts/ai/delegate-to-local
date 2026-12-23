@@ -378,9 +378,9 @@ case "${SUBCMD:-}" in
         fi
         [[ -n "$PROMPT" ]] || die "Provide --prompt TEXT or --prompt-file FILE (or --help)"
 
-        # Zero-token pre-flight brief linter (parity with codex/claude/gemini; opt-out DELEGATE_BRIEF_LINT=0)
-        if [[ "${DELEGATE_BRIEF_LINT:-1}" != "0" && -f "${LIB_DIR}/brief_lint.py" ]]; then
-            _lint_mode="safe"
+        # Zero-token pre-flight brief linter (parity with codex/claude/gemini; opt-out AQ_BRIEF_LINT=0 or DELEGATE_BRIEF_LINT=0)
+        if [[ "${AQ_BRIEF_LINT:-${DELEGATE_BRIEF_LINT:-1}}" != "0" && -f "${LIB_DIR}/brief_lint.py" ]]; then
+            _lint_mode="full-auto"
             case "$ROLE" in
                 *review*|plan|research) _lint_mode="plan" ;;
             esac
@@ -388,10 +388,24 @@ case "${SUBCMD:-}" in
                 --repo-root "${AQ_DELEGATE_CWD:-$REPO_ROOT}" || exit 2
         fi
         EFF_CONTEXT_PROFILE="$(resolve_context_profile "$CONTEXT_PROFILE" "$ROLE" "$PROMPT")"
-        export AQ_CONTEXT_PROFILE="$EFF_CONTEXT_PROFILE"
+        if [[ "$EFF_CONTEXT_PROFILE" == "full" && -f "$REPO_ROOT/config/local-agent-grounding.md" ]]; then
+            export HARNESS_GROUNDING_FILE="$REPO_ROOT/config/local-agent-grounding.md"
+        else
+            export HARNESS_GROUNDING_FILE="$REPO_ROOT/config/local-agent-grounding-micro.md"
+        fi
         if [[ "$PRINT_PROMPT" == "true" ]]; then
-            printf '%s\n' "$PROMPT"
-            printf 'profile=%s injected_bytes=%d est_tokens=%d\n' "$EFF_CONTEXT_PROFILE" 0 0 >&2
+            _gbytes=0
+            _gtext=""
+            if [[ -f "$HARNESS_GROUNDING_FILE" ]]; then
+                _gtext="$(cat "$HARNESS_GROUNDING_FILE")"
+                _gbytes="${#_gtext}"
+            fi
+            _out_prompt="${_gtext:+$_gtext
+
+}${PROMPT}"
+            printf '%s\n' "$_out_prompt"
+            printf 'profile=%s grounding=%s injected_bytes=%d est_tokens=%d\n' \
+                "$EFF_CONTEXT_PROFILE" "$(basename "$HARNESS_GROUNDING_FILE")" "$_gbytes" "$(( _gbytes / 4 ))" >&2
             exit 0
         fi
 
