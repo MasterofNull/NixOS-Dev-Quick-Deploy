@@ -24,6 +24,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
+import os
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Callable, Tuple
 
@@ -323,7 +324,8 @@ class CollaborationPatterns:
 
     def __init__(self, state_dir: Optional[Path] = None):
         """Initialize collaboration patterns."""
-        self.state_dir = state_dir or Path.home() / ".cache" / "ai-harness" / "patterns"
+        cache_root = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+        self.state_dir = state_dir or cache_root / "ai-harness" / "patterns"
         self.state_dir.mkdir(parents=True, exist_ok=True)
 
         self.pattern_configs: Dict[PatternType, PatternConfig] = self._default_configs()

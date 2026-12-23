@@ -89,6 +89,51 @@ SECRET_SPECS = [
         "obtain": "Run init/bootstrap or generate it with manage-secrets.",
     },
     {
+        "name": "aq-lease-signing-key",
+        "label": "Capability lease HMAC signing key",
+        "kind": "token",
+        "scope": "core",
+        "services": "switchboard, capability-lease-gate",
+        "source": "generated locally",
+        "obtain": "Run init/bootstrap or generate it with manage-secrets.",
+    },
+    {
+        "name": "aq-grant-signing-key",
+        "label": "Execution grant Ed25519 private signing key (hex)",
+        "kind": "ed25519_hex",
+        "scope": "core",
+        "services": "switchboard, execution-cell-adapter",
+        "source": "generated locally",
+        "obtain": "Run init/bootstrap or provision with aq-provision-signer-key.",
+    },
+    {
+        "name": "lease-signing-ed25519-private-key",
+        "label": "Asymmetric lease authority Ed25519 private signing key (hex)",
+        "kind": "ed25519_hex",
+        "scope": "core",
+        "services": "aq-lease-signing-authority",
+        "source": "generated locally",
+        "obtain": "Run init/bootstrap or provision with aq-provision-signer-key.",
+    },
+    {
+        "name": "c6-scheduler-context-signing-key",
+        "label": "Scheduler context issuer Ed25519 private signing key (hex)",
+        "kind": "ed25519_hex",
+        "scope": "core",
+        "services": "aq-c2-scheduler-context-issuer",
+        "source": "generated locally",
+        "obtain": "Run init/bootstrap or provision with aq-provision-signer-key.",
+    },
+    {
+        "name": "github_mcp_token",
+        "label": "GitHub MCP personal access token",
+        "kind": "placeholder",
+        "scope": "core",
+        "services": "github-mcp",
+        "source": "user-supplied external credential (optional placeholder until set)",
+        "obtain": "Replace placeholder with a read-only GitHub PAT via manage-secrets, or use gh auth login.",
+    },
+    {
         "name": "nixos_docs_api_key",
         "label": "NixOS docs API key",
         "kind": "token",
@@ -367,6 +412,10 @@ def ensure_secret_wiring(paths: Dict[str, Path], primary_user: str) -> str:
 
 
 def random_secret(kind: str) -> str:
+    if kind == "ed25519_hex":
+        return secrets.token_hex(32)
+    if kind == "placeholder":
+        return "UNSET_OPTIONAL_SECRET"
     length = 48 if kind == "token" else 32
     return "".join(secrets.choice(SAFE_ALPHABET) for _ in range(length))
 
@@ -643,6 +692,11 @@ def bootstrap_payload(args: argparse.Namespace, existing: Dict[str, str]) -> Dic
             shared_value = prompt_secret("Shared AI stack secret")
         for spec in specs:
             if spec["name"] in payload and payload[spec["name"]] and not args.force:
+                continue
+            # Typed cryptographic signing keys (ed25519_hex) must never share a human password;
+            # generate an independent 32-byte key per role automatically.
+            if spec["kind"] == "ed25519_hex":
+                payload[spec["name"]] = random_secret("ed25519_hex")
                 continue
             payload[spec["name"]] = shared_value or prompt_secret(spec["label"])
         return payload
