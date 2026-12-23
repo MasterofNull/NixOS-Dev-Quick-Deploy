@@ -2201,7 +2201,9 @@ in {
       systemd.services.ai-auto-remediate = {
         description = "AI stack autonomous remediation loop";
         restartIfChanged = false;
-        path = with pkgs; [bash coreutils curl gnugrep python3];
+        # aq-qa phase 0 runs checks with the PATH python3, which needs the CLI
+        # package set (cryptography), bwrap and git, all required by 0.10.44.
+        path = with pkgs; [bash bubblewrap coreutils curl git gnugrep convergePython];
         serviceConfig =
           commonServiceConfig
           // {
