@@ -94,6 +94,7 @@ if [[ "${1:-}" == "--run-privileged-batch" ]]; then
   fi
   _pb_path_ok() { [[ "$1" =~ ^/[A-Za-z0-9._@+/-]+$ && "$1" != *..* ]]; }
   _pb_name_ok() { [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && id -u -- "$1" >/dev/null 2>&1; }
+  _pb_group_ok() { [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && getent group -- "$1" >/dev/null 2>&1; }
   _pb_args=("$@")
   _pb_n=${#_pb_args[@]}
   _pb_i=0
@@ -121,7 +122,7 @@ if [[ "${1:-}" == "--run-privileged-batch" ]]; then
         ;;
       facts-perms)
         _pb_path_ok "$_pb_a1" && [[ "$_pb_a1" =~ /nix/hosts/[A-Za-z0-9._-]+/facts\.nix$ && -f "$_pb_a1" ]] \
-          && _pb_name_ok "$_pb_a2" && _pb_name_ok "$_pb_a3" || { echo "[clean-deploy] batch: bad facts-perms args" >&2; exit 2; }
+          && _pb_name_ok "$_pb_a2" && _pb_group_ok "$_pb_a3" || { echo "[clean-deploy] batch: bad facts-perms args" >&2; exit 2; }
         ;;
       hwconf-copy)
         _pb_path_ok "$_pb_a1" && [[ -f "$_pb_a1" ]] \
