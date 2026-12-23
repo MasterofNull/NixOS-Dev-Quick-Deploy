@@ -52,6 +52,10 @@ from rich.table import Table
 from rich.text import Text
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+_LIB_DIR = str(Path(__file__).resolve().parent / "lib")
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)
+from repl_compaction import compact_messages
 
 _GEMINI_EDITING_ROLES = frozenset({"implement", "implementer", "rsi", "coordinator", "subagent"})
 
@@ -361,10 +365,13 @@ async def stream_chat(prompt: str, route_key: Optional[str] = None):
 
         session.messages.append({"role": "user", "content": prompt})
         session.messages.append({"role": "assistant", "content": full_text})
+        session.messages, compacted, before_t, after_t = compact_messages(session.messages)
         session.total_prompts += 1
         session.total_tokens_out += tok_count
 
         console.print(f"[dim]── [{elapsed:.2f}s · ~{tok_count} tokens · {tok_per_sec:.1f} tok/s · {route['backend']}][/dim]\n")
+        if compacted:
+            console.print(f"[dim]── [auto-compact: ~{before_t} -> ~{after_t} tokens][/dim]\n")
 
     except httpx.ConnectError:
         console.print(f"[bold red]Connection error to {route['url']}. Ensure AI services are running.[/bold red]")
