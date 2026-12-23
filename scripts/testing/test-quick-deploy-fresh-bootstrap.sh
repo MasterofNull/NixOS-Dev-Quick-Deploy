@@ -95,6 +95,7 @@ source <(sed -n '
 ' "$deploy")
 for discovery in true false; do
   order="$(
+    # shellcheck disable=SC2034
     RUN_DISCOVERY="$discovery" PRE_DEPLOY_PREFLIGHT_ONLY=true
     run_timed_step() { shift; "$@"; }
     run_discovery_step() { echo discovery; }
