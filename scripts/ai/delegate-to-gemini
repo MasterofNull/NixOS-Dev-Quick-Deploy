@@ -651,6 +651,7 @@ case "${SUBCMD:-}" in
                 || die "Brief failed lint (see FAIL lines above): $PROMPT_FILE"
         fi
         [[ -n "$PROMPT" ]] || die "Provide --prompt TEXT or --prompt-file FILE (or --help)"
+        check_prompt_size "$PROMPT"
         case "$ROLE" in reviewer|review) _role_is_review=true ;; *) _role_is_review=false ;; esac
         if [[ "$_role_is_review" == "true" && "$MODE" != "plan" ]]; then
             die "Refusing --mode $MODE with --role $ROLE: a reviewer must not hold write, edit or shell approval. Use --mode plan (read-only)."

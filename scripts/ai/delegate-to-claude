@@ -486,7 +486,7 @@ cmd_delegate() {
 
     # Rule 17: default implement/rsi dispatches to balanced tier (claude-sonnet-5-6)
     # when --model-tier is omitted so implementers never inherit an unresolved flagship default.
-    if [[ -z "$model_tier" && ( "$role" == "implement" || "$role" == "rsi" ) ]]; then
+    if [[ -z "$model_tier" && ( "$role" == "implement" || "$role" == "rsi" ) && -f "$REPO_ROOT/config/model-coordinator.json" ]]; then
         model_tier="balanced"
     fi
     local resolved_model=""
