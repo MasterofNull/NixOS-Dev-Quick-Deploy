@@ -31,6 +31,6 @@ aq-workspace kiro mcp-bridge
 ```
 
 ## Security & Boundary Rules
-- **Loopback & attested digest only by default:** Gateway runs strictly under rootless Podman (rejects privileged containers or extra published ports), binds only to `127.0.0.1:5476` with `--security-opt=no-new-privileges:true`, `--memory 4g`, and `--cpus 2`, and requires a locally attested `@sha256:` digest before `start` (`--pull=never`).
+- **Loopback & attested digest only by default:** Gateway runs strictly under rootless Podman (rejects privileged containers or extra published ports), binds only to `127.0.0.1:5476` with `--security-opt=no-new-privileges:true`, `--memory 4g`, and `--cpus 2`, and enforces a locally attested `@sha256:` digest on both new and existing containers before `start` (`--pull=never`).
 - **No host package pollution:** Runs via rootless Podman (`ghcr.io/kirodotdev/kirocrew:stable`) rather than imperative host `pip`/`npm` installs.
 - **No hardcoded secrets:** Channel tokens (`SLACK_BOT_TOKEN`, `DISCORD_BOT_TOKEN`, `KIRO_API_KEY`) are supplied only via KiroCrew's persistent volume `.env` or interactive `kirocrew kas login`.

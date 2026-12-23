@@ -261,6 +261,16 @@ def cmd_start(args: argparse.Namespace) -> int:
             raise RuntimeError(
                 f"existing container {args.container!r} violates isolation policy: {'; '.join(issues)}"
             )
+        if not getattr(args, "allow_unverified", False):
+            c_img_id = str(c_obj.get("Image") or "")
+            _, c_digest, c_img_err = _image_digest(podman_bin, c_img_id) if c_img_id else (False, None, "missing container Image ID")
+            if c_img_err:
+                raise RuntimeError(c_img_err)
+            if not c_digest or c_digest not in _load_verified_digests():
+                raise RuntimeError(
+                    f"existing container {args.container!r} image digest {c_digest!r} has not passed SLSA attestation; "
+                    "run: aq-workspace kiro verify-attestation (or pass --allow-unverified)"
+                )
         if state == "running":
             print(f"[aq-kirocrew] already running at http://127.0.0.1:{port}")
             return 0
