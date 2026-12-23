@@ -50,15 +50,22 @@ def subject_matches(receipt, root=None):
 
 
 def subject_reuse(receipt, head, base, root=None, *, remote="origin"):
+    """Allow receipt reuse across clean automatic merges of base (even when base
+    cleanly updates a shared file such as config/ci-checks.json).
+
+    Security invariant: subject_matches() verifies the original receipt matches
+    the reviewed commit, and merge_only_update() cryptographically verifies via
+    `git merge-tree --write-tree` that every commit between reviewed and head is
+    a clean, conflict-free automatic merge of an ancestor of base (zero extra
+    commits, zero evil-merge edits).
+    """
     reviewed = receipt.get("reviewed_head_sha")
     try:
+        if not receipt.get("subject_diff_sha256"):
+            return False
         if not subject_matches(receipt, root):
             return False
-        digest, paths = subject_diff(subject_base(base, head, root), head, root)
-        if digest != receipt["subject_diff_sha256"]:
-            return False
-        _, changed = subject_diff(reviewed, head, root)
-        return not (paths & changed) and merge_only_update(reviewed, head, base, root, remote=remote)[0]
+        return merge_only_update(reviewed, head, base, root, remote=remote)[0]
     except (subprocess.SubprocessError, OSError, ValueError):
         return False
 
