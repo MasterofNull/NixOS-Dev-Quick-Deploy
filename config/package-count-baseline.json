@@ -1,15 +1,15 @@
 {
   "nixosTargets": {
-    "aqos-install-vm-ai-dev": 487,
+    "aqos-install-vm-ai-dev": 497,
     "aqos-install-vm-gaming": 292,
     "aqos-install-vm-luks": 345,
     "aqos-install-vm-minimal": 168,
     "aqos-install-vm-plain": 344,
     "aqos-vm": 342,
-    "aqos-vm-ai-dev": 485,
+    "aqos-vm-ai-dev": 495,
     "aqos-vm-gaming": 290,
     "aqos-vm-minimal": 166,
-    "hyperd-ai-dev": 493,
+    "hyperd-ai-dev": 503,
     "hyperd-gaming": 307,
     "hyperd-minimal": 184
   },
@@ -21,16 +21,16 @@
     "hyperd-hyperd": 72
   },
   "combinedTargets": {
-    "aqos-install-vm-ai-dev": 558,
+    "aqos-install-vm-ai-dev": 568,
     "aqos-install-vm-gaming": 363,
     "aqos-install-vm-luks": 416,
     "aqos-install-vm-minimal": 239,
     "aqos-install-vm-plain": 415,
     "aqos-vm": 413,
-    "aqos-vm-ai-dev": 556,
+    "aqos-vm-ai-dev": 566,
     "aqos-vm-gaming": 361,
     "aqos-vm-minimal": 237,
-    "hyperd-ai-dev": 565,
+    "hyperd-ai-dev": 575,
     "hyperd-gaming": 379,
     "hyperd-minimal": 256
   },
@@ -39,8 +39,8 @@
     "homeTargetCount": 5,
     "systemPackages": {
       "min": 166,
-      "max": 493,
-      "avg": 325.25
+      "max": 503,
+      "avg": 327.75
     },
     "homePackages": {
       "min": 71,
@@ -49,8 +49,8 @@
     },
     "combinedPackages": {
       "min": 237,
-      "max": 565,
-      "avg": 396.50
+      "max": 575,
+      "avg": 399.00
     }
   }
 }
