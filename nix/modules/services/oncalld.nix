@@ -1,10 +1,12 @@
 # nix/modules/services/oncalld.nix
 # Autonomous On-Call Incident Daemon (`aq-oncalld`, Slice W2-S3)
-{ config, lib, pkgs, ... }:
-
-with lib;
-
-let
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+with lib; let
   cfg = config.services.aiOncalld;
 in {
   options.services.aiOncalld = {
@@ -40,6 +42,20 @@ in {
       description = "Allow repair worktrees. Off: the daemon only records incidents (monitoring). Enable after the clone path is validated live (see evidence 2026-11-27-oncalld-activation.md).";
     };
 
+    statusFile = mkOption {
+      type = types.str;
+      default = "/run/aq-oncalld/status.json";
+      readOnly = true;
+      description = "Status snapshot the daemon publishes each pass. Readers (dashboard) use this file and get no access to the incident database.";
+    };
+
+    triageStatusFile = mkOption {
+      type = types.str;
+      default = "/run/aq-oncalld/triage-status.json";
+      readOnly = true;
+      description = "Journal triage snapshot the daemon publishes each pass; must share statusFile's directory (the unit's RuntimeDirectory).";
+    };
+
     interval = mkOption {
       type = types.int;
       default = 60;
@@ -49,16 +65,20 @@ in {
 
   config = mkIf cfg.enable {
     # The engine derives the worktree root from AQ_DELEGATION_DIR + "/worktrees"; keep them in step.
-    assertions = [{
-      assertion = cfg.cloneDir != cfg.repoDir;
-      message = "services.aiOncalld.cloneDir must differ from repoDir (the owner checkout is never written).";
-    } {
-      assertion = baseNameOf cfg.worktreesDir == "worktrees";
-      message = "services.aiOncalld.worktreesDir must end in /worktrees (engine appends it to AQ_DELEGATION_DIR).";
-    }];
+    assertions = [
+      {
+        assertion = cfg.cloneDir != cfg.repoDir;
+        message = "services.aiOncalld.cloneDir must differ from repoDir (the owner checkout is never written).";
+      }
+      {
+        assertion = baseNameOf cfg.worktreesDir == "worktrees";
+        message = "services.aiOncalld.worktreesDir must end in /worktrees (engine appends it to AQ_DELEGATION_DIR).";
+      }
+    ];
 
     systemd.tmpfiles.rules = [
       "d '${cfg.stateDir}' 0750 hyperd users - -"
+      "d '${cfg.stateDir}/triage' 0750 hyperd users - -"
       "d '${cfg.worktreesDir}' 0750 hyperd users - -"
       "d '${cfg.cloneDir}' 0750 hyperd users - -"
     ];
@@ -88,25 +108,36 @@ in {
           ${cfg.worktreesDir}/** rwk,
           /tmp/** rwk,
           ${cfg.cloneDir}/** rwk,
+          ${dirOf cfg.statusFile}/** rw,
 
           ${cfg.repoDir}/** r,
+          # Session sizes only are published to the dashboard (codex_session_sizes).
+          @{HOME}/.codex/state_5.sqlite* rk,
+          @{HOME}/.codex/**/*.jsonl r,
         }
       '';
     };
 
     systemd.services.ai-oncalld = {
       description = "Autonomous On-Call Incident Daemon (aq-oncalld)";
-      after = [ "network.target" ];
-      wantedBy = [ "multi-user.target" ];
+      after = ["network.target"];
+      wantedBy = ["multi-user.target"];
 
       # git: clone + worktree creation; bubblewrap + bash: confined reproduction. Without git here
       # every claim failed with ENOENT 'git' (unit PATH is not the login PATH).
-      path = [ pkgs.git pkgs.bubblewrap pkgs.bash ];
+      path = [pkgs.git pkgs.bubblewrap pkgs.bash];
       environment = {
         AQ_DELEGATION_DIR = dirOf cfg.worktreesDir;
         AQ_ONCALL_CLONE_DIR = cfg.cloneDir;
         AQ_ONCALL_SOURCE_REPO = cfg.repoDir;
-        AQ_ONCALL_REPAIRS = if cfg.repairs.enable then "1" else "0";
+        AQ_ONCALL_REPAIRS =
+          if cfg.repairs.enable
+          then "1"
+          else "0";
+        AQ_ONCALL_STATUS_FILE = cfg.statusFile;
+        # The repo is read-only to this unit, so the engine's in-repo default cannot hold its cursor.
+        AQ_TRIAGE_STATE_DIR = "${cfg.stateDir}/triage";
+        AQ_TRIAGE_STATUS_FILE = cfg.triageStatusFile;
       };
 
       serviceConfig = {
@@ -117,6 +148,8 @@ in {
         WorkingDirectory = cfg.repoDir;
         Restart = "on-failure";
         RestartSec = "10s";
+        RuntimeDirectory = baseNameOf (dirOf cfg.statusFile);
+        RuntimeDirectoryMode = "0750";
 
         # Resource limits & isolation (Rule 14 & Rule 13)
         MemoryMax = "2G";

@@ -1,0 +1,5 @@
+{
+  "classification": "inventory",
+  "tracking_route": "PARITY-AND-VERSION-SSOT.md",
+  "evidence": "PARITY-AND-VERSION-SSOT.md is the authoritative package/tool parity and version-pin inventory for the NixOS 26.11 SOTA overlay (pins enforced by nix/pins/nvfetcher.toml + tier0.d/check-pin-manifest.sh); RESEARCH-REPORT.md holds the multi-pass prior-art verdicts it was derived from. No phased tracker: adopted items ship in the nixos-2611-upgrade slice."
+}

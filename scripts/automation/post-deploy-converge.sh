@@ -43,6 +43,10 @@ ROUTING_SEED_TIMEOUT_SECONDS="${POST_DEPLOY_ROUTING_SEED_TIMEOUT_SECONDS:-120}"
 QDRANT_REBUILD_TIMEOUT_SECONDS="${POST_DEPLOY_QDRANT_REBUILD_TIMEOUT_SECONDS:-900}"
 QDRANT_REBUILD_MODE="${POST_DEPLOY_QDRANT_REBUILD_MODE:-auto}" # auto|always|never
 AQ_REPORT_TIMEOUT_SECONDS="${POST_DEPLOY_AQ_REPORT_TIMEOUT_SECONDS:-120}"
+# Every aq-report call otherwise nests a full `aq-qa 0` (~75s, ~1GB RSS); converge
+# refreshes the report 3x plus bounded-script calls, which blew step timeouts and
+# MemoryMax. Exported so the bounded remediation children inherit it.
+export AQ_REPORT_CONTINUE_EDITOR_MAX_AGE_SECONDS="${AQ_REPORT_CONTINUE_EDITOR_MAX_AGE_SECONDS:-1800}"
 BASH_TIMEOUT_BIN="${POST_DEPLOY_TIMEOUT_BIN:-timeout}"
 BASH_BIN="${POST_DEPLOY_BASH_BIN:-bash}"
 PYTHON_BIN="${POST_DEPLOY_PYTHON_BIN:-python3}"
@@ -54,12 +58,15 @@ log() {
 run_step() {
   local name="$1"
   shift
-  if "$@"; then
+  local rc=0
+  "$@" || rc=$?
+  if (( rc == 0 )); then
     log "step=${name} status=ok"
     STEP_RESULTS+=("${name}:ok")
     return 0
   fi
-  log "step=${name} status=warn"
+  # rc 124 = run_with_timeout expiry
+  log "step=${name} status=warn rc=${rc}"
   STEP_RESULTS+=("${name}:warn")
   return 1
 }
@@ -68,7 +75,8 @@ run_with_timeout() {
   local timeout_secs="$1"
   shift
   if command -v "${BASH_TIMEOUT_BIN}" >/dev/null 2>&1 && [[ "${timeout_secs}" =~ ^[0-9]+$ ]] && (( timeout_secs > 0 )); then
-    "${BASH_TIMEOUT_BIN}" "${timeout_secs}" "$@"
+    # --kill-after: a step that ignores SIGTERM must not outlive its budget.
+    "${BASH_TIMEOUT_BIN}" --kill-after=15s "${timeout_secs}" "$@"
   else
     "$@"
   fi
@@ -76,7 +84,8 @@ run_with_timeout() {
 
 refresh_aq_report_snapshot() {
   run_with_timeout "${AQ_REPORT_TIMEOUT_SECONDS}" \
-    "${PYTHON_BIN}" "${REPO_ROOT}/scripts/ai/aq-report" --since=7d --format=json > "${AQ_REPORT_OUT}"
+    "${PYTHON_BIN}" "${REPO_ROOT}/scripts/ai/aq-report" --since=7d --format=json > "${AQ_REPORT_OUT}.tmp" \
+    && mv -f "${AQ_REPORT_OUT}.tmp" "${AQ_REPORT_OUT}"
 }
 
 probe_hints_feedback_endpoint() {
@@ -121,7 +130,9 @@ run_learning_export() {
 
 run_phase0_qa() {
   [[ -x "${REPO_ROOT}/scripts/ai/aq-qa" ]] || return 0
-  run_with_timeout "${AQ_REPORT_TIMEOUT_SECONDS}" \
+  # The unit sees the repo read-only and has no user namespaces, the same class as the dashboard
+  # unit: host-only probes report as explicit skips; authoritative run is `aq-qa 0` from the owner shell.
+  AQ_QA_DASHBOARD_SAFE=1 run_with_timeout "${AQ_REPORT_TIMEOUT_SECONDS}" \
     "${BASH_BIN}" "${REPO_ROOT}/scripts/ai/aq-qa" 0 --json > "${AQ_QA_PHASE0_OUT}"
 }
 
@@ -263,6 +274,7 @@ if [[ -x "${REPO_ROOT}/scripts/automation/run-intent-remediation-bounded.sh" ]];
         INTENT_REMEDIATION_MAX_TOTAL_RUNS="${INTENT_BOUNDED_MAX_TOTAL_RUNS}" \
         INTENT_REMEDIATION_MAX_PASSES="${INTENT_BOUNDED_MAX_PASSES}" \
         INTENT_REMEDIATION_SLEEP_SECONDS="${INTENT_BOUNDED_SLEEP_SECONDS}" \
+        INTENT_REMEDIATION_REPORT_JSON="${AQ_REPORT_OUT}" \
         "${BASH_BIN}" "${REPO_ROOT}/scripts/automation/run-intent-remediation-bounded.sh" || true
   else
     log "Skipping bounded intent remediation (POST_DEPLOY_INTENT_BOUNDED_ENABLE=${INTENT_BOUNDED_ENABLE})"
@@ -305,6 +317,32 @@ fi
 run_step "focused_ci_artifact" run_focused_ci || true
 
 run_step "hints_feedback_endpoint_probe" probe_hints_feedback_endpoint || true
+
+# Kill processes a step leaked into this unit's cgroup (e.g. bwrap sandboxes
+# orphaned by a nested timeout). They ignore SIGTERM, so without this systemd
+# waits TimeoutStopSec after the script exits and marks the run Result=timeout.
+# Only runs inside the converge unit's own cgroup, never an interactive session.
+reap_leaked_cgroup_procs() {
+  local cg cg_dir pid leaked=0
+  local -a pids=()
+  [[ -n "${INVOCATION_ID:-}" ]] || return 0
+  cg="$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null || true)"
+  [[ "${cg}" == */ai-post-deploy-converge.service ]] || return 0
+  cg_dir="/sys/fs/cgroup${cg}"
+  [[ -r "${cg_dir}/cgroup.procs" ]] || return 0
+  # mapfile is a builtin: the snapshot contains no helper process of our own.
+  mapfile -t pids < "${cg_dir}/cgroup.procs" || return 0
+  for pid in "${pids[@]}"; do
+    [[ -n "${pid}" && "${pid}" != "$$" && "${pid}" != "${BASHPID}" ]] || continue
+    if kill -KILL "${pid}" 2>/dev/null; then
+      log "leaked_proc pid=${pid}"
+      leaked=$((leaked + 1))
+    fi
+  done
+  log "cgroup_reap leaked=${leaked}"
+  (( leaked == 0 ))
+}
+run_step "cgroup_reap_leaked" reap_leaked_cgroup_procs || true
 
 END_TS="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 {

@@ -257,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
         argv[0] = argv[0][5:]
 
     ns = _parse_args(argv)
-    phase = ns.phase.lstrip("phase")
+    phase = ns.phase.removeprefix("phase")
 
     if phase in ("help", ""):
         # Re-parse to trigger help

@@ -158,7 +158,7 @@ def _valid_terminal_result(
     if not isinstance(record["stdout_truncated"], bool) or not isinstance(record["stderr_truncated"], bool):
         return False
     stderr_summary = record["stderr_summary"]
-    if not isinstance(stderr_summary, str) or len(stderr_summary) > 4096:
+    if not isinstance(stderr_summary, str) or len(stderr_summary) > 16384:
         return False
     disposition = record["disposition"]
     if not isinstance(disposition, dict) or set(disposition) != {"class", "redelivered", "coalesced_signals"}:
@@ -568,7 +568,7 @@ def run_provider_probe(
                 break
             resolver_fn = resolver or (lambda name, path: shutil.which(name, path=path))
             executable = resolver_fn(profile["executable"], executable_path)
-            argv = [executable, "--help"] if executable else list(profile["argv"])
+            argv = [executable, *profile["argv"][1:]] if executable else list(profile["argv"])
             read_fd, write_fd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
             pub_read_fd, pub_write_fd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
             consumer = ObserverConsumer(

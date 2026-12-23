@@ -1,5 +1,10 @@
 # Workflow-deviation receipt broker — C1B, default-OFF.
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 with lib; let
   cfg = config.mySystem.aiStack.workflowDeviationBroker;
   primaryUser = config.mySystem.primaryUser;
@@ -15,16 +20,30 @@ with lib; let
   '';
 in {
   options.mySystem.aiStack.workflowDeviationBroker = {
-    enable = mkOption { type = types.bool; default = false; description = "Enable the C1B receipt broker socket and service. Default-OFF pending C2 Service Coverage."; };
-    socketPath = mkOption { type = types.str; default = "/run/aq-workflow-deviation-broker/control.sock"; description = "Systemd-owned AF_UNIX-only broker socket."; };
-    receiptPath = mkOption { type = types.str; default = "${mcp.dataDir}/hybrid/telemetry/workflow-deviations.jsonl"; description = "C1A-compatible append-only receipt log."; };
+    enable = mkOption {
+      type = types.bool;
+      default = false;
+      description = "Enable the C1B receipt broker socket and service. Default-OFF pending C2 Service Coverage.";
+    };
+    socketPath = mkOption {
+      type = types.str;
+      default = "/run/aq-workflow-deviation-broker/control.sock";
+      description = "Systemd-owned AF_UNIX-only broker socket.";
+    };
+    receiptPath = mkOption {
+      type = types.str;
+      default = "${mcp.dataDir}/hybrid/telemetry/workflow-deviations.jsonl";
+      description = "C1A-compatible append-only receipt log.";
+    };
   };
 
   config = mkIf cfg.enable {
-    assertions = [{
-      assertion = primaryUid != null;
-      message = "workflowDeviationBroker requires an explicit numeric primary-user UID for SO_PEERCRED verification.";
-    }];
+    assertions = [
+      {
+        assertion = primaryUid != null;
+        message = "workflowDeviationBroker requires an explicit numeric primary-user UID for SO_PEERCRED verification.";
+      }
+    ];
     users.groups.aq-workflow-deviation-clients = {};
     users.users.${primaryUser}.extraGroups = mkAfter ["aq-workflow-deviation-clients"];
     systemd.tmpfiles.rules = [

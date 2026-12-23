@@ -1,0 +1,170 @@
+"""Read-only SOTA 20-Layer Factory KPI Scorecard API route (/api/factory/scorecard)."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+from pathlib import Path
+from typing import Any
+
+import yaml
+from fastapi import APIRouter
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+_DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[4]
+_DEFAULT_HALT_DIR = Path("/var/lib/ai-stack/halt")
+
+
+def _repo_root() -> Path:
+    raw = os.environ.get("AQ_FACTORY_REPO_ROOT", "").strip()
+    return Path(raw) if raw else _DEFAULT_REPO_ROOT
+
+
+def _halt_dir() -> Path:
+    raw = os.environ.get("AQ_HALT_STATE_DIR", "").strip()
+    return Path(raw) if raw else _DEFAULT_HALT_DIR
+
+
+def _read_ratchet(root: Path) -> dict[str, Any]:
+    path = root / "config" / ".ratchet-baseline.json"
+    if not path.is_file():
+        return {"available": False, "metrics": None, "generated_at": None}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {
+            "available": True,
+            "schema_version": data.get("schema_version"),
+            "generated_at": data.get("generated_at"),
+            "metrics": data.get("metrics") or {},
+        }
+    except Exception:
+        logger.warning("Failed to read factory scorecard artifact", exc_info=True)
+        return {"available": False, "error": "read_failed"}
+
+
+def _read_workflow_dag(root: Path) -> dict[str, Any]:
+    path = root / "factory" / "factory.yaml"
+    if not path.is_file():
+        return {"available": False, "stages": [], "workers": [], "edges": []}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        wf = data.get("workflow") or data.get("blueprint") or {}
+        stages = wf.get("stages") or data.get("stages") or []
+        workers = data.get("workers") or []
+        edges = wf.get("edges") or wf.get("transitions") or []
+        return {
+            "available": True,
+            "stage_count": len(stages),
+            "worker_count": len(workers),
+            "edge_count": len(edges),
+        }
+    except Exception:
+        logger.warning("Failed to read factory scorecard artifact", exc_info=True)
+        return {"available": False, "error": "read_failed"}
+
+
+def _read_halt_state(halt_dir: Path) -> dict[str, Any]:
+    path = halt_dir / "halt-state.json"
+    if not path.is_file():
+        return {"available": False, "halted": False, "epoch": 0, "reason": None}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {
+            "available": True,
+            "halted": bool(data.get("active", False)),
+            "epoch": int(data.get("epoch", 0)),
+            "reason": data.get("reason"),
+            "timestamp": data.get("timestamp"),
+        }
+    except Exception:
+        logger.warning("Failed to read factory halt state", exc_info=True)
+        return {"available": False, "halted": False, "error": "read_failed"}
+
+
+def _read_taint_rules(root: Path) -> dict[str, Any]:
+    path = root / "config" / "semgrep" / "aq-os-taint.yaml"
+    if not path.is_file():
+        return {"available": False, "rule_count": 0, "rule_ids": []}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        rules = data.get("rules") or []
+        rule_ids = [r.get("id") for r in rules if isinstance(r, dict) and r.get("id")]
+        return {"available": True, "rule_count": len(rule_ids), "rule_ids": rule_ids}
+    except Exception:
+        logger.warning("Failed to read factory taint rules", exc_info=True)
+        return {"available": False, "rule_count": 0, "rule_ids": [], "error": "read_failed"}
+
+
+def _read_calibration(root: Path) -> dict[str, Any]:
+    path = root / "tests" / "calibration" / "poisoned-prs.json"
+    if not path.is_file():
+        return {"available": False, "total_fixtures": 0, "poisoned_count": 0, "benign_count": 0}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        fixtures = data.get("fixtures") if isinstance(data, dict) else data
+        if not isinstance(fixtures, list):
+            return {"available": False, "total_fixtures": 0, "poisoned_count": 0, "benign_count": 0}
+        poisoned = sum(1 for f in fixtures if isinstance(f, dict) and f.get("expected_detect") is True)
+        benign = sum(1 for f in fixtures if isinstance(f, dict) and f.get("expected_detect") is False)
+        return {
+            "available": True,
+            "total_fixtures": len(fixtures),
+            "poisoned_count": poisoned,
+            "benign_count": benign,
+        }
+    except Exception:
+        logger.warning("Failed to read factory calibration fixtures", exc_info=True)
+        return {"available": False, "total_fixtures": 0, "poisoned_count": 0, "benign_count": 0, "error": "read_failed"}
+
+
+def _read_ecosystems(root: Path) -> dict[str, Any]:
+    """Report live wiring & PATH availability of Wave 5a-6 ecosystems."""
+    configs = {
+        "promptfoo": (root / "config" / "promptfoo" / "aq-eval.yaml").is_file(),
+        "renovate": (root / ".github/renovate.json").is_file(),
+        "warp_bridge": (root / "scripts" / "ai" / "aq-warp-bridge").is_file(),
+        "tla_halt_spec": (root / "specs" / "tla" / "AQHaltAndLease.tla").is_file(),
+        "nats_module": (root / "nix" / "modules" / "services" / "nats.nix").is_file(),
+        "openclaw_module": (root / "nix" / "modules" / "services" / "openclaw.nix").is_file(),
+        "artex_policy": (root / "config" / "artex-defensive-intake.yaml").is_file(),
+        "aq_deploy": (root / "scripts" / "deploy" / "aq-deploy").is_file(),
+        "cosmic_iso": (root / "nix" / "iso" / "aqos-cosmic-iso.nix").is_file(),
+    }
+    binaries = {
+        name: shutil.which(bin_name) is not None
+        for name, bin_name in (
+            ("warp_terminal", "warp-terminal"),
+            ("temporal", "temporal"),
+            ("nats_server", "nats-server"),
+            ("litellm", "litellm"),
+            ("promptfoo", "promptfoo"),
+            ("renovate", "renovate"),
+            ("z3", "z3"),
+            ("lean4", "lean"),
+            ("tlaplus", "tlc"),
+        )
+    }
+    return {
+        "configs": configs,
+        "binaries_on_path": binaries,
+        "wired_count": sum(1 for v in configs.values() if v),
+        "installed_count": sum(1 for v in binaries.values() if v),
+    }
+
+
+@router.get("/factory/scorecard")
+async def get_factory_scorecard() -> dict[str, Any]:
+    root = _repo_root()
+    halt_dir = _halt_dir()
+    return {
+        "schema_version": "factory.scorecard.v1",
+        "ratchet": _read_ratchet(root),
+        "workflow_dag": _read_workflow_dag(root),
+        "halt_state": _read_halt_state(halt_dir),
+        "taint_rules": _read_taint_rules(root),
+        "calibration": _read_calibration(root),
+        "ecosystems": _read_ecosystems(root),
+    }

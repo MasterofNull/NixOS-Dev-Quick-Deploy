@@ -31,7 +31,7 @@ class NixClosureScanJob(unittest.TestCase):
 
     def test_builds_system_toplevel(self):
         run = "\n".join(s.get("run", "") for s in STEPS)
-        self.assertIn("nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel", run)
+        self.assertIn("nixosConfigurations.aqos-vm-ai-dev.config.system.build.toplevel", run)
 
     def test_scanner_failure_fails_job(self):
         for step in STEPS:

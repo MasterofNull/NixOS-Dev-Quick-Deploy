@@ -186,7 +186,9 @@ def main():
         dirs = ['.agent/', '.agents/plans/', 'ai-stack/agent-memory/']
         for d in dirs:
             if os.path.exists(d):
-                for root, _, filenames in os.walk(d):
+                for root, subdirs, filenames in os.walk(d):
+                    # Nested git worktrees are other branches' checkouts, not this tree's docs.
+                    subdirs[:] = [s for s in subdirs if s != "worktrees"]
                     for f in filenames:
                         if f.endswith(".md"):
                             files_to_check.append(os.path.join(root, f))

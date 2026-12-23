@@ -159,49 +159,49 @@ in {
     system.activationScripts.cppDevLeanCtxMcp = lib.mkIf cdev.declareLeanCtxMcp {
       deps = ["users"];
       text = ''
-        CLAUDE_JSON="${claudeJson}"
-        LEAN_CTX_BIN="${leanCtxBin}"
-        PY3="${pkgs.python3}/bin/python3"
+                CLAUDE_JSON="${claudeJson}"
+                LEAN_CTX_BIN="${leanCtxBin}"
+                PY3="${pkgs.python3}/bin/python3"
 
-        if [ ! -f "$CLAUDE_JSON" ]; then
-          # File absent — seed it with the lean-ctx entry only
-          printf '{\n  "mcpServers": {\n    "lean-ctx": {\n      "command": "%s",\n      "args": [],\n      "type": "stdio"\n    }\n  }\n}\n' \
-            "$LEAN_CTX_BIN" > "$CLAUDE_JSON"
-          chown ${user}:users "$CLAUDE_JSON"
-          chmod 600 "$CLAUDE_JSON"
-          echo "cppDev: seeded $CLAUDE_JSON with lean-ctx MCP entry"
-        else
-          # File exists — merge only if lean-ctx is absent
-          HAS_ENTRY=$("$PY3" -c "
-import json, sys
-try:
-    d = json.load(open('$CLAUDE_JSON'))
-    sys.exit(0 if 'lean-ctx' in d.get('mcpServers', {}) else 1)
-except Exception:
-    sys.exit(1)
-" 2>/dev/null; echo $?)
-          if [ "$HAS_ENTRY" != "0" ]; then
-            "$PY3" - "$CLAUDE_JSON" "$LEAN_CTX_BIN" <<'PYEOF'
-import json, sys
-path, bin_path = sys.argv[1], sys.argv[2]
-try:
-    with open(path) as f:
-        d = json.load(f)
-except (json.JSONDecodeError, OSError):
-    d = {}
-d.setdefault("mcpServers", {})["lean-ctx"] = {
-    "command": bin_path,
-    "args": [],
-    "type": "stdio",
-}
-with open(path, "w") as f:
-    json.dump(d, f, indent=2)
-    f.write("\n")
-PYEOF
-            chown ${user}:users "$CLAUDE_JSON"
-            echo "cppDev: merged lean-ctx MCP entry into $CLAUDE_JSON"
-          fi
-        fi
+                if [ ! -f "$CLAUDE_JSON" ]; then
+                  # File absent — seed it with the lean-ctx entry only
+                  printf '{\n  "mcpServers": {\n    "lean-ctx": {\n      "command": "%s",\n      "args": [],\n      "type": "stdio"\n    }\n  }\n}\n' \
+                    "$LEAN_CTX_BIN" > "$CLAUDE_JSON"
+                  chown ${user}:users "$CLAUDE_JSON"
+                  chmod 600 "$CLAUDE_JSON"
+                  echo "cppDev: seeded $CLAUDE_JSON with lean-ctx MCP entry"
+                else
+                  # File exists — merge only if lean-ctx is absent
+                  HAS_ENTRY=$("$PY3" -c "
+        import json, sys
+        try:
+            d = json.load(open('$CLAUDE_JSON'))
+            sys.exit(0 if 'lean-ctx' in d.get('mcpServers', {}) else 1)
+        except Exception:
+            sys.exit(1)
+        " 2>/dev/null; echo $?)
+                  if [ "$HAS_ENTRY" != "0" ]; then
+                    "$PY3" - "$CLAUDE_JSON" "$LEAN_CTX_BIN" <<'PYEOF'
+        import json, sys
+        path, bin_path = sys.argv[1], sys.argv[2]
+        try:
+            with open(path) as f:
+                d = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            d = {}
+        d.setdefault("mcpServers", {})["lean-ctx"] = {
+            "command": bin_path,
+            "args": [],
+            "type": "stdio",
+        }
+        with open(path, "w") as f:
+            json.dump(d, f, indent=2)
+            f.write("\n")
+        PYEOF
+                    chown ${user}:users "$CLAUDE_JSON"
+                    echo "cppDev: merged lean-ctx MCP entry into $CLAUDE_JSON"
+                  fi
+                fi
       '';
     };
   };

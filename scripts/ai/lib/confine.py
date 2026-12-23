@@ -807,6 +807,7 @@ class Plan:
     extra_ro_dirs: List[str] = dataclasses.field(default_factory=list)
     systemd_run: str = ""    # non-empty: wrap the launch in a transient user scope carrying profile.cgroup
     scratch: bool = False
+    stdio: bool = False      # inherit caller stdin/stdout (long-lived stdio servers); profile-gated
 
 
 def state_dir() -> str:
@@ -953,7 +954,8 @@ def make_plan(profile: Profile, cmd: Sequence[str], *, worktree: Optional[str] =
               timeout: Optional[int] = None, rlimit_as: Optional[int] = None, run_id: Optional[str] = None,
               caller_env: Optional[Dict[str, str]] = None, allow_nested_userns: bool = False,
               facts: Optional[HostFacts] = None, bwrap: Optional[str] = None, prlimit: Optional[str] = None,
-              state: Optional[str] = None, scratch: bool = False, systemd_run: Optional[str] = None) -> Plan:
+              state: Optional[str] = None, scratch: bool = False, systemd_run: Optional[str] = None,
+              stdio: bool = False) -> Plan:
     facts = facts or HostFacts()
     if not cmd or not all(isinstance(c, str) for c in cmd):
         raise _usage("no-command")
@@ -982,6 +984,8 @@ def make_plan(profile: Profile, cmd: Sequence[str], *, worktree: Optional[str] =
         ro_l.append(x)
     if scratch and not profile.scratch:
         raise _usage("scratch-not-allowed", profile.name)
+    if stdio and not profile.data.get("stdio", False):
+        raise _usage("stdio-not-allowed", profile.name)
     rw_l = []
     for x in rw:
         x = check_user_path(x, facts)
@@ -1006,7 +1010,7 @@ def make_plan(profile: Profile, cmd: Sequence[str], *, worktree: Optional[str] =
     if scratch:
         env["AQ_CONFINE_SCRATCH"] = "/scratch"
     return Plan(profile, run_id, bw or "", pl or "", paths, layout, "", ro_l, rw_l, env, net,
-                allow_nested_userns, list(cmd), limits, tmo, extra_ro_dirs=extra, scratch=scratch,
+                allow_nested_userns, list(cmd), limits, tmo, extra_ro_dirs=extra, scratch=scratch, stdio=stdio,
                 systemd_run=(resolve_systemd_run() or "") if systemd_run is None else systemd_run)
 
 
@@ -1524,7 +1528,7 @@ def _finalize_git(plan: Plan, pre: Dict[str, Any], old: Dict[str, str], pre_embe
 
 
 def run(profile: "str | Profile", cmd: Sequence[str], *, worktree: Optional[str] = None, net: Optional[str] = None,
-        scratch: bool = False,
+        scratch: bool = False, stdio: bool = False,
         ro: Sequence[str] = (), rw: Sequence[str] = (), env_allow: Sequence[str] = (),
         timeout: Optional[int] = None, rlimit_as: Optional[int] = None, run_id: Optional[str] = None,
         caller_env: Optional[Dict[str, str]] = None, allow_nested_userns: bool = False,
@@ -1540,7 +1544,8 @@ def run(profile: "str | Profile", cmd: Sequence[str], *, worktree: Optional[str]
             raise _usage("egress-not-implemented", "egress flags arrive with S2c")
         plan = make_plan(prof, cmd, worktree=worktree, net=net, ro=ro, rw=rw, env_allow=env_allow, timeout=timeout,
                          rlimit_as=rlimit_as, run_id=run_id, caller_env=caller_env,
-                         allow_nested_userns=allow_nested_userns, facts=facts, scratch=scratch)
+                         allow_nested_userns=allow_nested_userns, facts=facts, scratch=scratch,
+                         stdio=stdio)
     except ConfineError as err:
         res = _fail_result(None, err, cmd, pname, net or "none", run_id or "", worktree)
         _telemetry(res, None)
@@ -1642,7 +1647,10 @@ def _execute(plan: Plan, facts: HostFacts) -> ConfineResult:
     status = "ok"
     timed_out = killed_by = None
     try:
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        # stdio mode: the confined command speaks a protocol on the caller's stdin/stdout (e.g. an MCP server),
+        # so stdout is never captured and stdin is not EOF. Limits, scope, timeout and kill are unchanged.
+        proc = subprocess.Popen(argv, stdin=None if plan.stdio else subprocess.DEVNULL,
+                                stdout=None if plan.stdio else subprocess.PIPE, stderr=subprocess.PIPE,
                                 env=host_env, start_new_session=True, close_fds=True, pass_fds=(w_fd,))
     except OSError as exc:
         os.close(r_fd), os.close(w_fd)
@@ -1653,8 +1661,9 @@ def _execute(plan: Plan, facts: HostFacts) -> ConfineResult:
     os.close(w_fd)
     _write_private(os.path.join(P.run_dir, "process.json"), json.dumps(
         {"pid": proc.pid, "pgid": proc.pid, "start_ticks": _proc_start_ticks(proc.pid), "run_id": plan.run_id}))
-    threads = [threading.Thread(target=_drain, args=(proc.stdout.fileno(), OUTPUT_CAP, out_sink), daemon=True),
-               threading.Thread(target=_drain, args=(proc.stderr.fileno(), OUTPUT_CAP, err_sink), daemon=True)]
+    threads = [threading.Thread(target=_drain, args=(proc.stderr.fileno(), OUTPUT_CAP, err_sink), daemon=True)]
+    if not plan.stdio:
+        threads.append(threading.Thread(target=_drain, args=(proc.stdout.fileno(), OUTPUT_CAP, out_sink), daemon=True))
     status_chunks: List[bytes] = []
     threads.append(threading.Thread(target=_drain, args=(r_fd, 1 << 16, status_chunks), daemon=True))
     for t in threads:

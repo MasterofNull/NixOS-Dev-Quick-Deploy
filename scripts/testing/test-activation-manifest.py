@@ -84,6 +84,13 @@ class Case(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("aq-baz", out)
 
+    def test_vm_test_fixture_unit_is_not_an_entrypoint(self):
+        repo = self.make_repo([entry()], new_files={
+            "nix/tests/smoke.nix": "{ systemd.services.aq-vmonly = { }; }\n"})
+        rc, out = self.run_check(repo, "--staged")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("aq-vmonly", out)
+
     def test_merge_ignores_entrypoints_from_incoming_side(self):
         repo = self.make_repo([entry()])
         sh(repo, "checkout", "-q", "-b", "other")

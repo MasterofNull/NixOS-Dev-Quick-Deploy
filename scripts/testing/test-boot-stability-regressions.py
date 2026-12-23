@@ -246,6 +246,24 @@ def main() -> int:
         and "dashboard-safe mode: host-only probe" in phase0_text,
         "dashboard OSI health should skip host-only aq-qa probes before AppArmor-denied subprocesses run",
     )
+    converge_text = (ROOT / "scripts" / "automation" / "post-deploy-converge.sh").read_text(encoding="utf-8")
+    assert_true(
+        re.search(r'AQ_QA_DASHBOARD_SAFE=1 run_with_timeout[^\n]*\\\n[^\n]*scripts/ai/aq-qa" 0 --json', converge_text)
+        is not None,
+        "post-deploy converge runs phase0 in a read-only, no-userns sandbox and must use dashboard-safe mode",
+    )
+    for check_id, fn in (
+        ("0.10.29", "_check_state_authorities"),
+        ("0.10.44", "_check_execution_cell_adapter_service_coverage"),
+        ("0.10.64", "_check_frontier_fe2a_functional_eval"),
+        ("0.10.66", "_check_aq_confine_behavioral"),
+        ("0.10.69", "_check_autonomous_oncall_daemon"),
+    ):
+        assert_true(
+            f"    if not ctx.dashboard_safe:\n        plan.append({fn})\n" in phase0_text
+            and f'_dashboard_host_only_skip(5, "{check_id}",' in phase0_text,
+            f"{check_id} needs repo writes or bwrap/userns: gate it in dashboard-safe mode and report an explicit host-only skip",
+        )
     assert_true(
         'if ctx.dashboard_safe:' in phase0_text
         and 's.connect_ex(("127.0.0.1", 3000))' in phase0_text
@@ -277,6 +295,47 @@ def main() -> int:
         'operation == "mknod"' in apparmor_fix_text
         and 're.fullmatch(r"/tmp/[A-Za-z0-9_]{6,12}", path)' in apparmor_fix_text,
         "apparmor-fix-agent should ignore volatile mktemp mknod paths instead of proposing one-off /tmp rules",
+    )
+
+    hint_remediation_text = (ROOT / "scripts/automation/run-hint-adoption-remediation-bounded.sh").read_text(
+        encoding="utf-8"
+    )
+    assert_true(
+        'start_json="$(report_json)"' in hint_remediation_text
+        and "report_json | total_injected" not in hint_remediation_text
+        and "report_json | total_accepted" not in hint_remediation_text,
+        "hint remediation must read pct/total/accepted from one aq-report snapshot "
+        "(separate calls tear: accepted=13908 > injected=13902 on 2026-12-18)",
+    )
+
+    assert_true(
+        "/.agent/oncall/" not in mcp_servers_text
+        and "${config.services.aiOncalld.statusFile} r," in mcp_servers_text,
+        "dashboard reads only the daemon's status snapshot, never the on-call incident database",
+    )
+    assert_true(
+        "/.agent/triage/" not in mcp_servers_text
+        and "${config.services.aiOncalld.triageStatusFile} r," in mcp_servers_text
+        and "aq-durable-agent/sweeper-state.json r," in mcp_servers_text,
+        "dashboard reads triage and sweeper status files only, never the triage database",
+    )
+
+    oncalld_nix = (ROOT / "nix/modules/services/oncalld.nix").read_text(encoding="utf-8")
+    dashboard_nix = (ROOT / "nix/modules/services/command-center-dashboard.nix").read_text(encoding="utf-8")
+    assert_true(
+        "${repoSource}/ r," in mcp_servers_text
+        and "/run/aq-network-policy/health.json r," in mcp_servers_text,
+        "dashboard can import repo modules and read the sanitized network-policy health file",
+    )
+    assert_true(
+        "@{HOME}/.codex/state_5.sqlite* rk," in oncalld_nix
+        and "@{HOME}/.codex/**/*.jsonl r," in oncalld_nix
+        and "/.codex/state_5.sqlite" not in mcp_servers_text,
+        "only the on-call daemon measures Codex sessions; the dashboard reads its snapshot",
+    )
+    assert_true(
+        'GIT_CONFIG_GLOBAL = "/dev/null";' in dashboard_nix,
+        "dashboard git calls must not read the confined user git config",
     )
 
     print("PASS: boot stability regressions are covered")

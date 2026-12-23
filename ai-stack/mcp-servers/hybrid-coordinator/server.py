@@ -53,7 +53,7 @@ import structlog
 from structlog.contextvars import bind_contextvars, merge_contextvars, clear_contextvars
 from mcp import Tool
 from mcp.server import Server
-from mcp.types import TextContent
+from mcp.types import CallToolResult, ListToolsResult, TextContent
 from prometheus_client import Counter, Gauge, Histogram, generate_latest, CONTENT_TYPE_LATEST
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
@@ -225,9 +225,6 @@ def configure_tracing() -> None:
 
 configure_tracing()
 TRACER = trace.get_tracer(SERVICE_NAME)
-
-# Initialize server
-app = Server("hybrid-coordinator")
 
 # Global clients
 qdrant_client: Optional[QdrantClient] = None
@@ -516,7 +513,6 @@ async def record_learning_feedback(
     )
 
 
-@app.list_tools()
 async def list_tools() -> List[Tool]:
     tools = list(mcp_handlers.TOOL_DEFINITIONS)
     # Add federated learning tools if available
@@ -525,7 +521,6 @@ async def list_tools() -> List[Tool]:
     return tools
 
 
-@app.call_tool()
 async def call_tool(name: str, arguments: Any) -> List[TextContent]:
     # Check if it's a federated learning tool
     federated_tool_names = {
@@ -539,6 +534,23 @@ async def call_tool(name: str, arguments: Any) -> List[TextContent]:
 
     # Otherwise, dispatch to regular handlers
     return await mcp_handlers.dispatch_tool(name, arguments)
+
+
+# mcp>=2 registers handlers via Server(on_*=...) with (ctx, params) signatures.
+async def _on_list_tools(_ctx: Any, _params: Any) -> ListToolsResult:
+    return ListToolsResult(tools=await list_tools())
+
+
+async def _on_call_tool(_ctx: Any, params: Any) -> CallToolResult:
+    content = await call_tool(params.name, params.arguments or {})
+    return CallToolResult(content=list(content))
+
+
+app = Server(
+    "hybrid-coordinator",
+    on_list_tools=_on_list_tools,
+    on_call_tool=_on_call_tool,
+)
 
 
 # ============================================================================

@@ -18,8 +18,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO_ROOT / "scripts" / "ai" / "lib"))
@@ -37,6 +39,7 @@ from oncalld_engine import (
     compute_candidate_sha256,
     verify_candidate_binding,
     scrub_credentials,
+    health_summary as oncall_health_summary,
     verify_worktree_containment,
 )
 
@@ -593,6 +596,118 @@ class TestOnCallDaemon(unittest.TestCase):
         s2 = self.engine.health_summary()
         self.assertEqual(s2["heartbeat"]["state"], "stale")
         self.assertEqual(s2["status"], "stale")
+
+    def test_15_status_snapshot_is_db_free_and_recomputes_staleness(self) -> None:
+        snapshot = Path(self.temp_dir) / "oncalld-status.json"
+        previous = os.environ.get("AQ_ONCALL_STATUS_FILE")
+        os.environ["AQ_ONCALL_STATUS_FILE"] = str(snapshot)
+        try:
+            self.engine.run_daemon(max_iterations=1, interval=0)
+            published = json.loads(snapshot.read_text())
+            self.assertEqual(published["heartbeat"]["state"], "alive")
+            with mock.patch("oncalld_engine.OnCallDaemonEngine", side_effect=AssertionError):
+                summary = oncall_health_summary()
+            self.assertTrue(summary["available"])
+            self.assertEqual(summary["heartbeat"]["state"], "alive")
+
+            published["heartbeat"]["last_heartbeat"] = "2000-01-01T00:00:00+00:00"
+            snapshot.write_text(json.dumps(published))
+            stale = oncall_health_summary()
+            self.assertEqual(stale["heartbeat"]["state"], "stale")
+            self.assertEqual(stale["status"], "stale")
+
+            snapshot.write_text("not-json")
+            unavailable = oncall_health_summary()
+            self.assertFalse(unavailable["available"])
+            self.assertEqual(unavailable["status"], "unverified")
+        finally:
+            if previous is None:
+                os.environ.pop("AQ_ONCALL_STATUS_FILE", None)
+            else:
+                os.environ["AQ_ONCALL_STATUS_FILE"] = previous
+
+    def test_16_dashboard_routes_read_snapshot_and_never_open_the_database(self) -> None:
+        import asyncio
+
+        sys.path.insert(0, str(_REPO_ROOT / "dashboard" / "backend"))
+        self.addCleanup(sys.path.remove, str(_REPO_ROOT / "dashboard" / "backend"))
+        from api.routes import aistack
+        from fastapi import HTTPException
+
+        claim = self._admit_claim("snapshot", "claims")
+        snapshot = Path(self.temp_dir) / "oncalld-status.json"
+        with mock.patch.dict(os.environ, {"AQ_ONCALL_STATUS_FILE": str(snapshot)}):
+            self.engine.run_daemon(max_iterations=1, interval=0)
+            with mock.patch("sqlite3.connect", side_effect=AssertionError("database opened")):
+                records = asyncio.run(aistack.get_oncall_claims())
+                self.assertIn(claim.claim_id, [r["claim_id"] for r in records])
+
+                with self.assertRaises(HTTPException) as trigger:
+                    asyncio.run(aistack.post_oncall_trigger({"title": "x"}))
+                self.assertEqual(trigger.exception.status_code, 503)
+
+                stale = json.loads(snapshot.read_text())
+                stale["heartbeat"]["last_heartbeat"] = "2000-01-01T00:00:00+00:00"
+                for content in (json.dumps(stale), "not-json"):
+                    snapshot.write_text(content)
+                    with self.assertRaises(HTTPException) as claims:
+                        asyncio.run(aistack.get_oncall_claims())
+                    self.assertEqual(claims.exception.status_code, 503)
+
+    def test_18_codex_session_sizes_reach_dashboard_or_say_unavailable(self) -> None:
+        import sqlite3
+        from contextlib import closing
+
+        sys.path.insert(0, str(_REPO_ROOT / "dashboard" / "backend"))
+        from api.services.metrics_collector import MetricsCollector
+        from oncalld_engine import codex_session_sizes
+
+        codex = self.state_dir / "codex"
+        codex.mkdir(parents=True)
+        self.assertFalse(codex_session_sizes(codex)["available"])
+        rollout = codex / "private-title.jsonl"
+        rollout.write_bytes(b"x" * (3 * 1024 * 1024))
+        with closing(sqlite3.connect(codex / "state_5.sqlite")) as conn:
+            conn.execute("CREATE TABLE threads (rollout_path TEXT, updated_at INTEGER)")
+            conn.execute("INSERT INTO threads VALUES (?, 1)", (str(rollout),))
+            conn.commit()
+
+        snapshot = self.state_dir / "published.json"
+        read = MetricsCollector._read_session_safety
+        with mock.patch.dict(os.environ, {"AQ_ONCALL_STATUS_FILE": str(snapshot)}):
+            self.assertEqual(read()["status"], "unavailable")
+            self.engine.write_heartbeat()
+            with mock.patch("oncalld_engine.codex_session_sizes", return_value=codex_session_sizes(codex)):
+                self.engine.publish_status_snapshot()
+            self.assertNotIn("private-title", snapshot.read_text())
+            self.assertEqual((read()["safe"], read()["bloated_sessions"], read()["max_session_mb"]), (False, 1, 3.0))
+            with mock.patch.dict(os.environ, {"AQ_ONCALL_HEARTBEAT_STALE_S": "-1"}):
+                self.assertEqual(read()["reason"], "snapshot_stale")
+            (codex / "state_5.sqlite").write_bytes(b"not a database, long enough to be rejected" * 20)
+            with mock.patch("oncalld_engine.codex_session_sizes", return_value=codex_session_sizes(codex)):
+                self.engine.publish_status_snapshot()
+            self.assertIsNone(read()["safe"])
+
+    def test_17_blocking_durable_reconcile_leaves_event_loop_responsive(self) -> None:
+        import asyncio
+
+        sys.path.insert(0, str(_REPO_ROOT / "dashboard" / "backend"))
+        self.addCleanup(sys.path.remove, str(_REPO_ROOT / "dashboard" / "backend"))
+        from api.routes import aistack
+
+        async def scenario() -> bool:
+            task = asyncio.create_task(aistack.post_durable_reconcile({}))
+            await asyncio.sleep(0.05)
+            responsive = not task.done()
+            await task
+            return responsive
+
+        def slow(_payload):
+            time.sleep(0.5)
+            return {"status": "ok"}
+
+        with mock.patch.object(aistack, "_durable_reconcile_sync", side_effect=slow):
+            self.assertTrue(asyncio.run(scenario()))
 
     def test_contended_startup_reads_persisted_claim(self) -> None:
         import sqlite3

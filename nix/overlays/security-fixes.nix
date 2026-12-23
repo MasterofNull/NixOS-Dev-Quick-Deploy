@@ -12,33 +12,55 @@ final: prev: let
   inherit (prev) lib;
   pgvectorStale = lib.versionOlder prev.postgresql_17.pkgs.pgvector.version "0.8.7";
   opensshStale = lib.versionOlder prev.openssh.version "10.6p1";
-  newPgvector = if !pgvectorStale then prev.postgresql_17.pkgs.pgvector else prev.postgresql_17.pkgs.pgvector.overrideAttrs (_old: {
-    version = "0.8.7";
-    src = final.fetchFromGitHub {
-      owner = "pgvector";
-      repo = "pgvector";
-      tag = "v0.8.7";
-      hash = "sha256-YYXz8zqiuqYWpJwImAhMry/QTLHKOP5MzuY0Of+aflc=";
-    };
-  });
+  newPgvector =
+    if !pgvectorStale
+    then prev.postgresql_17.pkgs.pgvector
+    else
+      prev.postgresql_17.pkgs.pgvector.overrideAttrs (_old: {
+        version = "0.8.7";
+        src = final.fetchFromGitHub {
+          owner = "pgvector";
+          repo = "pgvector";
+          tag = "v0.8.7";
+          hash = "sha256-YYXz8zqiuqYWpJwImAhMry/QTLHKOP5MzuY0Of+aflc=";
+        };
+      });
 in {
-  postgresql_17 = prev.postgresql_17 // {
-    pkgs = prev.postgresql_17.pkgs // {
-      pgvector = newPgvector;
-    };
-    withPackages = f: prev.postgresql_17.withPackages (ps: f (ps // { pgvector = newPgvector; }));
-  };
+  postgresql_17 =
+    if !pgvectorStale
+    then prev.postgresql_17
+    else
+      prev.postgresql_17
+      // {
+        pkgs =
+          prev.postgresql_17.pkgs
+          // {
+            pgvector = newPgvector;
+          };
+        withPackages = f: prev.postgresql_17.withPackages (ps: f (ps // {pgvector = newPgvector;}));
+      };
 
-  postgresql = final.postgresql_17;
-  postgresqlPackages = final.postgresql_17.pkgs;
+  postgresql =
+    if !pgvectorStale
+    then prev.postgresql
+    else final.postgresql_17;
 
-  openssh = if !opensshStale then prev.openssh else prev.openssh.overrideAttrs (_old: rec {
-    version = "10.6p1";
-    src = final.fetchurl {
-      url = "mirror://openbsd/OpenSSH/portable/openssh-${version}.tar.gz";
-      hash = "sha256-qdyVZd/+hkD2TYY80poyvEo9vewFZqf8RMXW7nZ9Xzk=";
-    };
-  });
+  postgresqlPackages =
+    if !pgvectorStale
+    then prev.postgresqlPackages
+    else final.postgresql_17.pkgs;
+
+  openssh =
+    if !opensshStale
+    then prev.openssh
+    else
+      prev.openssh.overrideAttrs (_old: rec {
+        version = "10.6p1";
+        src = final.fetchurl {
+          url = "mirror://openbsd/OpenSSH/portable/openssh-${version}.tar.gz";
+          hash = "sha256-qdyVZd/+hkD2TYY80poyvEo9vewFZqf8RMXW7nZ9Xzk=";
+        };
+      });
 
   # xdg-desktop-portal: integration tests (test_notification.py sound_fd and dynamiclauncher)
   # require a live desktop session and fail in headless container/CI build sandboxes.

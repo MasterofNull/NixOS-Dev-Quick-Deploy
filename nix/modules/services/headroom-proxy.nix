@@ -58,30 +58,33 @@ let
   #     (headroomAiDerivation)   # TODO: add local fetchPypi derivation
   #   ])
   # ---------------------------------------------------------------------------
-  headroomPython = pkgs.python3.withPackages (ps:
-    with ps; [
-      tiktoken
-      pydantic
-      click
-      rich
-      # TODO: add headroom-ai and remaining deps (see packaging note)
-    ]
+  headroomPython = pkgs.python3.withPackages (
+    ps:
+      with ps; [
+        tiktoken
+        pydantic
+        click
+        rich
+        # TODO: add headroom-ai and remaining deps (see packaging note)
+      ]
   );
-
 in {
   config = lib.mkIf active {
     # ── systemd service ──────────────────────────────────────────────────────
     systemd.services.ai-headroom-proxy = {
       description = "headroom context-compression proxy for llama.cpp";
-      after = [ "network.target" "ai-llama-cpp.service" ];
-      requires = [ "ai-llama-cpp.service" ];
-      wantedBy = [ "multi-user.target" ];
+      after = ["network.target" "ai-llama-cpp.service"];
+      requires = ["ai-llama-cpp.service"];
+      wantedBy = ["multi-user.target"];
 
       environment = {
         # Route OpenAI-compatible requests to local llama.cpp
         OPENAI_TARGET_API_URL = llamaUpstream;
         HEADROOM_PORT = toString hp.port;
-        HEADROOM_LOG_LEVEL = if hp.debug then "DEBUG" else "INFO";
+        HEADROOM_LOG_LEVEL =
+          if hp.debug
+          then "DEBUG"
+          else "INFO";
       };
 
       serviceConfig = {

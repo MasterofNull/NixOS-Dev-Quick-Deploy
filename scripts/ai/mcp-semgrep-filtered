@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Semgrep MCP launcher: Nix-provided `semgrep mcp` (stdio) behind the runtime
+# tool_allowlist filter (intake candidate semgrep-mcp). semgrep_findings is not
+# on the allowlist because it calls the off-box Semgrep AppSec platform API.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
+
+# Telemetry off even when a client omits the env block.
+export SEMGREP_MCP_DISABLE_TRACING=true
+export SEMGREP_SEND_METRICS=off
+
+exec python3 -I "${SCRIPT_DIR}/lib/mcp_tool_filter.py" \
+  --registry "${REPO_ROOT}/config/agent-capability-intake-candidates.json" \
+  --candidate semgrep-mcp -- \
+  "${SEMGREP_BIN:-/run/current-system/sw/bin/semgrep}" mcp --transport stdio "$@"

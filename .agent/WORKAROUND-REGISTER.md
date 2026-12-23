@@ -461,7 +461,8 @@ Codex lane absent).
 - fix-path: per-lane signing key held by a confined signer (pattern: `scripts/ai/lib/approval_signer.py` ACP); receipt carries a signature verified in CI against a lane-key allowlist.
 - class: governance · severity: high
 
-## WR-REA-1 — rea MCP server still cannot start under aq-confine — OPEN
+## WR-REA-1 — rea MCP server still cannot start under aq-confine — RESOLVED 2026-12-17 (live after rebuild)
+- resolution 2026-12-17: confine.py gained a profile-gated `stdio` mode (`aq-confine --stdio`, profile `mcp-readonly` with `stdio: true`); rea packaged as `nix/pkgs/rea-agents.nix` (7.2.0) and installed system-wide; launcher args corrected to `rea mcp` (the registered `rea --transport stdio` never existed as a rea command). Live probe through the sandbox: initialize + tools/list OK, serverInfo rea 7.2.0, 178 tools, all 39 allowlist names present. Lesson: this entry named the exact root cause in 2026-10 and sat OPEN for 7 weeks while the capability was marked SHIPPED; see backlog REA-FABRICATED-SUPPLY-CHAIN-PIN.
 - symptom: `scripts/ai/mcp-rea-sandboxed` now calls `aq-confine --profile readonly-analysis --net none --scratch -- rea --transport stdio` correctly, but the live launch fails with `bwrap: execvp rea: No such file or directory` (rc 1); the `rea` MCP server stays down.
 - band-aid in place? no: the server is simply unavailable; nothing pretends it works.
 - root cause: (1) no `rea` binary is packaged or on PATH, and the `readonly-analysis` profile's `path_from_system` only exposes python3/sh/env/ls/cat; (2) `scripts/ai/lib/confine.py` `run` uses `subprocess.run(capture_output=True)`, buffering stdout/stderr and passing no stdin, so a long-lived stdio MCP server cannot talk through aq-confine.
@@ -562,3 +563,11 @@ Codex lane absent).
 - Fix path: /tmp/aq-local-ci-contract-preflight and /tmp/aq-claude-review-stamp.
 - Class: T2 validation-gap / T3 diagnosability; severity P1; opened 2026-11-26; review next session or within 7 days.
 - Limits: factory installer does not support existing hook composition; LeanCTX rejects linked /tmp project context. Keep existing hooks, use scoped native reads, never represent either limitation as fixed.
+
+## WR-20261218-CONVERGE-CGROUP-REAPER — OPEN
+- Symptom: ai-post-deploy-converge stayed active/timed out because orphaned bwrap/python trees from timed-out steps lingered in its cgroup.
+- Band-aid: `reap_leaked_cgroup_procs` in scripts/automation/post-deploy-converge.sh kills leftover processes in the unit's own cgroup (scoped; logs each as `leaked_proc`) before exit.
+- Root cause: child launchers lacked --die-with-parent and timeouts killed only the direct child (AP-25).
+- Producer: scripts/ai/lib/functional_eval.py, scripts/governance/sweep-tests.py, any future bwrap/timeout launcher.
+- Fix path: producers now use --die-with-parent + killpg; after the next rebuild + converge run, if zero `leaked_proc` lines appear across 3 runs, demote the reaper to a log-only assertion.
+- Class: T1 tooling; severity P2; opened 2026-12-18.

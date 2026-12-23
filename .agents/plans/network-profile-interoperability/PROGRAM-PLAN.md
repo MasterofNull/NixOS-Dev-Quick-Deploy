@@ -165,6 +165,8 @@ projection retains exactly one current sanitized record and uses
 `/run/lock/aq-network-policy/health.lock`. All locks are root:root `0600`. All three writers
 use a stable lock inode, same-directory `0600` temporary
 regular file, schema validation, file `fsync`, atomic rename and directory `fsync`.
+The published health projection alone ends `0644`: it is sanitized and the unprivileged
+dashboard reads it (2026-12-18). Locks, temporary files and private records stay `0600`.
 Symlink, ownership/mode, lock, validation or persistence failure denies apply and triggers
 revert when an effect may exist. The mapping/receipt cannot be displayed or logged.
 

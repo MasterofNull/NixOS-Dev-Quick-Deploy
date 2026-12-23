@@ -18,7 +18,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "ai" / "lib"))
-import brief_caps as bc  # noqa: E402
+import brief_caps as bc
 
 GOOD = """slice_objective: x
 checks:
@@ -68,7 +68,7 @@ class DelegateGate(unittest.TestCase):
         Path(d, "brief.md").write_text(text)
         env = dict(os.environ, AQ_ALLOW_VOLATILE_DIR="1", **(env_extra or {}))
         return subprocess.run([str(ROOT / "scripts/ai/delegate-to-local"), "--prompt-file", "brief.md"],
-                              cwd=d, env=env, capture_output=True, text=True)
+                              cwd=d, env=env, capture_output=True, text=True, check=False)
 
     def test_invalid_caps_block(self):
         r = self._run("checks:\n  command: x\n  end_state: y\ncaps:\n  token_budget: 0\n")
@@ -186,6 +186,7 @@ class DelegateGate(unittest.TestCase):
                     capture_output=True,
                     text=True,
                     timeout=30,
+                    check=False,
                 )
                 self.assertEqual(r.returncode, 0, f"stderr={r.stderr}\nstdout={r.stdout}")
                 self.assertIn("NO FINDINGS", r.stdout)
@@ -475,6 +476,117 @@ class MissingUsage(unittest.TestCase):
             self.assertEqual(line["within_caps"], {"input_tokens": None, "output_tokens": None, "turns": None})
             summary = bc.summarize([line])
             self.assertEqual(summary["unknown"], {"input_tokens": 1, "output_tokens": 1, "turns": 1})
+
+
+class Lint(unittest.TestCase):
+    FULL = ("Objective: change x.\nFiles: scripts/ai/x.py\nAcceptance: tests pass\nConstraints: stdlib only\n")
+    PAST = dt.date(2027, 1, 5)
+    BEFORE_LINT = dt.date(2026, 12, 20)
+
+    def rules(self, text, tier="default", today=None):
+        return [(f.rule, f.severity) for f in bc.lint_brief(text, tier, today or self.PAST)]
+
+    def test_clean(self):
+        self.assertEqual(bc.lint_brief(self.FULL, "local", self.PAST), [])
+
+    def test_lb001_size_per_tier(self):
+        big = self.FULL + ("word " * 5000)
+        self.assertIn(("LB001", "FAIL"), self.rules(big, "local"))
+        mid = self.FULL + "".join(f"line number {i} unique text here\n" for i in range(700))
+        self.assertIn(("LB001", "FAIL"), self.rules(mid, "local"))
+        self.assertNotIn("LB001", [r for r, _ in self.rules(mid, "codex")])
+
+    def test_lb002_leakage(self):
+        for lead in ("Human: hi", "Assistant: ok", "<system-reminder>", "<function_results>", "[Tool result 1]"):
+            self.assertIn(("LB002", "FAIL"), self.rules(self.FULL + lead + "\n"), lead)
+
+    def test_lb003_missing_fields(self):
+        pad = "context line number %d\n"
+        text = "Objective: x\n" + "".join(pad % i for i in range(30))
+        missing = [f.message for f in bc.lint_brief(text, "default", self.PAST) if f.rule == "LB003"]
+        self.assertEqual(len(missing), 3)
+        self.assertEqual(self.rules("## Goal\nx\n## Scope\ny\n## Done when\nz\n## Rules\nq\n" + "".join(pad % i for i in range(30))), [])
+
+    def test_lb004_duplicates(self):
+        t = self.FULL + "this exact line repeats here\nother\nthis exact line repeats here\n"
+        self.assertIn(("LB004", "WARN"), self.rules(t))
+        para = self.FULL + "\nfirst para line one\nfirst para line two xxxxxxxxxxxxxxxxxxxx\n\nfirst para line one\nfirst para line two xxxxxxxxxxxxxxxxxxxx\n"
+        self.assertEqual([r for r, _ in self.rules(para)].count("LB004"), 1)
+
+    def test_lb005_raw_dumps(self):
+        fenced = self.FULL + "```\n" + "x\n" * 60 + "```\n"
+        self.assertIn(("LB005", "WARN"), self.rules(fenced))
+        logs = self.FULL + "".join(f"2026-12-17 10:00:{i % 60:02d} INFO thing {i}\n" for i in range(60))
+        self.assertIn(("LB005", "WARN"), self.rules(logs))
+        self.assertNotIn("LB005", [r for r, _ in self.rules(self.FULL + "```\nshort\n```\n")])
+
+    def test_lb006_missing_abs_path(self):
+        t = self.FULL + "see /no/such/dir/file.py and " + str(ROOT / "scripts") + "/ai\n"
+        msgs = [f.message for f in bc.lint_brief(t, "default", self.PAST) if f.rule == "LB006"]
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("/no/such/dir/file.py", msgs[0])
+        self.assertNotIn("LB006", [r for r, _ in self.rules(self.FULL + "```\n/no/such/dir/file.py\n```\n")])
+
+    def test_fail_from_date_and_env(self):
+        t = self.FULL + "Human: x\n"
+        self.assertIn(("LB002", "WARN"), self.rules(t, today=self.BEFORE_LINT))
+        self.assertIn(("LB002", "FAIL"), self.rules(t, today=self.PAST))
+        with mock.patch.dict(os.environ, {"AQ_BRIEF_LINT_FAIL_FROM": "never"}):
+            self.assertIn(("LB002", "WARN"), self.rules(t, today=self.PAST))
+
+
+class Lean(unittest.TestCase):
+    MESS = ("# T  \n\n\n\n---\n**\nObjective: do   it.   \nObjective: do   it.   \n\n"
+            "para a line one\npara a line two\n\npara a line one\npara a line two\n\n"
+            "```\nkeep   \nkeep   \n\n\n---\n```\n/home/x/y/z.py\n")
+
+    def test_minimizes_and_preserves_fence(self):
+        out = bc.lean_brief(self.MESS)
+        self.assertIn("```\nkeep   \nkeep   \n\n\n---\n```", out)
+        self.assertEqual(out.count("Objective: do   it."), 1)
+        self.assertEqual(out.count("para a line one"), 1)
+        self.assertNotIn("\n\n\n", out.split("```")[0])
+        self.assertNotIn("**\n", out)
+        self.assertIn("/home/x/y/z.py", out)
+        self.assertLess(bc.est_tokens(out), bc.est_tokens(self.MESS))
+
+    def test_idempotent(self):
+        for t in (self.MESS, GOOD, "", "a\n\n\n\na\n", "x line number one\n\nx line number one\n\nz\n"):
+            once = bc.lean_brief(t)
+            self.assertEqual(bc.lean_brief(once), once)
+
+    def test_indented_code_lines_kept(self):
+        t = "intro text\n    same indented line here\n    same indented line here\n"
+        self.assertEqual(bc.lean_brief(t).count("same indented line here"), 2)
+
+
+class LintCli(unittest.TestCase):
+    def _run(self, text, *args, env=None):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d, "b.md")
+            f.write_text(text)
+            return subprocess.run([sys.executable, str(ROOT / "scripts/ai/lib/brief_caps.py"), *args[:1], str(f), *args[1:]],
+                                  capture_output=True, text=True, check=False, env=dict(os.environ, **(env or {})))
+
+    def test_exit_codes(self):
+        ok = Lint.FULL
+        self.assertEqual(self._run(ok, "lint").returncode, 0)
+        self.assertEqual(self._run(ok + "/no/such/x/y\n", "lint").returncode, 1)
+        r = self._run(ok + "Human: x\n", "lint", env={"AQ_BRIEF_LINT_FAIL_FROM": "2000-01-01"})
+        self.assertEqual(r.returncode, 2)
+
+    def test_lean_json_and_preflight(self):
+        r = self._run("a line that is long enough\na line that is long enough\n", "lean", "--json")
+        j = json.loads(r.stdout)
+        self.assertLess(j["after_tokens"], j["before_tokens"])
+        txt = Lint.FULL + "dup line that is long enough\ndup line that is long enough\n"
+        p = self._run(txt, "preflight")
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(p.stdout.count("dup line that is long enough"), 1)
+        off = self._run(txt, "preflight", env={"AQ_BRIEF_LEAN": "0"})
+        self.assertEqual(off.stdout, txt)
+        bad = self._run(txt + "Human: x\n", "preflight", env={"AQ_BRIEF_LINT_FAIL_FROM": "2000-01-01"})
+        self.assertEqual((bad.returncode, bad.stdout), (2, ""))
 
 
 if __name__ == "__main__":

@@ -213,7 +213,7 @@
         "sigkill_reap_seconds": { "const": 1 },
         "aggregate_deadline_seconds": { "const": 200 },
         "attempts_per_provider": { "const": 1 },
-        "stderr_retention_bytes": { "const": 4096 },
+        "stderr_retention_bytes": { "const": 16384 },
         "stdout_retention_bytes": { "const": 65536 }
       }
     },
@@ -264,7 +264,7 @@
             "profile_id": { "const": "pi_help" },
             "mode": { "const": "exit_only" },
             "executable": { "const": "pi" },
-            "argv": { "const": ["pi", "--help"] }
+            "argv": { "const": ["pi", "--version"] }
           }
         }
       ]
@@ -314,7 +314,7 @@
                 "profile_id": "pi_help",
                 "mode": "exit_only",
                 "executable": "pi",
-                "argv": ["pi", "--help"]
+                "argv": ["pi", "--version"]
               }
             }
           ],

@@ -7,18 +7,22 @@ P95 classification latency target: < 200ms.
 """
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
 import subprocess
+import tempfile
 import time
-from dataclasses import dataclass, asdict
+from contextlib import closing
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
+
+logger = logging.getLogger(__name__)
 
 _DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_DB_DIR = Path(os.getenv("AQ_TRIAGE_STATE_DIR") or _DEFAULT_REPO_ROOT / ".agent" / "triage")
@@ -37,7 +41,7 @@ class TriageClassification:
     actionable: bool
     suggested_lane: str  # "local" | "codex" | "antigravity"
     summary: str
-    reproduction_cmd: Optional[str] = None
+    reproduction_cmd: str | None = None
 
 
 class TokenBucketLimiter:
@@ -46,10 +50,10 @@ class TokenBucketLimiter:
     def __init__(self, capacity: int = 10, refill_rate_per_sec: float = 2.0) -> None:
         self.capacity = capacity
         self.refill_rate = refill_rate_per_sec
-        self._tokens: Dict[str, float] = {}
-        self._last_refill: Dict[str, float] = {}
+        self._tokens: dict[str, float] = {}
+        self._last_refill: dict[str, float] = {}
 
-    def allow(self, source: str, tokens_needed: float = 1.0, now: Optional[float] = None) -> bool:
+    def allow(self, source: str, tokens_needed: float = 1.0, now: float | None = None) -> bool:
         current_time = now if now is not None else time.time()
         tokens = self._tokens.get(source, float(self.capacity))
         last = self._last_refill.get(source, current_time)
@@ -75,7 +79,7 @@ class FastClassifier:
     _RE_HASH = re.compile(r"\b[0-9a-fA-F]{16,64}\b")
     _RE_NUM = re.compile(r"\b\d+\b")
 
-    _PATTERNS: List[Tuple[re.Pattern, str, str, float, str]] = [
+    _PATTERNS: list[tuple[re.Pattern, str, str, float, str]] = [
         # (Pattern, severity, incident_class, base_confidence, suggested_lane)
         (re.compile(r"(out of memory|oom-killer|killed process|cannot allocate memory)", re.I),
          "CRITICAL", "RESOURCE_EXHAUSTION", 0.95, "local"),
@@ -176,26 +180,61 @@ class FastClassifier:
         )
 
 
+_METRICS_SQL = "SELECT total_ingested, total_actionable, p95_latency_ms FROM telemetry_metrics WHERE id = 1"
+
+
+def _summary_from_row(row: tuple[Any, ...] | None, last_cursor: str, last_ts: str) -> dict[str, Any]:
+    ingested, actionable, p95_ms = row or (0, 0, 0.0)
+    return {
+        "available": True,
+        "status": "ready",
+        "p95_ms": round(float(p95_ms), 3),
+        "cursor_tracked": bool(last_cursor or last_ts),
+        "total_classified": int(ingested),
+        "actionable_count": int(actionable),
+        "last_cursor": last_cursor[:24] if last_cursor else None,
+        "last_timestamp": last_ts or None,
+    }
+
+
+def _unavailable(exc: Exception) -> dict[str, Any]:
+    return {
+        "available": False,
+        "status": "unverified",
+        "reason": f"triage_state_unavailable:{type(exc).__name__}",
+        "cursor_tracked": False,
+    }
+
+
 class JournalStreamTriage:
     """Manages persistent cursor storage, stream ingestion, and telemetry metrics."""
 
-    def __init__(self, state_dir: Optional[Path] = None) -> None:
+    def __init__(self, state_dir: Path | None = None) -> None:
         self.state_dir = state_dir or _DEFAULT_DB_DIR
         self.limiter = TokenBucketLimiter(capacity=15, refill_rate_per_sec=3.0)
+        self.degraded_reason: str | None = None
+        self.last_ingest_error: str | None = None
         fallback_dir = Path("/tmp") / f"aq-triage-{os.getuid() if hasattr(os, 'getuid') else 'user'}"
         try:
             self.state_dir.mkdir(parents=True, exist_ok=True)
             self.db_path = self.state_dir / "triage_state.sqlite"
             self._init_db()
-        except (OSError, sqlite3.OperationalError):
+        except (OSError, sqlite3.OperationalError) as exc:
+            logger.warning("triage state dir %s unusable (%s); falling back to %s, lost on reboot",
+                           self.state_dir, exc, fallback_dir)
+            self.degraded_reason = f"state_dir_unwritable:{type(exc).__name__}"
             try:
                 fallback_dir.mkdir(parents=True, exist_ok=True)
                 self.state_dir = fallback_dir
                 self.db_path = self.state_dir / "triage_state.sqlite"
                 self._init_db()
-            except (OSError, sqlite3.OperationalError):
+            except (OSError, sqlite3.OperationalError) as fallback_exc:
+                # Each connection opens its own empty :memory: database, so nothing persists here.
+                logger.error("triage fallback %s unusable (%s); no state is kept", fallback_dir, fallback_exc)
+                self.degraded_reason = f"no_persistent_state:{type(fallback_exc).__name__}"
                 self.db_path = Path(":memory:")
                 self._init_db()
+        self._publish_status()
 
     def _init_db(self) -> None:
         with sqlite3.connect(self.db_path, timeout=5.0) as conn:
@@ -222,7 +261,7 @@ class JournalStreamTriage:
             """)
             conn.commit()
 
-    def get_cursor(self, subsystem: str = "journald") -> Tuple[str, str]:
+    def get_cursor(self, subsystem: str = "journald") -> tuple[str, str]:
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT last_cursor, last_timestamp FROM cursors WHERE subsystem = ?", (subsystem,))
@@ -243,11 +282,11 @@ class JournalStreamTriage:
             """, (subsystem, cursor_val, timestamp_val, time.time()))
             conn.commit()
 
-    def ingest_entries(self, entries: List[Dict[str, Any]], subsystem: str = "journald") -> List[TriageClassification]:
+    def ingest_entries(self, entries: list[dict[str, Any]], subsystem: str = "journald") -> list[TriageClassification]:
         """Classify a batch of log/journal entries and advance the persistent cursor."""
-        classifications: List[TriageClassification] = []
+        classifications: list[TriageClassification] = []
         actionable_count = 0
-        latencies_ms: List[float] = []
+        latencies_ms: list[float] = []
         last_cursor = ""
         last_ts = ""
 
@@ -295,8 +334,19 @@ class JournalStreamTriage:
 
         return classifications
 
-    def ingest_live_journal(self, units: Optional[List[str]] = None, limit: int = 50) -> List[TriageClassification]:
+    def ingest_live_journal(self, units: list[str] | None = None, limit: int = 50) -> list[TriageClassification]:
         """Query live journald via journalctl -o json, applying persistent cursor if present."""
+        self.last_ingest_error = None
+        try:
+            return self._ingest_live_journal(units, limit)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            logger.warning("triage journal read failed: %s", exc)
+            self.last_ingest_error = type(exc).__name__
+            return []
+        finally:
+            self._publish_status()
+
+    def _ingest_live_journal(self, units: list[str] | None, limit: int) -> list[TriageClassification]:
         last_cursor, _ = self.get_cursor("journald")
         cmd = ["journalctl", "-o", "json", "-n", str(limit), "--no-pager"]
         if last_cursor:
@@ -305,23 +355,44 @@ class JournalStreamTriage:
             for u in units:
                 cmd.extend(["-u", u])
 
-        try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
-            if res.returncode != 0 and not res.stdout:
-                return []
-            entries = []
-            for line in res.stdout.splitlines():
-                line = line.strip()
-                if line.startswith("{") and line.endswith("}"):
-                    try:
-                        entries.append(json.loads(line))
-                    except json.JSONDecodeError:
-                        continue
-            return self.ingest_entries(entries, subsystem="journald")
-        except (subprocess.TimeoutExpired, OSError):
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+        if res.returncode != 0 and not res.stdout:
+            logger.warning("journalctl exited %s: %s", res.returncode, (res.stderr or "").strip()[:200])
+            self.last_ingest_error = f"journalctl_exit_{res.returncode}"
             return []
+        entries = []
+        for line in res.stdout.splitlines():
+            line = line.strip()
+            if line.startswith("{") and line.endswith("}"):
+                try:
+                    entries.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        return self.ingest_entries(entries, subsystem="journald")
 
-    def benchmark(self, sample_count: int = 500) -> Dict[str, Any]:
+    def publish_status_snapshot(self) -> None:
+        """Atomically write health_summary() to AQ_TRIAGE_STATUS_FILE for readers without database access."""
+        status_file = os.getenv("AQ_TRIAGE_STATUS_FILE")
+        if not status_file:
+            return
+        path = Path(status_file)
+        payload = {**self.health_summary(), "updated_at": time.time()}
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, sort_keys=True)
+            os.replace(tmp_name, path)
+        except BaseException:
+            os.unlink(tmp_name)
+            raise
+
+    def _publish_status(self) -> None:
+        try:
+            self.publish_status_snapshot()
+        except OSError:
+            logger.exception("triage status snapshot not published")
+
+    def benchmark(self, sample_count: int = 500) -> dict[str, Any]:
         """Benchmark classification latency across synthetic telemetry samples. Target P95 < 200ms."""
         sample_messages = [
             ("ai-hybrid-coordinator.service", "Traceback (most recent call last):\n  File 'main.py', line 12: NameError: foo"),
@@ -334,7 +405,7 @@ class JournalStreamTriage:
             ("auth.service", "invalid configuration in sops secrets: syntax error line 14"),
         ]
 
-        latencies_ms: List[float] = []
+        latencies_ms: list[float] = []
         for i in range(sample_count):
             source, msg = sample_messages[i % len(sample_messages)]
             t0 = time.perf_counter()
@@ -359,40 +430,50 @@ class JournalStreamTriage:
             "passed": passed,
         }
 
-    def health_summary(self) -> Dict[str, Any]:
+    def health_summary(self) -> dict[str, Any]:
         """Bounded, read-only health summary for QA phase 0 and dashboard visibility."""
         try:
             last_cursor, last_ts = self.get_cursor("journald")
             with sqlite3.connect(self.db_path) as conn:
-                cursor = conn.cursor()
-                cursor.execute("SELECT total_ingested, total_actionable, p95_latency_ms FROM telemetry_metrics WHERE id = 1")
-                row = cursor.fetchone()
-                total_ingested = int(row[0]) if row else 0
-                total_actionable = int(row[1]) if row else 0
-                p95_ms = float(row[2]) if row else 0.0
-
-            return {
-                "available": True,
-                "status": "ready",
-                "p95_ms": round(p95_ms, 3),
-                "cursor_tracked": bool(last_cursor or last_ts),
-                "total_classified": total_ingested,
-                "actionable_count": total_actionable,
-                "last_cursor": last_cursor[:24] if last_cursor else None,
-                "last_timestamp": last_ts if last_ts else None,
-            }
+                summary = _summary_from_row(conn.execute(_METRICS_SQL).fetchone(), last_cursor, last_ts)
         except (OSError, sqlite3.Error) as exc:
-            return {
-                "available": False,
-                "status": "unverified",
-                "reason": f"triage_state_unavailable:{type(exc).__name__}",
-                "cursor_tracked": False,
-            }
+            return _unavailable(exc)
+        reason = self.degraded_reason or self.last_ingest_error
+        if reason:
+            summary.update(status="degraded", reason=reason)
+        return summary
 
 
-def health_summary(repo_root: Optional[Path] = None) -> Dict[str, Any]:
-    """Top-level entrypoint for QA checks and dashboard route."""
+def health_summary(repo_root: Path | None = None) -> dict[str, Any]:
+    """Read-only entrypoint for QA checks and the dashboard route; never creates or falls back."""
+    status_file = os.getenv("AQ_TRIAGE_STATUS_FILE")
+    if status_file:
+        return _read_status_snapshot(Path(status_file))
     env_dir = os.getenv("AQ_TRIAGE_STATE_DIR")
     state_dir = Path(env_dir) if env_dir else (repo_root or _DEFAULT_REPO_ROOT) / ".agent" / "triage"
-    engine = JournalStreamTriage(state_dir=state_dir)
-    return engine.health_summary()
+    try:
+        uri = (state_dir / "triage_state.sqlite").resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+            cursor_row = conn.execute(
+                "SELECT last_cursor, last_timestamp FROM cursors WHERE subsystem = 'journald'"
+            ).fetchone() or ("", "")
+            return _summary_from_row(conn.execute(_METRICS_SQL).fetchone(), *cursor_row)
+    except (OSError, sqlite3.Error) as exc:
+        return _unavailable(exc)
+
+
+def _read_status_snapshot(path: Path) -> dict[str, Any]:
+    """Read the daemon's snapshot and mark it stale by age, without opening its database."""
+    try:
+        snapshot = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(snapshot, dict) or "status" not in snapshot:
+            raise ValueError("invalid triage snapshot")
+        age_s = time.time() - float(snapshot["updated_at"])
+        if not age_s >= 0:
+            raise ValueError("future or invalid snapshot time")
+        snapshot["age_s"] = round(age_s, 1)
+        if age_s > float(os.getenv("AQ_ONCALL_HEARTBEAT_STALE_S", "120")):
+            snapshot["status"] = "stale"
+        return snapshot
+    except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+        return _unavailable(exc)

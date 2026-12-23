@@ -115,13 +115,18 @@ ok_total=0
 fail_total=0
 pass=0
 
-start_pct="$(report_json | adoption_pct)"
-start_total="$(report_json | total_injected)"
-start_acc="$(report_json | total_accepted)"
+# Keep the percentage and counts from the same report as new outcomes arrive.
+start_json="$(report_json)"
+start_pct="$(printf '%s\n' "${start_json}" | adoption_pct)"
+start_total="$(printf '%s\n' "${start_json}" | total_injected)"
+start_acc="$(printf '%s\n' "${start_json}" | total_accepted)"
 echo "[hint-remediation] start adoption=${start_pct}% accepted=${start_acc}/${start_total} target=${TARGET_PCT}%"
 
+# aq-report takes ~100s under load; reuse the start snapshot for the first check
+# so an already-on-target run exits after one report instead of timing out.
+current_json="${start_json}"
 while (( pass < MAX_PASSES )) && (( started_total < MAX_TOTAL_RUNS )); do
-  current_json="$(report_json)"
+  (( pass > 0 )) && current_json="$(report_json)"
   cur_pct="$(printf '%s\n' "${current_json}" | adoption_pct)"
   cur_total="$(printf '%s\n' "${current_json}" | total_injected)"
   cur_acc="$(printf '%s\n' "${current_json}" | total_accepted)"

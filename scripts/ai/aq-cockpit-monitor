@@ -87,6 +87,12 @@ def get_services_status() -> List[Dict[str, Any]]:
         {"name": "AIDB", "port": int(os.getenv("AIDB_PORT", "8002")), "type": "http", "path": "/health"},
         {"name": "Qdrant", "port": int(os.getenv("QDRANT_PORT", "6333")), "type": "http", "path": "/"},
         {"name": "Redis", "port": int(os.getenv("REDIS_PORT", "6379")), "type": "tcp", "path": ""},
+        {"name": "NATS", "port": int(os.getenv("NATS_PORT", "4222")), "type": "tcp", "path": ""},
+        {"name": "Temporal", "port": int(os.getenv("TEMPORAL_PORT", "7233")), "type": "tcp", "path": ""},
+        {"name": "ARTEX", "port": int(os.getenv("ARTEX_PORT", "8097")), "type": "http", "path": "/api/health"},
+        {"name": "OpenClaw", "port": int(os.getenv("OPENCLAW_PORT", "18789")), "type": "http", "path": "/"},
+        {"name": "LiteLLM", "port": int(os.getenv("LITELLM_PORT", "4000")), "type": "http", "path": "/health/liveliness"},
+        {"name": "Factory", "port": int(os.getenv("FACTORY_RUNNER_PORT", "8098")), "type": "http", "path": "/health"},
     ]
 
     results = []

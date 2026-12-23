@@ -1,0 +1,10 @@
+{
+  "schema_version": "ratchet.baseline.v1",
+  "ruff_warnings": 0,
+  "basedpyright_errors": 0,
+  "clippy_warnings": 0,
+  "aq_qa_pass_count": 210,
+  "min_nixos_release": "26.11",
+  "min_kernel_version": "7.4.0",
+  "generated_at": "2026-12-21T00:00:00Z"
+}

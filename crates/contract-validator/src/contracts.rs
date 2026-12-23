@@ -494,7 +494,9 @@ fn ratchet_contract(id: &str, base: &str, cand: &str, fail: &mut impl FnMut(Stri
             _ => false,
         };
         if !bumped {
-            fail(format!("{id} contract changed from {base} to {cand} without a version bump"));
+            fail(format!(
+                "{id} contract changed from {base} to {cand} without a version bump"
+            ));
         }
     }
 }
@@ -524,10 +526,16 @@ fn check_base(inp: &Inputs<'_>, base: &Base<'_>, out: &mut Outcome) {
                     ));
                 }
                 for ev in d.events.iter().filter(|e| !bd.events.contains(e)) {
-                    fail(format!("{} gained event claim {ev}: event ownership is frozen against the base", bd.id));
+                    fail(format!(
+                        "{} gained event claim {ev}: event ownership is frozen against the base",
+                        bd.id
+                    ));
                 }
                 for ev in bd.events.iter().filter(|e| !d.events.contains(e)) {
-                    fail(format!("{} dropped event claim {ev}: event ownership is frozen against the base", bd.id));
+                    fail(format!(
+                        "{} dropped event claim {ev}: event ownership is frozen against the base",
+                        bd.id
+                    ));
                 }
                 ratchet_contract(&bd.id, &bd.contract, &d.contract, &mut fail);
             }
@@ -540,7 +548,10 @@ fn check_base(inp: &Inputs<'_>, base: &Base<'_>, out: &mut Outcome) {
     {
         for ev in &d.events {
             if let Some(owner) = b.decisions.iter().find(|bd| bd.events.contains(ev)) {
-                fail(format!("new decision row {} claims event {ev} already owned by {}", d.id, owner.id));
+                fail(format!(
+                    "new decision row {} claims event {ev} already owned by {}",
+                    d.id, owner.id
+                ));
             }
         }
     }
@@ -986,17 +997,32 @@ mod tests {
     fn endpoint_contract_is_ratcheted_against_the_base() {
         let base = "contexts:\n  - {id: K1, paths: [scripts/a/], modules: [m1], allowed_imports: [event_log]}\ndecisions:\n  - {id: D01, decision: route, context: K1, owner: c, tag: OK}\nendpoints:\n  - {id: e1, owner: K1, contract: contracts/k1/route/v1.schema.json, env_vars: [U], literals: [], callers: []}\nscan_scope:\n  include: [scripts/]\n  exclude: []\n";
         let dropped = base.replace(" contract: contracts/k1/route/v1.schema.json,", "");
-        assert!(has(&run(&dropped, Some(base), None, SCHEMA), "e1 lost its contract reference"));
-        let swapped = base.replace("contracts/k1/route/v1.schema.json", "contracts/k1/other/v1.schema.json");
-        assert!(has(&run(&swapped, Some(base), None, SCHEMA), "e1 contract changed"));
+        assert!(has(
+            &run(&dropped, Some(base), None, SCHEMA),
+            "e1 lost its contract reference"
+        ));
+        let swapped = base.replace(
+            "contracts/k1/route/v1.schema.json",
+            "contracts/k1/other/v1.schema.json",
+        );
+        assert!(has(
+            &run(&swapped, Some(base), None, SCHEMA),
+            "e1 contract changed"
+        ));
         let bumped = base.replace("route/v1.schema.json", "route/v2.schema.json");
-        assert!(!has(&run(&bumped, Some(base), None, SCHEMA), "e1 contract changed"));
+        assert!(!has(
+            &run(&bumped, Some(base), None, SCHEMA),
+            "e1 contract changed"
+        ));
     }
 
     #[test]
     fn endpoint_versions_join_the_family_check() {
         let yaml = "contexts:\n  - {id: K1, paths: [scripts/a/]}\ndecisions:\n  - {id: D01, decision: route, context: K1, owner: c, contract: contracts/k1/route/v1.schema.json, tag: OK}\nendpoints:\n  - {id: e1, owner: K1, contract: contracts/k1/route/v2.schema.json, env_vars: [U], literals: [], callers: []}\nscan_scope:\n  include: [scripts/]\n  exclude: []\n";
-        assert!(has(&run(yaml, None, None, SCHEMA), "incompatible versions of contracts/k1/route"));
+        assert!(has(
+            &run(yaml, None, None, SCHEMA),
+            "incompatible versions of contracts/k1/route"
+        ));
     }
 
     #[test]
@@ -1067,12 +1093,31 @@ mod tests {
         let base = "contexts:\n  - id: K1\n  - id: K2\ndecisions:\n  - {id: D01, decision: a, context: K1, owner: c, tag: OV, events: [ev.one]}\n  - {id: D02, decision: b, context: K2, owner: c, tag: OV}\n";
         assert!(run(base, Some(base), None, SCHEMA).failures.is_empty());
         let dup = base.replace("tag: OV}\n", "tag: OV, events: [ev.one]}\n");
-        let dup = dup.replacen("tag: OV, events: [ev.one], events: [ev.one]", "tag: OV, events: [ev.one]", 1);
-        assert!(has(&run(&dup, None, None, SCHEMA), "is claimed by both"), "dup");
-        let moved = base.replace("context: K1, owner: c, tag: OV, events: [ev.one]", "context: K2, owner: c, tag: OV, events: [ev.one]");
-        assert!(has(&run(&moved, Some(base), None, SCHEMA), "context changed"));
-        let gained = base.replace("{id: D02, decision: b, context: K2, owner: c, tag: OV}", "{id: D02, decision: b, context: K2, owner: c, tag: OV, events: [ev.two]}");
-        assert!(has(&run(&gained, Some(base), None, SCHEMA), "gained event claim"));
+        let dup = dup.replacen(
+            "tag: OV, events: [ev.one], events: [ev.one]",
+            "tag: OV, events: [ev.one]",
+            1,
+        );
+        assert!(
+            has(&run(&dup, None, None, SCHEMA), "is claimed by both"),
+            "dup"
+        );
+        let moved = base.replace(
+            "context: K1, owner: c, tag: OV, events: [ev.one]",
+            "context: K2, owner: c, tag: OV, events: [ev.one]",
+        );
+        assert!(has(
+            &run(&moved, Some(base), None, SCHEMA),
+            "context changed"
+        ));
+        let gained = base.replace(
+            "{id: D02, decision: b, context: K2, owner: c, tag: OV}",
+            "{id: D02, decision: b, context: K2, owner: c, tag: OV, events: [ev.two]}",
+        );
+        assert!(has(
+            &run(&gained, Some(base), None, SCHEMA),
+            "gained event claim"
+        ));
         let newrow = format!("{base}  - {{id: D03, decision: x, context: K2, owner: c, tag: OV, events: [ev.one]}}\n");
         let out = run(&newrow, Some(base), None, SCHEMA);
         assert!(has(&out, "already owned by D01"), "{:?}", out.failures);

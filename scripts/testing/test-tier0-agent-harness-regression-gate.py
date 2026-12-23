@@ -128,6 +128,20 @@ def run_evidence_collector_gate(*, suite_present: bool) -> subprocess.CompletedP
         )
 
 
+def run_pythonpath_filter(value: str) -> str:
+    source = GATE.read_text(encoding="utf-8")
+    match = re.search(r'^if \[\[ -n "\$\{PYTHONPATH:-\}" \]\]; then\n.*?^fi$', source, re.M | re.S)
+    assert match, "gate must filter inherited PYTHONPATH"
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", match.group(0) + '\nprintf %s "${PYTHONPATH-unset}"'],
+        env={**os.environ, "PYTHONPATH": value},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout
+
+
 def main() -> int:
     source = GATE.read_text(encoding="utf-8")
     assert manifest_suites() == REQUIRED_SUITES, "gate manifest must exactly match the required contracts"
@@ -157,6 +171,11 @@ def main() -> int:
     evidence_missing = run_evidence_collector_gate(suite_present=False)
     assert evidence_missing.returncode != 0
     assert "Evidence-collector suite missing (required)" in evidence_missing.stdout
+
+    assert run_pythonpath_filter("/home/x/main/scripts:/nix/store/a/lib::/nix/store/b/lib:") == (
+        "/nix/store/a/lib:/nix/store/b/lib"
+    )
+    assert run_pythonpath_filter("/home/x/main/scripts:") == "unset"
 
     print("PASS: Tier0 harness and VF-7 evidence suites fail closed when required coverage is absent")
     return 0

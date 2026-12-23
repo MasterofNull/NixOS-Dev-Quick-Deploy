@@ -3,7 +3,8 @@
 # (nix/home/base.nix, which appends heavy ML/dev extras). The home python is the
 # one first on PATH as `python3`, so any dep listed in only one env goes missing
 # at runtime (e.g. `No module named 'fido2'`). Add shared deps HERE only.
-ps: with ps; [
+ps:
+with ps; [
   httpx
   psycopg # aq-triage advisory catalog
   # pyyaml: governance gates (check-doc-frontmatter, env-contract) and several

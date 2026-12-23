@@ -86,6 +86,8 @@ COMMANDS = [
     "/help", "/exit", "/quit", "/clear", "/status", "/fleet",
     "/model", "/route", "/dispatch", "/steer", "/kill", "/inspect",
     "/pause", "/resume", "/pulse", "/plan", "/tools",
+    "/factory", "/proof", "/warp", "/security", "/container",
+    "/openclaw", "/temporal", "/eval", "/bench", "/halt", "/qa", "/gamedev", "/fabric", "/run",
     "@all", "@local", "@claude", "@codex", "@gemini",
 ]
 
@@ -198,6 +200,13 @@ def show_help():
     table.add_row("/status", "Print AI stack service health and latency diagnostics")
     table.add_row("/pulse", "Show recent operations from PULSE.log")
     table.add_row("/tools", "List available MCP / harness tools")
+    table.add_row("/factory", "Run SOTA 20-Layer Factory QA scorecard (aq-factory-qa)")
+    table.add_row("/proof", "Run Layer 12 formal proof checkers (Z3 / Lean 4 / TLA+)")
+    table.add_row("/warp", "Sync factory.yaml workflows into Warp terminal")
+    table.add_row("/security [kernel|net|arena|artex]", "Run live kernel, network, arena, or ARTEX audits")
+    table.add_row("/container [status|incus|podman]", "Inspect Incus Linux containers & rootless Podman")
+    table.add_row("/qa [phase]", "Run aq-qa live integration suite (default: phase 74)")
+    table.add_row("/halt [status]", "Inspect or trigger factory emergency halt switch")
     table.add_row("/clear", "Clear the terminal screen")
     table.add_row("/exit, /quit", "Exit the coordinator REPL")
 
@@ -487,6 +496,38 @@ async def main():
                 subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "ai" / "aq-capabilities"), "overview"])
             elif cmd in ("/plan", "/tracker", "/pm"):
                 subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "ai" / "aq-pm-tracker"), "--all"])
+            elif cmd == "/factory":
+                subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "factory"])
+            elif cmd in ("/proof", "/proofs"):
+                subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "proof"])
+            elif cmd == "/warp":
+                subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "warp"])
+            elif cmd in ("/security", "/sec"):
+                sub = parts[1] if len(parts) > 1 else "all"
+                subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "security", sub])
+            elif cmd in ("/container", "/containers"):
+                sub = parts[1] if len(parts) > 1 else "status"
+                subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "container", sub])
+            elif cmd == "/openclaw":
+                subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "openclaw", *parts[1:]])
+            elif cmd == "/temporal":
+                subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "temporal", *parts[1:]])
+            elif cmd == "/eval":
+                subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "evals", *parts[1:]])
+            elif cmd == "/bench":
+                subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "bench", *parts[1:]])
+            elif cmd == "/halt":
+                subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "halt", *(parts[1:] or ["status"])])
+            elif cmd == "/qa":
+                phase = parts[1] if len(parts) > 1 else "74"
+                subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "qa", phase])
+            elif cmd == "/run":
+                track = parts[1] if len(parts) > 1 else "software"
+                subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "run", track])
+            elif cmd in ("/gamedev", "/game"):
+                subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "gamedev"])
+            elif cmd == "/fabric":
+                subprocess.run([str(REPO_ROOT / "scripts" / "ai" / "aq-workspace"), "fabric", *(parts[1:] or ["status"])])
             else:
                 console.print(f"[yellow]Unknown command '{cmd}'. Type /help for available commands.[/yellow]")
             continue

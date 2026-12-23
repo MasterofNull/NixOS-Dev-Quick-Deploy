@@ -4,6 +4,7 @@
   "ignorePaths": ["templates/**"],
   "enabledManagers": ["nix", "github-actions", "cargo"],
   "minimumReleaseAge": "7 days",
+  "automerge": false,
   "ignoreUnstable": true,
   "prConcurrentLimit": 3,
   "nix": {

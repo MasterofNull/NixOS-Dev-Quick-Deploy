@@ -13,6 +13,21 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def codex_mcp_json(repo: str, timeout_scale: str) -> str:
+    """Reuse the catalog mirror of nix `mcpCodex` from the projection test."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "mcp_projection", ROOT / "scripts/testing/test-agent-mcp-client-projection.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    servers = json.loads(module.codex_projection_json(repo))
+    for entry in servers.values():
+        if "AQ_MCP_TIMEOUT_SCALE" in entry.get("env", {}):
+            entry["env"]["AQ_MCP_TIMEOUT_SCALE"] = timeout_scale
+    return json.dumps(servers)
+
+
 def main() -> int:
     source = (ROOT / "nix/home/base.nix").read_text()
     expression = re.search(
@@ -31,6 +46,7 @@ def main() -> int:
         "${toString aiAidbPort}": "12346",
         "${codexDefaultModel}": balanced_model,
         "${mcpTimeoutScale}": timeout_scale,
+        "${builtins.toJSON mcpCodex}": codex_mcp_json(str(ROOT), timeout_scale),
     }.items():
         transform = transform.replace(key, value)
     assert "${" not in transform, "unhandled Nix interpolation"
@@ -77,7 +93,11 @@ enabled = false
             assert result["approval_policy"] == "on-request"
             assert result["approvals_reviewer"] == "user"
             assert result["model"] == balanced_model
-            assert result["model_auto_compact_token_limit"] == 50000
+            assert result["model_auto_compact_token_limit"] == 150000
+            # Guard (AP compaction-thrash): the native trigger must clear the measured
+            # post-compaction floor (~64.5k, 2026-12-18) with 2x headroom and stay
+            # <=80% of the 258.4k window, or Codex re-compacts every turn.
+            assert 2 * 64_500 <= result["model_auto_compact_token_limit"] <= int(0.8 * 258_400)
             assert result["model_auto_compact_token_limit_scope"] == "total"
             assert "/" not in result["projects"]
             assert result["projects"][str(ROOT)]["trust_level"] == "trusted"

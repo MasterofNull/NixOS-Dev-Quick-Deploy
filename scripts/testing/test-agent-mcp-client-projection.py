@@ -136,7 +136,7 @@ command = "preserve-me"
             parsed = tomllib.loads(proc.stdout)
             assert parsed["approval_policy"] == "on-request"
             assert parsed["approvals_reviewer"] == "user"
-            assert parsed["model_auto_compact_token_limit"] == 50000
+            assert parsed["model_auto_compact_token_limit"] == 150000
             return proc.stdout, parsed
 
         output, projected = project(fixture)
@@ -190,8 +190,9 @@ command = "preserve-me"
     assert projected["mcp_servers"]["osint-tools"]["default_tools_approval_mode"] == "prompt"
     # catalog semgrep-mcp lists codex in agent_access; the repo .mcp.json and Gemini config already carry it
     semgrep = projected["mcp_servers"]["semgrep"]
-    assert semgrep["command"] == "/run/current-system/sw/bin/semgrep"
-    assert semgrep["args"] == ["mcp", "--transport", "stdio"]
+    # semgrep runs behind the runtime tool_allowlist filter launcher
+    assert semgrep["command"].endswith("/scripts/ai/mcp-semgrep-filtered")
+    assert semgrep["args"] == []
     assert semgrep["env"]["SEMGREP_SEND_METRICS"] == "off"
     assert (
         projected["mcp_servers"]["openaiDeveloperDocs"]["default_tools_approval_mode"]
@@ -212,9 +213,13 @@ def main() -> int:
         ("builtins.toJSON mcpClaude", "Claude user config must be projected from the catalog"),
         ("builtins.toJSON mcpGemini", "Gemini user config must be projected from the catalog"),
         ("builtins.toJSON mcpOpencode", "opencode config must be projected from the catalog"),
-        ("builtins.toJSON { mcpServers = mcpGeneric; }", "generic ~/.mcp config must be projected from the catalog"),
     ):
         require(base, needle, message)
+    if (
+        "builtins.toJSON { mcpServers = mcpGeneric; }" not in base
+        and "builtins.toJSON {mcpServers = mcpGeneric;}" not in base
+    ):
+        raise AssertionError("generic ~/.mcp config must be projected from the catalog")
     for lane, required in REQUIRED_SERVERS.items():
         projected_lane = lane_servers(lane)
         for server in required:
@@ -257,6 +262,26 @@ def main() -> int:
         "MCP projections must derive the AIDB port from the Nix port registry",
     )
     test_codex_yq_transform(base)
+
+    # Repo-scoped lane configs have no nix projection, so they are checked against the SSOT
+    # (config/agent-mcp-catalog.json) per lane; .agents/mcp_config.json drifted to 3/7 servers
+    # before the 2026-12-18 bring-up sweep caught it.
+    catalog = json.loads((ROOT / "config/agent-mcp-catalog.json").read_text(encoding="utf-8"))["servers"]
+    for rel, lane in ((".mcp.json", "claude"), (".gemini/settings.json", "gemini"), (".agents/mcp_config.json", "gemini")):
+        actual = json.loads((ROOT / rel).read_text(encoding="utf-8")).get("mcpServers", {})
+        expected = {n: s for n, s in catalog.items() if lane in s.get("lanes", []) and "url" not in s}
+        assert set(actual) == set(expected), (
+            f"{rel} ({lane} lane) drifts from agent-mcp-catalog.json: "
+            f"missing={sorted(set(expected) - set(actual))} extra={sorted(set(actual) - set(expected))}"
+        )
+        for name, spec in expected.items():
+            # {repo} is an absolute checkout path in the tracked files; match it as any prefix.
+            pat = lambda t: re.escape(t).replace(re.escape("{repo}"), r"/\S+")
+            got = [actual[name].get("command", ""), *actual[name].get("args", [])]
+            want = [spec["command"], *spec.get("args", [])]
+            assert len(got) == len(want) and all(re.fullmatch(pat(w), g) for w, g in zip(want, got, strict=True)), (
+                f"{rel}:{name} command/args drift from agent-mcp-catalog.json: {got} != {want}"
+            )
 
     print("PASS: native Claude and Codex MCP projections are declared and executable")
     return 0

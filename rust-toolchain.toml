@@ -3,6 +3,6 @@
 # deliberate bump changes this file, rust.yml (`toolchain:`) and the flake
 # nixpkgs pin together; tier0.d/check-rust-toolchain-pin.sh fails on skew.
 [toolchain]
-channel = "1.95.0"
+channel = "1.99.1"
 components = ["clippy", "rustfmt"]
 profile = "minimal"

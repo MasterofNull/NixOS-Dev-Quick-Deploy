@@ -1,0 +1,79 @@
+schemaVersion: "0.2.0"
+name: AQ-OS
+repositories: []
+workerDefaults:
+  runner: aqos-sandbox
+  model: aqos-local
+  secrets: []
+  x-aqos:
+    inference:
+      policy: local-first
+      provider: switchboard
+      endpointEnv: SWITCHBOARD_URL
+    context:
+      command: aq-context-packet
+      token_budget: 2500
+    max_ttl_seconds: 1800
+    autonomy_tiers: [T0, T1, T2, T3]
+scorerDefaults:
+  model: aqos-local
+  runner: aqos-sandbox
+x-aqos:
+  scorers: [default]
+blueprint:
+  worker: foreman
+  start:
+    to: research
+  stages:
+    research:
+      worker: researcher
+      prompt: Gather source evidence, constraints, and open questions for the task.
+      outputs: Research findings and source references.
+      to: work
+    work:
+      worker: task-worker
+      start:
+        to: triage
+      to: end
+      stages:
+        triage:
+          worker: task-worker
+          prompt: {file: stages/triage.md}
+          to: design-exploration
+        design-exploration:
+          worker: task-worker
+          prompt: {file: stages/design-exploration.md}
+          to: spec
+        spec:
+          worker: task-worker
+          prompt: {file: stages/spec.md}
+          to:
+            - stage: design-exploration
+              when: The specification has unresolved design decisions.
+            - stage: implement
+              when: The scope and acceptance criteria are settled.
+        implement:
+          worker: task-worker
+          prompt: {file: stages/implement.md}
+          to: security-check
+        security-check:
+          worker: researcher
+          prompt: {file: stages/security-check.md}
+          x-aqos:
+            toolPolicy: read-only
+          to:
+            - stage: implement
+              when: The current diff requires security remediation.
+            - stage: review
+              when: The current diff passes the security check.
+        review:
+          worker: researcher
+          prompt: {file: stages/review.md}
+          x-aqos:
+            toolPolicy: read-only
+            denyAuthorReview: true
+          to:
+            - stage: implement
+              when: Review identifies a blocking defect.
+            - stage: end
+              when: Independent review accepts the current diff.

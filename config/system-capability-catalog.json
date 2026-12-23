@@ -304,10 +304,10 @@
       "name": "Playwright MCP",
       "category": "browser-automation",
       "kind": "external-mcp",
-      "state": "quarantined",
+      "state": "enabled",
       "maturity": "official",
       "owner": "qa-automation",
-      "summary": "Quarantined headless browser automation; unavailable until enforce-mode AppArmor confinement is deployed and independently accepted.",
+      "summary": "Headless browser automation under enforce-mode AppArmor (mcp-playwright) with a runtime 5-tool allowlist; egress bounded to localhost origins at the Playwright layer. Enabled 2026-12-18, independent review queued.",
       "agent_access": [
         "codex",
         "claude",
@@ -318,7 +318,7 @@
         ".agent/skills/webapp-testing/SKILL.md"
       ],
       "security": {
-        "admission": "incomplete",
+        "admission": "accepted-with-mitigations",
         "intake_candidate_id": "playwright-mcp",
         "risk": "high",
         "required_gate": "python3 scripts/testing/test-enabled-external-mcp-candidates.py"

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "verdict",
+    "verified_findings",
+    "rejected_findings",
+    "commit_sha"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "judge.verdict.v1"
+    },
+    "verdict": {
+      "enum": [
+        "PASS",
+        "PASS_WITH_FOLLOWUPS",
+        "REQUEST_CHANGES"
+      ]
+    },
+    "verified_findings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "rejected_findings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "commit_sha": {
+      "type": "string"
+    }
+  }
+}

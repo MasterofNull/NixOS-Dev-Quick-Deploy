@@ -63,34 +63,54 @@ in {
       settings = {
         # Upstream startup writes local watcher credentials here via
         # `cscli machines add --auto`. Keep it under the writable state dir.
-        lapi.credentialsFile = "/var/lib/crowdsec/state/local_api_credentials.yaml";
-        general.api.server = {
+        #lapi.credentialsFile = "/var/lib/crowdsec/state/local_api_credentials.yaml";
+        config.api.server = {
           enable = true;
           listen_uri = "127.0.0.1:8088";
         };
+        acquisitions =
+          lib.optionals cs.watchSshd [
+            {
+              source = "journalctl";
+              journalctl_filter = ["_SYSTEMD_UNIT=sshd.service"];
+              labels.type = "syslog";
+            }
+          ]
+          ++ lib.optionals cs.watchNginx [
+            {
+              source = "file";
+              filenames = ["/var/log/nginx/access.log"];
+              labels.type = "nginx";
+            }
+            {
+              source = "file";
+              filenames = ["/var/log/nginx/error.log"];
+              labels.type = "nginx";
+            }
+          ];
       };
 
       # Acquisitions: which log sources to monitor
-      localConfig.acquisitions =
-        lib.optionals cs.watchSshd [
-          {
-            source = "journalctl";
-            journalctl_filter = ["_SYSTEMD_UNIT=sshd.service"];
-            labels.type = "syslog";
-          }
-        ]
-        ++ lib.optionals cs.watchNginx [
-          {
-            source = "file";
-            filenames = ["/var/log/nginx/access.log"];
-            labels.type = "nginx";
-          }
-          {
-            source = "file";
-            filenames = ["/var/log/nginx/error.log"];
-            labels.type = "nginx";
-          }
-        ];
+      #localConfig.acquisitions =
+      #  lib.optionals cs.watchSshd [
+      #    {
+      #      source = "journalctl";
+      #      journalctl_filter = ["_SYSTEMD_UNIT=sshd.service"];
+      #      labels.type = "syslog";
+      #    }
+      #  ]
+      #  ++ lib.optionals cs.watchNginx [
+      #    {
+      #      source = "file";
+      #      filenames = ["/var/log/nginx/access.log"];
+      #      labels.type = "nginx";
+      #    }
+      #    {
+      #      source = "file";
+      #      filenames = ["/var/log/nginx/error.log"];
+      #      labels.type = "nginx";
+      #    }
+      #  ];
     };
 
     # Firewall bouncer: block malicious IPs at the firewall level
@@ -103,7 +123,7 @@ in {
       registerBouncer.enable = lib.mkForce false;
       secrets.apiKeyPath = lib.mkForce cs.apiKeyFile;
       settings = {
-        api_url = "http://${config.services.crowdsec.settings.general.api.server.listen_uri}";
+        api_url = "http://${config.services.crowdsec.settings.config.api.server.listen_uri}";
         mode = "nftables";
         nftables = {
           ipv4.table = "crowdsec";
@@ -172,7 +192,7 @@ in {
       };
       script = let
         bouncerName = config.services.crowdsec-firewall-bouncer.registerBouncer.bouncerName;
-        crowdsecConfigFile = (pkgs.formats.yaml {}).generate "crowdsec-sync.yaml" config.services.crowdsec.settings.general;
+        crowdsecConfigFile = (pkgs.formats.yaml {}).generate "crowdsec-sync.yaml" config.services.crowdsec.settings.config;
         cscliBin = lib.getExe' config.services.crowdsec.package "cscli";
       in ''
         set -euo pipefail

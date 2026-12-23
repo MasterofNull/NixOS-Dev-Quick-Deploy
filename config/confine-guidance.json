@@ -4,7 +4,8 @@
   "profiles": {
     "worktree-rw": "Only the current worktree is writable. Commit on the current branch with git add and git commit. Pushing is impossible by design; the orchestrator promotes your commits after the run.",
     "readonly-analysis": "Inputs are read-only. Write results only to the scratch directory you were given.",
-    "eval-untrusted": "Only the temporary directory is writable."
+    "eval-untrusted": "Only the temporary directory is writable.",
+    "mcp-readonly": "Inputs are read-only. The server speaks over stdin/stdout only; write results only to the scratch directory you were given."
   },
   "denials": {
     "nonglobal": "Not reachable by design; use the model URL and the package mirrors if provided.",

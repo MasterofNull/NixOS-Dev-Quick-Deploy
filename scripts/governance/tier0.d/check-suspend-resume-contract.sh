@@ -16,7 +16,9 @@ cd "${REPO_ROOT}"
 
 detect_added_workload_declarations() {
   awk '
-    /^\+\+\+/ { next }
+    # nix/tests/ holds NixOS VM-test fixtures; their units run only inside the test VM.
+    /^\+\+\+/ { vmtest = ($0 ~ /^\+\+\+ b\/nix\/tests\//); next }
+    vmtest { next }
     /^\+[[:space:]]*systemd(\.user)?\.(services|timers)(\.[A-Za-z0-9_".-]+)?[[:space:]]*=/ { print; next }
     /^\+[[:space:]]*#[[:space:]]*AQ_SUSPEND_CONTRACT:/ { print }
   '
@@ -34,7 +36,10 @@ if [[ "${MODE}" == "--self-test" ]]; then
   marker="$(printf '%s\n' '+# AQ_SUSPEND_CONTRACT: example-worker' | detect_added_workload_declarations)"
   marker_id="$(printf '%s\n' '+# AQ_SUSPEND_CONTRACT: example-worker' | detect_added_contract_ids)"
   negative="$(printf '%s\n' '+++ b/example.nix' '+  description = "not a declaration";' | detect_added_workload_declarations)"
-  [[ -n "${positive}" && -n "${user_timer}" && -n "${marker}" && "${marker_id}" == "example-worker" && -z "${negative}" ]] || {
+  vm_fixture="$(printf '%s\n' '+++ b/nix/tests/smoke.nix' '+systemd.services.vm-only = {' | detect_added_workload_declarations)"
+  after_fixture="$(printf '%s\n' '+++ b/nix/tests/smoke.nix' '+systemd.services.vm-only = {' '+++ b/nix/modules/x.nix' '+systemd.services.host-unit = {' | detect_added_workload_declarations)"
+  [[ -n "${positive}" && -n "${user_timer}" && -n "${marker}" && "${marker_id}" == "example-worker" && -z "${negative}" \
+     && -z "${vm_fixture}" && "${after_fixture}" == *host-unit* ]] || {
     echo "${TAG} FAIL: added-workload detector did not fail closed" >&2
     exit 1
   }

@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Game-Dev Execution Cell live verification & shader/engine/Vulkan ratchet."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+# aq-usage-hook
+try:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+    import aq_usage
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+
+SAMPLE_VERT_SHADER = """#version 450
+layout(location = 0) in vec3 inPos;
+void main() {
+    gl_Position = vec4(inPos, 1.0);
+}
+"""
+
+
+def check_shader_compile() -> dict:
+    glslc = shutil.which("glslc")
+    if not glslc:
+        return {"passed": False, "detail": "glslc not on PATH"}
+    with TemporaryDirectory() as tmp:
+        src = Path(tmp) / "tri.vert"
+        out = Path(tmp) / "tri.spv"
+        src.write_text(SAMPLE_VERT_SHADER, encoding="utf-8")
+        res = subprocess.run([glslc, str(src), "-o", str(out)], capture_output=True, text=True, timeout=10)
+        if res.returncode == 0 and out.is_file() and out.stat().st_size > 0:
+            return {"passed": True, "detail": f"glslc compiled SPIR-V ({out.stat().st_size} bytes)"}
+        return {"passed": False, "detail": (res.stderr or res.stdout)[:160]}
+
+
+def check_godot_headless() -> dict:
+    godot = shutil.which("godot4") or shutil.which("godot")
+    if not godot:
+        return {"passed": False, "detail": "godot4/godot not on PATH"}
+    try:
+        res = subprocess.run([godot, "--headless", "--version"], capture_output=True, text=True, timeout=15)
+        ver = (res.stdout or res.stderr).strip().splitlines()[0] if (res.stdout or res.stderr).strip() else ""
+        if res.returncode == 0 and ver:
+            return {"passed": True, "detail": f"godot headless {ver}"}
+        return {"passed": False, "detail": f"rc={res.returncode} {ver}"}
+    except Exception as exc:
+        return {"passed": False, "detail": str(exc)}
+
+
+def check_vulkan() -> dict:
+    vk = shutil.which("vulkaninfo")
+    if not vk:
+        return {"passed": False, "detail": "vulkaninfo not on PATH"}
+    try:
+        res = subprocess.run([vk, "--summary"], capture_output=True, text=True, timeout=10)
+        out = res.stdout or ""
+        devices = [ln.strip() for ln in out.splitlines() if "deviceName" in ln]
+        if res.returncode == 0 and devices:
+            return {"passed": True, "detail": devices[0]}
+        return {"passed": False, "detail": (res.stderr or out)[:160] or "no Vulkan device found"}
+    except Exception as exc:
+        return {"passed": False, "detail": str(exc)}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+
+    checks = {
+        "shader_compiler": check_shader_compile(),
+        "godot_headless": check_godot_headless(),
+        "vulkan_icd": check_vulkan(),
+    }
+    passed_count = sum(1 for c in checks.values() if c["passed"])
+    verdict = "PASS" if passed_count == len(checks) else "FAIL"
+    report = {
+        "verdict": verdict,
+        "passed_count": passed_count,
+        "total_count": len(checks),
+        "checks": checks,
+    }
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        for name, item in checks.items():
+            mark = "PASS" if item["passed"] else "FAIL"
+            print(f"[{mark}] {name}: {item['detail']}")
+        print(f"Verdict: {verdict} ({passed_count}/{len(checks)})")
+    return 0 if verdict == "PASS" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

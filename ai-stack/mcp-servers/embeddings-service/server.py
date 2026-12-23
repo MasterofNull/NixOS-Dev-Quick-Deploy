@@ -409,7 +409,17 @@ def validate_input(inputs: Union[str, List[str]]) -> List[str]:
 # FastAPI app
 # ============================================================================
 
+from contextlib import asynccontextmanager as _asynccontextmanager
+
+
+@_asynccontextmanager
+async def _lifespan(_app):
+    await _startup()
+    yield
+
+
 app = FastAPI(
+    lifespan=_lifespan,
     title="Embeddings Service",
     description="Resilient embedding service using sentence-transformers",
     version="2.0.0",
@@ -446,7 +456,6 @@ async def request_tracking_middleware(request: Request, call_next):
     return response
 
 
-@app.on_event("startup")
 async def _startup():
     logger.info("Starting Embeddings Service model=%s port=%d", MODEL_NAME, PORT)
     thread = threading.Thread(target=load_model_with_retry, daemon=True)

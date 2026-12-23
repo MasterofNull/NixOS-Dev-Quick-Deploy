@@ -1,29 +1,20 @@
 #!/usr/bin/env bash
 # Sandbox launcher for the playwright-mcp capability-intake candidate.
 #
-# Enforces the remaining REQUEST_REVISION boundaries from
-# tasks_inbox/capability-intake-playwright-mcp.md ("Follow-up Patch Scope"):
+# Launch chain (fail closed at every step):
 #   1. Admission — both capability SSOTs must say enabled/accepted. A profile
 #      name alone cannot promote a quarantined capability.
-#   2. Enforcing AppArmor attachment — aa-exec attaches the verified profile;
-#      there is no unconfined or advisory user-scope fallback.
-#   3. Dynamic version check — re-resolves the pinned version + npm dist
-#      integrity hash against the registry on every launch and refuses to
-#      run on drift, mismatch, or lookup failure (fail closed). This is the
-#      concrete defense against the finding's "npx dynamic installer which
-#      fetches mutable remote packages" risk: a same-version-string
-#      republish under the pinned tag changes dist.integrity and is caught
-#      here, not just a floating/@latest tag.
-#
-# All Playwright MCP client entries (.claude/settings.json, .gemini/settings.json,
-# ai-stack/continue/config.json, config/agent-capability-intake-candidates.json)
-# invoke this wrapper instead of calling npx directly. Each still declares
-# "-y" "@playwright/mcp@0.0.76" as its first two args (asserted by
-# scripts/testing/test-enabled-external-mcp-candidates.py) — this wrapper
-# checks those two args match its own hardcoded pin before doing anything
-# network-facing, so a config file edited out of step with this wrapper's
-# pin is caught immediately rather than silently launching a different
-# version.
+#   2. Enforcing AppArmor attachment — an attach probe must report
+#      "mcp-playwright (enforce)"; there is no unconfined fallback.
+#   3. Nix-store binary — `playwright-mcp` must resolve into /nix/store. It is
+#      built by nixpkgs against the same playwright as playwright-driver.browsers
+#      (agentic-toolchain.nix), so a flake.lock bump moves server and browser
+#      revision together. The former `npx -y @playwright/mcp@<pin>` chain drifted
+#      to a chromium revision the store did not ship and needed exec from ~/.npm,
+#      which the W^X profile correctly denies.
+#   4. Private HOME/XDG — a per-run 0700 dir under /tmp, so chromium/fontconfig
+#      never touch the real home (the profile grants no ~/.config writes).
+#   5. mcp_tool_filter.py enforces the candidate tool_allowlist at runtime.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,13 +22,7 @@ REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
 CANDIDATE_REGISTRY="${REPO_ROOT}/config/agent-capability-intake-candidates.json"
 CAPABILITY_CATALOG="${REPO_ROOT}/config/system-capability-catalog.json"
 
-PINNED_PACKAGE="@playwright/mcp"
-PINNED_VERSION="0.0.76"
-PINNED_SPEC="${PINNED_PACKAGE}@${PINNED_VERSION}"
 APPARMOR_PROFILE="mcp-playwright"
-APPARMOR_PROFILES_PATH="/sys/kernel/security/apparmor/profiles"
-# Captured 2026-07-23 via: npm view @playwright/mcp@0.0.76 dist.integrity
-PINNED_INTEGRITY="sha512-ICcW6wAV+HoNEco19eni+JTVylCIIedruWkrRl2Rsv/qcGhBZLT/c0I1VounjIjSVSupw3pHmcr3CNCikTHTBQ=="
 
 verify_admission() {
   if ! python3 - "${CANDIDATE_REGISTRY}" "${CAPABILITY_CATALOG}" <<'PY'
@@ -48,7 +33,7 @@ from pathlib import Path
 candidate_doc = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 catalog_doc = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
 candidate = next((item for item in candidate_doc.get("candidates", []) if item.get("id") == "playwright-mcp"), None)
-catalog = next((item for item in catalog_doc.get("capabilities", []) if item.get("id") == "playwright-mcp"), None)
+catalog = next((item for item in catalog_doc.get("entries", []) if item.get("id") == "playwright-mcp"), None)
 accepted = {"accepted", "accepted-with-mitigations"}
 if not (
     isinstance(candidate, dict)
@@ -72,12 +57,12 @@ verify_apparmor_confinement() {
     echo "mcp-playwright-sandboxed: UNAVAILABLE — aa-exec launcher is absent; refusing unconfined browser execution" >&2
     return 1
   fi
-  if [[ ! -r "${APPARMOR_PROFILES_PATH}" ]]; then
-    echo "mcp-playwright-sandboxed: UNAVAILABLE — AppArmor profile state is unreadable; confinement cannot be verified" >&2
-    return 1
-  fi
-  if ! grep -Fqx "${APPARMOR_PROFILE} (enforce)" "${APPARMOR_PROFILES_PATH}" 2>/dev/null; then
-    echo "mcp-playwright-sandboxed: UNAVAILABLE — required AppArmor profile ${APPARMOR_PROFILE} is not enforce-mode loaded or cannot be inspected" >&2
+  # /sys/kernel/security/apparmor/profiles is root-only (EACCES for users), so
+  # prove attachment instead: a child exec'd under the profile must report it.
+  local current
+  current="$(aa-exec -p "${APPARMOR_PROFILE}" -- cat /proc/self/attr/apparmor/current 2>/dev/null || true)"
+  if [[ "${current}" != "${APPARMOR_PROFILE} (enforce)" ]]; then
+    echo "mcp-playwright-sandboxed: UNAVAILABLE — AppArmor profile ${APPARMOR_PROFILE} is not loaded in enforce mode (attach probe reported '${current:-<none>}')" >&2
     return 1
   fi
 }
@@ -98,41 +83,38 @@ if [[ "${1:-}" == "--check-admission" ]]; then
   exit 1
 fi
 
-# Reject before package registry access: a loaded profile name is not sufficient
-# authority while either capability SSOT remains quarantined or unaccepted.
+# A loaded profile name is not sufficient authority while either capability
+# SSOT remains quarantined or unaccepted.
 verify_admission || exit 1
 verify_apparmor_confinement || exit 1
 
-# --- Mitigation 2a: config/wrapper pin agreement ---
-if [[ "${1:-}" != "-y" || "${2:-}" != "${PINNED_SPEC}" ]]; then
-  echo "mcp-playwright-sandboxed: refusing to launch — expected '-y ${PINNED_SPEC}' as the first two args, got '${1:-}' '${2:-}' (client config / wrapper pin drift)" >&2
-  exit 1
-fi
-shift 2
-
-# --- Mitigation 2b: dynamic registry version + integrity check (fail closed) ---
-resolved_version="$(npm view "${PINNED_SPEC}" version 2>/dev/null || true)"
-if [[ -z "${resolved_version}" ]]; then
-  echo "mcp-playwright-sandboxed: could not resolve ${PINNED_SPEC} from the npm registry — refusing to launch (fail closed; offline or registry unreachable)" >&2
-  exit 1
-fi
-if [[ "${resolved_version}" != "${PINNED_VERSION}" ]]; then
-  echo "mcp-playwright-sandboxed: version drift detected — expected ${PINNED_VERSION}, registry reports ${resolved_version} — refusing to launch" >&2
+if [[ "${1:-}" == "-y" || "${1:-}" == @playwright/mcp* || "${2:-}" == @playwright/mcp* ]]; then
+  echo "mcp-playwright-sandboxed: refusing stale client config — '-y @playwright/mcp@<ver>' args are obsolete; the server is the Nix playwright-mcp binary (drop those args and reconnect)" >&2
   exit 1
 fi
 
-resolved_integrity="$(npm view "${PINNED_SPEC}" dist.integrity 2>/dev/null || true)"
-if [[ -z "${resolved_integrity}" ]]; then
-  echo "mcp-playwright-sandboxed: could not resolve dist.integrity for ${PINNED_SPEC} — refusing to launch (fail closed)" >&2
-  exit 1
-fi
-if [[ "${resolved_integrity}" != "${PINNED_INTEGRITY}" ]]; then
-  echo "mcp-playwright-sandboxed: dist.integrity drift detected for ${PINNED_SPEC} — expected ${PINNED_INTEGRITY}, registry reports ${resolved_integrity} — refusing to launch (possible tampered republish under the pinned version)" >&2
+bin="$(command -v playwright-mcp 2>/dev/null || true)"
+real_bin="$(readlink -f -- "${bin:-/nonexistent}" 2>/dev/null || true)"
+if [[ -z "${bin}" || "${real_bin}" != /nix/store/* ]]; then
+  echo "mcp-playwright-sandboxed: UNAVAILABLE — playwright-mcp does not resolve into /nix/store (got '${real_bin:-<none>}'); install it via nix/modules/roles/agentic-toolchain.nix" >&2
   exit 1
 fi
 
-# A real loaded AppArmor profile is the confinement boundary. `aa-exec` attaches
-# the MCP process to that exact enforce-mode profile; no unconfined or advisory
-# user-scope fallback exists. Profile policy and Nix activation remain separately
-# authorized future work.
-exec aa-exec -p "${APPARMOR_PROFILE}" -- npx -y "${PINNED_SPEC}" "$@"
+run_home="$(mktemp -d /tmp/mcp-playwright.XXXXXX)"
+chmod 0700 "${run_home}"
+export HOME="${run_home}"
+export XDG_CONFIG_HOME="${run_home}/.config"
+export XDG_CACHE_HOME="${run_home}/.cache"
+export XDG_DATA_HOME="${run_home}/.local/share"
+export XDG_STATE_HOME="${run_home}/.local/state"
+# exec replaces this shell, so no EXIT trap can clean up; prune this user's
+# own leftovers from earlier runs instead.
+find /tmp -maxdepth 1 -type d -name 'mcp-playwright.*' -user "$(id -u)" -mmin +1440 \
+  -exec rm -rf -- {} + 2>/dev/null || true
+
+# Policy: security.apparmor.policies."mcp-playwright" in
+# nix/modules/services/mcp-servers.nix. tools/list is filtered and any other
+# tools/call name is refused (-32601) by mcp_tool_filter.py.
+exec python3 -I "${SCRIPT_DIR}/lib/mcp_tool_filter.py" \
+  --registry "${CANDIDATE_REGISTRY}" --candidate playwright-mcp -- \
+  aa-exec -p "${APPARMOR_PROFILE}" -- "${real_bin}" --output-dir "${run_home}/output" "$@"

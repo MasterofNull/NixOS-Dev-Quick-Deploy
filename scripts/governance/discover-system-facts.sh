@@ -719,9 +719,9 @@ if [[ "${create_host_scaffold}" == "true" && ! -f "${home_host_file}" ]]; then
   # ---- Git identity -------------------------------------------------------
   # Replace with your real name and email; these override the placeholders in
   # nix/home/base.nix which default to "NixOS User" / "user@localhost".
-  # programs.git = {
-  #   userName  = lib.mkDefault "Your Name";
-  #   userEmail = lib.mkDefault "you@example.com";
+  # programs.git.settings = {
+  #   user.name  = lib.mkDefault "Your Name";
+  #   user.email = lib.mkDefault "you@example.com";
   # };
 
   # ---- Session variables --------------------------------------------------

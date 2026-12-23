@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Initialize a portable Agentic Software Factory starter kit."""
+import argparse
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+try:  # aq-usage-hook
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    import aq_usage
+
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+
+STACKS = (
+    ("Cargo.toml", "rust", "cargo test", "rust", "std::env::var(...)", "std::fs::read($PATH)"),
+    ("pyproject.toml", "python", "python3 -m pytest", "python", "input(...)", "open($PATH, ...)"),
+    ("package.json", "typescript", "npm test", "typescript", "process.argv[...]", "readFileSync($PATH, ...)"),
+    ("flake.nix", "nix", "nix flake check", "generic", "builtins.getEnv", "builtins.readFile"),
+)
+GENERIC = ("", "generic", "the project's documented test command", "generic", "getenv", "readFile")
+
+
+def factory_yaml(stack, test_command):
+    stages = (
+        ("intake", "Capture the requested outcome."),
+        ("research", "Identify relevant code and project constraints."),
+        ("requirements", "Write measurable acceptance criteria."),
+        ("design", "Describe the proposed change and its boundaries."),
+        ("plan", "Break the change into implementation and validation steps."),
+        ("risk-review", "Identify risks to users, data, and service availability."),
+        ("implement", f"Implement the approved change using {stack} project conventions."),
+        ("lint", "Run the project's configured lint checks."),
+        ("type-check", "Run the project's configured type checks where applicable."),
+        ("unit-test", f"Run {test_command} and capture the result."),
+        ("integration-test", "Exercise the affected integration paths."),
+        ("security-check", "Review trust boundaries and run the configured security checks."),
+        ("ratchet-check", "Compare available quality metrics against ratchet-baseline.json."),
+        ("performance-check", "Measure relevant performance changes."),
+        ("documentation", "Update documentation affected by the change."),
+        ("review", "Collect independent review findings."),
+        ("acceptance", "Check each acceptance criterion against recorded evidence."),
+        ("release-plan", "Describe rollout and recovery steps."),
+        ("evidence", "Record validation results and remaining limitations."),
+        ("handoff", "Summarize the change and operational requirements."),
+    )
+    lines = [
+        '# Open Factory Spec v1 starter',
+        'schemaVersion: "0.2.0"',
+        f'name: "{stack}-factory"',
+        'repositories: []',
+        'blueprint:',
+        '  worker: foreman',
+        '  start:',
+        f'    to: {stages[0][0]}',
+        '  stages:',
+    ]
+    destinations = [name for name, _ in stages[1:]] + ["end"]
+    for (name, prompt), destination in zip(stages, destinations):
+        lines.extend((f"    {name}:", "      worker: task-worker",
+                      f"      prompt: {json.dumps(prompt)}", f"      to: {destination}"))
+    return "\n".join(lines) + "\n"
+
+
+def starter_files(stack, test_command, language, source, sink):
+    baseline = {
+        "schema_version": "ratchet.baseline.v1",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "metrics": dict.fromkeys(
+            ("ruff_warnings", "basedpyright_errors", "clippy_warnings", "aq_qa_pass_count"), 0
+        ),
+    }
+    return {
+        "factory.yaml": factory_yaml(stack, test_command),
+        "ratchet-baseline.json": json.dumps(baseline, indent=2) + "\n",
+        "semgrep-taint.yaml": (
+            "rules:\n"
+            f"  - id: factory-{stack}-untrusted-file-path\n"
+            f"    languages: [{language}]\n"
+            "    severity: WARNING\n"
+            "    message: Validate untrusted paths before reading files.\n"
+            "    mode: taint\n"
+            "    pattern-sources:\n"
+            f"      - pattern: {json.dumps(source)}\n"
+            "    pattern-sinks:\n"
+            f"      - pattern: {json.dumps(sink)}\n"
+        ),
+        "README.md": f"""# Agentic Software Factory
+
+The {stack} starter blueprint defines 20 stages in `factory.yaml`.
+Review the stage prompts and adapt the baseline and taint rule to your project.
+
+From the target repository root:
+
+```sh
+aq-factory-init --target . --dry-run
+semgrep --config .factory/semgrep-taint.yaml .
+```
+
+Run `{test_command}` as part of validation.
+
+## Attribution
+
+This starter kit comes from the AQ-OS Agentic Software Factory. In keeping with
+its Laws of Reciprocity, retain attribution when sharing adaptations and share
+improvements back with the community that maintains the kit.
+""",
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", required=True, type=Path, help="Existing project directory")
+    parser.add_argument("--dry-run", action="store_true", help="List planned writes")
+    parser.add_argument("--force", action="store_true", help="Replace existing starter files")
+    parser.add_argument("--json", action="store_true", help="Output a JSON summary")
+    args = parser.parse_args()
+    if not args.target.is_dir():
+        parser.error("--target must be an existing directory")
+
+    _, stack, test_command, language, source, sink = next(
+        (entry for entry in STACKS if (args.target / entry[0]).is_file()), GENERIC
+    )
+    directory = args.target / ".factory"
+    if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+        parser.error(".factory must be a project directory")
+
+    created, skipped = [], []
+    try:
+        if not args.dry_run:
+            directory.mkdir(exist_ok=True)
+        for name, content in starter_files(stack, test_command, language, source, sink).items():
+            path = directory / name
+            relative = path.relative_to(args.target).as_posix()
+            if not args.force and (path.exists() or path.is_symlink()):
+                skipped.append(relative)
+                continue
+            if not args.dry_run:
+                if args.force:
+                    with TemporaryDirectory(dir=directory) as staging:
+                        draft = Path(staging) / name
+                        draft.write_text(content, encoding="utf-8")
+                        # Replace the directory entry without dereferencing existing links.
+                        os.replace(draft, path)
+                else:
+                    try:
+                        with path.open("x", encoding="utf-8") as output:
+                            output.write(content)
+                    except FileExistsError:
+                        skipped.append(relative)
+                        continue
+            created.append(relative)
+    except OSError as exc:
+        parser.exit(1, f"{parser.prog}: {exc}\n")
+
+    if args.json:
+        print(json.dumps(dict(stack=stack, created=created, skipped=skipped, dry_run=args.dry_run)))
+    else:
+        print(f"Stack: {stack}")
+        for path in created:
+            print(f"{'Would write' if args.dry_run else 'Wrote'} {path}")
+        for path in skipped:
+            print(f"Skipped {path}")
+
+
+if __name__ == "__main__":
+    main()

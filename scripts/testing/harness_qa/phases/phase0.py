@@ -2422,6 +2422,11 @@ def _dashboard_safe_host_only_skips() -> list[CheckResult]:
         _dashboard_host_only_skip(1, "0.10.22", "LOCAL_TOK_PER_SEC throughput calibration"),
         _dashboard_host_only_skip(1, "0.10.23", "OSINT active recon gate"),
         _dashboard_host_only_skip(1, "0.10.24", "analysis-only local-agent stagnation mode"),
+        _dashboard_host_only_skip(5, "0.10.29", "state authorities (writes repo snapshot)"),
+        _dashboard_host_only_skip(5, "0.10.44", "execution-cell-adapter Service-Coverage (UDS receipt path)"),
+        _dashboard_host_only_skip(5, "0.10.64", "functional eval fixtures (bwrap confinement)"),
+        _dashboard_host_only_skip(5, "0.10.66", "aq-confine acceptance (userns + cgroup scope)"),
+        _dashboard_host_only_skip(5, "0.10.69", "autonomous on-call daemon fixtures (bwrap confinement)"),
         _dashboard_host_only_skip(1, "0.12.1", "coordinator /readyz endpoint"),
         _dashboard_host_only_skip(1, "0.12.2", "delegation success rate 24h"),
         _dashboard_host_only_skip(1, "0.12.3", "feedback event_type coverage"),
@@ -2674,13 +2679,15 @@ def _plan(ctx: RunContext) -> list:
     plan.append(_check_context_compaction_sandwich)
     plan.append(_check_round_decision_authorization)
     plan.append(_check_immutable_qa_effectiveness)
-    plan.append(_check_state_authorities)
+    if not ctx.dashboard_safe:
+        plan.append(_check_state_authorities)
     plan.append(_check_registry_lookup_compatibility)
     plan.append(_check_local_direct_health_contract)
     plan.append(_check_local_direct_health_card)
     plan.append(_check_dashboard_program_progress)
     plan.append(_check_workflow_shadow_contract)
-    plan.append(_check_execution_cell_adapter_service_coverage)
+    if not ctx.dashboard_safe:
+        plan.append(_check_execution_cell_adapter_service_coverage)
     plan.append(_check_factory_gate_install)
     plan.append(_check_factory_gate_retrofit)
     plan.append(_check_factory_readiness_preflight)
@@ -2706,14 +2713,17 @@ def _plan(ctx: RunContext) -> list:
     plan.append(_check_herdr_presentation_projection)
     plan.append(_check_hermetic_candidate_eval)
     plan.append(_check_ecc_p2_approval_gated_cd)
-    plan.append(_check_frontier_fe2a_functional_eval)
-    plan.append(_check_aq_confine_behavioral)
+    if not ctx.dashboard_safe:
+        plan.append(_check_frontier_fe2a_functional_eval)
+    if not ctx.dashboard_safe:
+        plan.append(_check_aq_confine_behavioral)
     plan.append(_check_frontier_fe2b_prompt_compile)
     plan.append(_check_durable_triage_engine)
     plan.append(_check_baseline_snapshot)
     plan.append(_check_pi_agent_streaming_canvas)
     plan.append(_check_durable_runtime_engine)
-    plan.append(_check_autonomous_oncall_daemon)
+    if not ctx.dashboard_safe:
+        plan.append(_check_autonomous_oncall_daemon)
     plan.append(_check_factory_ci_runner)
     plan.append(_check_network_dns_policy)
     if ctx.dashboard_safe:
@@ -2755,7 +2765,7 @@ def _check_factory_ci_runner(ctx: RunContext) -> list[CheckResult]:
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         rows = mod.evaluate()
-    except Exception as exc:  # noqa: BLE001 - report, never abort the phase
+    except Exception as exc:  # report, never abort the phase
         return [failed(1, "0.10.72", desc, f"{type(exc).__name__}: {exc}"[:240])]
     out: list[CheckResult] = []
     for status, rid, rdesc, reason in rows:
@@ -3925,25 +3935,30 @@ def _check_graphrag(ctx: RunContext) -> list[CheckResult]:
         else:
             results.append(passed(4, "63.3", "rag_augmentor.graph_augment() (knowledge_lookup + systems_software gates)"))
 
-    # 63.4 — NixOS impermanence: option declared + host-class wired
-    if not host_class.exists():
-        results.append(failed(4, "63.4", "impermanence host-class config", "p14s-amd-ai-workstation.nix missing"))
+    # 63.4 — NixOS impermanence: option declared + ai-dev profile wired
+    ai_dev_profile = host_class.parents[1] / "profiles/ai-dev.nix"
+    if not ai_dev_profile.exists():
+        results.append(failed(4, "63.4", "impermanence host-class config", "ai-dev.nix missing"))
     else:
-        text = host_class.read_text()
+        ai_dev_text = ai_dev_profile.read_text()
         checks = {
-            "environment.persistence block": "environment.persistence" in text,
-            "/var/lib/ai-stack in persist": "/var/lib/ai-stack" in text,
-            "/var/lib/nixos-system-dashboard in persist": "/var/lib/nixos-system-dashboard" in text,
-            "impermanence.enable guard": "impermanence.enable" in text,
-            "hideMounts": "hideMounts" in text,
+            "environment.persistence block": "environment.persistence" in ai_dev_text,
+            "/var/lib/ai-stack in persist": "/var/lib/ai-stack" in ai_dev_text,
+            "/var/lib/nixos-system-dashboard in persist": "/var/lib/nixos-system-dashboard" in ai_dev_text,
+            "impermanence.enable guard": "impermanence.enable" in ai_dev_text,
+            "hideMounts": "hideMounts" in ai_dev_text,
         }
         missing = [k for k, v in checks.items() if not v]
         if missing:
             results.append(failed(4, "63.4", "impermanence host-class", f"missing: {', '.join(missing)}"))
         else:
             # /persist not required to exist here — it's a nixos-rebuild gate
-            results.append(passed(4, "63.4", "impermanence declared in host-class (enable-flag guarded, /persist optional)"))
+            results.append(passed(4, "63.4", "impermanence declared in ai-dev profile (enable-flag guarded, /persist optional)"))
 
+    if not host_class.exists():
+        results.append(failed(4, "63.5", "GL9750 microSD quirk", "p14s-amd-ai-workstation.nix missing"))
+    else:
+        text = host_class.read_text()
         # 63.5 — GL9750 microSD data-integrity workaround stays host-class scoped.
         if text.count('"sdhci.debug_quirks=0x60"') != 1:
             results.append(failed(4, "63.5", "P14s GL9750 microSD quirk", "expected one host-scoped sdhci.debug_quirks=0x60"))

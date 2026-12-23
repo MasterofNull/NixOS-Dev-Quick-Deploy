@@ -55,12 +55,12 @@ in {
   # tokens in configuration.nix when hibernation is enabled.
   #
   # What IS declarative here: the sleep config and power management wiring.
-  systemd.sleep.extraConfig = lib.mkIf hibernate ''
-    # Hibernate after 2 hours of suspend (preserves battery on mobile).
-    HibernateDelaySec=2h
-    SuspendState=mem
-    HibernateMode=platform shutdown
-  '';
+  # Hibernate after 2 hours of suspend (preserves battery on mobile).
+  systemd.sleep.settings.Sleep = lib.mkIf hibernate {
+    HibernateDelaySec = "2h";
+    SuspendState = "mem";
+    HibernateMode = "platform shutdown";
+  };
 
   powerManagement = lib.mkIf hibernate {
     enable = lib.mkDefault true;

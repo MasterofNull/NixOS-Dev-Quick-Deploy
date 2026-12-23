@@ -1,7 +1,7 @@
 ## Design, Build, and MVP Audit (owner directive 2026-09-27)
 
-- Design/freeze: independent expert teams for PRD/plan; freeze MVP scope, contracts, owners, acceptance tests, rollback limits as PLAN_READY[_WITH_FOLLOWUPS]; reuse approved plans; record unavailable lanes, never fake consensus.
-- Build: bounded slices, cheapest correct implementers; no per-slice expert round; keep atomic commits, evidence, gates, activation boundaries; reopen only for material scope change or critical correctness/data-loss/authority/security defects; first-pass review alternates models (reviewer != turn author, ping-pong ok).
-- Declare MVP only when frozen E2E journeys pass with real dependencies and reproducible evidence; syntax/staged/simulated success is not readiness; record limitations; never inflate progress.
-- At the MVP boundary restore full audit (independent code+runtime review, adversarial, UX, perf, observability, consensus) on one exact subject; only that supports release acceptance; security/containment activation needs own evidence + owner decision.
+- Independent expert teams review PRD/plan. Freeze MVP scope, contracts, owners, acceptance tests and rollback limits as PLAN_READY[_WITH_FOLLOWUPS]. Reuse approved plans. Record unavailable lanes and never fake consensus.
+- Use bounded slices and cheapest correct implementers. Skip per-slice expert rounds. Keep atomic commits, evidence, gates and activation boundaries. Reopen only for material scope changes or critical correctness/data-loss/authority/security defects. Alternate first-pass reviewer models independently of authors (ping-pong allowed).
+- Declare MVP only after frozen E2E journeys pass with real dependencies and reproducible evidence. Syntax, staging and simulation fall short. Record limitations and report progress accurately.
+- Release acceptance requires full MVP audit on one exact subject (independent code/runtime review, adversarial, UX, performance, observability, consensus). Security/containment activation requires separate evidence and owner decision.
 - Full text: `canon/blocks/mvp-delivery-sop.md`

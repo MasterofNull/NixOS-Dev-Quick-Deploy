@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Validate a local target and emit a defensive ARTEX audit plan."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import shutil
+import sys
+
+# aq-usage-hook
+try:
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    import aq_usage
+
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+import yaml
+
+SCOPES = ("internal-repo", "upstream-sandbox-clone")
+BLOCKED = ("exploit-live-host", "push-upstream-without-owner")
+DEFAULT_POLICY = Path(__file__).resolve().parents[2] / "config/artex-defensive-intake.yaml"
+
+
+def local_path(value):
+    if not isinstance(value, str) or not value.strip() or any(
+        char in value for char in (":", "@", "\\", "\x00")
+    ) or value.startswith("//"):
+        raise ValueError("expected a local directory path")
+    return Path(value)
+
+
+def load_policy(path):
+    policy = yaml.safe_load(path.read_text(encoding="utf-8"))
+    required = {
+        "upstream": "BaaRai/ARTEX",
+        "mode": "defensive_only",
+        "require_explicit_target_allowlist": True,
+        "allow_live_network_targets": False,
+        "upstream_reciprocity_policy": "propose_not_push",
+    }
+    if not isinstance(policy, dict):
+        raise ValueError("policy must be a mapping")
+    for key, expected in required.items():
+        actual = policy.get(key)
+        if type(actual) is not type(expected) or actual != expected:
+            raise ValueError(f"invalid policy field: {key}")
+
+    version = policy.get("min_version")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("invalid policy min_version")
+    if tuple(map(int, version.split("."))) < (0, 7, 1):
+        raise ValueError("policy min_version must be at least 0.7.1")
+
+    for key, permitted in (("allowed_scopes", SCOPES), ("blocked_actions", BLOCKED)):
+        values = policy.get(key)
+        if not isinstance(values, list) or not all(value in permitted for value in values):
+            raise ValueError(f"invalid policy field: {key}")
+    if not all(action in policy["blocked_actions"] for action in BLOCKED):
+        raise ValueError("policy must block live exploitation and unauthorized upstream pushes")
+
+    allowlist = policy.get("target_allowlist")
+    if not isinstance(allowlist, dict):
+        raise ValueError("policy target_allowlist must be a mapping")
+    for scope, paths in allowlist.items():
+        if scope not in SCOPES or not isinstance(paths, list):
+            raise ValueError("invalid policy target_allowlist entry")
+        for value in paths:
+            local_path(value)
+    return policy
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--policy", type=Path, default=DEFAULT_POLICY)
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--scope", choices=SCOPES, required=True)
+    parser.add_argument("--dry-run", action="store_true", help="emit the plan only (also the default)")
+    parser.add_argument("--json", action="store_true", help="emit compact JSON")
+    args = parser.parse_args()
+    try:
+        policy_path = args.policy.resolve(strict=True)
+        policy = load_policy(policy_path)
+        if args.scope not in policy["allowed_scopes"]:
+            raise ValueError("scope is disallowed by policy")
+        target = local_path(args.target).resolve(strict=True)
+        allowed = {
+            (policy_path.parent / local_path(value)).resolve()
+            for value in policy["target_allowlist"].get(args.scope, [])
+        }
+        if not target.is_dir() or target not in allowed:
+            raise ValueError("target is outside the explicit directory allowlist for this scope")
+    except (OSError, RuntimeError, ValueError, yaml.YAMLError) as error:
+        parser.error(str(error))
+
+    plan = {
+        "mode": policy["mode"],
+        "operation": "audit-plan",
+        "dry_run": args.dry_run,
+        "target": str(target),
+        "scope": args.scope,
+        "tool_available": shutil.which("artex") is not None,
+        "upstream": policy["upstream"],
+        "min_version": policy["min_version"],
+        "upstream_reciprocity": {"policy": "propose-not-push"},
+    }
+    print(json.dumps(plan, indent=None if args.json else 2))
+
+
+if __name__ == "__main__":
+    main()

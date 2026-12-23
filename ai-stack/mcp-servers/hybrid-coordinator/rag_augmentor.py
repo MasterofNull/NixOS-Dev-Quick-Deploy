@@ -223,12 +223,13 @@ class RagAugmentor:
                 timeout=RAG_TIMEOUT_S * 4,  # graph search gets more time
             )
         except Exception as exc:
-            logger.debug("rag_augmentor.graph_augment error: %s", exc)
+            logger.warning("rag_augmentor.graph_augment error: %s", type(exc).__name__)
             return _skip_result("graph_search_error", "knowledge-graph")
 
         graph_results = result.get("results", [])
         if not graph_results:
-            return _skip_result("no_graph_hits", "knowledge-graph")
+            reason = "graph_search_degraded" if result.get("degraded") else "no_graph_hits"
+            return _skip_result(reason, "knowledge-graph")
 
         context_parts = []
         for i, r in enumerate(graph_results[:top_k], 1):

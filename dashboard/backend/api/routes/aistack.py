@@ -34,6 +34,7 @@ except ImportError:
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+_CODE_ROOT = Path(__file__).resolve().parents[4]
 
 # Prometheus-compatible in-memory gauges for dashboard infra probes.
 _REDIS_PING_OK_GAUGE: float = 0.0
@@ -3085,14 +3086,14 @@ async def get_loop_status() -> Dict[str, Any]:
     dataset_total = None
     ds = Path(os.environ.get("TRAINING_DATASET", "/var/lib/ai-stack/hybrid/fine-tuning/dataset.jsonl"))
     try:
-        if ds.exists():
-            dataset_total = sum(1 for ln in ds.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip())
+        if await asyncio.to_thread(ds.exists):
+            dataset_total = sum(1 for ln in (await asyncio.to_thread(ds.read_text, encoding="utf-8", errors="replace")).splitlines() if ln.strip())
     except OSError:
         dataset_total = None
 
     # Teacher lane presence (codex own-login).
     codex_bin = Path(os.environ.get("CODEX_BIN", str(Path.home() / ".npm-global" / "bin" / "codex")))
-    teacher_ok = codex_bin.exists()
+    teacher_ok = await asyncio.to_thread(codex_bin.exists)
 
     has_clean_run = last_run is not None
     active_checkpoint_newer = False
@@ -3188,7 +3189,7 @@ async def get_trace(trace_id: str) -> Dict[str, Any]:
         ends: Dict[str, Dict[str, Any]] = {}
         starts: Dict[str, float] = {}
         try:
-            raw = log_path.read_text(encoding="utf-8", errors="replace")
+            raw = (await asyncio.to_thread(log_path.read_text, encoding="utf-8", errors="replace"))
         except OSError:
             raw = ""
         for line in raw.splitlines():
@@ -3240,7 +3241,7 @@ async def get_scheduler_queue() -> Dict[str, Any]:
     Pure read of .agents/delegation/scheduler/scheduler-state.json (the queue's
     observability surface); available even when the queue is empty.
     """
-    lib_dir = str(Path(__file__).resolve().parents[4] / "scripts" / "ai" / "lib")  # code location, not the (patchable) data root
+    lib_dir = str(_CODE_ROOT / "scripts" / "ai" / "lib")  # code location, not the (patchable) data root
     if lib_dir not in sys.path:
         sys.path.insert(0, lib_dir)
     import scheduler_paths  # dependency-free; the one path rule shared with slot_queue
@@ -3681,7 +3682,7 @@ async def get_capabilities_overview() -> Dict[str, Any]:
     """Live capability overview across tools, skills, workflows, roles, and commands."""
     try:
         import shutil
-        repo_root = Path(__file__).resolve().parents[4]
+        repo_root = _CODE_ROOT
         tools = ["playwright", "tmux", "watch", "ripgrep", "jq", "git", "curl", "fd", "gdal"]
         tool_status = {}
         for t in tools:
@@ -4037,13 +4038,13 @@ def _local_direct_effective_cache(now: float) -> Dict[str, Any]:
 
 
 async def _refresh_local_direct_health() -> Dict[str, Any]:
-    command = Path(__file__).resolve().parents[4] / "scripts" / "ai" / "aq-tui-dashboard"
+    command = _CODE_ROOT / "scripts" / "ai" / "aq-tui-dashboard"
     proc = None
     deadline = time.monotonic() + 2.0
     try:
         proc = await _local_direct_await(asyncio.create_subprocess_exec(
             sys.executable or "python3", str(command), "--local-direct-health-json",
-            cwd=str(Path(__file__).resolve().parents[4]),
+            cwd=str(_CODE_ROOT),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             limit=_LOCAL_DIRECT_HEALTH_MAX_BYTES,
         ), deadline)
@@ -4602,10 +4603,10 @@ async def proxy_reasoning_profiles() -> Dict[str, Any]:
 async def get_latest_remediation() -> Dict[str, Any]:
     """Fetch the latest auto-remediation result."""
     path = Path("/var/lib/ai-stack/hybrid/remediation/hint-remediation/aq-auto-remediation-latest.json")
-    if not path.exists():
+    if not await asyncio.to_thread(path.exists):
         return {"status": "no_remediation_active", "timestamp": datetime.now(timezone.utc).isoformat()}
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(await asyncio.to_thread(path.read_text))
         return data
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Error reading remediation: {exc}")
@@ -5510,8 +5511,8 @@ async def _aq_report_snapshot(ttl_seconds: int = 300) -> Dict[str, Any]:
         or "/var/lib/ai-stack/hybrid/telemetry/latest-aq-report.json"
     )
     try:
-        if _persisted.exists() and _persisted.stat().st_size > 4:
-            _text = _persisted.read_text(encoding="utf-8", errors="replace").strip()
+        if await asyncio.to_thread(_persisted.exists) and (await asyncio.to_thread(_persisted.stat)).st_size > 4:
+            _text = (await asyncio.to_thread(_persisted.read_text, encoding="utf-8", errors="replace")).strip()
             if _text and _text.startswith("{"):
                 _data = json.loads(_text)
                 if isinstance(_data, dict) and _data:
@@ -7013,7 +7014,7 @@ async def get_effectiveness_scorecard() -> Dict[str, Any]:
         os.getenv("AQ_REPORT_LATEST_JSON", "/var/lib/ai-stack/hybrid/telemetry/latest-aq-report.json")
     )
 
-    if not aq_report_latest.exists():
+    if not await asyncio.to_thread(aq_report_latest.exists):
         return {
             "available": False,
             "status": "no_data",
@@ -7111,7 +7112,7 @@ async def get_local_agent_monitor() -> Dict[str, Any]:
             "repair_candidates": 0,
         }
 
-    repo_root = Path(__file__).resolve().parents[4]
+    repo_root = _CODE_ROOT
     lib_dir = repo_root / "scripts" / "ai" / "lib"
     if str(lib_dir) not in sys.path:
         sys.path.insert(0, str(lib_dir))
@@ -8103,9 +8104,9 @@ async def get_task_classification_stats() -> Dict[str, Any]:
     by_outcome: Dict[str, int] = {}
     recent: list = []
 
-    if audit_log.exists():
+    if await asyncio.to_thread(audit_log.exists):
         try:
-            lines = audit_log.read_text(errors="replace").splitlines()
+            lines = (await asyncio.to_thread(audit_log.read_text, errors="replace")).splitlines()
             for raw in lines[-500:]:
                 try:
                     entry = json.loads(raw)
@@ -8138,7 +8139,7 @@ async def get_task_classification_stats() -> Dict[str, Any]:
         "success_rate": round(100 * success / total, 1) if total else None,
         "recent_decisions": recent,
         "audit_log": str(audit_log),
-        "audit_log_exists": audit_log.exists(),
+        "audit_log_exists": await asyncio.to_thread(audit_log.exists),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -8395,7 +8396,7 @@ async def get_routing_decisions(
     return {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "source": str(audit_log),
-        "audit_log_exists": audit_log.exists(),
+        "audit_log_exists": await asyncio.to_thread(audit_log.exists),
         "filters": {
             "limit": max(1, min(int(limit or 25), 50)),
             "route_alias": route_alias,
@@ -8414,9 +8415,9 @@ async def get_routing_lane_failures() -> Dict[str, Any]:
     remote_configured = bool(switchboard_health.get("remote_configured", False)) if isinstance(switchboard_health, dict) else False
 
     rows: List[Dict[str, Any]] = []
-    if audit_log.exists():
+    if await asyncio.to_thread(audit_log.exists):
         try:
-            lines = audit_log.read_text(errors="replace").splitlines()
+            lines = (await asyncio.to_thread(audit_log.read_text, errors="replace")).splitlines()
             for raw in lines[-500:]:
                 try:
                     entry = json.loads(raw)
@@ -8571,7 +8572,7 @@ async def get_vector_graph() -> Dict[str, Any]:
         aidb_key = ""
         key_file = os.environ.get("AIDB_API_KEY_FILE", "/run/secrets/aidb_api_key")
         try:
-            aidb_key = Path(key_file).read_text().strip()
+            aidb_key = (await asyncio.to_thread(Path(key_file).read_text)).strip()
         except Exception:
             pass
         headers = {"X-API-Key": aidb_key} if aidb_key else {}
@@ -8733,7 +8734,7 @@ async def get_workflow_graph() -> Dict[str, Any]:
 
     repo_root = _repo_root()
     audit_path = Path("/var/lib/nixos-ai-stack/audit/tool_audit.jsonl")
-    if not audit_path.exists():
+    if not await asyncio.to_thread(audit_path.exists):
         audit_path = repo_root / "logs" / "tool_audit.jsonl"
 
     # Traffic counters: (source, target) → count
@@ -9308,7 +9309,7 @@ async def get_candidate_pipeline_counts() -> Dict[str, Any]:
     """Return Phase 150 candidate lifecycle pipeline counts grouped by state."""
     from collections import Counter as _Counter
     try:
-        cp = Path(__file__).resolve().parents[4] / ".agents" / "improvement" / "candidates.json"
+        cp = _CODE_ROOT / ".agents" / "improvement" / "candidates.json"
         if not cp.exists():
             return {"available": False, "states": {}, "total": 0}
         data = json.loads(cp.read_text(encoding="utf-8"))
@@ -9457,7 +9458,7 @@ async def get_training_dataset_health() -> Dict[str, Any]:
 
     # Continuous learning stats
     cl = {}
-    if _CL_STATS_PATH.exists():
+    if await asyncio.to_thread(_CL_STATS_PATH.exists):
         try:
             cl = json.loads(await asyncio.to_thread(_CL_STATS_PATH.read_text))
         except Exception:
@@ -9485,7 +9486,7 @@ async def get_training_health() -> Dict[str, Any]:
     now = datetime.now(timezone.utc)
     one_day_ago = now - timedelta(days=1)
 
-    if _FINETUNE_DATASET_PATH.exists():
+    if await asyncio.to_thread(_FINETUNE_DATASET_PATH.exists):
         try:
             def scan_dataset():
                 d_size = 0
@@ -9585,7 +9586,7 @@ _AQ_REPORT_PATH = Path(
 @router.get("/stats/ragas")
 async def get_ragas_scores() -> Dict[str, Any]:
     """Panel H — RAGAS quality scores from latest-aq-report.json ragas_metrics."""
-    if not _AQ_REPORT_PATH.exists():
+    if not await asyncio.to_thread(_AQ_REPORT_PATH.exists):
         return {"available": False, "reason": "aq-report not found"}
     try:
         report = json.loads(await asyncio.to_thread(_AQ_REPORT_PATH.read_text))
@@ -9684,7 +9685,10 @@ async def get_network_policy_status() -> Dict[str, Any]:
     - Falls back safe to closed 'unavailable' schema.
     """
     try:
-        from scripts.ai.lib.network_dns_policy import read_health, sanitize_telemetry
+        lib_dir = str(_repo_root() / "scripts" / "ai" / "lib")
+        if lib_dir not in sys.path:
+            sys.path.insert(0, lib_dir)
+        from network_dns_policy import read_health, sanitize_telemetry
         data = read_health()
         return sanitize_telemetry(data)
     except Exception as exc:
@@ -9744,9 +9748,8 @@ async def get_durable_status() -> Dict[str, Any]:
     return await asyncio.to_thread(_durable_runtime_health_summary)
 
 
-@router.post("/durable/reconcile")
-async def post_durable_reconcile(payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Reconcile unresolved/crashed intents in Durable Agent Runtime (DP-2)."""
+def _durable_reconcile_sync(payload: dict[str, Any] | None) -> dict[str, Any]:
+    """Blocking SQLite reconcile path; run via asyncio.to_thread."""
     try:
         module_path = _repo_root() / "scripts" / "ai" / "lib" / "durable_runtime.py"
         spec = importlib.util.spec_from_file_location("aq_durable_runtime", module_path)
@@ -9791,6 +9794,12 @@ async def post_durable_reconcile(payload: Optional[Dict[str, Any]] = None) -> Di
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+@router.post("/durable/reconcile")
+async def post_durable_reconcile(payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Reconcile unresolved/crashed intents in Durable Agent Runtime (DP-2)."""
+    return await asyncio.to_thread(_durable_reconcile_sync, payload)
+
+
 @router.get("/oncall/status")
 async def get_oncall_status() -> Dict[str, Any]:
     """Return health and metrics of Autonomous On-Call Incident Daemon (DP-3)."""
@@ -9799,6 +9808,12 @@ async def get_oncall_status() -> Dict[str, Any]:
 
 def _oncall_trigger_sync(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Blocking admit/claim/worktree path; run via asyncio.to_thread (git subprocess + sqlite)."""
+    if os.getenv("AQ_ONCALL_STATUS_FILE"):
+        # The daemon owns its database here; the dashboard only reads the published snapshot.
+        raise HTTPException(
+            status_code=503,
+            detail="on-call intake is owned by the aq-oncalld service; the dashboard is read-only",
+        )
     module_path = _repo_root() / "scripts" / "ai" / "lib" / "oncalld_engine.py"
     spec = importlib.util.spec_from_file_location("aq_oncalld_engine", module_path)
     if spec is None or spec.loader is None:
@@ -9808,6 +9823,8 @@ def _oncall_trigger_sync(payload: Dict[str, Any]) -> Dict[str, Any]:
     spec.loader.exec_module(module)
 
     engine = module.OnCallDaemonEngine(repo_root=_repo_root())
+    if engine.storage._fallback_memory:
+        raise HTTPException(status_code=503, detail="on-call database unavailable; incident not recorded")
     inc = engine.admit_incident(payload)
     if not inc:
         return {"status": "rejected", "reason": "Incident filtered out or deduplicated"}
@@ -9835,6 +9852,8 @@ async def post_oncall_trigger(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Trigger incident admission and isolated remediation in aq-oncalld (DP-3)."""
     try:
         return await asyncio.to_thread(_oncall_trigger_sync, payload)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -9842,20 +9861,20 @@ async def post_oncall_trigger(payload: Dict[str, Any]) -> Dict[str, Any]:
 @router.get("/oncall/claims")
 async def get_oncall_claims() -> List[Dict[str, Any]]:
     """List active remediation claims in Autonomous On-Call Daemon (DP-3)."""
-    try:
-        module_path = _repo_root() / "scripts" / "ai" / "lib" / "oncalld_engine.py"
-        spec = importlib.util.spec_from_file_location("aq_oncalld_engine", module_path)
-        if spec is None or spec.loader is None:
-            raise ImportError("oncall daemon engine unavailable")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = module
-        spec.loader.exec_module(module)
-
-        engine = module.OnCallDaemonEngine(repo_root=_repo_root())
-        claims = engine.storage.list_active_claims()
-        return [c.__dict__ for c in claims]
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+    summary = await asyncio.to_thread(_oncall_daemon_health_summary)
+    records = summary.get("active_claim_records")
+    # An empty list means "no claims"; never return it when the claims are unknown or outdated.
+    if (
+        not summary.get("available")
+        or summary.get("storage_fallback_memory")
+        or summary.get("status") == "stale"
+        or not isinstance(records, list)
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail=f"on-call claims unavailable: {summary.get('reason') or summary.get('status') or 'unknown'}",
+        )
+    return records
 
 
 @router.get("/durable/sweeper")

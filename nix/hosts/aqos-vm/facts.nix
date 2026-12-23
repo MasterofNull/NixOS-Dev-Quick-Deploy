@@ -1,4 +1,4 @@
-{ ... }:
+{...}:
 # ---------------------------------------------------------------------------
 # facts.nix — aqos-vm: disposable VM host for the P3 VM-dogfood activation
 # harness (scripts/testing/aqos-vm-dogfood.sh). NOT a real machine — hand
@@ -48,7 +48,7 @@
       layout = "none";
       device = "/dev/disk/by-id/CHANGE-ME";
       luks.enable = false;
-      btrfsSubvolumes = [ "@root" "@home" "@nix" ];
+      btrfsSubvolumes = ["@root" "@home" "@nix"];
     };
 
     # No secure boot in a disposable VM — also keeps systemd-boot (not

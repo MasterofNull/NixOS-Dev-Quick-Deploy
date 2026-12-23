@@ -1,0 +1,70 @@
+rules:
+  - id: aq-os-python-command-injection
+    languages: [python]
+    mode: taint
+    severity: ERROR
+    message: Untrusted input reaches a shell command.
+    metadata:
+      cwe: "CWE-78"
+      owasp: "A03:2021 - Injection"
+    pattern-sources:
+      - pattern: request.json()
+      - pattern: request.query
+      - pattern: sys.argv
+      - pattern: os.environ.get(...)
+      - pattern: input(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: subprocess.run($COMMAND, ..., shell=True, ...)
+              - pattern: subprocess.Popen($COMMAND, ..., shell=True, ...)
+              - pattern: subprocess.run(..., args=$COMMAND, ..., shell=True, ...)
+              - pattern: subprocess.Popen(..., args=$COMMAND, ..., shell=True, ...)
+              - pattern: os.system($COMMAND)
+              - pattern: os.popen($COMMAND, ...)
+          - focus-metavariable: $COMMAND
+    pattern-sanitizers:
+      - pattern: shlex.quote(...)
+        exact: true
+
+  - id: aq-os-python-path-traversal
+    languages: [python]
+    mode: taint
+    severity: ERROR
+    message: Untrusted input reaches a filesystem path without a containment check.
+    metadata:
+      cwe: "CWE-22"
+      owasp: "A01:2021 - Broken Access Control"
+    pattern-sources:
+      - pattern: request.json()
+      - pattern: request.query
+      - pattern: sys.argv
+      - pattern: input(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: open($PATH, ...)
+              - pattern: open(..., file=$PATH, ...)
+              - pattern: Path($PATH).write_text(...)
+              - pattern: Path($PATH).read_text(...)
+              - pattern: $PATH.write_text(...)
+              - pattern: $PATH.read_text(...)
+          - focus-metavariable: $PATH
+    pattern-sanitizers:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $CHECKED = $EXPR.resolve(...)
+                  ...
+                  if $CHECKED.is_relative_to($BASE):
+                      ...
+              - patterns:
+                  - pattern-inside: |
+                      $CHECKED = $EXPR.resolve(...)
+                      $CHECKED.relative_to($BASE)
+                      ...
+                  - pattern-inside: |
+                      $CHECKED.relative_to($BASE)
+                      ...
+          - pattern: $CHECKED
+        exact: true

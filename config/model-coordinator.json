@@ -284,8 +284,8 @@
       }
     },
     "openai": {
-      "_comment": "OpenAI GPT-6 family (refreshed 2026-09-25 from gpt-5.5). flagship=gpt-6.2-astra (flagship reasoning/coding), balanced=gpt-6.2-sol (balanced coding/agentic), fast=gpt-6-luna (efficient/high-volume). Specialized gpt-5.6-cyber (vuln research) is available but NOT wired into a routing tier here.",
-      "flagship": "gpt-6.2-astra",
+      "_comment": "OpenAI GPT-6 family (flagship refreshed 2026-12-21). flagship=gpt-6.3-astra (flagship reasoning/coding), balanced=gpt-6.2-sol (balanced coding/agentic), fast=gpt-6-luna (efficient/high-volume). Specialized gpt-5.6-cyber (vuln research) is available but NOT wired into a routing tier here.",
+      "flagship": "gpt-6.3-astra",
       "balanced": "gpt-6.2-sol",
       "fast": "gpt-6-luna"
     },
