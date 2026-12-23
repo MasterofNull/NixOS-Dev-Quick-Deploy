@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 # aq-usage-hook
 try:
@@ -91,19 +92,50 @@ def _inspect_container(podman_bin: str, container: str) -> tuple[str, dict | Non
 
 
 def _validate_existing_container(obj: dict, port: int, volume: str) -> list[str]:
-    """Verify an existing container satisfies loopback-only, no-new-privileges, and volume policy."""
+    """Verify an existing container satisfies non-privileged, loopback-only, no-new-privileges, and volume policy."""
     issues: list[str] = []
     hc = obj.get("HostConfig") or {}
+    if hc.get("Privileged") is True:
+        issues.append("container is privileged (Privileged=true forbidden)")
     sec_opts = [str(s) for s in (hc.get("SecurityOpt") or [])]
     if not any("no-new-privileges" in s for s in sec_opts):
         issues.append("missing security-opt no-new-privileges")
-    bindings = (hc.get("PortBindings") or {}).get("5476/tcp") or []
+    all_bindings = hc.get("PortBindings") or {}
+    if set(all_bindings.keys()) != {"5476/tcp"}:
+        issues.append(f"unexpected published ports: {sorted(all_bindings.keys())!r} (only 5476/tcp allowed)")
+    bindings = all_bindings.get("5476/tcp") or []
     if not bindings or any(b.get("HostIp") != "127.0.0.1" or str(b.get("HostPort")) != str(port) for b in bindings):
         issues.append(f"port binding does not match 127.0.0.1:{port}->5476/tcp")
     mounts = obj.get("Mounts") or []
     if not any(m.get("Destination") == "/home/kirocrew" and m.get("Name") == volume for m in mounts):
         issues.append(f"missing expected persistent volume mount {volume}:/home/kirocrew")
     return issues
+
+
+def _verified_digests_file() -> Path:
+    state_home = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state")))
+    return state_home / "aq" / "kirocrew" / "verified-digests.json"
+
+
+def _load_verified_digests() -> set[str]:
+    p = _verified_digests_file()
+    if not p.is_file():
+        return set()
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return {str(x) for x in data if isinstance(x, str)}
+    except Exception:
+        pass
+    return set()
+
+
+def _record_verified_digest(digest: str) -> None:
+    p = _verified_digests_file()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    existing = _load_verified_digests()
+    existing.add(digest)
+    p.write_text(json.dumps(sorted(existing), indent=2) + "\n", encoding="utf-8")
 
 
 def _image_digest(podman_bin: str, image: str) -> tuple[bool, str | None, str | None]:
@@ -170,11 +202,12 @@ def cmd_status(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         print(json.dumps(info, indent=2))
     else:
+        policy_suffix = f" policy_issues={policy_issues}" if policy_issues else ""
         print(
             f"[aq-kirocrew] podman={info['podman_available']} rootless={rootless} "
-            f"image_cached={img_present} container={c_state} url={info['dashboard_url']}"
+            f"image_cached={img_present} container={c_state} url={info['dashboard_url']}{policy_suffix}"
         )
-    return 1 if errors else 0
+    return 1 if (errors or policy_issues) else 0
 
 
 def cmd_verify_attestation(args: argparse.Namespace) -> int:
@@ -201,6 +234,8 @@ def cmd_verify_attestation(args: argparse.Namespace) -> int:
         [gh_bin, "attestation", "verify", ref, "--repo", "kirodotdev/KiroCrew"],
         check=False,
     )
+    if res.returncode == 0:
+        _record_verified_digest(target)
     return res.returncode
 
 
@@ -239,6 +274,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     present, digest, img_err = _image_digest(podman_bin, args.image)
     if img_err:
         raise RuntimeError(img_err)
+    verified = digest in _load_verified_digests() if digest else False
     run_ref = digest or args.image
 
     cmd = [
@@ -254,11 +290,17 @@ def cmd_start(args: argparse.Namespace) -> int:
         run_ref,
     ]
     if args.dry_run:
-        print(json.dumps({"dry_run": True, "action": "create_and_start", "image_cached": present, "cmd": cmd}, indent=2))
+        print(json.dumps({"dry_run": True, "action": "create_and_start", "image_cached": present, "digest_verified": verified, "cmd": cmd}, indent=2))
         return 0
-    if not present:
+    if not present or not digest:
         print(
-            f"aq-kirocrew: image {args.image} is not cached locally; run: aq-workspace kiro pull && aq-workspace kiro verify-attestation",
+            f"aq-kirocrew: image {args.image} has no cached immutable digest locally; run: aq-workspace kiro pull && aq-workspace kiro verify-attestation",
+            file=sys.stderr,
+        )
+        return 2
+    if not verified and not getattr(args, "allow_unverified", False):
+        print(
+            f"aq-kirocrew: digest {digest} has not passed SLSA attestation; run: aq-workspace kiro verify-attestation (or pass --allow-unverified)",
             file=sys.stderr,
         )
         return 2
@@ -331,6 +373,7 @@ def main() -> int:
     p_start.add_argument("--memory", default="4g")
     p_start.add_argument("--cpus", type=int, default=2)
     p_start.add_argument("--dry-run", action="store_true")
+    p_start.add_argument("--allow-unverified", action="store_true", help="Explicitly bypass local SLSA digest verification check")
 
     sub.add_parser("stop", help="Stop KiroCrew Gateway container")
 
