@@ -10,6 +10,11 @@ Endpoints:
   POST /api/models/{id}/rollback        — rollback archived model to active
   POST /api/models/{id}/cancel          — cancel in-progress download
   GET  /api/models/active               — currently active model entry
+  GET  /api/models/recommended          — best catalog model for this host's RAM
+  POST /api/models/{id}/reset           — reset a FAILED model so it can be retried
+
+Downloads resume from the partial .tmp via HTTP Range and are SHA256-verified
+when the registry entry or config/model-catalog.yaml declares a `sha256`.
 
 Security (Codex AM-C2): dashboard-internal /api/models endpoints allow loopback
 for same-node UI use. Canonical /admin/v1/models mutating operations require
@@ -107,6 +112,62 @@ async def _sse_keep_alive(stop_event: asyncio.Event) -> AsyncGenerator[str, None
             pass
 
 
+# ── Host-RAM recommendation (config/model-catalog.yaml is the SSOT) ───────────
+
+# (min_ram_gb, preferred ids in order) — first id present in the catalog wins.
+_RAM_TIERS = (
+    (32.0, ("qwen3.6-35b-mtp",)),
+    (16.0, ("gemma4-e4b",)),
+    (0.0, ("gemma4-e2b", "qwen3.5-4b")),
+)
+# Hosts reporting slightly under nominal (kernel/iGPU carve-out) still get the tier.
+_RAM_TOLERANCE_GB = 2.0
+
+
+def _host_ram_gb() -> float | None:
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                return round(int(line.split()[1]) / (1024 * 1024), 1)
+    except (OSError, ValueError, IndexError):
+        logger.warning("models route: could not read /proc/meminfo")
+    return None
+
+
+def _catalog_chat_entries() -> dict[str, Any]:
+    if yaml is None or not _MODEL_CATALOG_PATH.exists():
+        return {}
+    try:
+        catalog = yaml.safe_load(_MODEL_CATALOG_PATH.read_text()) or {}
+    except Exception as exc:
+        logger.warning("models route: failed to load catalog: %s", exc)
+        return {}
+    section = catalog.get("chat_models", {})
+    return section if isinstance(section, dict) else {}
+
+
+def _recommend_for_ram(ram_gb: float | None, catalog_ids: set) -> str | None:
+    # Unknown RAM -> smallest tier: a wrong-small pick is cheap, wrong-large OOMs.
+    effective = (ram_gb + _RAM_TOLERANCE_GB) if ram_gb is not None else 0.0
+    for min_gb, ids in _RAM_TIERS:
+        if effective >= min_gb:
+            for mid in ids:
+                if mid in catalog_ids:
+                    return mid
+    return None
+
+
+async def _apply_catalog_sha256(model_id: str) -> None:
+    """Carry an optional `sha256` from the YAML catalog onto the registry entry."""
+    declared = (_catalog_chat_entries().get(model_id) or {}).get("sha256")
+    if not declared:
+        return
+    registry = get_registry()
+    entry = await registry.get_model(model_id)
+    if entry is not None and not entry.get("sha256"):
+        await registry.update_fields(model_id, {"sha256": str(declared).lower()})
+
+
 # ── Routes ────────────────────────────────────────────────────────────────────
 
 @router.get("/models")
@@ -143,6 +204,33 @@ async def get_active_model(request: Request):
     if active is None:
         return {"active": None}
     return {"active": active}
+
+
+@router.get("/models/recommended")
+async def get_recommended_model(request: Request):
+    """Recommend the best model for this host's RAM, from config/model-catalog.yaml."""
+    _check_auth(request)
+    entries = _catalog_chat_entries()
+    ram_gb = _host_ram_gb()
+    model_id = _recommend_for_ram(ram_gb, set(entries))
+    if model_id is None:
+        return {"recommended": None, "host_ram_gb": ram_gb, "reason": "no catalog model fits"}
+    meta = entries[model_id]
+    state = None
+    downloadable = False
+    if _LIFECYCLE_AVAILABLE:
+        reg_entry = await get_registry().get_model(model_id)
+        downloadable = reg_entry is not None
+        state = reg_entry.get("state") if reg_entry else None
+    return {
+        "recommended": model_id,
+        "name": meta.get("name"),
+        "file": meta.get("file"),
+        "ram_q4": meta.get("ram_q4"),
+        "host_ram_gb": ram_gb,
+        "state": state,
+        "downloadable": downloadable,
+    }
 
 
 @router.get("/models/{model_id}")
@@ -195,6 +283,7 @@ async def start_download(model_id: str, request: Request):
         raise HTTPException(status_code=503, detail="lifecycle modules unavailable")
     manager = get_lifecycle_manager()
     try:
+        await _apply_catalog_sha256(model_id)
         await manager.start_download(model_id)
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Model {model_id!r} not found")
