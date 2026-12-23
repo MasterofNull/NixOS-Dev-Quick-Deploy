@@ -34,6 +34,102 @@ _meta:
 
 chat_models:
 
+  qwen3.5-4b:
+    name: "Qwen3.5 4B Instruct (UD-Q4_K_XL)"
+    file: "Qwen3.5-4B-UD-Q4_K_XL.gguf"
+    type: chat
+    params: "4B"
+    context: 262144
+    ram_q4: "~2.7 GB"
+    model_family: qwen3
+    think_mode: true
+    no_think_prefix: "/no_think"
+    tool_calling: true
+    stop_sequences: ["<|im_end|>", "<|endoftext|>"]
+    chat_template: jinja
+    recommended_gpu_layers: 99
+    notes: "Fits fully inside 4GB VRAM dGPUs (e.g. RX 5500) with KV cache for high-speed local inference."
+
+  gpt-oss-20b:
+    name: "GPT-OSS 20B (MoE, UD-Q4_K_XL)"
+    file: "gpt-oss-20b-UD-Q4_K_XL.gguf"
+    type: chat
+    params: "21B (3.6B active MoE)"
+    context: 131072
+    ram_q4: "~11.1 GB"
+    model_family: other
+    think_mode: true
+    no_think_prefix: ""
+    tool_calling: true
+    stop_sequences: []
+    chat_template: auto
+    recommended_gpu_layers: 12
+    notes: "OpenAI open-weight sparse MoE; fast on 16-32GB RAM workstations."
+
+  gemma4-26b-a4b:
+    name: "Gemma 4 26B A4B Instruct (MoE, UD-Q4_K_XL)"
+    file: "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"
+    type: chat
+    params: "26B (4B active MoE)"
+    context: 262144
+    ram_q4: "~15.8 GB"
+    model_family: gemma
+    think_mode: false
+    no_think_prefix: ""
+    tool_calling: true
+    stop_sequences: []
+    chat_template: auto
+    recommended_gpu_layers: 12
+    notes: "Google Gemma 4 sparse MoE; strong tool calling and fast CPU+Vulkan inference on 32-64GB RAM."
+
+  qwen3-coder-30b-a3b:
+    name: "Qwen3 Coder 30B A3B Instruct (MoE, UD-Q4_K_XL)"
+    file: "Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL.gguf"
+    type: chat
+    params: "30B (3B active MoE)"
+    context: 262144
+    ram_q4: "~16.5 GB"
+    model_family: qwen3
+    think_mode: false
+    no_think_prefix: ""
+    tool_calling: true
+    stop_sequences: ["<|im_end|>", "<|endoftext|>"]
+    chat_template: jinja
+    recommended_gpu_layers: 12
+    notes: "Purpose-built agentic coding MoE; ~6 GB smaller and faster than 35B while excelling at multi-file edits."
+
+  glm-4.7-flash:
+    name: "GLM-4.7-Flash (MoE, UD-Q4_K_XL)"
+    file: "GLM-4.7-Flash-UD-Q4_K_XL.gguf"
+    type: chat
+    params: "30B (3B active MoE)"
+    context: 200000
+    ram_q4: "~16.3 GB"
+    model_family: other
+    think_mode: true
+    no_think_prefix: ""
+    tool_calling: true
+    stop_sequences: []
+    chat_template: auto
+    recommended_gpu_layers: 12
+    notes: "Zhipu GLM-4.7-Flash sparse MoE; strong coding and tool use on 32GB+ RAM."
+
+  nemotron-3-nano-30b:
+    name: "Nemotron-3-Nano 30B A3B (MoE, UD-Q4_K_XL)"
+    file: "Nemotron-3-Nano-30B-A3B-UD-Q4_K_XL.gguf"
+    type: chat
+    params: "30B (3B active MoE)"
+    context: 262144
+    ram_q4: "~21.3 GB"
+    model_family: other
+    think_mode: true
+    no_think_prefix: ""
+    tool_calling: true
+    stop_sequences: []
+    chat_template: auto
+    recommended_gpu_layers: 12
+    notes: "NVIDIA hybrid reasoning/non-reasoning MoE optimized for llama.cpp."
+
   qwen3.5-9b:
     name: "Qwen3.5 9B Instruct (Q6_K)"
     file: "Qwen3.5-9B-Q6_K.gguf"
@@ -236,6 +332,22 @@ chat_models:
     notes: "Ultra-fast. Smoke tests only. Not suitable for complex tasks."
 
 embedding_models:
+
+  qwen3-embed-0.6b:
+    name: "Qwen3 Embedding 0.6B (Q8_0)"
+    file: "Qwen3-Embedding-0.6B-Q8_0.gguf"
+    type: embedding
+    params: "600M"
+    context: 32768
+    ram_q4: "~0.6 GB"
+    model_family: qwen3
+    think_mode: false
+    no_think_prefix: ""
+    tool_calling: false
+    stop_sequences: []
+    chat_template: auto
+    recommended_gpu_layers: 99
+    notes: "MTEB-leading compact 1024-dim embedding model (32K context); same vector width as BGE-M3, but distinct embedding space (requires a new collection or re-embedding migration)."
 
   qwen3-embedding-4b:
     name: "Qwen3 Embedding 4B (Q4_K_M)"

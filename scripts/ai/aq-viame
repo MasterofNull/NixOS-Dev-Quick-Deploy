@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Sandboxed VIAME marine animal analytics CLI (rootless Podman + KWIVER pipelines).
+
+Exposes VIAME (https://github.com/viame/VIAME) to local and remote agents for
+marine animal detection, movement tracking, stereo/photogrammetry size measurement,
+and population count summaries with strict container isolation.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+# aq-usage-hook
+try:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+    import aq_usage
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+DEFAULT_IMAGE = os.environ.get("AQ_VIAME_IMAGE", "docker.io/kitware/viame:gpu-algorithms-default")
+DEFAULT_PIPELINES = {
+    "detect": "/opt/noaa/viame/configs/pipelines/detector_generic_proposals.pipe",
+    "track": "/opt/noaa/viame/configs/pipelines/tracker_generic_proposals.pipe",
+    "measure": "/opt/noaa/viame/configs/pipelines/measurement_gmm_stereo.pipe",
+}
+
+
+def _podman() -> str:
+    bin_path = shutil.which("podman")
+    if not bin_path:
+        raise RuntimeError("podman not found on PATH (enable mySystem.aiStack.containerRuntime)")
+    return bin_path
+
+
+def _image_present(image: str) -> bool:
+    try:
+        res = subprocess.run([_podman(), "image", "exists", image], capture_output=True, timeout=10)
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    podman_bin = shutil.which("podman")
+    present = _image_present(args.image) if podman_bin else False
+    info = {
+        "podman_available": podman_bin is not None,
+        "image": args.image,
+        "image_present": present,
+        "default_pipelines": DEFAULT_PIPELINES,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(info, indent=2))
+    else:
+        print(f"[aq-viame] podman={info['podman_available']} image={args.image} cached={present}")
+    return 0
+
+
+def cmd_pull(args: argparse.Namespace) -> int:
+    res = subprocess.run([_podman(), "pull", args.image])
+    return res.returncode
+
+
+def cmd_list_pipelines(args: argparse.Namespace) -> int:
+    if not _image_present(args.image):
+        print(json.dumps({"error": "image_not_pulled", "hint": f"aq-viame --image {args.image} pull"}))
+        return 2
+    res = subprocess.run(
+        [
+            _podman(), "run", "--rm", "--network=none",
+            "--security-opt=no-new-privileges:true",
+            args.image,
+            "bash", "-lc", "set -o pipefail && ls -1 /opt/noaa/viame/configs/pipelines/*.pipe | sort",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout or "pipeline discovery failed").strip()
+        if getattr(args, "json", False):
+            print(json.dumps({"error": "pipeline_discovery_failed", "detail": err}, indent=2))
+        else:
+            print(f"aq-viame: {err}", file=sys.stderr)
+        return res.returncode
+    pipes = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    if getattr(args, "json", False):
+        print(json.dumps({"image": args.image, "count": len(pipes), "pipelines": pipes}, indent=2))
+    else:
+        for p in pipes:
+            print(p)
+    return 0
+
+
+def _dirs_overlap(a: Path, b: Path) -> bool:
+    """Return True if resolved paths a and b are equal or nested inside each other."""
+    return a == b or a in b.parents or b in a.parents
+
+
+def _write_no_symlink(path: Path, content: str) -> None:
+    """Write text to path without following an existing symlink."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags, 0o644)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
+def cmd_run_pipeline(args: argparse.Namespace) -> int:
+    in_dir = Path(args.input_dir).resolve(strict=True)
+    out_dir = Path(args.output_dir).resolve()
+    if not in_dir.is_dir():
+        raise ValueError(f"input_dir is not a directory: {in_dir}")
+    if _dirs_overlap(in_dir, out_dir):
+        print(
+            f"aq-viame: output_dir ({out_dir}) must not equal or overlap input_dir ({in_dir}) "
+            "to preserve read-only imagery isolation",
+            file=sys.stderr,
+        )
+        return 2
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pipeline = args.pipeline or DEFAULT_PIPELINES[args.mode]
+
+    container_cmd = [
+        _podman(), "run", "--rm",
+        "--network=none",
+        "--security-opt=no-new-privileges:true",
+        "--memory", args.memory,
+        "--cpus", str(args.cpus),
+        "-v", f"{in_dir}:/data/input:ro",
+        "-v", f"{out_dir}:/data/output:rw",
+        args.image,
+        "bash", "-lc",
+        "source /opt/noaa/viame/setup_viame.sh && "
+        "kwiver runner -p \"$1\" -s input:video_filename=/data/output/input_list.txt "
+        "-s detector_writer:file_name=/data/output/detections.csv",
+        "--", pipeline,
+    ]
+    if args.dry_run:
+        print(json.dumps({"dry_run": True, "mode": args.mode, "pipeline": pipeline, "cmd": container_cmd}, indent=2))
+        return 0
+    if not _image_present(args.image):
+        print(f"aq-viame: image {args.image} not cached locally; run: aq-viame --image {args.image} pull", file=sys.stderr)
+        return 2
+
+    # Generate image list inside output dir without following any pre-existing symlink
+    imgs = sorted(
+        p.name for p in in_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
+    )
+    if not imgs:
+        print(f"aq-viame: no image files found in {in_dir}", file=sys.stderr)
+        return 2
+    list_path = out_dir / "input_list.txt"
+    if list_path.is_symlink():
+        print(f"aq-viame: refusing to write through symlink: {list_path}", file=sys.stderr)
+        return 2
+    _write_no_symlink(list_path, "\n".join(f"/data/input/{n}" for n in imgs) + "\n")
+    res = subprocess.run(container_cmd)
+    return res.returncode
+
+
+def cmd_summarize(args: argparse.Namespace) -> int:
+    """Parse VIAME CSV detections/tracks into a structured restoration study summary."""
+    csv_path = Path(args.csv_file).resolve(strict=True)
+    tracks: dict[str, dict] = {}
+    species_counts: dict[str, int] = {}
+    warnings: list[str] = []
+    total_rows = 0
+    with csv_path.open("r", encoding="utf-8", errors="replace") as fh:
+        reader = csv.reader(fh)
+        for lineno, row in enumerate(reader, start=1):
+            if not row or row[0].startswith("#") or len(row) < 9:
+                continue
+            total_rows += 1
+            track_id = row[0].strip()
+            frame_id = row[2].strip()
+            species = row[9].strip() if len(row) > 9 and row[9].strip() else "unknown"
+            conf = 0.0
+            if len(row) > 10 and row[10].strip():
+                try:
+                    conf = float(row[10])
+                except ValueError:
+                    warnings.append(f"row {lineno}: invalid confidence score {row[10]!r}")
+            length_px = None
+            try:
+                x1, y1, x2, y2 = float(row[3]), float(row[4]), float(row[5]), float(row[6])
+                length_px = round(((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5, 2)
+            except Exception:
+                pass
+            entry = tracks.setdefault(track_id, {"frames": set(), "species": species, "max_conf": conf, "max_diag_px": 0.0})
+            entry["frames"].add(frame_id)
+            if conf > entry["max_conf"]:
+                entry["max_conf"] = conf
+                entry["species"] = species
+            if length_px and length_px > entry["max_diag_px"]:
+                entry["max_diag_px"] = length_px
+
+    for t in tracks.values():
+        sp = t["species"]
+        species_counts[sp] = species_counts.get(sp, 0) + 1
+
+    summary = {
+        "source_csv": str(csv_path),
+        "total_detections": total_rows,
+        "unique_tracks": len(tracks),
+        "population_by_species": species_counts,
+        "warnings": warnings,
+    }
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", default=DEFAULT_IMAGE)
+    sub = parser.add_subparsers(dest="cmd")
+
+    p_status = sub.add_parser("status", help="Show Podman and VIAME image readiness")
+    p_status.add_argument("--json", action="store_true")
+
+    sub.add_parser("pull", help="Pull the official VIAME OCI container image")
+
+    p_list = sub.add_parser("list-pipelines", help="List available VIAME .pipe pipelines inside the container")
+    p_list.add_argument("--json", action="store_true")
+
+    for mode in ("detect", "track", "measure"):
+        p_run = sub.add_parser(mode, help=f"Run VIAME {mode} pipeline on an image directory")
+        p_run.add_argument("--input-dir", required=True)
+        p_run.add_argument("--output-dir", required=True)
+        p_run.add_argument("--pipeline", default=None, help="Optional override .pipe path inside container")
+        p_run.add_argument("--memory", default="8g")
+        p_run.add_argument("--cpus", type=int, default=4)
+        p_run.add_argument("--dry-run", action="store_true")
+        p_run.set_defaults(mode=mode)
+
+    p_sum = sub.add_parser("summarize", help="Summarize VIAME CSV output into species population & track metrics")
+    p_sum.add_argument("csv_file")
+
+    args = parser.parse_args()
+    cmd = args.cmd or "status"
+    if cmd == "status":
+        return cmd_status(args)
+    if cmd == "pull":
+        return cmd_pull(args)
+    if cmd == "list-pipelines":
+        return cmd_list_pipelines(args)
+    if cmd in ("detect", "track", "measure"):
+        return cmd_run_pipeline(args)
+    if cmd == "summarize":
+        return cmd_summarize(args)
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

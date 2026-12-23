@@ -392,15 +392,17 @@ def provision_run_workspace(session_id: str, workspace_root: str) -> str:
     """
     if not session_id or not workspace_root:
         return ""
-    safe_id = "".join(c if c.isalnum() or c in "-_." else "_" for c in session_id)
-    root = Path(workspace_root).resolve()
-    run_dir = root / safe_id
-    run_abs = run_dir.resolve()
-    # Guard against traversal
-    if root not in run_abs.parents and run_abs != root:
-        raise ValueError(f"run workspace traversal attempt: {run_abs}")
-    run_dir.mkdir(parents=True, exist_ok=True)
-    return str(run_dir)
+    safe_id = "".join(c if c.isalnum() or c in "-_." else "_" for c in session_id).strip(".")
+    if not safe_id or ".." in safe_id:
+        raise ValueError(f"invalid session_id for run workspace: {session_id!r}")
+    root_real = os.path.realpath(workspace_root)
+    root_prefix = root_real if root_real.endswith(os.sep) else root_real + os.sep
+    cand_real = os.path.realpath(os.path.join(root_real, safe_id))
+    # Guard against traversal with single-predicate prefix barrier
+    if not cand_real.startswith(root_prefix):
+        raise ValueError(f"run workspace traversal attempt: {cand_real}")
+    os.makedirs(cand_real, exist_ok=True)
+    return cand_real
 
 
 def teardown_run_workspace(run_workspace: str, archive: bool = False) -> Optional[str]:

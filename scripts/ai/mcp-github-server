@@ -5,9 +5,13 @@
 #   3. gh auth token (gh CLI keyring — development fallback)
 # Avoids hardcoding token in any tracked config file.
 set -euo pipefail
-if [[ -f /run/secrets/github_mcp_token ]]; then
-    GITHUB_PERSONAL_ACCESS_TOKEN="$(cat /run/secrets/github_mcp_token)"
-elif [[ -z "${GITHUB_PERSONAL_ACCESS_TOKEN:-}" ]]; then
+if [[ -s /run/secrets/github_mcp_token ]]; then
+    _sops_gh_token="$(cat /run/secrets/github_mcp_token)"
+    if [[ -n "$_sops_gh_token" && "$_sops_gh_token" != "UNSET_OPTIONAL_SECRET" ]]; then
+        GITHUB_PERSONAL_ACCESS_TOKEN="$_sops_gh_token"
+    fi
+fi
+if [[ -z "${GITHUB_PERSONAL_ACCESS_TOKEN:-}" ]]; then
     GITHUB_PERSONAL_ACCESS_TOKEN="$(gh auth token 2>/dev/null || true)"
 fi
 if [[ -z "${GITHUB_PERSONAL_ACCESS_TOKEN:-}" ]]; then
