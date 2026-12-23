@@ -4,7 +4,7 @@
 Usage:
   aq-agent-panel --once     one text snapshot
   aq-agent-panel --json     machine-readable snapshot
-  aq-agent-panel            live refresh loop (q / Ctrl-C to quit)
+  aq-agent-panel            live refresh loop (Ctrl-C to quit)
 """
 from __future__ import annotations
 
@@ -124,7 +124,9 @@ def collect_health() -> dict:
     oracle = _run_json(["aq-live-oracle", "--json"])
     alerts = None
     try:
-        sys.path.insert(0, str(HERE / "lib"))
+        lib_dir = str(HERE / "lib")
+        if lib_dir not in sys.path:
+            sys.path.insert(0, lib_dir)
         from attention_queue import get_pending  # type: ignore
         alerts = len(get_pending())
     except Exception:
@@ -202,9 +204,24 @@ def render(s: dict) -> str:
         L.append(f"  download: {m['actions']['download']}")
     h = s["health"]
     o = h["oracle"]
+    if isinstance(o, str):
+        oracle_label = o
+    elif isinstance(o, dict):
+        failed = o.get("failed")
+        passed = o.get("passed")
+        if o.get("ok") is False or (isinstance(failed, int) and failed > 0):
+            oracle_label = f"fail({failed} failed)" if isinstance(failed, int) else str(o.get("status", "fail"))
+        elif o.get("status") and str(o.get("status")).lower() not in ("ok", "pass", "passed", "healthy"):
+            oracle_label = str(o.get("status"))
+        elif isinstance(passed, int):
+            oracle_label = f"ok({passed})"
+        else:
+            oracle_label = "ok"
+    else:
+        oracle_label = "unknown"
     L += ["", f"Dashboard: {'up' if h['dashboard_up'] else 'down'}   "
               f"Alerts pending: {_f(h['alerts_pending'])}   Oracle: "
-              f"{o if isinstance(o, str) else 'ok'}"]
+              f"{oracle_label}"]
     ho = s["host"]
     ram = ho["ram"]
     L.append("Host: load {}/{} cpu  RAM {}  temp {}  GPU {}".format(

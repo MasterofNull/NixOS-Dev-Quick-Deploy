@@ -589,7 +589,7 @@ in {
     aq-agent-panel = {
       name = "AQ-OS Agents & Models HUD";
       comment = "Agent lanes, local model, health and host vitals";
-      exec = "cosmic-term -e aq-agent-panel";
+      exec = "cosmic-term -e ${repoPath}/scripts/ai/aq-agent-panel";
       icon = "utilities-system-monitor";
       terminal = false;
       categories = ["System" "Monitor"];

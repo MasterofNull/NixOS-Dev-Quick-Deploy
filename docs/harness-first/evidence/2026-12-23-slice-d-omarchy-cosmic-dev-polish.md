@@ -34,3 +34,9 @@ Low: `impala` was intentionally omitted because it drives `iwd` and would confli
 
 ## Hint Feedback
 Directly probing `basecamp/omarchy` shell specs let us port the highest-value developer HUD and TUI ergonomics cleanly onto COSMIC without replacing the desktop shell.
+
+## Review Follow-Ups Addressed (Gemini `gemini-20261223-133600-q5xiu9`)
+- `scripts/ai/aq-agent-panel`: fixed `render()` so failing `aq-live-oracle` payloads report `fail(...)` instead of `ok`, guarded `sys.path` insertion in `collect_health()`, and updated docstring (`Ctrl-C to quit`).
+- `config/ci-checks.json`: added `scripts/ai/aq-agent-panel` to `tests-aq.paths`.
+- `nix/home/base.nix`: switched `aq-agent-panel` COSMIC launcher `exec` to `${repoPath}/scripts/ai/aq-agent-panel`.
+- `scripts/testing/test-aq-agent-panel.py`: added `test_render_failing_oracle_not_masked` (4/4 PASS).

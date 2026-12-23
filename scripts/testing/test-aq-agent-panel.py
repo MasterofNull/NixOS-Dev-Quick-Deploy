@@ -66,6 +66,18 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(r["active"], "m1")
         self.assertIn("promote/stream", r["actions"]["swap"])
 
+    def test_render_failing_oracle_not_masked(self):
+        snap = {
+            "ts": "2026-12-23T00:00:00Z",
+            "lanes": {"total": 0, "source": "ledger-24h", "lanes": {k: {} for k in ("claude", "codex", "gemini", "local")}},
+            "models": {"active": None, "reachable": False, "catalog": [], "actions": {}},
+            "health": {"oracle": {"ok": False, "failed": 2, "passed": 7}, "alerts_pending": 0, "dashboard_up": False},
+            "host": {"cpu_load1": None, "cpus": 4, "ram": None, "temp_c_max": None, "gpu": None},
+        }
+        out = self.m.render(snap)
+        self.assertIn("Oracle: fail(2 failed)", out)
+        self.assertNotIn("Oracle: ok", out)
+
 
 if __name__ == "__main__":
     unittest.main()
