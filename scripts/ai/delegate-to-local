@@ -197,6 +197,8 @@ TIMEOUT=1800
 # (the old "implement" default was not a canonical role name and silently
 # skipped role injection entirely).
 ROLE="auto"
+CONTEXT_PROFILE="auto"
+PRINT_PROMPT=false
 WAIT=false
 TOOL_MANIFEST="full"
 MAX_TOKENS=""  # explicit budget; outranks classify_tokens keyword caps
@@ -226,6 +228,8 @@ while [[ $# -gt 0 ]]; do
         --mode)           MODE="$2";           shift 2 ;;
         --timeout)        TIMEOUT="$2";        shift 2 ;;
         --role)           ROLE="$2";           shift 2 ;;
+        --context-profile) CONTEXT_PROFILE="$2"; shift 2 ;;
+        --print-prompt)   PRINT_PROMPT=true;   shift   ;;
         --wait)           WAIT=true;           shift   ;;
         --tool-manifest)  TOOL_MANIFEST="$2";  shift 2 ;;
         --task-type)      TASK_TYPE="$2";      shift 2 ;;
@@ -269,6 +273,24 @@ case "$ROLE" in
     plan|implement|review|research) ;;
     *) die "Invalid --role '$ROLE'. Valid: auto | orchestrator | architect | implementer | reviewer | rsi" ;;
 esac
+
+case "$CONTEXT_PROFILE" in
+    auto|full|lean) ;;
+    *) die "Invalid --context-profile '$CONTEXT_PROFILE'. Valid: auto | full | lean" ;;
+esac
+
+resolve_context_profile() {
+    local requested="${1:-auto}" role="${2:-auto}" prompt="${3:-}"
+    case "$requested" in
+        full|lean) echo "$requested"; return 0 ;;
+    esac
+    local threshold="${DELEGATE_LOCAL_LEAN_PROMPT_CHARS:-1800}"
+    if [[ "$role" == *review* || "${#prompt}" -lt "$threshold" ]]; then
+        echo lean
+    else
+        echo full
+    fi
+}
 
 # ── subcommands ───────────────────────────────────────────────────────────────
 case "${SUBCMD:-}" in
@@ -356,6 +378,23 @@ case "${SUBCMD:-}" in
         fi
         [[ -n "$PROMPT" ]] || die "Provide --prompt TEXT or --prompt-file FILE (or --help)"
 
+        # Zero-token pre-flight brief linter (parity with codex/claude/gemini; opt-out DELEGATE_BRIEF_LINT=0)
+        if [[ "${DELEGATE_BRIEF_LINT:-1}" != "0" && -f "${LIB_DIR}/brief_lint.py" ]]; then
+            _lint_mode="safe"
+            case "$ROLE" in
+                *review*|plan|research) _lint_mode="plan" ;;
+            esac
+            printf '%s' "$PROMPT" | python3 "${LIB_DIR}/brief_lint.py" --mode "$_lint_mode" \
+                --repo-root "${AQ_DELEGATE_CWD:-$REPO_ROOT}" || exit 2
+        fi
+        EFF_CONTEXT_PROFILE="$(resolve_context_profile "$CONTEXT_PROFILE" "$ROLE" "$PROMPT")"
+        export AQ_CONTEXT_PROFILE="$EFF_CONTEXT_PROFILE"
+        if [[ "$PRINT_PROMPT" == "true" ]]; then
+            printf '%s\n' "$PROMPT"
+            printf 'profile=%s injected_bytes=%d est_tokens=%d\n' "$EFF_CONTEXT_PROFILE" 0 0 >&2
+            exit 0
+        fi
+
         ensure_dirs
         if [[ "$POWER_GATE" == "true" ]]; then
             _pg_rc=0
@@ -402,6 +441,7 @@ print("\n".join(seen[:3]))
         info "Delegating task: $ID"
         info "Routing mode:    $MODE"
         info "Role:            $ROLE"
+        info "Context profile: $EFF_CONTEXT_PROFILE"
         info "Output file:     $OUTPUT_FILE"
 
         # ── router/claim consult gate (advisory, fail-open) ─────────────────

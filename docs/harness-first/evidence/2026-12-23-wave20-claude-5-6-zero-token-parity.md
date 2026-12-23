@@ -1,39 +1,47 @@
-# Wave 20 Evidence — Claude Opus 5.6 / Sonnet 5.6 Promotion & Zero-Token Parity
-
-Date: 2026-12-23
-Branch: `feat/wave20-claude-5-6-zero-token-parity`
+# Wave 20 Evidence: Claude 5.6 Qualification & 4-Lane Zero-Token Context Parity
 
 ## Objective
-Promote live-verified `claude-opus-5-6` (`flagship_fallback`) and `claude-sonnet-5-6` (`balanced`) in `config/model-coordinator.json` and bring `scripts/ai/delegate-to-claude` to full zero-token efficiency parity with `scripts/ai/delegate-to-codex` (zero-token pre-flight `brief_lint.py`, `--context-profile auto|full|lean`, `--print-prompt`, and Rule 17 default `balanced` tier for implementer dispatches).
+Qualify returning Claude 5.6 models (`claude-opus-5-6`, `claude-sonnet-5-6`) via live probe and achieve measured 4-lane parity across Codex, Claude, Gemini, and Local/Qwen for zero-token pre-flight brief linting (`brief_lint.py`), `--context-profile auto|full|lean`, `--print-prompt`, and `aq-session-compact` transcript diagnostics.
 
-## Workflow/Session IDs
-- Branch: `feat/wave20-claude-5-6-zero-token-parity`
-- Independent reviewer lane: `codex` (dispatched upon PR open)
+## Scope
+- `config/model-coordinator.json` — promote `flagship_fallback` to `claude-opus-5-6` and `balanced` to `claude-sonnet-5-6`.
+- `scripts/ai/delegate-to-claude` — wire `brief_lint.py`, `--context-profile auto|full|lean`, `--print-prompt`, and Rule 17 `balanced` default for `implement`/`rsi`.
+- `scripts/ai/delegate-to-gemini` — wire `brief_lint.py`, `--context-profile auto|full|lean`, and `--print-prompt`.
+- `scripts/ai/delegate-to-local` — wire `brief_lint.py`, `--context-profile auto|full|lean`, and `--print-prompt`.
+- `scripts/ai/aq-session-compact` & `scripts/testing/test-aq-session-compact.py` — add `--agent gemini` transcript scanner (`~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl` and `~/.gemini/tmp/*/chats/*.json`) with unit test coverage.
 
-## Delegation Decision
-- **Author lane**: `gemini` in isolated worktree `wave20-claude-5-6-zero-token-parity`
-- **Independent reviewer lane**: `codex` (`delegate-to-codex --role review`)
+## Plan
+1. Live-probe `claude-sonnet-5-6` and `claude-opus-5-6` via Claude CLI `2.1.354`.
+2. Update `config/model-coordinator.json` tier mappings.
+3. Wire uniform zero-token `brief_lint.py` + `--context-profile auto|full|lean` + `--print-prompt` across `delegate-to-claude`, `delegate-to-gemini`, and `delegate-to-local` (matching `delegate-to-codex`).
+4. Extend `aq-session-compact` with `scan_gemini()` and regression tests.
+5. Validate syntax, unit tests, `--print-prompt` parity probes, and Tier 0 pre-commit gate.
 
-## Commands Executed
-- `claude -p "Reply with exactly: OK sonnet-5-6" --model claude-sonnet-5-6 --output-format text`
-- `claude -p "Reply with exactly: OK opus-5-6" --model claude-opus-5-6 --output-format text`
-- `bash -n scripts/ai/delegate-to-claude`
-- `shellcheck -S error scripts/ai/delegate-to-claude`
-- `scripts/ai/delegate-to-claude --print-prompt --role review --prompt "Synthetic parity probe"`
-- `bash scripts/testing/check-harness-first-pr-evidence-gate.sh`
-- `scripts/governance/tier0-validation-gate.sh --pre-commit`
+## Changes
+- `config/model-coordinator.json`: promoted `claude-opus-5-6` (`flagship_fallback`) and `claude-sonnet-5-6` (`balanced`).
+- `scripts/ai/delegate-to-claude`: added `resolve_context_profile`, `build_claude_prompt`, `--context-profile`, `--print-prompt`, `brief_lint.py` pre-flight check, and Rule 17 balanced default.
+- `scripts/ai/delegate-to-gemini`: added `resolve_context_profile`, `build_gemini_prompt`, `--context-profile`, `--print-prompt`, and `brief_lint.py` pre-flight check.
+- `scripts/ai/delegate-to-local`: added `resolve_context_profile`, `--context-profile`, `--print-prompt`, `AQ_CONTEXT_PROFILE` export, and `brief_lint.py` pre-flight check.
+- `scripts/ai/aq-session-compact`: added `scan_gemini()` and `--agent gemini` option.
+- `scripts/testing/test-aq-session-compact.py`: added `test_scan_gemini_reports_oversized_transcripts`.
 
-## Validation Evidence
-- Live probes on `Claude Code 2.1.354`: `claude-sonnet-5-6` → `OK sonnet-5-6`; `claude-opus-5-6` → `OK opus-5-6`.
-- `delegate-to-claude --print-prompt --role review --prompt "..."` runs zero-token `brief_lint.py` and emits lean-profile header (~95 tokens vs ~2,700 tokens full profile) with `lean-ctx` + AIDB/MemoryBroker (`:8003`) directives.
-- `delegate-to-claude` defaults omitted `--model-tier` on `implement`/`rsi` roles to `balanced` (`claude-sonnet-5-6`) per Rule 17.
-- `.claude/settings.json` confirmed `mcp__lean-ctx__ctx_edit` hooks intact.
+## Verification
+- Live Claude CLI probes: `claude-sonnet-5-6` -> `OK sonnet-5-6`; `claude-opus-5-6` -> `OK opus-5-6`.
+- `bash -n scripts/ai/delegate-to-claude scripts/ai/delegate-to-gemini scripts/ai/delegate-to-local`.
+- `python3 -m py_compile scripts/ai/aq-session-compact scripts/testing/test-aq-session-compact.py`.
+- `python3 -m unittest scripts/testing/test-aq-session-compact.py`.
+- `--print-prompt --context-profile lean` verified across `delegate-to-claude`, `delegate-to-gemini`, and `delegate-to-local`.
+- `scripts/governance/tier0-validation-gate.sh --pre-commit` passed before commit.
 
-## Rollback Plan
-Revert the Wave 20 merge commit (`git revert -m 1 <merge-sha>`) to restore `claude-opus-5-5`/`claude-sonnet-5-5` pins and prior `delegate-to-claude` behavior.
+## Live State
+- Local host (`hyperd`) already runs `lean-ctx` hooks/MCP across interactive Claude, Codex, Gemini CLI, and Antigravity CLI, plus Redis `EmbeddingCache` + `SemanticCache` in `ai-hybrid-coordinator`.
+- All 4 headless delegators (`delegate-to-codex`, `delegate-to-claude`, `delegate-to-gemini`, `delegate-to-local`) and `aq-collab-round` (which dispatches them with `--role reviewer`) now share zero-token brief lint and lean context profile resolution.
 
-## Residual Risk
-Claude CLI OAuth sign-in on `hyperd` expires between 2026-12-27 and 2026-12-30; operator should run `claude auth login` or `claude setup-token` prior to expiry.
+## Risks and Rollback
+- **Risk:** Strict `brief_lint.py` could block a legacy caller passing an unconventional prompt.
+- **Mitigation:** `DELEGATE_BRIEF_LINT=0` opt-out and `--context-profile full` override preserve backwards compatibility.
+- **Rollback:** `git revert` of the Wave 20 squash commit cleanly restores prior wrapper behavior.
 
-## Hint Feedback
-- Audited `delegate-to-claude` directly against `delegate-to-codex` (PR #984 `brief_lint.py` + lean context profile) to close the zero-token cache & brief-lint parity gap.
+## Follow-ups
+- Renew Claude OAuth token (`claude auth login`) before 2026-12-27.
+- Optionally add `lean-ctx` to `~/.claude/settings.json` `mcpServers` (currently wired via all 7 lifecycle hooks) and add `aq-hook-session-start` / `aq-rsi-hook` parity to interactive Claude & Gemini CLI hooks in a dedicated Nix Home Manager slice.

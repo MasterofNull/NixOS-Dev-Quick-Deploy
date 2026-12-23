@@ -463,7 +463,7 @@ build_claude_prompt() {
         header="=== HARNESS CONSTRAINTS (lean profile; zero-token cache & lean-ctx active) ===
 1. SCOPE LOCK: edit only stated surfaces; no unsolicited refactors/cleanups.
 2. TOKEN EFFICIENCY: use lean-ctx (ctx_read/ctx_search/ctx_shell) & AIDB/MemoryBroker (:8003) before raw full-file reads.
-3. NO DELETE: archive instead of rm/rmdir. Never --no-verify. Report exact commands + outputs."
+3. NO DELETE: archive instead of rm/rmdir. Never skip git hooks. Report exact commands + outputs."
     else
         header="$(harness_grounding claude 2>/dev/null || true)"
     fi
