@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -192,7 +193,8 @@ class DynamicTeamFormation:
 
     def __init__(self, state_dir: Optional[Path] = None):
         """Initialize team formation engine."""
-        self.state_dir = state_dir or Path.home() / ".cache" / "ai-harness" / "team-formation"
+        cache_root = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+        self.state_dir = state_dir or cache_root / "ai-harness" / "team-formation"
         self.state_dir.mkdir(parents=True, exist_ok=True)
 
         self.agent_profiles: Dict[str, AgentProfile] = {}

@@ -18,6 +18,7 @@ import logging
 import statistics
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
+import os
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Tuple
 
@@ -154,7 +155,8 @@ class TeamPerformanceMetrics:
 
     def __init__(self, state_dir: Optional[Path] = None):
         """Initialize metrics tracker."""
-        self.state_dir = state_dir or Path.home() / ".cache" / "ai-harness" / "team-metrics"
+        cache_root = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+        self.state_dir = state_dir or cache_root / "ai-harness" / "team-metrics"
         self.state_dir.mkdir(parents=True, exist_ok=True)
 
         self.individual_metrics: Dict[str, IndividualPerformance] = {}
