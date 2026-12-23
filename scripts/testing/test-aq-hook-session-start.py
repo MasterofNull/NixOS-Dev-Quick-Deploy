@@ -32,6 +32,8 @@ class SessionStartHook(unittest.TestCase):
         collab = self.repo / ".agent/collaboration"
         collab.mkdir(parents=True)
         (self.repo / ".agent/WORKFLOW-CANON.md").touch()
+        (self.repo / "scripts/ai").mkdir(parents=True)
+        (self.repo / "scripts/ai/aq-session-start").touch()
         (collab / "RESUME.json").write_text(json.dumps({"current_objective": "obj-x"}))
 
     def test_unrelated_repo_is_silent_and_untouched(self):
@@ -42,6 +44,17 @@ class SessionStartHook(unittest.TestCase):
             r = self.run_hook(args, **env)
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), args)
             self.assertEqual([p.name for p in self.repo.iterdir()], [".git"], args)
+
+    def test_single_marker_is_not_a_harness(self):
+        for marker in (".agent/WORKFLOW-CANON.md", "scripts/ai/aq-session-start"):
+            path = self.repo / marker
+            path.parent.mkdir(parents=True)
+            path.touch()
+            before = sorted(self.repo.rglob("*"))
+            r = self.run_hook()
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), marker)
+            self.assertEqual(sorted(self.repo.rglob("*")), before, marker)
+            path.unlink()
 
     def test_subdirectory_of_harness_resolves_to_root(self):
         self.harness()

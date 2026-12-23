@@ -40,6 +40,8 @@ class AutoSessionStart(unittest.TestCase):
         (self.tmp / ".agent/collaboration/RESUME.json").write_text(
             json.dumps({"current_objective": "obj-x", "phase": "p", "resume_hint": "h"}))
         (self.tmp / ".agent/WORKFLOW-CANON.md").touch()
+        (self.tmp / "scripts/ai").mkdir(parents=True)
+        (self.tmp / "scripts/ai/aq-session-start").touch()
         self.calls = self.tmp / "calls"
         self.stub = self.tmp / "stub"
         self.stub.write_text(f'#!/bin/sh\nsleep 3\necho "$@ agent=$AQ_AGENT_NAME" >> "{self.calls}"\n')
@@ -65,7 +67,7 @@ class AutoSessionStart(unittest.TestCase):
 
     def test_launcher_uses_one_refresh_path_per_agent(self):
         scripts = self.tmp / "scripts/ai"
-        scripts.mkdir(parents=True)
+        scripts.mkdir(parents=True, exist_ok=True)
         launcher = scripts / "aq-agent-launcher"
         shutil.copyfile(ROOT / "scripts/ai/aq-agent-launcher", launcher)
         hook = scripts / HOOK.name
@@ -131,7 +133,7 @@ class AutoSessionStart(unittest.TestCase):
 
     def test_launcher_spawns_via_hook(self):
         scripts = self.tmp / "scripts/ai"
-        scripts.mkdir(parents=True)
+        scripts.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / "scripts/ai/aq-agent-launcher", scripts / "aq-agent-launcher")
         shutil.copyfile(HOOK, scripts / "aq-hook-session-start")
         chat = scripts / "aq-chat"
@@ -176,7 +178,7 @@ class AutoSessionStart(unittest.TestCase):
         b = self.brief_path()
         b.write_text("cached-launcher-brief")
         scripts = self.tmp / "scripts/ai"
-        scripts.mkdir(parents=True)
+        scripts.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / "scripts/ai/aq-agent-launcher", scripts / "aq-agent-launcher")
         shutil.copyfile(HOOK, scripts / "aq-hook-session-start")
         chat = scripts / "aq-chat"
@@ -191,7 +193,7 @@ class AutoSessionStart(unittest.TestCase):
 
     def test_launcher_login_and_shell_do_not_start_session(self):
         scripts = self.tmp / "scripts/ai"
-        scripts.mkdir(parents=True)
+        scripts.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / "scripts/ai/aq-agent-launcher", scripts / "aq-agent-launcher")
         shutil.copyfile(HOOK, scripts / "aq-hook-session-start")
         shell = self.tmp / "shell"
