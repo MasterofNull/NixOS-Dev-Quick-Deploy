@@ -154,7 +154,11 @@ in {
   # Extends the existing systemd.timers option type (submodule merge); no
   # per-module edits are needed for new timers.
   options.systemd.timers = lib.mkOption {
-    type = lib.types.attrsOf (lib.types.submodule ({name, options, ...}: {
+    type = lib.types.attrsOf (lib.types.submodule ({
+      name,
+      options,
+      ...
+    }: {
       config = lib.mkIf (cfg.enable && matches name) (let
         # Raw (pre-merge) definitions: reading the merged attrsOf would force
         # this module's own mkIf values and recurse. This module never defines

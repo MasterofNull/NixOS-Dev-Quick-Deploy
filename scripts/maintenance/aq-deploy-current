@@ -13,20 +13,28 @@
 # --rev <sha>: refuse (exit 1, before any guard or rebuild) unless HEAD after the pull is exactly that
 # 40-hex revision; aq-update passes the revision it verified, so a main that moved is never deployed.
 #
-# Usage: scripts/maintenance/aq-deploy-current [--dry-run] [--rev <sha>] [--help]
+# --worktree: deploy the committed HEAD of the linked worktree this script lives in (pre-merge live proof:
+# change -> commit locally -> deploy -> validate live -> push/PR). Skips fetch/branch-main/pull; still STOPs
+# on dirty build-affecting files (commit them locally first) so the revision stays verifiable. The gitignored
+# deploy-options.local.nix is taken from the PRIMARY checkout (worktrees never contain it) and the deploy
+# guards run with their logged overrides (AQ_DEPLOY_ALLOW_BRANCH=1, ALLOW_STALE_CHECKOUT=1).
+#
+# Usage: scripts/maintenance/aq-deploy-current [--dry-run] [--rev <sha>] [--worktree] [--help]
 # Run as the owner (not root); sudo switches NixOS and refreshes/checks the MCP integrity baseline.
 set -euo pipefail
 
 TAG="[aq-deploy-current]"
 DRY=0
-usage() { sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; echo; echo "Flags: --dry-run  build only, print what a real run would switch;  --rev <sha>  deploy only exactly that revision;  --help"; }
+usage() { sed -n '2,/^# Run as the owner/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; echo; echo "Flags: --dry-run  build only, print what a real run would switch;  --rev <sha>  deploy only exactly that revision;  --worktree  deploy this linked worktree's committed HEAD;  --help"; }
 die() { echo "$TAG STOP: $*" >&2; exit 1; }
 
 WANT_REV=""
 HAVE_REV=0
+WORKTREE=0
 while (($#)); do
   case "$1" in
     --dry-run) DRY=1 ;;
+    --worktree) WORKTREE=1 ;;
     --rev) (($# >= 2)) || { echo "$TAG --rev needs a value" >&2; exit 2; }; WANT_REV="$2"; HAVE_REV=1; shift ;;
     --rev=*) WANT_REV="${1#--rev=}"; HAVE_REV=1 ;;
     --help|-h) usage; exit 0 ;;
@@ -42,15 +50,27 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(git -C "$SELF_DIR" rev-parse --show-toplevel)" || die "not inside a git checkout"
 cd "$REPO"
 
-# 1. primary checkout only
-if [[ "$(git rev-parse --absolute-git-dir)" != "$(cd "$(git rev-parse --git-common-dir)" && pwd)" ]]; then
-  die "$REPO is a linked worktree; run this from the primary checkout the flake is deployed from"
+# 1. primary checkout, or a linked worktree with explicit --worktree
+COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir)"
+PRIMARY="$(dirname "$COMMON_DIR")"
+IS_LINKED=0
+[[ "$(git rev-parse --absolute-git-dir)" != "$COMMON_DIR" ]] && IS_LINKED=1
+if ((IS_LINKED && !WORKTREE)); then
+  die "$REPO is a linked worktree; pass --worktree to deploy its committed HEAD, or run from the primary checkout"
+fi
+if ((WORKTREE && !IS_LINKED)); then
+  die "--worktree given but $REPO is the primary checkout; drop --worktree"
 fi
 
-# 2. fetch + branch
-git fetch origin || die "git fetch origin failed; currency cannot be proven"
-branch="$(git symbolic-ref -q --short HEAD || echo DETACHED)"
-[[ "$branch" == "main" ]] || die "on '$branch', not main (git switch main)"
+# 2. fetch + branch (primary only; a worktree deploy is a pre-merge live proof of its own branch)
+if ((!WORKTREE)); then
+  git fetch origin || die "git fetch origin failed; currency cannot be proven"
+  branch="$(git symbolic-ref -q --short HEAD || echo DETACHED)"
+  [[ "$branch" == "main" ]] || die "on '$branch', not main (git switch main)"
+else
+  branch="$(git symbolic-ref -q --short HEAD || echo DETACHED)"
+  echo "$TAG WORKTREE MODE: deploying branch '$branch' @ $(git rev-parse --short=8 HEAD) from $REPO (not origin/main)"
+fi
 
 # 3. dirty tracked files; inert-path rule is read from check-deploy-source.sh (single source)
 inert_re="$(sed -n "s/^inert_re='\(.*\)'\$/\1/p" scripts/governance/check-deploy-source.sh)"
@@ -67,15 +87,20 @@ if ((${#build_dirty[@]})); then
   for f in "${build_dirty[@]}"; do
     printf 'cp -p %q .agents/archive/%s-%q && git restore %q\n' "$f" "$stamp" "$(basename "$f")" "$f" >&2
   done
+  if ((WORKTREE)); then
+    echo "$TAG (worktree mode: or commit them locally instead — the deploy builds the committed HEAD.)" >&2
+  fi
   echo "Then re-run scripts/maintenance/aq-deploy-current. (Lock updates belong in a flake-refresh PR.)" >&2
   exit 1
 fi
 
-# 4. fast-forward
-git pull --ff-only origin main || die "git pull --ff-only origin main failed (local main has diverged?)"
+# 4. fast-forward (primary only)
+if ((!WORKTREE)); then
+  git pull --ff-only origin main || die "git pull --ff-only origin main failed (local main has diverged?)"
+fi
 
 if ((HAVE_REV)) && [[ "$(git rev-parse HEAD)" != "$WANT_REV" ]]; then
-  die "checkout is at $(git rev-parse HEAD) after the pull, not the requested --rev $WANT_REV (main moved or the checkout diverged); nothing was built"
+  die "checkout is at $(git rev-parse HEAD), not the requested --rev $WANT_REV (main moved or the checkout diverged); nothing was built"
 fi
 
 # Build from the committed HEAD, not the working tree: agent appends to tracked inert files
@@ -93,7 +118,8 @@ FLAKE="git+file://$REPO?rev=$DEPLOY_REV"
 # nixos-quick-deploy's full-tree projection but fail here) instead of silently diverging.
 DEPLOY_HOST="hyperd"
 DEPLOY_CONFIG="$DEPLOY_HOST-ai-dev"
-HOST_LOCAL_FILE="$REPO/nix/hosts/$DEPLOY_HOST/deploy-options.local.nix"
+# Gitignored, so it only ever lives in the primary checkout; a worktree deploy reads it from there.
+HOST_LOCAL_FILE="$PRIMARY/nix/hosts/$DEPLOY_HOST/deploy-options.local.nix"
 HOST_LOCAL_ARGS=()
 if [[ -f "$HOST_LOCAL_FILE" ]]; then
   if [[ "$(sed 's/#.*$//' "$HOST_LOCAL_FILE")" =~ (^|[[:space:]\[\(=])\.\.?/ ]]; then
@@ -113,8 +139,10 @@ else
 fi
 echo "$TAG host-local overrides: $HOST_LOCAL_FILE: $HOST_LOCAL_STATE"
 
-# 5. guards exactly as nrs
-scripts/governance/check-deploy-source.sh || die "check-deploy-source.sh failed"
+# 5. guards exactly as nrs (worktree mode: their own logged overrides, never silent)
+GUARD_ENV=()
+((WORKTREE)) && GUARD_ENV=(AQ_DEPLOY_ALLOW_BRANCH=1 ALLOW_STALE_CHECKOUT=1)
+env "${GUARD_ENV[@]}" scripts/governance/check-deploy-source.sh || die "check-deploy-source.sh failed"
 scripts/governance/pre-rebuild-preflight.sh || die "pre-rebuild-preflight.sh failed"
 
 # 6. dry run
@@ -137,8 +165,8 @@ fi
 # 7. real switch
 started="$(date +%s)"
 sudo nixos-rebuild switch --flake "$FLAKE#$DEPLOY_CONFIG" "${HOST_LOCAL_ARGS[@]}"
-bash scripts/governance/check-deploy-source.sh "$REPO"
-bash scripts/governance/check-checkout-fresh.sh
+env "${GUARD_ENV[@]}" bash scripts/governance/check-deploy-source.sh "$REPO"
+((WORKTREE)) || bash scripts/governance/check-checkout-fresh.sh
 home-manager switch --flake "$FLAKE#$DEPLOY_HOST"
 
 # 8. verify
@@ -157,7 +185,8 @@ while read -r unit _; do
   [[ -n "$unit" ]] || continue
   wd="$(systemctl show -p WorkingDirectory --value "$unit" 2>/dev/null || true)"
   es="$(systemctl show -p ExecStart --value "$unit" 2>/dev/null || true)"
-  [[ "$wd" == "$REPO"* || "$es" == *"$REPO"* ]] || continue
+  # Units may run from the worktree or (e.g. the dashboard's PYTHONPATH) from the primary checkout.
+  [[ "$wd" == "$REPO"* || "$es" == *"$REPO"* || "$wd" == "$PRIMARY"* || "$es" == *"$PRIMARY"* ]] || continue
   since="$(systemctl show -p ActiveEnterTimestamp --value "$unit" 2>/dev/null || true)"
   since_s="$(date -d "$since" +%s 2>/dev/null || echo 0)"
   ((since_s < started)) && stale+=("$unit")

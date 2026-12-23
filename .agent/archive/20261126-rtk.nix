@@ -29,7 +29,7 @@ stdenv.mkDerivation rec {
     hash = "sha256-cP7ntKVIxD3elMd+IzVVCYGwvC+wE2kdjIEJtb0O2jc=";
   };
 
-  nativeBuildInputs = [ autoPatchelfHook ];
+  nativeBuildInputs = [autoPatchelfHook];
 
   # musl static binary — tarball contains a bare 'rtk' file with no top-level directory.
   # Standard unpackPhase fails on no-directory tarballs; skip it and unpack manually.
@@ -49,7 +49,7 @@ stdenv.mkDerivation rec {
     description = "CLI proxy that reduces LLM token consumption 60-90% on common dev commands";
     homepage = "https://github.com/rtk-ai/rtk";
     license = licenses.mit;
-    platforms = [ "x86_64-linux" ];
+    platforms = ["x86_64-linux"];
     mainProgram = "rtk";
   };
 }

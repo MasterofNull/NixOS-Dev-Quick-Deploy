@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "task_id",
+    "autonomy_tier",
+    "allowed_tools",
+    "read_mounts",
+    "write_mounts",
+    "egress_allowlist",
+    "token_budget",
+    "max_ttl_seconds"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "task.capability.v1"
+    },
+    "task_id": {
+      "type": "string"
+    },
+    "autonomy_tier": {
+      "enum": [
+        "T0",
+        "T1",
+        "T2",
+        "T3"
+      ]
+    },
+    "allowed_tools": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "read_mounts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "write_mounts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "egress_allowlist": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "token_budget": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "max_ttl_seconds": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

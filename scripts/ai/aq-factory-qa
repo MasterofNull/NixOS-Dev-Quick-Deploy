@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Run live Factory integration checks and summarize their results."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+try:  # aq-usage-hook
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+    import aq_usage
+
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+ARTIFACTS = (
+    "factory/factory.yaml",
+    "config/.ratchet-baseline.json",
+    "config/semgrep/aq-os-taint.yaml",
+    "config/promptfoo/aq-eval.yaml",
+    ".github/renovate.json",
+    "specs/tla/AQHaltAndLease.tla",
+    "config/artex-defensive-intake.yaml",
+    "nix/iso/aqos-cosmic-iso.nix",
+    "scripts/deploy/aq-deploy",
+)
+
+
+def run_check(root, script, *args, validate=None):
+    result = {"name": script, "passed": False}
+    try:
+        process = subprocess.run(
+            [sys.executable, str(root / script), *args],
+            cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=30,
+        )
+        if process.returncode:
+            result["detail"] = f"exit {process.returncode}: {(process.stderr or process.stdout).strip()}"
+        elif validate is None:
+            result["passed"] = True
+        else:
+            data = json.loads(process.stdout)
+            result["passed"] = isinstance(data, dict) and validate(data)
+            result["detail"] = data
+    except (OSError, subprocess.TimeoutExpired, ValueError) as error:
+        result["detail"] = str(error)
+    return result
+
+
+def perfect_scores(data):
+    return all(
+        type(data.get(metric)) in (int, float) and data[metric] == 1.0
+        for metric in ("recall", "precision")
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    root = args.repo_root.resolve()
+
+    checks = [{"name": path, "passed": (root / path).is_file()} for path in ARTIFACTS]
+    checks.extend((
+        run_check(root, "scripts/ai/aq-arena-eval", validate=perfect_scores),
+        run_check(
+            root, "scripts/ai/aq-proof-check", "--inventory",
+            validate=lambda data: bool(data) and all(isinstance(value, bool) for value in data.values()),
+        ),
+        run_check(
+            root, "scripts/governance/check-ratchet-baseline.py",
+            "--calibrate", "tests/calibration/poisoned-prs.json",
+        ),
+    ))
+    passed = sum(check["passed"] for check in checks)
+    failed = len(checks) - passed
+    verdict = "FAIL" if failed else "PASS"
+    if args.json:
+        print(json.dumps({
+            "verdict": verdict, "checks": checks,
+            "passed_count": passed, "failed_count": failed,
+        }, sort_keys=True))
+    else:
+        for check in checks:
+            status = "PASS" if check["passed"] else "FAIL"
+            detail = f" {check['detail']}" if "detail" in check else ""
+            print(f"{status} {check['name']}{detail}")
+        print(f"{verdict} ({passed} passed, {failed} failed)")
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

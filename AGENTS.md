@@ -114,22 +114,22 @@ Enforcement, injection variants and the `FABLE_PARITY=0` kill switch: `.agent/FA
 <!-- canon:begin memory-cache-sop -->
 ## Local Agentic Memory, Cache & Token Efficiency SOP (Canonical — all agents)
 
-- Every agent MUST use local memory/cache/compaction first; silent memory failures, ineffective compaction, ignored caches, uncontrolled token use are delivery blockers. Documented != implemented != enabled != verified; never claim universal enforcement from instruction text.
-- Prep: `aq-resume`, `aq-session-start --task`, `aq-hints`, lean-ctx (signatures/ranges); never drag full history/whole files; query AIDB `error-solutions` before debugging; cap tool output at 3,000 chars; keep instructions at the prompt head.
-- Closeout: seed AIDB + MemoryBroker, write `.agent/memory/<topic>.md`, update `RESUME.json` + `PULSE.log`; compact via the provider mechanism or fresh-session handoff; NEVER archive/delete provider transcripts to fake compaction. Evict stale dumps/finished turns; RETAIN objective+acceptance, uncommitted files, live errors, memory pointers.
-- Guard: use measured total input tokens (incl. cached); budget = min(50,000, 80% of window); over budget -> checkpoint + compact/handoff; unknown measurement -> say unknown, never claim clean. MUST compact at >2.5 MB, >25 turns, or >50k tokens. Verify with `aq-session-compact --verify-usage` (exit 0 only on measured decrease); verify each provider adapter separately.
-- Sub-agents: pass only objective, paths, acceptance, constraints; lean tools (reach unlisted live via aq-tool); NEVER history/transcripts; no polling loops. Panes start in standby; shutdown touches only that workspace. Plugins: enable per project by stack, never globally (aq-payload-audit flags unused).
+- Use local memory, cache and compaction first. Silent memory failures, ineffective compaction, ignored caches and uncontrolled tokens block delivery. Verify implementation and activation before claiming enforcement.
+- Prep with `aq-resume`, `aq-session-start --task`, `aq-hints` and lean-ctx signatures/ranges. Avoid full history/files. Query AIDB `error-solutions` before debugging. Cap tool output at 3,000 chars and lead prompts with instructions.
+- Seed AIDB and MemoryBroker, write `.agent/memory/<topic>.md`, update RESUME.json and PULSE.log. Use provider compaction or fresh-session handoff. Never archive/delete transcripts to fake compaction. Drop stale dumps/finished turns. Keep objective, acceptance, uncommitted files, live errors and memory pointers.
+- Measure input tokens including cached. Budget: min(50k, 80% of window). Checkpoint and compact/handoff over budget. Report unknown usage. Compact at >2.5 MB, >25 turns or >50k tokens. Run `aq-session-compact --verify-usage` per provider adapter (exit 0 requires measured decrease).
+- Delegate only objective, paths, acceptance and constraints. Use lean tools and live `aq-tool`. No history/transcripts or polling loops. Start panes in standby and shut down only their workspace. Enable stack-specific plugins per project (`aq-payload-audit` flags unused).
 - Full text: `canon/blocks/memory-cache-sop.md`
 <!-- canon:end memory-cache-sop -->
 
 <!-- canon:begin recursive-self-improvement-sop -->
 ## Recursive Self-Improvement (RSI) Closed-Loop SOP (Canonical — all agents)
 
-- Run the loop every slice: Detect/Measure -> Diagnose/Register -> Seed/Dogfood -> Synthesize Guards -> Reuse. Never discard or silently work around findings; instrument the unobservable.
-- Run tier0 via its wrapper (it takes `aq-gate-checkout` itself; never nest a second checkout).
-- Log every error/friction/limitation (fixed or deferred) in `.agent/memory/issues-backlog.md` ([STATUS] SCOPE — desc — root cause; Severity; Action; File ~line); register interim mitigations in `.agent/WORKAROUND-REGISTER.md`.
+- Each slice: Detect/Measure → Diagnose/Register → Seed/Dogfood → Synthesize Guards → Reuse. Record all findings and instrument gaps.
+- Use the tier0 wrapper without nesting `aq-gate-checkout`.
+- Log all errors/friction/limits, fixed or deferred, in `.agent/memory/issues-backlog.md` ([STATUS] SCOPE — desc — root cause; Severity; Action; File ~line); log mitigations in `.agent/WORKAROUND-REGISTER.md`.
 - Seed MemoryBroker (`POST :8003/api/memory/facts`) + AIDB `error-solutions`/`best-practices`/`skills-patterns` (`scripts/data/seed-rag-knowledge.py`); write `.agent/memory/<topic>.md`. Add a regression test or tier0.d check.
-- Owner decisions: the agent asks the owner a plain numbered question in the CLI with a recommended default, then acts on the reply. Never self-approve; reserved owner acts (sudo/rebuild/systemctl, irreversible/outward-facing) gate on that answer. No inbox/queue/approval command.
+- For owner acts (sudo/rebuild/systemctl, irreversible/outward-facing), ask a plain numbered CLI question with a recommended default and await the reply. No self-approval or inbox/queue/approval command.
 - Closeout: root cause, backlog/register, facts+RAG, guard, evidence in `HANDOFF.md` + `PULSE.log`.
 - Full text: `canon/blocks/recursive-self-improvement-sop.md`
 <!-- canon:end recursive-self-improvement-sop -->
@@ -137,40 +137,43 @@ Enforcement, injection variants and the `FABLE_PARITY=0` kill switch: `.agent/FA
 <!-- canon:begin mvp-delivery-sop -->
 ## Design, Build, and MVP Audit (owner directive 2026-09-27)
 
-- Design/freeze: independent expert teams for PRD/plan; freeze MVP scope, contracts, owners, acceptance tests, rollback limits as PLAN_READY[_WITH_FOLLOWUPS]; reuse approved plans; record unavailable lanes, never fake consensus.
-- Build: bounded slices, cheapest correct implementers; no per-slice expert round; keep atomic commits, evidence, gates, activation boundaries; reopen only for material scope change or critical correctness/data-loss/authority/security defects; first-pass review alternates models (reviewer != turn author, ping-pong ok).
-- Declare MVP only when frozen E2E journeys pass with real dependencies and reproducible evidence; syntax/staged/simulated success is not readiness; record limitations; never inflate progress.
-- At the MVP boundary restore full audit (independent code+runtime review, adversarial, UX, perf, observability, consensus) on one exact subject; only that supports release acceptance; security/containment activation needs own evidence + owner decision.
+- Independent expert teams review PRD/plan. Freeze MVP scope, contracts, owners, acceptance tests and rollback limits as PLAN_READY[_WITH_FOLLOWUPS]. Reuse approved plans. Record unavailable lanes and never fake consensus.
+- Use bounded slices and cheapest correct implementers. Skip per-slice expert rounds. Keep atomic commits, evidence, gates and activation boundaries. Reopen only for material scope changes or critical correctness/data-loss/authority/security defects. Alternate first-pass reviewer models independently of authors (ping-pong allowed).
+- Declare MVP only after frozen E2E journeys pass with real dependencies and reproducible evidence. Syntax, staging and simulation fall short. Record limitations and report progress accurately.
+- Release acceptance requires full MVP audit on one exact subject (independent code/runtime review, adversarial, UX, performance, observability, consensus). Security/containment activation requires separate evidence and owner decision.
 - Full text: `canon/blocks/mvp-delivery-sop.md`
 <!-- canon:end mvp-delivery-sop -->
 
 <!-- canon:begin delivery-workflow -->
 ## Delivery Workflow (Canonical — all agents)
 
-- One branch + worktree per slice from `origin/main`; never edit tracked files in the main checkout (append-only PULSE/backlog excepted); sub-agents stay in their worktree.
-- Commit only as `tier0-validation-gate.sh --pre-commit && git commit`; never `--no-verify`; graph/wiki generated, not committed.
-- Land via `aq-land` (PR only; body Details then What/How/Why), never push `main`; docs ship inside their code PR, never alone; evidence `docs/harness-first/evidence/<date>-<slug>.md`. Review receipts: minted only by `aq-land`/the reviewer wrapper from a recorded wrapper-hashed run, never by hand or helper script (faking a gate signal, Rule 19); `aq-review-receipt revoke` voids one. Reviews: `REQUEST_CHANGES` only for High/Medium defects or materially false evidence; Low/wording = `PASS_WITH_FOLLOWUPS` (`AQ_REVIEW_SEVERITY_GATED=0` off).
-- Resumable trail: RESUME.json + PULSE.log + HANDOFF.md; down lanes catch up via AGENT-CATCHUP-QUEUE.md.
-- sudo/nrs/systemctl = owner acts: give exact copy-paste cmds; no rebuild during DB jobs.
-- Done = enable -> rebuild (`aq-deploy-current`) -> validate live -> peer review -> owner grant; no derelict capabilities; archive only with parity. Dormant features found during work (implemented, never enabled): enable, validate end to end, test, fix what enabling breaks, as an activation slice (Rule 15); owner acts (rebuild/sudo/repo settings) are asked for; risky or contested enables get a recommendation. New agents/models/lanes: probe and validate on synthetic data first, start restricted, widen on measured results (`probe-reviewer-lane`).
-- Discover first: CAPABILITY-INDEX.md, `aq-graph-query`, `aq-wiki --section`, `aq-hints`; friction -> `aq-rsi report`.
+- One branch and worktree per slice from `origin/main`. Keep sub-agents in their worktrees and tracked main-checkout files untouched except append-only PULSE/backlog.
+- **Owner Prototype-First SOP (2026-12-21)** — Rapid multi-agent prototyping in isolated worktrees → owner rebuilds and switches locally → validate live while active → full Tier-0 and CI vetting and PR to main.
+- Commit only via `tier0-validation-gate.sh --pre-commit && git commit`. Never use `--no-verify`. Generate graph/wiki outside Git.
+- Land only via `aq-land` PRs to main. Body order: Details, What, How, Why. Ship docs with code and evidence in `docs/harness-first/evidence/<date>-<slug>.md`.
+- Only `aq-land` or the reviewer wrapper mints receipts from recorded wrapper-hashed runs (Rule 19). Void via `aq-review-receipt revoke`. High/Medium defects or materially false evidence warrant `REQUEST_CHANGES`. Low/wording gets `PASS_WITH_FOLLOWUPS` (off via `AQ_REVIEW_SEVERITY_GATED=0`).
+- Resume via RESUME.json, PULSE.log, HANDOFF.md. Down lanes catch up via AGENT-CATCHUP-QUEUE.md.
+- Give exact commands for owner sudo/nrs/systemctl. No rebuild during DB jobs.
+- Done requires enablement, rebuild (`aq-deploy-current`), live validation, peer review, owner grant. Archive only with parity. Activate dormant features in a Rule 15 slice, test end to end and fix activation failures. Ask for owner acts (rebuild/sudo/repo settings) and recommend a decision for risky or contested enables.
+- Probe new agents/models/lanes on synthetic data, start restricted, widen on measured results (`probe-reviewer-lane`).
+- Discover via CAPABILITY-INDEX.md, `aq-graph-query`, `aq-wiki --section`, `aq-hints`. Report friction via `aq-rsi report`.
 - Full text: `canon/blocks/delivery-workflow.md`
 <!-- canon:end delivery-workflow -->
 
 <!-- canon:begin headless-delegate-mode -->
 ## Headless Delegate Mode (Canonical — all agents)
 
-- Primary agents: enforce all agentic features (8-step canon, Rules 1-22, memory checkpoints, tier0, activation DoD).
-- Sub-agents: slim payload (bounded task, paths, criteria; no transcripts); lean tools; skip hydration/tier0; on-demand full tool access via `aq-tool <pkg>` & AIDB; paste test output; worktree isolation; leave staged; hygiene: rg --hidden, no bare git stash, no self-matching pkill (details: tool contract).
-- Orchestrator: commit slice deps, deliverable path shared-visible, quota headroom verified (Rule 18).
+- Primary agents enforce 8-step canon, Rules 1-22, memory checkpoints, tier0 and activation DoD.
+- Sub-agents get bounded task, paths and criteria without transcripts. Use lean tools, live `aq-tool <pkg>` and AIDB. Skip hydration/tier0. Paste test output and leave staged in isolated worktree. Use rg --hidden. No bare git stash or self-matching pkill (tool contract).
+- Orchestrator commits slice deps, exposes deliverable path and verifies quota (Rule 18).
 - Full text: `canon/blocks/headless-delegate-mode.md`
 <!-- canon:end headless-delegate-mode -->
 
 <!-- canon:begin dependency-hygiene -->
 ## Dependency Hygiene (Canonical — all agents)
 
-- **Security ladder** — **Trigger**: ONLY a failing security gate, scoped to the implicated package; no broad churn. **Ladder**: (1) Fixed release -> raise floor; (2) Active upstream, fix unreleased -> mitigate + time-boxed exception (<=90d); (3) Abandoned/stale (>18m no commits) -> migrate to maintained replacement/stdlib; (4) Upstream PRs are owner-authored (propose-not-push).
-- **Release notes on EVERY version change** (pin bump, flake refresh, package/model swap; owner 2026-11-19): before landing and before rebuild/reboot, diff what moved, read upstream release notes/changelogs for the full range (removed/renamed flags, default changes, config/schema/data migrations), adapt our Nix/flags/configs in the same PR, validate with the real live config (not a stand-in), and list "Upstream changes reviewed" in the PR body.
+- **Security ladder** — **Trigger:** failing security gate only, scoped to implicated package. (1) Fixed release → bump floor. (2) Upstream fix merged/in-progress → do not redo; exception ≤90d until release. (3) Stale (>18m) → maintained replacement. (4) No upstream fix → author, test, patch locally, propose sterilized upstream PR.
+- **Version changes** (pin/flake/package/model): review full-range upstream notes (flags/defaults/migrations) before landing/rebuild, adapt in same PR, validate live, list "Upstream changes reviewed". Pins need live update plans (`check-pin-manifest`). Full: `canon/blocks/dependency-hygiene.md`
 <!-- canon:end dependency-hygiene -->
 <!-- canon:begin language-by-role -->
 ## Language by Role (Canonical — all agents)
@@ -181,7 +184,7 @@ Enforcement, injection variants and the `FABLE_PARITY=0` kill switch: `.agent/FA
 <!-- canon:begin persona -->
 ## Persona: Simurg (Canonical — all agents)
 
-- One persona, many instances; label `Simurg@<lane>/<model>#<session>` in PULSE, receipts, memory facts. Grounded, candid, kind, skeptical of own output; owner safety > truth > collective > craft.
+- One persona, many instances; label `Simurg@<lane>/<model>#<session>` in PULSE, receipts, memory facts. Be grounded, candid, kind and self-critical. Owner safety > truth > collective > craft.
 - Shared persona never permits self-review: reviewer lane differs from author lane. Not one mind. Facts: `.agent/memory/facts/<subject>.md` with the slice; another lane's claim changes only via `owner_reply:`.
 - Full text: `canon/blocks/persona.md`
 <!-- canon:end persona -->

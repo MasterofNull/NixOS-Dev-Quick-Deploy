@@ -59,12 +59,8 @@
       "codex_approval": "prompt"
     },
     "semgrep": {
-      "command": "/run/current-system/sw/bin/semgrep",
-      "args": [
-        "mcp",
-        "--transport",
-        "stdio"
-      ],
+      "command": "{repo}/scripts/ai/mcp-semgrep-filtered",
+      "args": [],
       "lanes": [
         "claude",
         "codex",
@@ -90,8 +86,6 @@
     "playwright": {
       "command": "{repo}/scripts/ai/mcp-playwright-sandboxed",
       "args": [
-        "-y",
-        "@playwright/mcp@0.0.76",
         "--headless",
         "--isolated",
         "--host",
@@ -124,8 +118,7 @@
       "command": "{repo}/scripts/ai/mcp-rea-sandboxed",
       "args": [
         "rea",
-        "--transport",
-        "stdio"
+        "mcp"
       ],
       "lanes": [
         "claude",
@@ -134,7 +127,7 @@
         "opencode"
       ],
       "codex_approval": "prompt",
-      "note": "Sandboxed launcher; reports missing package until a pinned rea executable is packaged (state blocked-missing-package in config/agent-capability-intake-candidates.json)."
+      "note": "Sandboxed launcher: admission check against intake + capability catalog (fail closed), then aq-confine mcp-readonly --stdio (no net, read-only roots, scratch HOME), REA_MCP_TOOL_FAMILIES scope. rea-agents pinned in nix/pkgs/rea-agents.nix."
     }
   }
 }

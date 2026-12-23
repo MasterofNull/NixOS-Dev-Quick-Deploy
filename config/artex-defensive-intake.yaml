@@ -1,0 +1,12 @@
+upstream: BaaRai/ARTEX
+min_version: "0.7.1"
+mode: defensive_only
+require_explicit_target_allowlist: true
+allow_live_network_targets: false
+upstream_reciprocity_policy: propose_not_push
+allowed_scopes: ["internal-repo", "upstream-sandbox-clone"]
+blocked_actions: ["exploit-live-host", "push-upstream-without-owner"]
+# Paths are relative to this policy file and match exact directory roots.
+target_allowlist:
+  internal-repo: [".."]
+  upstream-sandbox-clone: []

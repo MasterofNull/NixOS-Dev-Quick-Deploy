@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Audit AI-stack TCP listeners and offline HTTP response metadata."""
+
+import argparse
+import ipaddress
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+
+# aq-usage-hook
+try:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+    import aq_usage
+
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+# The live audit covers these AI-stack ports by contract, including absent listeners.
+AI_STACK_PORTS = (8002, 8003, 8004, 8005, 8080, 8081, 8085, 8889)
+SECURITY_HEADERS = ("x-content-type-options", "x-frame-options", "content-security-policy")
+
+
+def live_listeners():
+    rows = Path("/proc/net/tcp").read_text(encoding="ascii").splitlines()
+    for row in rows[1:]:
+        _, local, _, state, *_ = row.split()
+        if state == "0A":
+            address, port = local.split(":")
+            packed = int(address, 16).to_bytes(4, sys.byteorder)
+            yield {"address": socket.inet_ntoa(packed), "port": int(port, 16)}
+
+
+def evaluate(ports, listeners, headers=None):
+    findings = []
+    for listener in listeners:
+        port = listener["port"]
+        if port in ports:
+            address = ipaddress.ip_address(listener["address"])
+            if not address.is_loopback:
+                findings.append({"code": "non_loopback_binding", "address": str(address), "port": port})
+
+    if headers is not None:
+        headers = {name.lower(): value.strip() for name, value in headers.items()}
+        for name in SECURITY_HEADERS:
+            value = headers.get(name, "")
+            if not value or (name == "x-content-type-options" and value.lower() != "nosniff"):
+                findings.append({"code": "missing_or_invalid_security_header", "header": name})
+        if (
+            headers.get("access-control-allow-origin") == "*"
+            and headers.get("access-control-allow-credentials", "").lower() == "true"
+        ):
+            findings.append({"code": "wildcard_cors_with_credentials"})
+
+    return sorted(findings, key=lambda finding: json.dumps(finding, sort_keys=True))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument(
+        "--fixture",
+        type=Path,
+        metavar="JSON",
+        help="read ports, listeners (address and port), and HTTP headers from a JSON object",
+    )
+    modes.add_argument("--live", action="store_true", help="inspect Linux IPv4 TCP listeners")
+    args = parser.parse_args()
+
+    ports = AI_STACK_PORTS
+    try:
+        if args.live:
+            findings = evaluate(ports, live_listeners())
+        else:
+            fixture = json.loads(args.fixture.read_text(encoding="utf-8"))
+            ports = sorted(set(fixture["ports"]))
+            if any(type(port) is not int or not 1 <= port <= 65535 for port in ports):
+                raise ValueError("ports must be integers between 1 and 65535")
+            headers = fixture.get("headers", {})
+            if not isinstance(headers, dict):
+                raise ValueError("headers must be an object")
+            findings = evaluate(ports, fixture["listeners"], headers)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        ports = AI_STACK_PORTS if args.live else ()
+        findings = [{"code": "live_read_error" if args.live else "invalid_fixture"}]
+
+    print(json.dumps({
+        "verdict": "FAIL" if findings else "PASS",
+        "findings": findings,
+        "checked_ports": list(ports),
+    }, sort_keys=True))
+    return int(bool(findings))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

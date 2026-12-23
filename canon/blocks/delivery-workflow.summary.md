@@ -1,10 +1,13 @@
 ## Delivery Workflow (Canonical — all agents)
 
-- One branch + worktree per slice from `origin/main`; never edit tracked files in the main checkout (append-only PULSE/backlog excepted); sub-agents stay in their worktree.
-- Commit only as `tier0-validation-gate.sh --pre-commit && git commit`; never `--no-verify`; graph/wiki generated, not committed.
-- Land via `aq-land` (PR only; body Details then What/How/Why), never push `main`; docs ship inside their code PR, never alone; evidence `docs/harness-first/evidence/<date>-<slug>.md`. Review receipts: minted only by `aq-land`/the reviewer wrapper from a recorded wrapper-hashed run, never by hand or helper script (faking a gate signal, Rule 19); `aq-review-receipt revoke` voids one. Reviews: `REQUEST_CHANGES` only for High/Medium defects or materially false evidence; Low/wording = `PASS_WITH_FOLLOWUPS` (`AQ_REVIEW_SEVERITY_GATED=0` off).
-- Resumable trail: RESUME.json + PULSE.log + HANDOFF.md; down lanes catch up via AGENT-CATCHUP-QUEUE.md.
-- sudo/nrs/systemctl = owner acts: give exact copy-paste cmds; no rebuild during DB jobs.
-- Done = enable -> rebuild (`aq-deploy-current`) -> validate live -> peer review -> owner grant; no derelict capabilities; archive only with parity. Dormant features found during work (implemented, never enabled): enable, validate end to end, test, fix what enabling breaks, as an activation slice (Rule 15); owner acts (rebuild/sudo/repo settings) are asked for; risky or contested enables get a recommendation. New agents/models/lanes: probe and validate on synthetic data first, start restricted, widen on measured results (`probe-reviewer-lane`).
-- Discover first: CAPABILITY-INDEX.md, `aq-graph-query`, `aq-wiki --section`, `aq-hints`; friction -> `aq-rsi report`.
+- One branch and worktree per slice from `origin/main`. Keep sub-agents in their worktrees and tracked main-checkout files untouched except append-only PULSE/backlog.
+- **Owner Prototype-First SOP (2026-12-21)** — Rapid multi-agent prototyping in isolated worktrees → owner rebuilds and switches locally → validate live while active → full Tier-0 and CI vetting and PR to main.
+- Commit only via `tier0-validation-gate.sh --pre-commit && git commit`. Never use `--no-verify`. Generate graph/wiki outside Git.
+- Land only via `aq-land` PRs to main. Body order: Details, What, How, Why. Ship docs with code and evidence in `docs/harness-first/evidence/<date>-<slug>.md`.
+- Only `aq-land` or the reviewer wrapper mints receipts from recorded wrapper-hashed runs (Rule 19). Void via `aq-review-receipt revoke`. High/Medium defects or materially false evidence warrant `REQUEST_CHANGES`. Low/wording gets `PASS_WITH_FOLLOWUPS` (off via `AQ_REVIEW_SEVERITY_GATED=0`).
+- Resume via RESUME.json, PULSE.log, HANDOFF.md. Down lanes catch up via AGENT-CATCHUP-QUEUE.md.
+- Give exact commands for owner sudo/nrs/systemctl. No rebuild during DB jobs.
+- Done requires enablement, rebuild (`aq-deploy-current`), live validation, peer review, owner grant. Archive only with parity. Activate dormant features in a Rule 15 slice, test end to end and fix activation failures. Ask for owner acts (rebuild/sudo/repo settings) and recommend a decision for risky or contested enables.
+- Probe new agents/models/lanes on synthetic data, start restricted, widen on measured results (`probe-reviewer-lane`).
+- Discover via CAPABILITY-INDEX.md, `aq-graph-query`, `aq-wiki --section`, `aq-hints`. Report friction via `aq-rsi report`.
 - Full text: `canon/blocks/delivery-workflow.md`

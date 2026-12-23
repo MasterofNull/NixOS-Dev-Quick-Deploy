@@ -26,8 +26,8 @@ def glob_re(p):
     for i, part in enumerate(parts):
         esc = fnmatch.translate(part)
         if esc.startswith("(?s:"): esc = esc[4:]
-        if esc.endswith(")\\Z"): esc = esc[:-3]
-        elif esc.endswith("\\Z"): esc = esc[:-2]
+        if esc.endswith((")\\Z", ")\\z")): esc = esc[:-3]
+        elif esc.endswith(("\\Z", "\\z")): esc = esc[:-2]
         out.append(esc)
     return re.compile("(?s:" + ".*".join(out) + ")\\Z")
 

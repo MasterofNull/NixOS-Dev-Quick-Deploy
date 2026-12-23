@@ -1,8 +1,24 @@
 {
   lib,
   config,
+  pkgs,
   ...
-}: {
+}: let
+  linux74 = pkgs.linux_latest.override {
+    argsOverride = {
+      version = "7.4";
+      modDirVersion = "7.4.0";
+      src = pkgs.fetchgit {
+        url = "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git";
+        rev = "87b69755cfd30f028f8f8822a7f1ea88036f7d88";
+        hash = "sha256-rtoKXWwzS0pGB7WWTVugHdR+Jg78olI8S15EK4oiJdA=";
+        fetchSubmodules = false;
+        name = "source";
+      };
+      extraMeta.branch = "7.4";
+    };
+  };
+in {
   imports =
     lib.optionals (builtins.pathExists ./facts.nix) [./facts.nix]
     ++ lib.optionals (builtins.pathExists ./hardware-configuration.nix) [./hardware-configuration.nix];
@@ -26,6 +42,7 @@
   # the install/rebuild/switch workflow keeps these choices visible at host
   # level instead of only inheriting them implicitly from the ai-dev profile.
   mySystem.kernel.track = lib.mkForce "latest-stable";
+  boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linux74);
   mySystem.kernel.hardening = {
     enable = lib.mkForce true;
     level = lib.mkForce "maximum";
@@ -36,6 +53,10 @@
       srso = lib.mkForce true;
     };
   };
+
+  # Declarative zone: an imperative /etc/localtime left timedatectl's Timezone
+  # empty, and cosmic-greeter logged "Failed to parse timezone" every tick.
+  time.timeZone = "America/Los_Angeles";
 
   # ── Feature toggles tracked in git (owner 2026-11-19: everything ON at next rebuild) ──
   # These used to live only in the gitignored deploy-options.local.nix, which a pure flake

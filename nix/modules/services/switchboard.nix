@@ -408,27 +408,28 @@ let
   switchboardProfileCatalogJson = builtins.toJSON switchboardProfileCatalog;
   switchboardProfileCatalogFile = pkgs.writeText "ai-switchboard-profile-catalog.json" switchboardProfileCatalogJson;
 
-  switchboardPy = pkgs.python3.withPackages (ps:
-    let
-      pyAttrOrNull = names: let
-        found = builtins.filter (n: builtins.hasAttr n ps) names;
-      in
-        if found == []
-        then null
-        else builtins.getAttr (builtins.head found) ps;
-      otelPkgs = builtins.filter (x: x != null) [
-        (pyAttrOrNull ["opentelemetry-api" "opentelemetry_api"])
-        (pyAttrOrNull ["opentelemetry-sdk" "opentelemetry_sdk"])
-        (pyAttrOrNull ["opentelemetry-exporter-otlp" "opentelemetry_exporter_otlp"])
-        (pyAttrOrNull ["opentelemetry-exporter-otlp-proto-grpc" "opentelemetry_exporter_otlp_proto_grpc"])
-      ];
+  switchboardPy = pkgs.python3.withPackages (ps: let
+    pyAttrOrNull = names: let
+      found = builtins.filter (n: builtins.hasAttr n ps) names;
     in
-    with ps; [
-      fastapi
-      uvicorn
-      httpx
-      pyyaml
-    ] ++ otelPkgs);
+      if found == []
+      then null
+      else builtins.getAttr (builtins.head found) ps;
+    otelPkgs = builtins.filter (x: x != null) [
+      (pyAttrOrNull ["opentelemetry-api" "opentelemetry_api"])
+      (pyAttrOrNull ["opentelemetry-sdk" "opentelemetry_sdk"])
+      (pyAttrOrNull ["opentelemetry-exporter-otlp" "opentelemetry_exporter_otlp"])
+      (pyAttrOrNull ["opentelemetry-exporter-otlp-proto-grpc" "opentelemetry_exporter_otlp_proto_grpc"])
+    ];
+  in
+    with ps;
+      [
+        fastapi
+        uvicorn
+        httpx
+        pyyaml
+      ]
+      ++ otelPkgs);
 in {
   config = lib.mkIf (cfg.roles.aiStack.enable && swb.enable) {
     systemd.services.ai-switchboard = {

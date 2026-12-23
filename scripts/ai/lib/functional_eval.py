@@ -249,7 +249,7 @@ def sandbox_unavailable_reason() -> Optional[str]:
         reason = "bwrap not found"
     else:
         try:
-            r = subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "true"],
+            r = subprocess.run(["bwrap", "--die-with-parent", "--unshare-all", "--ro-bind", "/", "/", "true"],
                                capture_output=True, timeout=10)
             if r.returncode != 0:
                 reason = "bwrap preflight failed: " + (r.stderr.decode("utf-8", "replace").strip()[-160:] or f"rc={r.returncode}")

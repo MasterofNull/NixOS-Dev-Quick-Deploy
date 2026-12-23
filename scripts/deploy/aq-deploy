@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Plan and invoke a host-specific NixOS flake deployment."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+
+PROFILES = ("ai-dev", "aqos-workstation", "gaming", "minimal", "server")
+MOBILE_CHASSIS = {"8", "9", "10", "11", "14", "30", "31", "32"}
+CHASSIS_TYPE = Path("/sys/class/dmi/id/chassis_type")
+
+
+def detect_chassis_class(chassis_type: str) -> str:
+    return "laptop" if chassis_type.strip() in MOBILE_CHASSIS else "desktop"
+
+
+def find_existing_model(filename: str, models_dir: Path, hf_cache_dir: Path) -> Path | None:
+    if Path(filename).name != filename or filename in {"", ".", ".."}:
+        raise ValueError("model filename must be a single path component")
+
+    def nonempty_file(path: Path) -> bool:
+        try:
+            return path.is_file() and path.stat().st_size > 0
+        except FileNotFoundError:
+            return False
+
+    installed = models_dir / filename
+    if nonempty_file(installed):
+        return installed
+    return next(
+        (
+            path
+            for path in sorted(hf_cache_dir.rglob("*"))
+            if path.name == filename and nonempty_file(path)
+        ),
+        None,
+    )
+
+
+def build_deploy_plan(
+    host: str,
+    user: str,
+    profile: str,
+    repo: Path,
+    models_dir: Path,
+    hf_cache_dir: Path,
+    chassis_type: str,
+    model_filenames: tuple[str, ...] = (),
+) -> dict:
+    chassis_class = detect_chassis_class(chassis_type)
+    model_actions = []
+    for filename in sorted(set(model_filenames)):
+        existing = find_existing_model(filename, models_dir, hf_cache_dir)
+        model_actions.append({
+            "filename": filename,
+            "action": "reuse" if existing is not None else "download",
+            "path": str(existing if existing is not None else models_dir / filename),
+        })
+    return {
+        "nixos_target": f"{repo.resolve()}#{host}",
+        "hm_target": f"{user}-{host}",
+        "profile": profile,
+        "chassis_class": chassis_class,
+        "isMobile": chassis_class == "laptop",
+        "sudo_calls_count": 1,
+        "model_actions": model_actions,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", required=True)
+    parser.add_argument("--user", required=True)
+    parser.add_argument("--profile", choices=PROFILES, required=True)
+    parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--models-dir", type=Path, default=Path("/var/lib/llama-cpp/models"))
+    parser.add_argument("--hf-cache-dir", type=Path, default=Path("~/.cache/huggingface/hub"))
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    for label, value in (("host", args.host), ("user", args.user)):
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", value):
+            parser.error(f"invalid {label} name")
+
+    try:
+        chassis_type = CHASSIS_TYPE.read_text()
+    except OSError:
+        chassis_type = ""
+
+    plan = build_deploy_plan(
+        args.host, args.user, args.profile, args.repo.expanduser(),
+        args.models_dir.expanduser(), args.hf_cache_dir.expanduser(), chassis_type,
+    )
+    if args.json:
+        print(json.dumps(plan, sort_keys=True), flush=True)
+    else:
+        for key, value in plan.items():
+            print(f"{key}: {value}", flush=True)
+
+    if args.dry_run:
+        return 0
+    try:
+        return subprocess.run(
+            ["sudo", "--", "nixos-rebuild", "switch", "--flake", plan["nixos_target"]],
+            check=False,
+        ).returncode
+    except OSError as error:
+        parser.exit(1, f"{parser.prog}: {error}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -67,7 +67,7 @@
   # agentic loop / gates fast-fail. Provision a withPackages python and replace the
   # bare one below.
   cliPython = pkgs.python3.withPackages (import ../../lib/cli-python-packages.nix);
-  cliPythonNames = [ "python3" "python3Full" "python312" "python313" ];
+  cliPythonNames = ["python3" "python3Full" "python312" "python313"];
   mergedPackageNames = lib.unique (basePackageNames ++ cfg.profileData.systemPackageNames);
   # Drop bare python3 names: replaced by cliPython (withPackages) in
   # environment.systemPackages to avoid a bin/python3 buildEnv collision.
@@ -283,7 +283,7 @@ in {
     # Systemd-based initrd: no bash in initrd, ~20-30% faster boot.
     # Available on all supported kernels in 25.11. Safe default for EFI hosts;
     # BIOS hosts may need to set this false in local-overrides.nix.
-    boot.initrd.systemd.enable = lib.mkDefault true;
+    #boot.initrd.systemd.enable = lib.mkDefault true;
 
     # Keep /tmp on tmpfs by default (legacy template parity, opt-out via facts).
     boot.tmp.useTmpfs = lib.mkDefault cfg.deployment.tmpUseTmpfs;
@@ -312,7 +312,7 @@ in {
       binfmt = lib.mkDefault true;
     };
 
-    environment.systemPackages = resolvedPackages ++ [ cliPython ] ++ profileDevPackages ++ devHelperPackages;
+    environment.systemPackages = resolvedPackages ++ [cliPython] ++ profileDevPackages ++ devHelperPackages;
 
     systemd.tmpfiles.rules = lib.mkIf cfg.deployment.mutableSpaces.enable (
       (map (path: "d ${path} 0750 ${cfg.primaryUser} ${primaryGroup} -") mutableUserPaths)

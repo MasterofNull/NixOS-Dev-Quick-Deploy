@@ -40,6 +40,22 @@ doc_types:
       owner: hyperd
       date: 2026-08-20
 
+  # Cross-source synthesis written by an agent lane (author = persona label).
+  research-synthesis:
+    required:
+      - doc_type
+      - date
+      - author
+    optional:
+      - title
+      - status
+      - sources
+    examples:
+      doc_type: research-synthesis
+      date: 2026-12-01
+      author: Simurg@claude/opus#00000000
+      sources: [https://example.org/paper]
+
   design:
     required:
       - doc_type

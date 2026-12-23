@@ -54,14 +54,29 @@ def main() -> int:
 
         observed_timeout = {"value": None}
 
-        def fake_run(*_args, **_kwargs):
-            observed_timeout["value"] = _kwargs.get("timeout")
-            raise subprocess.TimeoutExpired(
-                cmd=["aq-qa", "0", "--json"],
-                timeout=_kwargs.get("timeout"),
-            )
+        class FakePopen:
+            pid = 99999
 
-        aq_report.subprocess.run = fake_run
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def communicate(self, timeout=None):
+                if observed_timeout["value"] is None:
+                    observed_timeout["value"] = timeout
+                    raise subprocess.TimeoutExpired(
+                        cmd=["aq-qa", "0", "--json"],
+                        timeout=timeout,
+                    )
+                return ("", "")
+
+            def kill(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+        aq_report.subprocess.Popen = FakePopen
+        aq_report.os.killpg = lambda *_args, **_kwargs: None
         fallback = aq_report.continue_editor_health()
         assert_true(observed_timeout["value"] == 75, "expected continue editor health to use the larger default timeout")
         assert_true(fallback.get("available") is True, "expected history fallback to keep continue editor summary available")

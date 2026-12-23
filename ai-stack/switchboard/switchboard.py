@@ -811,7 +811,20 @@ if not REMOTE_API_KEY and REMOTE_API_KEY_FILE:
 if LOCAL_AGENTS_PATH and LOCAL_AGENTS_PATH not in sys.path:
     sys.path.insert(0, LOCAL_AGENTS_PATH)
 
-app = FastAPI(title="AI Switchboard")
+from contextlib import asynccontextmanager as _asynccontextmanager
+
+
+@_asynccontextmanager
+async def _lifespan(_app):
+    await _startup()
+    try:
+        yield
+    finally:
+        await _shutdown()
+
+
+app = FastAPI(
+    lifespan=_lifespan, title="AI Switchboard")
 _local_sem = None
 _remote_sem = None
 _local_active_request = None
@@ -1418,6 +1431,9 @@ def _emit_lease_decision_audit(decision: Optional[dict]) -> None:
         pass
 
 
+_MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
 def _emit_tool_span_shadow(tool_name: str, admitted: bool, decision: Optional[dict]) -> None:
     """C5 (non-enforcement observability, additive): flag-gated `tool` span
     shadow-emit mirroring this call's already-finalized admission outcome.
@@ -1428,7 +1444,7 @@ def _emit_tool_span_shadow(tool_name: str, admitted: bool, decision: Optional[di
     if os.environ.get("CAPABILITY_SPAN_TRUTH", "0") != "1":
         return
     try:
-        _gate_dir = os.path.dirname(os.path.abspath(__file__))
+        _gate_dir = _MODULE_DIR
         if _gate_dir not in sys.path:
             sys.path.insert(0, _gate_dir)
         _lib_dir = os.path.abspath(os.path.join(_gate_dir, "..", "..", "scripts", "ai", "lib"))
@@ -1464,7 +1480,7 @@ def _admit_tool_call(tool_name: str, allowed_names: set[str]) -> tuple[bool, Opt
         _emit_tool_span_shadow(tool_name, True, None)
         return True, None
     try:
-        _gate_dir = os.path.dirname(os.path.abspath(__file__))
+        _gate_dir = _MODULE_DIR
         if _gate_dir not in sys.path:
             sys.path.insert(0, _gate_dir)
         import capability_lease_gate as _clg  # guarded lazy import
@@ -1512,7 +1528,7 @@ async def _shadow_submit_cell_adapter(tool_name: str, arguments: dict) -> None:
     if not CAPABILITY_CELL_ADAPTER:
         return
     try:
-        _gate_dir = os.path.dirname(os.path.abspath(__file__))
+        _gate_dir = _MODULE_DIR
         if _gate_dir not in sys.path:
             sys.path.insert(0, _gate_dir)
         import execution_cell_adapter as _eca  # guarded lazy import
@@ -3243,7 +3259,6 @@ async def _warm_local_profile_prefix(profile: str) -> None:
 
 # --- Lifecycle ---
 
-@app.on_event("startup")
 async def _startup():
     global _local_sem, _remote_sem, _hints_client, _embed_client, _local_health_client, _local_active_request, _local_last_completion
     _init_tracing()
@@ -3262,7 +3277,6 @@ async def _startup():
     await asyncio.to_thread(_routing_log_init)
     _install_profile_hot_reload()
 
-@app.on_event("shutdown")
 async def _shutdown():
     global _hints_client, _embed_client, _local_health_client, _local_active_request, _local_last_completion
     global _tracer_provider, _tracer

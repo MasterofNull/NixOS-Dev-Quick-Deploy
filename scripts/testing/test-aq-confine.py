@@ -1257,12 +1257,39 @@ def test_oom_detection_race_pure():
           and "oom_kill" not in out_d, str(out_d))
 
 
+def test_stdio_pure():
+    try:
+        confine.make_plan(confine.load_profile("readonly-analysis"), ["cat"], stdio=True)
+        bad("stdio refused on a profile without stdio:true")
+    except confine.ConfineError as e:
+        check("stdio refused on a profile without stdio:true (64 stdio-not-allowed)",
+              e.exit_code == 64 and "stdio-not-allowed" in str(e), str(e))
+    plan = confine.make_plan(confine.load_profile("mcp-readonly"), ["cat"], stdio=True)
+    check("mcp-readonly accepts stdio", plan.stdio is True)
+
+
+@behavioral
+def test_stdio_behavioral():
+    # Regression: stdio protocol servers (MCP) got stdin=/dev/null and exited 0 with no output.
+    payload = '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n'
+    cp = subprocess.run([sys.executable, CLI, "--profile", "mcp-readonly", "--stdio", "--", "cat"],
+                        input=payload, capture_output=True, text=True, timeout=60, check=False)
+    check("--stdio passes caller stdin through and child stdout back", cp.returncode == 0 and cp.stdout == payload,
+          f"rc={cp.returncode} out={cp.stdout[:120]!r} err={cp.stderr[-200:]!r}")
+    cp = subprocess.run([sys.executable, CLI, "--profile", "mcp-readonly", "--", "cat"],
+                        input=payload, capture_output=True, text=True, timeout=60, check=False)
+    check("batch mode (no --stdio) still gives the child /dev/null stdin", cp.returncode == 0 and cp.stdout == "",
+          f"rc={cp.returncode} out={cp.stdout[:120]!r}")
+    cp = run_cli("--profile", "readonly-analysis", "--stdio", "--", "cat")
+    check("CLI --stdio on readonly-analysis exits 64", cp.returncode == 64, cp.stderr[-200:])
+
+
 def main():
-    pure = [test_profiles_and_schema, test_cgroup_scope_pure, test_explain_goldens, test_env_and_path_policy, test_fail_closed_simulated, test_lint,
+    pure = [test_stdio_pure,test_profiles_and_schema, test_cgroup_scope_pure, test_explain_goldens, test_env_and_path_policy, test_fail_closed_simulated, test_lint,
             test_host_git_hostile_layout, test_hostile_dirs_pure, test_guidance_pure, test_nproc_headroom, test_path_policy_h2, test_oom_detection_race_pure]
     behav = [test_secrets_and_env, test_writes_and_net_and_commit, test_git_hostile_inside, test_import_cases,
              test_mid_run_and_kill, test_kill_limits_isolation_guidance, test_size_caps_and_telemetry, test_explain_cli_exact,
-             test_h2_h1_m1_m3_behavioral, test_cgroup_behavioral]
+             test_h2_h1_m1_m3_behavioral, test_cgroup_behavioral, test_stdio_behavioral]
     if not PF.ok:
         print(f"SKIP-WARN: confinement unavailable ({PF.reason}); {len(behav)} behavioral test groups skipped"
               + (" -- AQ_CONFINE_REQUIRE=1 makes this a failure" if REQUIRE else ""))

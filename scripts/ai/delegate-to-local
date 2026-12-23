@@ -331,6 +331,10 @@ case "${SUBCMD:-}" in
             validate_durable_artifact_path "$PROMPT_FILE" "--prompt-file" "$DELEGATION_DIR" || exit 1
             [[ -f "$PROMPT_FILE" ]] || die "Prompt file not found: $PROMPT_FILE"
             PROMPT="$(cat "$PROMPT_FILE")"
+            # Zero-token pre-flight: lint (FAIL blocks from the date in brief_caps.py, else WARN once on stderr)
+            # and lean minimization of the outgoing brief; AQ_BRIEF_LEAN=0 sends it unchanged.
+            PROMPT="$(python3 "$LIB_DIR/brief_caps.py" preflight "$PROMPT_FILE" --tier local)" \
+                || die "Brief failed lint (see FAIL lines above): $PROMPT_FILE"
             # Slice-brief caps: output_tokens becomes the max-tokens budget unless --max-tokens was given;
             # dispatch.py records actual-vs-cap to brief-caps.jsonl (AQ_BRIEF_FILE).
             # Absolute before any worktree cd, so post-run measurement reads the same file.

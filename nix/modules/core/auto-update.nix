@@ -37,6 +37,7 @@
       AQ_AUTO_UPDATE_REPO = repo;
       AQ_AUTO_UPDATE_STATE_DIR = acfg.stateDir;
       AQ_AUTO_UPDATE_FLAKE_ATTR = acfg.flakeAttr;
+      AQ_AUTO_UPDATE_HOST = cfg.hostName;
       AQ_AUTO_UPDATE_RUN_AS = cfg.primaryUser;
       AQ_AUTO_UPDATE_LLAMA_URL = "http://127.0.0.1:${toString cfg.aiStack.llamaCpp.port}";
       AQ_AUTO_UPDATE_COORDINATOR_URL = "http://127.0.0.1:${toString cfg.ports.mcpHybrid}";
@@ -44,57 +45,56 @@
   };
 in {
   config = lib.mkIf acfg.enable (lib.mkMerge [
-  {
-    # 0755: status.json (written 0644 by the root check) must be readable by the owner session.
-    systemd.tmpfiles.rules = ["d ${acfg.stateDir} 0755 root root -"];
+    {
+      # 0755: status.json (written 0644 by the root check) must be readable by the owner session.
+      systemd.tmpfiles.rules = ["d ${acfg.stateDir} 0755 root root -"];
 
-    systemd.services.aq-auto-update-check =
-      common
-      // {
+      systemd.services.aq-auto-update-check =
+        common
+        // {
+          description = "aq-auto-update daily notify-only check";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${pkgs.python3}/bin/python3 ${script} check";
+            TimeoutStartSec = "10min";
+          };
+        };
+
+      systemd.timers.aq-auto-update-check = {
         description = "aq-auto-update daily notify-only check";
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${pkgs.python3}/bin/python3 ${script} check";
-          TimeoutStartSec = "10min";
+        wantedBy = ["timers.target"];
+        timerConfig = {
+          OnCalendar = "daily";
+          Persistent = true;
+          RandomizedDelaySec = "15min";
         };
       };
+    }
+    (lib.mkIf acfg.run.enable {
+      # AQ_SUSPEND_CONTRACT: aq-auto-update-run
+      systemd.services.aq-auto-update-run =
+        common
+        // {
+          description = "aq-auto-update gated activation run (weekly window)";
+          serviceConfig = {
+            Type = "oneshot";
+            # Sleep mid-run (llama stopped, switch in flight) is unsafe: hold an inhibitor for the run.
+            ExecStart = "${pkgs.systemd}/bin/systemd-inhibit --what=sleep:shutdown:handle-lid-switch --who=aq-auto-update --why='system update in progress' --mode=block ${pkgs.python3}/bin/python3 ${script} run";
+            # Build + switch + 300s health gate + rollback; never auto-restarted.
+            TimeoutStartSec = "110min";
+            Restart = "no";
+          };
+        };
 
-    systemd.timers.aq-auto-update-check = {
-      description = "aq-auto-update daily notify-only check";
-      wantedBy = ["timers.target"];
-      timerConfig = {
-        OnCalendar = "daily";
-        Persistent = true;
-        RandomizedDelaySec = "15min";
-      };
-    };
-
-  }
-  (lib.mkIf acfg.run.enable {
-    # AQ_SUSPEND_CONTRACT: aq-auto-update-run
-    systemd.services.aq-auto-update-run =
-      common
-      // {
-        description = "aq-auto-update gated activation run (weekly window)";
-        serviceConfig = {
-          Type = "oneshot";
-          # Sleep mid-run (llama stopped, switch in flight) is unsafe: hold an inhibitor for the run.
-          ExecStart = "${pkgs.systemd}/bin/systemd-inhibit --what=sleep:shutdown:handle-lid-switch --who=aq-auto-update --why='system update in progress' --mode=block ${pkgs.python3}/bin/python3 ${script} run";
-          # Build + switch + 300s health gate + rollback; never auto-restarted.
-          TimeoutStartSec = "110min";
-          Restart = "no";
+      systemd.timers.aq-auto-update-run = {
+        description = "aq-auto-update activation attempts inside Sun 02:00-04:00 UTC";
+        wantedBy = ["timers.target"];
+        timerConfig = {
+          OnCalendar = "Sun *-*-* 02..03:00/15:00 UTC";
+          # Persistent catch-up is safe: the script refuses to start outside the window.
+          Persistent = true;
         };
       };
-
-    systemd.timers.aq-auto-update-run = {
-      description = "aq-auto-update activation attempts inside Sun 02:00-04:00 UTC";
-      wantedBy = ["timers.target"];
-      timerConfig = {
-        OnCalendar = "Sun *-*-* 02..03:00/15:00 UTC";
-        # Persistent catch-up is safe: the script refuses to start outside the window.
-        Persistent = true;
-      };
-    };
-  })
+    })
   ]);
 }

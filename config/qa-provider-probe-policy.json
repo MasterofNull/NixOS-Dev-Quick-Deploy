@@ -6,7 +6,7 @@
     "sigkill_reap_seconds": 1,
     "aggregate_deadline_seconds": 200,
     "attempts_per_provider": 1,
-    "stderr_retention_bytes": 4096,
+    "stderr_retention_bytes": 16384,
     "stdout_retention_bytes": 65536
   },
   "profiles": [
@@ -36,7 +36,7 @@
       "profile_id": "pi_help",
       "mode": "exit_only",
       "executable": "pi",
-      "argv": ["pi", "--help"]
+      "argv": ["pi", "--version"]
     }
   ]
 }

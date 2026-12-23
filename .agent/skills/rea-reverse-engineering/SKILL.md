@@ -44,9 +44,9 @@ Audit candidate status:
 scripts/ai/aq-capability-intake audit rea-reverse-engineering --json
 ```
 
-Launcher (once unblocked): `scripts/ai/mcp-rea-sandboxed <cmd...>` is a launcher, not an analyzer CLI. It runs the admission gate, then execs `<cmd...>` inside `aq-confine --profile readonly-analysis --net none --scratch`. The MCP entry runs it as `mcp-rea-sandboxed rea --transport stdio`. The `analyze_*` names above are MCP tools served by the REA server, not subcommands of the launcher:
+Launcher: `scripts/ai/mcp-rea-sandboxed <cmd...>` is a launcher, not an analyzer CLI. It runs the admission gate, then execs `<cmd...>` inside `aq-confine --profile mcp-readonly --stdio --net none --scratch` (stdin/stdout pass through for the MCP stdio protocol). The MCP entry runs it as `mcp-rea-sandboxed rea mcp` (rea 7.x serves MCP over stdio from `rea mcp`; `--transport` is not a rea flag). The `analyze_*` names above are MCP tools served by the REA server, not subcommands of the launcher:
 ```bash
-scripts/ai/mcp-rea-sandboxed rea --transport stdio   # starts the MCP server (blocked today)
+scripts/ai/mcp-rea-sandboxed rea mcp   # starts the MCP server (needs the rea-agents package on PATH)
 ```
 
 ## References

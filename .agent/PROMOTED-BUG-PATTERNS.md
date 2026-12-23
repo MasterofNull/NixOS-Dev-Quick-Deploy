@@ -273,4 +273,40 @@ A Codex implementer sandboxed away from `.git/worktrees` cannot run `git worktre
 ### AP-15: default-enabling a feature whose sops secret is not yet provisioned (CRITICAL NixOS)
 Default-enabling a feature whose sops secret is not yet provisioned: validateSopsFiles=false hides it at eval, and a manifest/SOPS mismatch fails setupSecrets at activation, leaving /run/secrets absent (documented: .agent/INFRASTRUCTURE-CONSTRAINTS.md:135). Rule: secret-dependent features ship default-off; enable in the same cycle the key is added.
 
-*Last updated: 2026-12-09 | Maintained by all agents | Seed to RAG after adding patterns*
+### AP-16 Supply-chain pin never verified against the real artifact (HIGH, 2026-12-17)
+The rea intake pin carried sha256 e3b0c442... (the SHA-256 of the empty string), a fabricated version 0.1.0 (real: 7.x), four tool names that do not exist and invalid launch args; it was admitted in PR #557 with a reviewer PASS and a test that only checked the hash was 64 hex chars. Fix: every pin is derived from fetching the real artifact (nix-prefetch / npm view / `<server> --version`), never typed. Guard: test-capability-intake PLACEHOLDER_DIGESTS rejects known-null digests (empty-string, all-zero, lib.fakeHash) in every hash field.
+
+### AP-17 Policy field validated for shape but never enforced at runtime (HIGH, 2026-12-17)
+`tool_allowlist` was format-checked at lease issuance only; the MCP servers exposed their full tool sets (rea 288, semgrep 7, github 31+) regardless, so the allowlist was decorative (Rule 23) and nonexistent names went unnoticed. Fix: a fail-closed runtime proxy (scripts/ai/lib/mcp_tool_filter.py) filters tools/list and denies tools/call outside the allowlist; every enabled allowlisted candidate launches through it. Guard: test_allowlists_match_live_snapshots_and_are_runtime_enforced (launcher must invoke the filter with --candidate <id>).
+
+### AP-18 Claims about an external tool written from memory, not from the live tool
+Allowlist names (semgrep `security_check`, github `list_workflow_runs`), versions (github 0.20.2 vs live 1.14.0), tool counts (rea 285 vs live 288), CLI args (`rea mcp` vs real usage) and JSON keys (`capabilities` vs `entries`) were all stated without running the tool. Fix: capture a dated snapshot from the live server (config/snapshots/<id>-tools.json) and derive every claim from it. Guard: allowlist must be a subset of the snapshot; snapshot version must equal pinned_version.
+
+### AP-19 Tautological test that restates its fixture
+The rea admission test asserted the registry contained what the registry contained (hash length, field presence), so a fabricated pin passed. Fix: tests assert against an independent source (live snapshot, real artifact hash, real server response). Guard: review checklist; snapshot-based intake test.
+
+### AP-20 One config, N client copies, partial update (config drift)
+The semgrep launch entry lives in 6 client configs (.mcp.json, .gemini, .agents, agent-mcp-catalog, .claude/settings.json, continue); changes landed in 4, leaving two clients unfiltered. Fix: update every projection site in one cycle (Rule 16). Guard: test-enabled-external-mcp-candidates and test-agent-mcp-client-projection assert the filtered launcher across all sites.
+
+### AP-21 Untracked files invisible to a git flake rebuild
+A git flake copies only tracked files, so a tracked module importing a new untracked file (nix/pkgs/rea-agents.nix) fails evaluation with "path ... does not exist", and new untracked scripts are absent from the build. The owner's rebuild after the rea/filter changes did not activate (last switch predated them). Fix: `git add` (or `git add -N`) every new file before handing the owner a rebuild command. Guard: process; deploy brief checks `git status --short | rg '^\?\?'` is empty for nix/ and scripts/.
+
+### AP-22 Native auto-compaction trigger below the post-compaction floor (compaction thrash)
+Codex `model_auto_compact_token_limit = 50000` sat below the measured post-compaction floor (~64.5k: system prompt + AGENTS.md + MCP tool schemas + replacement history), so every turn re-compacted: 90 compactions/hour, one tool call per compaction, 83% of the 5h window burned with almost no output (2026-12-18). The 50k agent-side budget was copied into a native trigger. Fix: trigger 150000 (>=2x floor, <=80% of 258.4k window). Guard: assertion in scripts/testing/test-codex-config-reconcile.py; canon memory-cache-sop states the floor rule.
+
+### AP-23 Test that cannot run on HEAD (unsubstituted template interpolation)
+test-codex-config-reconcile.py rendered the Nix yq transform but never substituted `${builtins.toJSON mcpCodex}`, so it failed on HEAD with "unhandled Nix interpolation" and nobody noticed; the compaction setting it covers drifted unguarded. Fix: substitute via the projection test's catalog mirror. Guard: run each touched test on HEAD before trusting it as a regression signal.
+
+### AP-24 Expensive health probe nested inside a frequently-called report (hidden subprocess cost)
+aq-report's continue_editor_health() ran a full `aq-qa 0 --json` (~75-105s, ~1 GB RSS) on every call; converge refreshes the report 3x plus bounded-script calls, so steps timed out and the unit breached MemoryMax (2026-12-18). A cProfile of the parent pointed at timestamp parsing; only comparing wall vs user+sys exposed that the time was in a child process. A reuse switch (AQ_REPORT_CONTINUE_EDITOR_MAX_AGE_SECONDS) existed but defaulted off and no caller set it. Fix: converge exports the reuse window (1800s) so children inherit it; measured 83.5s/1.07 GB -> 7.8s/324 MB. Guard: test-sandbox-process-hygiene test_converge_reuses_continue_editor_snapshot. Lesson: when wall >> user+sys of the profiled process, look at children before optimizing the parent.
+
+### AP-25 Sandboxed child outlives its parent (orphaned bwrap trees hold a oneshot unit open)
+functional_eval.py and sweep-tests.py launched bwrap without --die-with-parent, and converge timeouts killed only the direct child, so bwrap trees survived in the unit cgroup; the oneshot could not finish/stop cleanly and leaked memory toward MemoryMax (2026-12-18). Fix: --die-with-parent on every bwrap launch, timeouts kill the process group (killpg) with kill-after, converge reaps leftover cgroup processes and logs them (leaked_proc), TimeoutStopSec=20s on the unit. Guard: test-sandbox-process-hygiene.py (die-with-parent, killpg, scoped reaper).
+
+### AP-26 Pin without an update plan (stale version records, hidden pins in tests)
+14 registry pinned_version entries and the nvfetcher sections had no recorded way to move forward. pin-update.yml existed only on a branch, Renovate had never opened a PR, and registry versions had drifted (trivy 0.66.0 recorded vs 0.76.2 live). test-enabled-external-mcp-candidates hardcoded those old versions, which made it a second, hidden pin (2026-12-18). Fix: every pin names update_plan (pin-update.yml | nixpkgs-flake-lock | in-repo | manual review-by date). Guard: tier0.d/check-pin-manifest.sh fails a pin with no plan, with mutation cases in test-tier0d-gate-mutation. Tests assert update_plan, not versions. Canon: dependency-hygiene "No Pin Without an Update Plan".
+
+### AP-27 Hand-syncing derived configs, or validating against a derived file instead of the SSOT
+`.agents/mcp_config.json` carried 3 of 7 MCP servers. The agent fixing it copied entries over from `.gemini/settings.json` and wrote a parity guard that compared against `.mcp.json`, which is itself a derived file. Two derived copies that agree can both be wrong, so the guard tested nothing real (2026-12-18, owner caught it: "why are we not following our SSOT sop rules?"). Fix: derive the expected state from the SSOT (`config/agent-mcp-catalog.json` lanes) and either project the files from it or validate each file against it. Never treat a sibling derived file as the reference. Guard: test-agent-mcp-client-projection.py checks server sets and command/args for each lane against the catalog, with negative cases (dropped server, changed arg).
+
+*Last updated: 2026-12-18 | Maintained by all agents | Seed to RAG after adding patterns*

@@ -36,9 +36,19 @@
         wal:
           path: /var/lib/tempo/wal
 
-    compactor:
+    # Tempo 3.x removed the top-level compactor block; retention lives on backend_worker.
+    backend_worker:
       compaction:
         block_retention: ${toString tracing.retentionHours}h
+
+    # Tempo 3.x defaults these to /var/tempo, which is read-only under the unit sandbox
+    # (live-store failing to mkdir its shutdown marker crash-looped the service).
+    backend_scheduler:
+      local_work_path: /var/lib/tempo/scheduler
+    live_store:
+      shutdown_marker_dir: /var/lib/tempo/live-store/shutdown-marker
+      wal:
+        path: /var/lib/tempo/live-store/traces
 
     metrics_generator:
       registry:

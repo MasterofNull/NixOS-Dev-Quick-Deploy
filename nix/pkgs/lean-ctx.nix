@@ -20,6 +20,10 @@
   fetchFromGitHub,
   pkg-config,
   openssl,
+  aws-lc,
+  rust-jemalloc-sys,
+  sqlite,
+  zstd,
 }:
 rustPlatform.buildRustPackage rec {
   pname = "lean-ctx";
@@ -37,8 +41,19 @@ rustPlatform.buildRustPackage rec {
 
   cargoHash = "sha256-e/b6z3Zzo72sYAkfN79w/AiXeD3XKhiTQeD0hxyynqs=";
 
-  nativeBuildInputs = [ pkg-config ];
-  buildInputs = [ openssl ];
+  nativeBuildInputs = [pkg-config];
+  # nixpkgs 26.11 cargoSetupHook (cargoUseSystemLibs) exports
+  # AWS_LC_SYS_USE_SYSTEM=1, ZSTD_SYS_USE_PKG_CONFIG=1 and
+  # LIBSQLITE3_SYS_USE_PKG_CONFIG=1 and a sentinel JEMALLOC_OVERRIDE, so the
+  # -sys crates link system libraries; rust-jemalloc-sys's setup hook supplies
+  # the real JEMALLOC_OVERRIDE for tikv-jemalloc-sys.
+  buildInputs = [
+    openssl
+    aws-lc
+    rust-jemalloc-sys
+    sqlite
+    zstd
+  ];
 
   # lean-ctx has its own integration tests that require a live filesystem;
   # skip during Nix sandbox build.

@@ -234,7 +234,7 @@ class ContractTests(unittest.TestCase):
                 "sigkill_reap_seconds": 1,
                 "aggregate_deadline_seconds": 200,
                 "attempts_per_provider": 1,
-                "stderr_retention_bytes": 4096,
+                "stderr_retention_bytes": 16384,
                 "stdout_retention_bytes": 65536,
             },
         )
@@ -251,7 +251,8 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(actual, expected)
         for entry in self.policy["profiles"]:
             self.assertEqual(entry["mode"], "exit_only")
-            self.assertEqual(entry["argv"], [entry["executable"], "--help"])
+            flag = "--version" if entry["executable"] == "pi" else "--help"
+            self.assertEqual(entry["argv"], [entry["executable"], flag])
         encoded = json.dumps(self.policy).lower()
         for forbidden in ("retry", "fallback", "environment", "override"):
             self.assertNotIn(forbidden, encoded)
@@ -634,7 +635,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(result["failure_class"], "output_limit_exceeded")
         self.assertTrue(result["stderr_truncated"])
         encoded = result["stderr_summary"].encode("utf-8")
-        self.assertLessEqual(len(encoded), 4096)
+        self.assertLessEqual(len(encoded), 16384)
         self.assertNotIn("super-secret", result["stderr_summary"])
         self.assertNotIn("bearer-secret", result["stderr_summary"].lower())
         self.assertNotIn("standalone-secret", result["stderr_summary"].lower())

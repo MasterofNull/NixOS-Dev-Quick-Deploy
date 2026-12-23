@@ -713,9 +713,9 @@ Compaction and trimming must be **aggressive but discerning** — never strip co
 ### 3. Zero Runaway Context & Compaction Mandate
 - **Measured guard, every model**: Before continued autonomous execution, use the latest total input-token measurement (including cached input), not transcript bytes or uncached tokens alone. Budget is at most 50,000 tokens and 80% of the model's actual context window, whichever is smaller. If over budget, checkpoint and use supported native compaction or a fresh-session handoff before further work. If measurements are unavailable, label them unknown and obtain evidence; do not claim a clean guard.
 - **Verify the reduction**: `aq-session-compact --verify-usage <record.json>` accepts provider-neutral telemetry: `session_id`, `input_tokens`, `context_window_tokens`, `before_input_tokens`, `compaction_observed`, `before_request_sequence`, `request_sequence`. Inputs must refer to the same session with the after request later than the before request. Only a measured decrease within budget returns `verified_reduction` / exit 0; all other outcomes exit 2. Codex rollouts can use `--verify-rollout <path>` directly. This verifier observes evidence; it does not itself trigger provider compaction.
-- **Provider adapters**: Codex native startup configuration uses `model_auto_compact_token_limit = 50000` and scope `total`. Claude, Gemini, local models, and future providers follow the same measured guard contract using their supported context management. Do not pretend a provider adapter is installed or operational merely because this instruction is projected. Verify each adapter separately.
+- **Provider adapters**: Codex native startup configuration uses `model_auto_compact_token_limit = 150000` and scope `total`. A native auto-compaction trigger MUST sit at or above ~2x the provider's measured post-compaction floor (system prompt + instruction files + tool schemas + replacement history; Codex measured ~64.5k on 2026-12-18) and at or below 80% of the window; a trigger below the floor re-compacts every turn (compaction thrash: one tool call per compaction, quota burned with no output). The 50k budget is the agent-side checkpoint/handoff guard, never a native trigger value. Claude, Gemini, local models, and future providers follow the same measured guard contract using their supported context management. Do not pretend a provider adapter is installed or operational merely because this instruction is projected. Verify each adapter separately.
 - **Avoid amplification**: No full-history delegation; pass a bounded task and file pointers. Wait inside tools between meaningful events instead of repeated model-driven status polls. Saving memory or compressing tool output does not remove the existing conversation history.
-- **Hard Session Thresholds**: If active conversation history exceeds **2.5 MB** on disk, **25 turns**, or **50k tokens**, agents MUST compact before executing further turns.
+- **Hard Session Thresholds**: If active conversation history exceeds **2.5 MB** on disk, **25 turns**, or **50k tokens** of live (non-floor) history, agents MUST compact or hand off before executing further turns. If the post-compaction floor itself exceeds the budget, use a fresh-session handoff rather than repeated compaction.
 - **Never Resume Bloat**: Diagnose oversized sessions with `aq-session-compact` (or `aq-workspace compact`), then use supported compaction or a fresh-session handoff. Historical scans must never replace the active objective, and transcript size alone does not establish live token usage or a successful context reset.
 - **Clean Hydration**: All sessions hydrate leanly via `aq-resume` + `aq-session-start --task "<task>"` (~1,500 tokens), preserving full task continuity without token bloat.
 
@@ -1030,6 +1030,8 @@ way so any other lane can resume, finish, review, or hand off a slice when a ses
 token limit is hit, or a lane is unavailable. These steps were previously held only in one lane's private
 memory; that is why another lane committed straight into the main checkout. They are canon now.
 
+- **Owner Prototype-First SOP (2026-12-21)** — Rapid multi-agent prototyping in isolated worktrees → owner rebuilds and switches locally → validate live while active → full Tier-0 and CI vetting and PR to main.
+
 ### 1. Isolate every slice
 - One branch + one git worktree per slice, created from `origin/main`:
   `git fetch origin && git worktree add -b <type>/<slug>-<YYYYMMDD> <scratch>/wt-<slug> origin/main`.
@@ -1167,7 +1169,7 @@ ONLY a failing security gate (pip-audit, npm audit, grype, dependency-cve), stri
 3. **Abandoned / Stale Upstream** (no release/commits >18 months, archived repo, OpenSSF Scorecard `Maintained` low, or unresolved maintenance issue):
    - Migrate to an **actively maintained replacement** with equivalent parity (maintained fork, standard alternative, or standard library for minimal footprints).
    - Bridge with mitigation + time-boxed exception until migration lands.
-4. **Upstream Contribution**: Upstream PRs/help for active open-source projects must be owner-authored and adhere to a propose-not-push policy.
+4. **Upstream Contribution & No Redundant Rework (owner directive 2026-12-22)**: Check upstream before authoring a CVE patch. Never redo work already merged or in progress upstream (bridge with a time-boxed exception and bump once released). Only when no upstream fix or updated version exists yet: author the fix locally, test it end-to-end, patch locally, and prepare a clean, sterilized owner-authored upstream proposal (propose-not-push).
 
 ### Release-Note Review on Every Version Change (owner directive 2026-11-19)
 This applies to every pin bump (`nix/pins/*.json`), flake input refresh (`aq-update`, `flake.lock`), and package or model swap, not only to security-gate work. Do it before the change lands and before any rebuild or reboot.
@@ -1178,6 +1180,9 @@ This applies to every pin bump (`nix/pins/*.json`), flake input refresh (`aq-upd
 5. **Record it**: the PR body gets an "Upstream changes reviewed" list (package, version range, relevant changes, our adaptation, or "none relevant"). If notes are missing or too vague, say so and widen the live validation.
 
 Example: llama.cpp b9222 -> b12503 (#806) replaced `--mmap`/`--mlock` with `--load-mode` and changed the default to `auto`. That default dropped mmap on the Renoir iGPU. The bump was validated only on the small embedder, so the 35B service failed after the rebuild with "Vulkan device lost", and `--mlock` became an invalid argument. Evidence: `docs/harness-first/evidence/2026-11-19-llama-cpp-b12503-load-mode-mmap.md`.
+
+### No Pin Without an Update Plan (owner directive 2026-12-18)
+A pin is allowed only once there is a working way to move it forward. Otherwise the system degrades quietly over time. Every pin names a live update mechanism. Pins include nvfetcher sections, registry `pinned_version`, overlay overrides, lockfile floors and version literals in tests. The allowed mechanisms are `pin-update.yml`, `nixpkgs-flake-lock` (Renovate), `in-repo`, or a dated `manual review-by: YYYY-MM-DD <how>`. Gate: `scripts/governance/tier0.d/check-pin-manifest.sh`. A missing plan FAILs. A past review-by date WARNs; it is tracked maintenance under Rule 19. Tests assert the update plan, never a frozen version.
 <!-- canon:end dependency-hygiene -->
 <!-- canon:begin language-by-role -->
 # Language and Tools by Role (Canonical — all agents)

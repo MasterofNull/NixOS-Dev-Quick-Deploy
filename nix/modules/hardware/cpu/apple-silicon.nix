@@ -69,10 +69,6 @@ in {
     boot.loader.systemd-boot.enable = lib.mkDefault true;
     boot.loader.efi.canTouchEfiVariables = lib.mkDefault false; # EFI vars are U-Boot managed
 
-    # ---- Initrd -------------------------------------------------------------
-    # systemd-based initrd works on Asahi (kernel 6.7+).
-    boot.initrd.systemd.enable = lib.mkDefault true;
-
     # ---- Known-good kernel parameters for Asahi ----------------------------
     boot.kernelParams = lib.mkAfter [
       "apple_dcp.show_notch=1" # Allow full display height (hide notch area)

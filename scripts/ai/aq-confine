@@ -27,6 +27,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--rlimit-as", type=int)
     p.add_argument("--run-id")
     p.add_argument("--scratch", action="store_true")
+    p.add_argument("--stdio", action="store_true",
+                   help="pass caller stdin/stdout through (stdio protocol servers); profile must allow stdio")
     p.add_argument("--explain", action="store_true")
     p.add_argument("--json", action="store_true")
     p.add_argument("--allow-nested-userns", action="store_true")
@@ -73,7 +75,7 @@ def main(argv=None) -> int:
             plan = confine.make_plan(prof, args.cmd or ["true"], worktree=args.worktree, net=args.net, ro=args.ro,
                                      rw=args.rw, env_allow=args.env_allow, timeout=args.timeout,
                                      rlimit_as=args.rlimit_as, allow_nested_userns=args.allow_nested_userns,
-                                     run_id=args.run_id, scratch=args.scratch)
+                                     run_id=args.run_id, scratch=args.scratch, stdio=args.stdio)
         except confine.ConfineError as err:
             print(f"aq-confine: {err}", file=sys.stderr)
             return err.exit_code
@@ -84,12 +86,14 @@ def main(argv=None) -> int:
         return confine.EXIT_USAGE
     res = confine.run(args.profile, args.cmd, worktree=args.worktree, net=args.net, ro=args.ro, rw=args.rw,
                       env_allow=args.env_allow, timeout=args.timeout, rlimit_as=args.rlimit_as,
-                      allow_nested_userns=args.allow_nested_userns, run_id=args.run_id, scratch=args.scratch)
-    sys.stdout.buffer.write(res.stdout)
-    sys.stdout.buffer.flush()
+                      allow_nested_userns=args.allow_nested_userns, run_id=args.run_id, scratch=args.scratch,
+                      stdio=args.stdio)
+    if not args.stdio:
+        sys.stdout.buffer.write(res.stdout)
+        sys.stdout.buffer.flush()
     sys.stderr.buffer.write(res.stderr)
     sys.stderr.buffer.flush()
-    if args.json:
+    if args.json and not args.stdio:   # stdout belongs to the stdio protocol stream
         print(res.json_line())
     else:
         print(res.json_line(), file=sys.stderr)

@@ -20,12 +20,15 @@
   dashboardRoot = "${mcp.repoPath}";
   dashboardBackendRoot = "${dashboardRoot}/dashboard/backend";
   dashboardPublicDir = "${dashboardRoot}/dashboard/public";
-  credentialStatusPublisher = pkgs.writeText "aqos-publish-credential-status.py"
+  credentialStatusPublisher =
+    pkgs.writeText "aqos-publish-credential-status.py"
     (builtins.readFile ../../../scripts/security/publish-credential-status.py);
-  credentialCatalog = pkgs.writeText "aqos-security-credential-catalog-v1.json"
+  credentialCatalog =
+    pkgs.writeText "aqos-security-credential-catalog-v1.json"
     (builtins.readFile ../../../config/security-credential-catalog-v1.json);
   credentialStatusDir = "/run/aqos-security";
-  declaredCredentialArgs = lib.concatMap
+  declaredCredentialArgs =
+    lib.concatMap
     (name: ["--declared-name" name])
     (builtins.attrNames config.sops.secrets);
 
@@ -207,96 +210,97 @@ in {
     security.sudo.extraRules = [
       {
         users = [svcUser];
-        commands = [
-          # nftables: list and modify firewall rules (captive portal bypass)
-          # via the validating wrapper only (never bare nft: -f/-i/include)
-          {
-            command = "${nftDashboard}/bin/aq-nft-dashboard";
-            options = ["NOPASSWD"];
-          }
-          # CrowdSec bouncer control (pause/resume for portal login)
-          {
-            command = "${pkgs.systemd}/bin/systemctl start crowdsec-firewall-bouncer";
-            options = ["NOPASSWD"];
-          }
-          {
-            command = "${pkgs.systemd}/bin/systemctl stop crowdsec-firewall-bouncer";
-            options = ["NOPASSWD"];
-          }
-          {
-            command = "${pkgs.systemd}/bin/systemctl restart crowdsec-firewall-bouncer";
-            options = ["NOPASSWD"];
-          }
-          {
-            command = "${pkgs.systemd}/bin/systemctl is-active crowdsec-firewall-bouncer";
-            options = ["NOPASSWD"];
-          }
-          # NixOS firewall reset (restore declarative rules)
-          {
-            command = "${pkgs.systemd}/bin/systemctl restart firewall";
-            options = ["NOPASSWD"];
-          }
-          {
-            command = "${pkgs.systemd}/bin/systemctl is-active firewall";
-            options = ["NOPASSWD"];
-          }
-          {
-            command = "${pkgs.systemd}/bin/systemctl is-active nftables";
-            options = ["NOPASSWD"];
-          }
-          # CrowdSec CLI for decision management (view/remove blocked IPs)
-          {
-            command = "${pkgs.crowdsec}/bin/cscli decisions list -o json";
-            options = ["NOPASSWD"];
-          }
-          {
-            command = "${crowdsecDecisionDelete}/bin/aq-crowdsec-decision-delete";
-            options = ["NOPASSWD"];
-          }
-          # iptables fallback (read-only listing; fixed args — a trailing `*`
-          # would also permit `-L x -A ...` rule changes)
-          {
-            command = "${pkgs.iptables}/bin/iptables -L -n -v";
-            options = ["NOPASSWD"];
-          }
-          # llama-cpp model hot-swap (restart service to load new model)
-          {
-            command = "${pkgs.systemd}/bin/systemctl restart llama-cpp";
-            options = ["NOPASSWD"];
-          }
-          {
-            command = "${pkgs.systemd}/bin/systemctl is-active llama-cpp";
-            options = ["NOPASSWD"];
-          }
-          # Dashboard service controls: exact per-unit commands matching
-          # service_manager.py (`systemctl --no-block <verb> <unit>.service`).
-        ]
-        ++ lib.concatMap (unit:
-          map (verb: {
-            command = "${pkgs.systemd}/bin/systemctl --no-block ${verb} ${unit}";
-            options = ["NOPASSWD"];
-          }) ["start" "stop" "restart"])
-        dashboardManagedUnits
-        ++ [
-          # Local improvement loop operator controls
-          {
-            command = "${pkgs.systemd}/bin/systemctl start ai-local-training-loop.service";
-            options = ["NOPASSWD"];
-          }
-          {
-            command = "${pkgs.systemd}/bin/systemctl stop ai-local-training-loop.service";
-            options = ["NOPASSWD"];
-          }
-          {
-            command = "${pkgs.systemd}/bin/systemctl restart ai-local-training-loop.service";
-            options = ["NOPASSWD"];
-          }
-          # llama-cpp model symlink update (swap active model without rebuild)
-          {
-            command = "${llamaSetActiveModel}/bin/aq-llama-set-active-model";
-            options = ["NOPASSWD"];
-          }
-        ];
+        commands =
+          [
+            # nftables: list and modify firewall rules (captive portal bypass)
+            # via the validating wrapper only (never bare nft: -f/-i/include)
+            {
+              command = "${nftDashboard}/bin/aq-nft-dashboard";
+              options = ["NOPASSWD"];
+            }
+            # CrowdSec bouncer control (pause/resume for portal login)
+            {
+              command = "${pkgs.systemd}/bin/systemctl start crowdsec-firewall-bouncer";
+              options = ["NOPASSWD"];
+            }
+            {
+              command = "${pkgs.systemd}/bin/systemctl stop crowdsec-firewall-bouncer";
+              options = ["NOPASSWD"];
+            }
+            {
+              command = "${pkgs.systemd}/bin/systemctl restart crowdsec-firewall-bouncer";
+              options = ["NOPASSWD"];
+            }
+            {
+              command = "${pkgs.systemd}/bin/systemctl is-active crowdsec-firewall-bouncer";
+              options = ["NOPASSWD"];
+            }
+            # NixOS firewall reset (restore declarative rules)
+            {
+              command = "${pkgs.systemd}/bin/systemctl restart firewall";
+              options = ["NOPASSWD"];
+            }
+            {
+              command = "${pkgs.systemd}/bin/systemctl is-active firewall";
+              options = ["NOPASSWD"];
+            }
+            {
+              command = "${pkgs.systemd}/bin/systemctl is-active nftables";
+              options = ["NOPASSWD"];
+            }
+            # CrowdSec CLI for decision management (view/remove blocked IPs)
+            {
+              command = "${pkgs.crowdsec}/bin/cscli decisions list -o json";
+              options = ["NOPASSWD"];
+            }
+            {
+              command = "${crowdsecDecisionDelete}/bin/aq-crowdsec-decision-delete";
+              options = ["NOPASSWD"];
+            }
+            # iptables fallback (read-only listing; fixed args — a trailing `*`
+            # would also permit `-L x -A ...` rule changes)
+            {
+              command = "${pkgs.iptables}/bin/iptables -L -n -v";
+              options = ["NOPASSWD"];
+            }
+            # llama-cpp model hot-swap (restart service to load new model)
+            {
+              command = "${pkgs.systemd}/bin/systemctl restart llama-cpp";
+              options = ["NOPASSWD"];
+            }
+            {
+              command = "${pkgs.systemd}/bin/systemctl is-active llama-cpp";
+              options = ["NOPASSWD"];
+            }
+            # Dashboard service controls: exact per-unit commands matching
+            # service_manager.py (`systemctl --no-block <verb> <unit>.service`).
+          ]
+          ++ lib.concatMap (unit:
+            map (verb: {
+              command = "${pkgs.systemd}/bin/systemctl --no-block ${verb} ${unit}";
+              options = ["NOPASSWD"];
+            }) ["start" "stop" "restart"])
+          dashboardManagedUnits
+          ++ [
+            # Local improvement loop operator controls
+            {
+              command = "${pkgs.systemd}/bin/systemctl start ai-local-training-loop.service";
+              options = ["NOPASSWD"];
+            }
+            {
+              command = "${pkgs.systemd}/bin/systemctl stop ai-local-training-loop.service";
+              options = ["NOPASSWD"];
+            }
+            {
+              command = "${pkgs.systemd}/bin/systemctl restart ai-local-training-loop.service";
+              options = ["NOPASSWD"];
+            }
+            # llama-cpp model symlink update (swap active model without rebuild)
+            {
+              command = "${llamaSetActiveModel}/bin/aq-llama-set-active-model";
+              options = ["NOPASSWD"];
+            }
+          ];
       }
     ];
 
@@ -327,44 +331,54 @@ in {
       wantedBy = ["multi-user.target"];
       before = ["command-center-dashboard-api.service"];
       after = ["local-fs.target"];
-      serviceConfig = {
-        Type = "oneshot";
-        User = "root";
-        Group = "root";
-        UMask = "0027";
-        NoNewPrivileges = true;
-        CapabilityBoundingSet = ["CAP_CHOWN"];
-        AmbientCapabilities = [];
-        PrivateTmp = true;
-        PrivateDevices = true;
-        ProtectSystem = "strict";
-        ProtectHome = true;
-        ProtectKernelTunables = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictSUIDSGID = true;
-        LockPersonality = true;
-        ReadOnlyPaths = ["/run/secrets"];
-        ReadWritePaths = [credentialStatusDir];
-        ExecStart = lib.escapeShellArgs (
-          [
-            "${pkgs.python3}/bin/python3"
-            "-I"
-            "${credentialStatusPublisher}"
-            "--catalog" "${credentialCatalog}"
-            "--runtime-dir" "/run/secrets"
-            "--output" "${credentialStatusDir}/credential-status.json"
-            "--group" svcGroup
-          ]
-          ++ declaredCredentialArgs
-        );
-      } // lib.optionalAttrs config.security.apparmor.enable {
-        AppArmorProfile = "aqos-security-credential-status";
-      };
+      serviceConfig =
+        {
+          Type = "oneshot";
+          User = "root";
+          Group = "root";
+          UMask = "0027";
+          NoNewPrivileges = true;
+          CapabilityBoundingSet = ["CAP_CHOWN"];
+          AmbientCapabilities = [];
+          PrivateTmp = true;
+          PrivateDevices = true;
+          ProtectSystem = "strict";
+          ProtectHome = true;
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictSUIDSGID = true;
+          LockPersonality = true;
+          ReadOnlyPaths = ["/run/secrets"];
+          ReadWritePaths = [credentialStatusDir];
+          ExecStart = lib.escapeShellArgs (
+            [
+              "${pkgs.python3}/bin/python3"
+              "-I"
+              "${credentialStatusPublisher}"
+              "--catalog"
+              "${credentialCatalog}"
+              "--runtime-dir"
+              "/run/secrets"
+              "--output"
+              "${credentialStatusDir}/credential-status.json"
+              "--group"
+              svcGroup
+            ]
+            ++ declaredCredentialArgs
+          );
+        }
+        // lib.optionalAttrs config.security.apparmor.enable {
+          AppArmorProfile = "aqos-security-credential-status";
+        };
     };
     systemd.timers.aqos-security-credential-status = {
       wantedBy = ["timers.target"];
-      timerConfig = { OnBootSec = "2min"; OnUnitActiveSec = "5min"; Unit = "aqos-security-credential-status.service"; };
+      timerConfig = {
+        OnBootSec = "2min";
+        OnUnitActiveSec = "5min";
+        Unit = "aqos-security-credential-status.service";
+      };
     };
 
     security.apparmor.policies."aqos-security-credential-status" = lib.mkIf config.security.apparmor.enable {
@@ -472,6 +486,8 @@ in {
           AIDB_DB_USER = mcp.postgres.user;
           AIDB_DB_NAME = mcp.postgres.database;
           BASH_BIN = "${pkgs.bash}/bin/bash";
+          # Its git calls only read repo state; the sandbox denies the personal ~/.gitconfig.
+          GIT_CONFIG_GLOBAL = "/dev/null";
           PRSI_ACTION_QUEUE_PATH = "${mutableOptimizerDir}/prsi/action-queue.json";
           PRSI_ACTIONS_LOG_PATH = "${mutableLogDir}/prsi-actions.jsonl";
           PRSI_POLICY_FILE = "${mcp.repoPath}/config/runtime-prsi-policy.json";
@@ -492,9 +508,13 @@ in {
           AIDER_WRAPPER_API_KEY_FILE = secretPath sec.names.aiderWrapperApiKey;
           HYBRID_API_KEY_FILE = secretPath hybridApiKeySecret;
           POSTGRES_PASSWORD_FILE = secretPath sec.names.postgresPassword;
+        }
+        // lib.optionalAttrs config.services.aiOncalld.enable {
+          AQ_ONCALL_STATUS_FILE = config.services.aiOncalld.statusFile;
+          AQ_TRIAGE_STATUS_FILE = config.services.aiOncalld.triageStatusFile;
         };
       script = ''
-        export PYTHONPATH="${dashboardBackendRoot}"
+        export PYTHONPATH="${dashboardBackendRoot}:${dashboardRoot}"  # repo root: routes import scripts.ai.lib.*
         exec ${dashboardPython}/bin/uvicorn api.main:app \
           --host "${cc.bindAddress}" \
           --port "${toString cc.apiPort}"

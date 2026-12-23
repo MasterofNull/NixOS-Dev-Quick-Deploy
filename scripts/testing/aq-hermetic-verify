@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Verify Nix build reproducibility and measure command failures across repeated runs."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import time
+
+
+NIX = ["nix", "--extra-experimental-features", "nix-command flakes"]
+
+
+def emit(report, as_json):
+    if as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        for key, value in report.items():
+            print(f"{key}: {json.dumps(value)}")
+
+
+def output_hash(path):
+    return subprocess.check_output(
+        [*NIX, "hash", "path", "--type", "sha256", "--base16", path], text=True
+    ).strip()
+
+
+def double_build(args):
+    installable = f"{args.flake}#{args.attr}"
+    build = [*NIX, "build", "--no-link", "--print-out-paths", installable]
+    rebuild = [*NIX, "build", "--rebuild", "--no-link", installable]
+    if args.dry_run:
+        if args.json:
+            emit({"commands": [build, rebuild]}, True)
+        else:
+            for command in (build, rebuild):
+                print(shlex.join(command))
+        return 0
+
+    report = {"outputs": [], "reproducible": False}
+    try:
+        paths = subprocess.check_output(build, text=True).splitlines()
+        if not paths:
+            raise ValueError("Nix returned no output paths")
+        for path in paths:
+            report["outputs"].append({"path": path, "sha256": output_hash(path)})
+
+        # Nix preserves divergent rebuild outputs with a .check suffix.
+        existing_checks = {path for path in paths if Path(path + ".check").exists()}
+        env = os.environ.copy()
+        env["NIX_CONFIG"] = env.get("NIX_CONFIG", "") + "\nkeep-failed = true\n"
+        result = subprocess.run(rebuild, env=env, capture_output=True, text=True)
+        report["rebuild_returncode"] = result.returncode
+        if result.returncode:
+            report["rebuild_error"] = result.stderr.strip()
+
+        for output in report["outputs"]:
+            path = output["path"]
+            rebuilt = path
+            if result.returncode:
+                rebuilt = path + ".check"
+                if path in existing_checks or not Path(rebuilt).exists():
+                    continue
+            output["rebuilt_path"] = rebuilt
+            output["rebuilt_sha256"] = output_hash(rebuilt)
+            output["matches"] = output["sha256"] == output["rebuilt_sha256"]
+            if not output["matches"] and args.diffoscope and shutil.which("diffoscope"):
+                diff = subprocess.run(
+                    ["diffoscope", path, rebuilt], capture_output=True, text=True
+                )
+                output["diffoscope"] = {
+                    "returncode": diff.returncode, "stdout": diff.stdout, "stderr": diff.stderr
+                }
+        report["reproducible"] = result.returncode == 0 and all(
+            output["matches"] for output in report["outputs"]
+        )
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        report["error"] = str(exc)
+
+    emit(report, args.json or not report["reproducible"])
+    return int(not report["reproducible"])
+
+
+def flake_stress(args):
+    runs = []
+    for number in range(1, args.runs + 1):
+        start = time.monotonic()
+        # --cmd is an explicit shell command supplied by the caller.
+        result = subprocess.run(args.cmd, shell=True, capture_output=True)
+        runs.append({
+            "run": number,
+            "passed": result.returncode == 0,
+            "returncode": result.returncode,
+            "duration_seconds": time.monotonic() - start,
+        })
+    passed = sum(run["passed"] for run in runs)
+    failed = args.runs - passed
+    emit({
+        "runs": runs,
+        "passed": passed,
+        "failed": failed,
+        "pass_rate": passed / args.runs,
+        "flake_detected": failed > 0,
+    }, args.json or failed > 0)
+    return int(failed > 0)
+
+
+def positive_int(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    subcommands = parser.add_subparsers(required=True)
+    double = subcommands.add_parser("double-build")
+    double.add_argument("--attr", required=True)
+    double.add_argument("--flake", default=".")
+    double.add_argument("--diffoscope", action="store_true")
+    double.add_argument("--dry-run", action="store_true")
+    double.add_argument("--json", action="store_true")
+    double.set_defaults(run=double_build)
+
+    stress = subcommands.add_parser("flake-stress")
+    stress.add_argument("--cmd", required=True)
+    stress.add_argument("--runs", type=positive_int, default=15)
+    stress.add_argument("--json", action="store_true")
+    stress.set_defaults(run=flake_stress)
+
+    args = parser.parse_args()
+    return args.run(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

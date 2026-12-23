@@ -149,7 +149,7 @@ def bwrap_usable() -> bool:
     if not shutil.which("bwrap"):
         return False
     try:
-        return subprocess.run(["bwrap", "--ro-bind", "/", "/", "--unshare-net", "--unshare-pid", "true"],
+        return subprocess.run(["bwrap", "--die-with-parent", "--ro-bind", "/", "/", "--unshare-net", "--unshare-pid", "true"],
                               capture_output=True, timeout=20).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False

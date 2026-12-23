@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """aq-context-packet -- deterministic context packet (<= 2,500 est. tokens) for a local model.
 
-  aq-context-packet FILE [FILE ...] [-s SYMBOL ...] [--max-tokens N] [--json]
+  aq-context-packet [FILE ...] [-s SYMBOL ...] [--max-tokens N] [--json]
+                    [--diff-file PATH] [--invariants-file PATH] [--enforce-quotas]
 
 Python files are parsed with `ast`: target symbol bodies in full, signatures + line ranges for the rest.
 Other languages fall back to plain line ranges. Direct callers/callees come from aq-graph-query when a
 graph exists and answers within the timeout; otherwise the header says why it was skipped.
 Over the cap: bodies degrade to signatures + line ranges ("degraded": true); if the requested target
-itself cannot fit, exit 1 (refuse). Tokens are estimated as chars/4. Output carries no timestamps.
+itself cannot fit, exit 1 (refuse). Quota enforcement reserves output headroom and refuses
+oversized diffs and invariants. Tokens are estimated as chars/4 of the rendered text.
 """
 try:  # aq-usage-hook
     import importlib.util as _aqu, os as _aqo
@@ -96,7 +98,7 @@ def _graph(symbols):
     return "used", res
 
 
-def build(files, wanted, max_tokens):
+def build(files, wanted, max_tokens, *, attachments=None, enforce_quotas=False):
     """Build the packet dict; degrade in steps; raise Refuse if the target cannot fit."""
     entries = []
     for f in sorted(set(files)):
@@ -144,11 +146,37 @@ def build(files, wanted, max_tokens):
                      "omitted_signatures": 0},
           "files": entries, "graph": graph}
 
+    attachments = attachments or {}
+    pk.update(attachments)
+    budgets = {
+        "invariants": max_tokens * 15 // 100,
+        "symbol_graph": max_tokens * 25 // 100,
+        "diff": max_tokens * 45 // 100,
+        "output_headroom": (max_tokens * 15 + 99) // 100,
+    }
+    attachment_tokens = {name: est_tokens(render_attachment(name, attachments[name]))
+                         if name in attachments else 0 for name in ("invariants", "diff")}
+    if enforce_quotas:
+        for name, estimate in attachment_tokens.items():
+            if estimate > budgets[name]:
+                raise Refuse(f"{name} requires {estimate} estimated tokens and exceeds its "
+                             f"{budgets[name]}-token budget")
+    input_cap = max_tokens - budgets["output_headroom"] if enforce_quotas else max_tokens
+
     def fits():
+        symbol_tokens = est_tokens(render_symbols(pk))
         pk["header"]["token_estimate"] = est_tokens(render(pk))
         # token_estimate digits change the length; re-measure once to settle
         pk["header"]["token_estimate"] = est_tokens(render(pk))
-        return pk["header"]["token_estimate"] <= max_tokens
+        estimate = pk["header"]["token_estimate"]
+        if attachments or enforce_quotas:
+            pk["quotas"] = {
+                "enforced": enforce_quotas,
+                "budgets": budgets,
+                "estimated_tokens": {**attachment_tokens, "symbol_graph": symbol_tokens},
+                "headroom": max_tokens - estimate,
+            }
+        return estimate <= input_cap and (not enforce_quotas or symbol_tokens <= budgets["symbol_graph"])
 
     if fits():
         return pk
@@ -168,6 +196,9 @@ def build(files, wanted, max_tokens):
     pk["graph"] = {}
     if fits():
         return pk
+    if enforce_quotas:
+        raise Refuse(f"target does not fit within the {budgets['symbol_graph']}-token symbol/graph "
+                     f"budget and {input_cap}-token input limit even as signatures")
     raise Refuse(f"target does not fit in {max_tokens} tokens even as signatures (estimate "
                  f"{pk['header']['token_estimate']})")
 
@@ -183,7 +214,19 @@ def render(pk) -> str:
     h = pk["header"]
     out = [f"# context-packet graph={h['graph']} max_tokens={h['max_tokens']} "
            f"tokens~{h['token_estimate']} degraded={str(h['degraded']).lower()} "
-           f"omitted_signatures={h['omitted_signatures']}"]
+           f"omitted_signatures={h['omitted_signatures']}\n"]
+    for name in ("invariants", "diff"):
+        if name in pk:
+            out.append(render_attachment(name, pk[name]))
+    return "".join(out) + render_symbols(pk)
+
+
+def render_attachment(name, content):
+    return f"## {name.capitalize()}\n{content}" + ("" if content.endswith("\n") else "\n")
+
+
+def render_symbols(pk):
+    out = []
     for e in pk["files"]:
         out.append(f"## {e['file']} ({e['lang']})")
         for t in e["targets"]:
@@ -198,20 +241,31 @@ def render(pk) -> str:
             out.append("### other symbols")
             for o in e["others"]:
                 out.append(f"{o['sig']}  # [{o['lines'][0]}-{o['lines'][1]}]")
-    return "\n".join(out) + "\n"
+    return "".join(line + "\n" for line in out)
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    ap.add_argument("files", nargs="+")
+    ap.add_argument("files", nargs="*")
     ap.add_argument("-s", "--symbol", action="append", default=[], help="target symbol (repeatable)")
     ap.add_argument("--max-tokens", type=int, default=MAX_TOKENS)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--diff-file", type=Path, help="file containing the unified diff")
+    ap.add_argument("--invariants-file", type=Path, help="file containing review invariants")
+    ap.add_argument("--enforce-quotas", action="store_true", help="enforce per-section token budgets")
     a = ap.parse_args(argv)
-    cap = min(a.max_tokens, MAX_TOKENS)
+    if not (a.files or a.diff_file or a.invariants_file):
+        ap.error("provide at least one source file, --diff-file or --invariants-file")
+    if a.max_tokens <= 0:
+        ap.error("--max-tokens must be positive")
+    cap = a.max_tokens if a.enforce_quotas else min(a.max_tokens, MAX_TOKENS)
     try:
-        pk = build(a.files, sorted(set(a.symbol)), cap)
-    except Refuse as ex:
+        attachments = {name: path.read_text(encoding="utf-8")
+                       for name, path in (("diff", a.diff_file), ("invariants", a.invariants_file))
+                       if path is not None}
+        pk = build(a.files, sorted(set(a.symbol)), cap,
+                   attachments=attachments, enforce_quotas=a.enforce_quotas)
+    except (Refuse, OSError, UnicodeError) as ex:
         print(f"aq-context-packet: refused: {ex}", file=sys.stderr)
         return 1
     if a.json:

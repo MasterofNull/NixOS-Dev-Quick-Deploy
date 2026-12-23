@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import tempfile
 import unittest
@@ -28,8 +29,8 @@ import jsonschema
 
 # Locate repo root relative to this test file
 _REPO = Path(__file__).resolve().parents[2]
-if str(_REPO) not in sys.path:
-    sys.path.insert(0, str(_REPO))
+# Unconditional: an inherited PYTHONPATH may list another checkout ahead of this one.
+sys.path.insert(0, str(_REPO))
 
 FORBIDDEN_MODULES = [
     "subprocess",
@@ -388,6 +389,8 @@ class TestNetworkDnsPolicyN1(unittest.TestCase):
         ok = self.ndp.publish_health(health_data, health_path=self.health_path, lock_path=self.lock_path)
         self.assertTrue(ok)
         self.assertTrue(self.health_path.exists())
+        # The dashboard reads this projection as an unprivileged user.
+        self.assertEqual(stat.S_IMODE(self.health_path.stat().st_mode), 0o644)
 
         # Read back
         read_back = self.ndp.read_health(self.health_path)

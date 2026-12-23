@@ -689,6 +689,7 @@ jobs:
             --only delegate-to-claude-lifecycle-test \
             --only qa-provider-probe-lifecycle-test \
             --only tier0-qa-admission-test \
+            --only quick-deploy-fresh-bootstrap-test \
             --only mcp-integrity-unit-path-test \
             --only sweep-dashboard-test \
             --only tests-misc-i-m \
@@ -740,6 +741,7 @@ jobs:
             --only tests-context \
             --only tests-delegate \
             --only tests-factory \
+            --only ratchet-calibration-gate \
             --only tests-local \
             --only tests-misc-s-z
 
@@ -759,6 +761,7 @@ jobs:
             --only gemini-model-guard-tests \
             --only lean-ctx-shell-security \
             --only rea-sandbox-tests \
+            --only sandbox-process-hygiene-tests \
             --only intelligence-classifier-tests \
             --only dispatch-preflight-tests \
             --only service-manager-sudo-commands-test \

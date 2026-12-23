@@ -11,6 +11,7 @@ in {
   config = lib.mkIf (cfg.profile == "ai-dev") {
     # ── Role Activation ─────────────────────────────────────────────────────────
     mySystem.roles.aiStack.enable = lib.mkDefault true;
+    mySystem.roles.server.enable = lib.mkDefault false;
     mySystem.roles.cppDev.enable = lib.mkDefault true;
     mySystem.roles.virtualization.enable = lib.mkDefault true;
     mySystem.roles.gaming.enable = lib.mkDefault false;
@@ -23,6 +24,8 @@ in {
     # Owner 2026-12-09: polyglot Tier-1 LSPs/formatters resident for all agent lanes.
     mySystem.roles.agenticToolchain.profiles = lib.mkDefault ["rust" "polyglot"];
     mySystem.mcpServers.enable = lib.mkDefault true;
+    mySystem.mcpServers.repoPath =
+      lib.mkDefault "/home/${cfg.primaryUser}/Documents/NixOS-Dev-Quick-Deploy";
     # Owner 2026-11-18: lean-ctx logs and compresses but never blocks harness tools.
     mySystem.leanCtx.shellSecurity = lib.mkDefault "warn";
     mySystem.monitoring.enable = lib.mkDefault true;
@@ -34,7 +37,116 @@ in {
     mySystem.deployment.mainSync.enable = lib.mkDefault true;
     mySystem.deployment.ledgerSync.enable = lib.mkDefault true;
     mySystem.localhostIsolation.enable = lib.mkDefault true;
-    mySystem.aiStack.switchboard.enable = lib.mkDefault true;
+    # Enabled 2026-12-18 (26.11 bring-up): passive DNS/network health projection ON; mode stays legacy (never changes DNS).
+    mySystem.networkPolicyObservability.enable = lib.mkDefault true;
+    mySystem.aiStack.backend = lib.mkDefault "llamacpp";
+    mySystem.aiStack.acceleration = lib.mkDefault "auto";
+    mySystem.aiStack.switchboard = {
+      enable = lib.mkDefault true;
+      localConcurrency = lib.mkDefault 4;
+      reservedSlots = lib.mkDefault 1;
+      inactivityTimeoutSeconds = lib.mkDefault 600;
+      maxTotalTimeoutSeconds = lib.mkDefault 7200;
+      rateLimitDelegateRpm = lib.mkDefault 5;
+      rateLimitResearchRpm = lib.mkDefault 10;
+      continueLocal = {
+        # Increased limits for high-end interactive use.
+        maxInputTokens = lib.mkDefault 4000;
+        maxMessages = lib.mkDefault 12;
+      };
+    };
+    mySystem.aiStack.llamaCpp = {
+      # Qwen3.6-35B-A3B-MTP Q5_K_S (~24.5GB): 35B total / 3B active MoE with MTP
+      # draft heads (matches --spec-type draft-mtp for speculative decoding). Chosen
+      # over the smaller gemma4-e4b for capability; the A3B MoE keeps it fast despite
+      # 35B total. Roadmap: move to Qwen3.8-35B once its GGUF lands.
+      activeModel = lib.mkDefault "qwen3.6-35b-mtp-q5";
+      inferenceTimeoutSeconds = lib.mkDefault 3600;
+      # Q5_K_S (~24.5GB) on 27GB RAM is tight: model + KV + OS/services must fit.
+      # 8192 is the proven ctx for the 35B (KV ~1GB at q8_0+flash-attn); the prior
+      # 16384 was sized for the ~3GB gemma. Raising ctx requires first freeing RAM
+      # (trim always-on observability) — deferred to a MEASURED follow-up, not
+      # bundled onto an unvalidated 24.5GB load.
+      ctxSize = lib.mkDefault 8192;
+      extraArgs = lib.mkDefault [
+        "--timeout"
+        "3600"
+        "--parallel"
+        "2"
+        "--batch-size"
+        "512"
+        "--ubatch-size"
+        "256"
+        "--threads"
+        "8"
+        "--threads-batch"
+        "8"
+        "--flash-attn"
+        "on"
+        "--cache-type-k"
+        "q8_0"
+        "--cache-type-v"
+        "q8_0"
+        "--prompt-cache-capacity"
+        "3"
+      ];
+    };
+
+    mySystem.aiStack.embeddingServer = {
+      enable = lib.mkDefault true;
+      activeModel = lib.mkDefault "bge-m3";
+      extraArgs = lib.mkDefault [
+        "--threads"
+        "4"
+        "--batch-size"
+        "2048"
+        "--flash-attn"
+        "on"
+      ];
+    };
+
+    mySystem.aiStack.ui.enable = lib.mkDefault true;
+    mySystem.aiStack.vectorDb.enable = lib.mkDefault true;
+    mySystem.aiStack.listenOnLan = lib.mkDefault false;
+    # Wave 6-8b loopback event bus, durable workflow, sandboxed defensive ARTEX, and OpenClaw ON by default for ai-dev
+    mySystem.aiStack.nats.enable = lib.mkDefault true;
+    mySystem.aiStack.temporal.enable = lib.mkDefault true;
+    mySystem.aiStack.artex.enable = lib.mkDefault true;
+    mySystem.aiStack.openclaw.enable = lib.mkDefault true;
+    mySystem.aiStack.containerRuntime.enable = lib.mkDefault true;
+    mySystem.aiStack.litellm.enable = lib.mkDefault true;
+    mySystem.aiStack.factoryRunner.enable = lib.mkDefault true;
+    mySystem.aiStack.gameDevCell.enable = lib.mkDefault true;
+    mySystem.aiStack.computeFabric.enable = lib.mkDefault true;
+
+    mySystem.secrets.enable = lib.mkDefault true;
+    mySystem.secrets.sopsFile =
+      lib.mkDefault "/home/${cfg.primaryUser}/.local/share/nixos-quick-deploy/secrets/${cfg.hostName}/secrets.sops.yaml";
+    mySystem.secrets.ageKeyFile =
+      lib.mkDefault "/home/${cfg.primaryUser}/.config/sops/age/keys.txt";
+
+    # Phase 63.5 — AI stack state paths under /persist (impermanence).
+    # Only active when mySystem.aiStack.impermanence.enable = true AND
+    # the impermanence NixOS module is available in the flake inputs.
+    # /persist must be a mounted filesystem before nixos-rebuild switch.
+    environment.persistence = lib.mkIf cfg.aiStack.impermanence.enable {
+      "${cfg.aiStack.impermanence.persistPath}" = {
+        hideMounts = true;
+        directories = [
+          "/var/lib/ai-stack"
+          "/var/lib/nixos-system-dashboard"
+          "/var/lib/qdrant"
+          "/var/lib/redis-ai"
+        ];
+        users.${cfg.primaryUser} = {
+          directories = [
+            ".config/Continue"
+            ".local/share/nixos-system-dashboard"
+          ];
+        };
+      };
+    };
+
     # agent-auth AUTH-S2: shadow-only (never blocks); expiry is a runtime health signal.
     mySystem.aiStack.agentAuth.mode = lib.mkDefault "shadow";
     mySystem.aiStack.agentAuth.shadowUntil = lib.mkDefault "2026-12-15";

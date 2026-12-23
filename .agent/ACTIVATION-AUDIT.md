@@ -57,6 +57,11 @@ implementation and independent review. Runtime activation/system rebuild are out
 and deferred as of 2026-10-11; current workflow reserves systemctl/rebuild to the owner. No E2E
 activation evidence or release-wide acceptance is recorded here.
 
+Update 2026-12-18: the CLI is packaged and the ai-dev profile now enables
+`networkPolicyObservability` (observe only, no policy enforcement). Pending owner rebuild, then
+validation by a network event or `sudo aq-network-policy observe`, and a dashboard read of
+`/run/aq-network-policy/health.json`. Not attested live yet.
+
 ## Multi-agent / fan-out / delegation domain (2026-07-09 audit)
 Applied the same lens to the flat-collaborative-factory (F1/F2/F3) work. Findings:
 
@@ -856,3 +861,16 @@ Existing live QA path; repaired producer and full regression suite pass, indepen
 | Shared embedding instance (bge-m3 :8081) | already consumed by switchboard EMBEDDING_URL, AIDB/hybrid EMBEDDING_SERVICE_URL; now hash-pinned + MemoryMax 1536M | already ON | consumer test hits `/v1/embeddings` via switchboard path | existing `llama-cpp-embed` Prometheus job | `embeddingServer.enable`; `aqDecide.embedder` asserted off (no second process) |
 
 Evidence: docs/harness-first/evidence/2026-12-03-small-resident-embedder.md. The prior DEFERRED row (2026-07-09 SMALL_RESIDENT deploy) is superseded by this slice once the owner rebuilds.
+
+### 2026-12-21 — SOTA 20-Layer Factory & Wave 1–10 Ecosystem Activation (`integrate/sota-20-layer-factory-wave4`)
+
+| Feature | 1. Integrated | 2. Turned ON | 3. Validated (E2E) | 4. Observable (`aq-qa` + UI) | 5. Intervenable | 6. PM-tracked |
+|---|---|---|---|---|---|---|
+| `ai-nats` (`:4222`) | `nix/modules/services/nats.nix` imported in `ai-dev.nix` | ON by default (`ai-dev.nix`); live `active` on `hyperd` | `aq-qa` `74.1` live pub/sub round-trip PASS (`MSG aq.qa.phase74`) | `aq-qa` `74.1` + `#factory-scorecard-card` (`fs-eco-bus`) | `systemctl stop/restart ai-nats` + `mySystem.aiStack.nats.enable` | `check-pm-tracker` PASS |
+| `ai-temporal` (`:7233`) | `nix/modules/services/temporal.nix` imported in `ai-dev.nix` | ON by default (`ai-dev.nix`); live `active` on `hyperd` | `aq-qa` `74.2` live `temporal operator namespace describe default` PASS | `aq-qa` `74.2` + `#factory-scorecard-card` (`fs-eco-bus`) | `temporal` CLI + `mySystem.aiStack.temporal.enable` | `check-pm-tracker` PASS |
+| `ai-artex` v0.7.2 (`:8097`) | `nix/pkgs/artex.nix` + `nix/modules/services/artex.nix` + PG peer auth | ON by default (`ai-dev.nix`); live `active` on `hyperd` | `aq-qa` `74.3` live `/api/health=200 {"ok":true}` & `/api/tasks=401` (fail-closed) PASS | `aq-qa` `74.3` + `#factory-scorecard-card` (`fs-eco-agents`) | `aq-halt` + `mySystem.aiStack.artex.enable` (loopback-only assertion) | `check-pm-tracker` PASS |
+| `ai-openclaw` v2026.12.17 (`:18789`) | `nix-openclaw` flake input + `nix/modules/services/openclaw.nix` | ON by default (`ai-dev.nix`); live `active` on `hyperd` | `aq-qa` `74.4` live loopback gateway HTTP 200 PASS | `aq-qa` `74.4` + `#factory-scorecard-card` (`fs-eco-agents`) | `openclaw` CLI + `mySystem.aiStack.openclaw.enable` | `check-pm-tracker` PASS |
+| `warp-terminal` + `warpdotdev` + Layer 12 proofs (`z3`, `lean4`, `tlaplus`) | `sota-factory-toolchain.nix` + `home.activation.aqWarpWorkflows` + `aq-proof-check` | ON by default; live on `PATH` | 7/7 `factory.yaml` workflows projected; `tlc` proved `AQHaltAndLease.tla` (52 states, 0 err); `aq-qa` `74.5` (`aq-factory-qa` 12/12 PASS) | `aq-qa` `74.5` + `#factory-scorecard-card` (`fs-eco-tools`) | `aq-warp-bridge` + `aq-proof-check` CLIs | `check-pm-tracker` PASS |
+| `ai-litellm` (`:4000`) | `nix/modules/services/litellm.nix` imported in `ai-stack.nix` | ON by default (`ai-dev.nix`); loopback-only `127.0.0.1:4000` | `aq-qa` `74.7` (`/health/liveliness=200`) — live-verified after rebuild | `aq-qa` `74.7` + systemd unit | `mySystem.aiStack.litellm.enable` | `check-pm-tracker` PASS |
+| `incus` + `podman` + `aq-container-run` + `kernel-hardening` | `nix/modules/services/container-runtime.nix` + `nix/modules/core/kernel-hardening.nix` | ON by default (`ai-dev.nix`); `incus-admin` group + 8 Hyper-NixOS sysctls | `aq-qa` `74.6` (fail-closed `/etc` mount block + `incus.service`) — live-verified after rebuild | `aq-qa` `74.6` + `aq-kernel-audit --live` | `mySystem.aiStack.containerRuntime.enable` / `enableIncus` | `check-pm-tracker` PASS |
+| `promptfoo` / `renovate` / `aqos-cosmic-iso` | Configs + `packages.<sys>.aqos-cosmic-iso` committed | Packages on `PATH`; `nix eval` ISO `drvPath` PASS | **STAGED (2026-12-21):** `promptfoo` runs on idle local slot / `hptower` AMD GPU; `renovate` activates on merge to `main`; ISO builds on `hptower` CPU | `aq-factory-qa` config checks PASS | CLI / `.github/renovate.json` | `check-pm-tracker` PASS |

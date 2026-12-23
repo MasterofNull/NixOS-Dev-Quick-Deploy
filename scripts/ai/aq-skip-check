@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Classify changed repository paths to determine whether LLM review can be skipped."""
+try:  # aq-usage-hook
+    import os as _aqo, sys as _aqs
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm; _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import os
+from pathlib import PurePosixPath
+import subprocess
+import sys
+
+
+CRITICAL_FILES = {
+    ".sops.yaml", "AGENTS.md", "CLAUDE.md",
+    ".agent/CODEX.md", ".agent/GEMINI.md", ".agent/LOCAL-AGENT.md",
+}
+CRITICAL_PREFIXES = (
+    "nix/modules/core/", "prompts/", "scripts/governance/",
+    "crates/contract-validator/", "contracts/",
+)
+FEATURE_PREFIXES = ("nix/", "ai-stack/", "dashboard/", "scripts/ai/", ".github/workflows/")
+ASSET_SUFFIXES = {
+    ".avif", ".bmp", ".gif", ".heic", ".ico", ".jpeg", ".jpg", ".png",
+    ".svg", ".tif", ".tiff", ".webp",
+    ".7z", ".a", ".bin", ".bz2", ".class", ".dll", ".dylib", ".exe",
+    ".flac", ".gguf", ".gz", ".jar", ".mp3", ".mp4", ".o", ".ogg", ".pdf",
+    ".pyc", ".so", ".tar", ".wasm", ".wav", ".webm", ".woff", ".woff2",
+    ".xz", ".zip", ".zst",
+}
+
+
+def skippable(path):
+    name = PurePosixPath(path).name
+    suffix = PurePosixPath(path).suffix.lower()
+    return (
+        path.startswith((".reports/", ".understand-anything/"))
+        or (path.startswith("docs/") and suffix == ".md")
+        or name.startswith("README")
+        or name == "package-lock.json"
+        or suffix == ".lock"
+        or suffix in ASSET_SUFFIXES
+    )
+
+
+def classify(paths):
+    paths = [path.removeprefix("./") for path in paths]
+    critical = sorted({path for path in paths
+                       if path in CRITICAL_FILES or path.startswith(CRITICAL_PREFIXES)})
+    if critical:
+        tier, reason = "T3_CRITICAL", "Changes touch critical paths"
+    elif not paths:
+        tier, reason = "SKIP", "No changed files"
+    elif all(map(skippable, paths)):
+        tier, reason = "SKIP", "Changes are limited to documentation, lockfiles, assets or generated artifacts"
+    elif any(path.startswith(FEATURE_PREFIXES) for path in paths):
+        tier, reason = "T2_FEATURE", "Changes touch feature paths"
+    else:
+        tier, reason = "T1_STANDARD", "Changes touch standard paths"
+    return {"tier": tier, "skip_llm_review": tier == "SKIP", "reason": reason,
+            "files_count": len(paths), "matched_t3_paths": critical}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--files", nargs="*", metavar="PATH")
+    source.add_argument("--staged", action="store_true")
+    source.add_argument("--base", metavar="REF")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    paths = args.files
+    if paths is None:
+        command = ["git", "diff", "--name-only", "--no-renames", "-z"]
+        try:
+            if args.base is not None:
+                ref = subprocess.check_output(
+                    ["git", "rev-parse", "--verify", "--end-of-options", args.base + "^{commit}"]
+                ).decode("ascii").strip()
+                command.append(ref)
+            if args.staged:
+                command.append("--staged")
+            raw = subprocess.check_output([*command, "--"])
+        except (OSError, subprocess.CalledProcessError) as exc:
+            print(f"aq-skip-check: could not read git diff: {exc}", file=sys.stderr)
+            return 1
+        paths = os.fsdecode(raw).split("\0")[:-1]
+    result = classify(paths)
+    print(json.dumps(result) if args.json else f"{result['tier']}: {result['reason']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

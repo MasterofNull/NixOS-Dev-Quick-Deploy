@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Export explicit Factory stage commands as Warp YAML workflows."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+
+import yaml
+
+try:  # aq-usage-hook
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+    import aq_usage
+
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+
+def stage_workflows(stages, parent=()):
+    if not isinstance(stages, dict):
+        raise ValueError("Factory stages must be a mapping")
+    for stage, spec in stages.items():
+        if not isinstance(stage, str) or not isinstance(spec, dict):
+            raise ValueError(f"Invalid stage: {stage!r}")
+        path = (*parent, stage)
+        name = " / ".join(path)
+        commands = spec.get("commands", [])
+        if "command" in spec:
+            if "commands" in spec:
+                raise ValueError(f"{name}: specify either command or commands")
+            commands = [spec["command"]]
+        if not isinstance(commands, list):
+            raise ValueError(f"{name}: commands must be a list")
+        if not commands and spec.get("worker") and spec.get("prompt"):
+            commands = [f"aq-agent-loop --stage {stage} --worker {spec['worker']}"]
+        for index, command in enumerate(commands, 1):
+            if not isinstance(command, str) or not command.strip():
+                raise ValueError(f"{name}: command {index} must be a nonempty string")
+            title = f"{name} ({index})" if len(commands) > 1 else name
+            yield {"name": title, "command": command}
+        yield from stage_workflows(spec.get("stages", {}), path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--factory", type=Path, default=Path("factory/factory.yaml"))
+    parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--json", action="store_true", help="Emit the export plan as JSON")
+    args = parser.parse_args()
+    try:
+        manifest = yaml.safe_load(args.factory.read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict):
+            raise ValueError("Factory manifest must be a mapping")
+        blueprint = manifest.get("blueprint", manifest)
+        if not isinstance(blueprint, dict) or "stages" not in blueprint:
+            raise ValueError("Factory manifest must define stages")
+        workflows = list(stage_workflows(blueprint["stages"]))
+        exports = [
+            {"path": str(args.out_dir / f"factory-{index:03}.yaml"), **workflow}
+            for index, workflow in enumerate(workflows, 1)
+        ]
+        if exports and not args.dry_run:
+            args.out_dir.mkdir(parents=True, exist_ok=True)
+            for export, workflow in zip(exports, workflows):
+                Path(export["path"]).write_text(
+                    yaml.safe_dump(workflow, sort_keys=False), encoding="utf-8"
+                )
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        parser.exit(1, f"{parser.prog}: {error}\n")
+    if args.json:
+        print(json.dumps({"dry_run": args.dry_run, "workflows": exports}))
+    else:
+        verb = "Would export" if args.dry_run else "Exported"
+        print(f"{verb} {len(exports)} workflow(s) to {args.out_dir}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

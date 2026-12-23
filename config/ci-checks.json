@@ -458,6 +458,18 @@
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },
     {
+      "id": "sandbox-process-hygiene-tests",
+      "cmd": "scripts/testing/test-sandbox-process-hygiene.py",
+      "paths": [
+        "scripts/**",
+        "nix/modules/services/mcp-servers.nix"
+      ],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#syntax"
+    },
+    {
       "id": "intelligence-classifier-tests",
       "cmd": "scripts/testing/test-intelligence-classifier.py",
       "paths": [
@@ -787,6 +799,20 @@
       "needs": [
         "bash",
         "node"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#syntax"
+    },
+    {
+      "id": "quick-deploy-fresh-bootstrap-test",
+      "cmd": "scripts/testing/test-quick-deploy-fresh-bootstrap.sh",
+      "paths": [
+        "nixos-quick-deploy.sh",
+        "nix/hosts/_example/**",
+        "scripts/testing/test-quick-deploy-fresh-bootstrap.sh",
+        "config/ci-checks.json"
+      ],
+      "needs": [
+        "bash"
       ],
       "ci_workflow": ".github/workflows/test.yml#syntax"
     },
@@ -1388,6 +1414,7 @@
       "cmd": "scripts/testing/run-test-group.py tests-factory",
       "paths": [
         "scripts/testing/run-test-group.py",
+        "scripts/testing/test-artex-audit.py",
         "scripts/testing/test-factory-cd-pack.py",
         "scripts/testing/test-factory-ci-pack.py",
         "scripts/testing/test-factory-gate-capability-manifest.py",
@@ -1402,7 +1429,9 @@
         "scripts/testing/test-factory-kit-k7.py",
         "scripts/testing/test-factory-kit-k8.py",
         "scripts/testing/test-factory-kit-k9.py",
-        "scripts/testing/test-factory-start-enforcement.py"
+        "scripts/testing/test-factory-start-enforcement.py",
+        "scripts/ai/aq-model-ab-bench",
+        "scripts/testing/test-model-ab-bench.py"
       ],
       "needs": [
         "python3",
@@ -1410,6 +1439,7 @@
       ],
       "ci_workflow": ".github/workflows/test.yml#syntax",
       "tests": [
+        "scripts/testing/test-artex-audit.py",
         "scripts/testing/test-factory-cd-pack.py",
         "scripts/testing/test-factory-ci-pack.py",
         "scripts/testing/test-factory-gate-capability-manifest.py",
@@ -1424,7 +1454,32 @@
         "scripts/testing/test-factory-kit-k7.py",
         "scripts/testing/test-factory-kit-k8.py",
         "scripts/testing/test-factory-kit-k9.py",
-        "scripts/testing/test-factory-start-enforcement.py"
+        "scripts/testing/test-factory-start-enforcement.py",
+        "scripts/testing/test-aq-skip-check-and-context-quotas.py",
+        "scripts/testing/test-dashboard-factory-scorecard.py",
+        "scripts/testing/test-hermetic-double-build-and-flake-stress.py",
+        "scripts/testing/test-local-training-loop-abstain-floor.py",
+        "scripts/testing/test-model-ab-bench.py",
+        "scripts/testing/test-multi-probe-judge.py",
+        "scripts/testing/test-net-audit.py",
+        "scripts/testing/test-open-factory-spec-layout.py",
+        "scripts/testing/test-pending-update-reaper.py",
+        "scripts/testing/test-ratchet-and-calibration.py",
+        "scripts/testing/test-s5-sandbox-sanitizer-halt.py",
+        "scripts/testing/test-semgrep-taint-rules.py",
+        "scripts/testing/test-factory-init.py",
+        "scripts/testing/test-proof-check.py",
+        "scripts/testing/test-review-mint.py",
+        "scripts/testing/test-kernel-audit-and-dep-freshness.py",
+        "scripts/testing/test-pi-roam-parity.py",
+        "scripts/testing/test-arena-eval.py",
+        "scripts/testing/test-commons-export.py",
+        "scripts/testing/test-wave6a-promptfoo-renovate-warp.py",
+        "scripts/testing/test-wave6b-tla-and-nats.py",
+        "scripts/testing/test-wave6c-deploy-and-cosmic-iso.py",
+        "scripts/testing/test-wave7a-artex-module.py",
+        "scripts/testing/test-factory-service-coverage.py",
+        "scripts/testing/test-wave7c-litellm-temporal.py"
       ]
     },
     {
@@ -2927,6 +2982,19 @@
         "jq"
       ],
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "ratchet-calibration-gate",
+      "cmd": "scripts/governance/check-ratchet-baseline.py --calibrate tests/calibration/poisoned-prs.json",
+      "paths": [
+        "scripts/governance/check-ratchet-baseline.py",
+        "tests/calibration/poisoned-prs.json",
+        "config/.ratchet-baseline.json"
+      ],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     }
   ],
   "ci_exempt": [
@@ -3122,7 +3190,7 @@
     {
       "script": "scripts/testing/test-agent-status-integration.py",
       "class": "known-failing",
-      "reason": "fails on main (rc=1): ❌ Some tests failed, tracked in backlog"
+      "reason": "fails on main (rc=1): \u274c Some tests failed, tracked in backlog"
     },
     {
       "script": "scripts/testing/test-ai-coordinator.py",
@@ -3132,7 +3200,7 @@
     {
       "script": "scripts/testing/test-ai-insights-dashboard.py",
       "class": "live-service",
-      "reason": "host-only: needs a live local service (switchboard/dashboard/coordinator/AIDB); last output: ✗ 11 test(s) FAILED"
+      "reason": "host-only: needs a live local service (switchboard/dashboard/coordinator/AIDB); last output: \u2717 11 test(s) FAILED"
     },
     {
       "script": "scripts/testing/test-ai-insights-roadmap-surfaces.py",
@@ -3142,7 +3210,7 @@
     {
       "script": "scripts/testing/test-ai-service-health-monitoring.py",
       "class": "live-service",
-      "reason": "host-only: needs a live local service (switchboard/dashboard/coordinator/AIDB); last output: ✗ 11 test(s) FAILED"
+      "reason": "host-only: needs a live local service (switchboard/dashboard/coordinator/AIDB); last output: \u2717 11 test(s) FAILED"
     },
     {
       "script": "scripts/testing/test-ai-stack-health.sh",
@@ -3207,7 +3275,7 @@
     {
       "script": "scripts/testing/test-chat-intent.py",
       "class": "known-failing",
-      "reason": "fails on main (rc=1): FAIL  single word 'hello' → agentic (conservative default), tracked in backlog"
+      "reason": "fails on main (rc=1): FAIL  single word 'hello' \u2192 agentic (conservative default), tracked in backlog"
     },
     {
       "script": "scripts/testing/test-check-mcp-health-defaults.sh",
@@ -3412,7 +3480,7 @@
     {
       "script": "scripts/testing/test-llm-router-integration.py",
       "class": "known-failing",
-      "reason": "known-failing (2026-11-07): imports and config now load (path + AI_STRICT_ENV fixed), but the script only prints PASS/FAIL and exits 0, so it cannot gate; the script now exits 1 on a routing mismatch and writes its metrics DB to a temp dir; its Test 2 expects a 'free' tier for 'implement a new REST API endpoint' while the router now returns local (visible '✗ FAIL'). Needs a routing-policy decision, then conversion to real asserts"
+      "reason": "known-failing (2026-11-07): imports and config now load (path + AI_STRICT_ENV fixed), but the script only prints PASS/FAIL and exits 0, so it cannot gate; the script now exits 1 on a routing mismatch and writes its metrics DB to a temp dir; its Test 2 expects a 'free' tier for 'implement a new REST API endpoint' while the router now returns local (visible '\u2717 FAIL'). Needs a routing-policy decision, then conversion to real asserts"
     },
     {
       "script": "scripts/testing/test-local-agent-offline-resilience.py",
@@ -3542,6 +3610,11 @@
       "script": "scripts/testing/test-workflow-deviation-broker.py",
       "class": "slow",
       "reason": "slow: exceeds the 120s timeout"
+    },
+    {
+      "script": "scripts/testing/test-sota-factory-toolchain-eval.sh",
+      "class": "slow",
+      "reason": "runs nix eval over nixosConfigurations.hyperd-ai-dev; covered by Nix Build / Flake Validation"
     }
   ]
 }

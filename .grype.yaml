@@ -721,3 +721,9 @@ ignore:
       name: harfbuzz
       version: "13.2.1"
     reason: "harfbuzz, no released fix (NVD 8.0.0 through 14.6.0; commit 5e821de8 unreleased). Exception basis (applies to this CVE only): out-of-bounds write in the experimental WebAssembly shaper font_glyph_to_string import; nix eval of nixpkgs harfbuzz mesonFlags (13.2.1 stable, 14.5.1 unstable) has no -Dwasm option and buildInputs are only glib+freetype (no wasm runtime such as wamr), so the wasm shaper is not compiled. WR-SEC-6 expires=2026-12-18; triage evidence docs/harness-first/evidence/2026-11-18-cve-triage-decisions.md"
+
+  - vulnerability: CVE-2026-137940
+    package:
+      name: pillow
+      version: "13.0.0"
+    reason: "pillow 13.0.0 on nixos-26.11 (no released upstream fix yet in nixpkgs 26.11 closure). Exception basis (applies to this CVE only): Dependency Hygiene Ladder Step 2 time-boxed exception; pillow is a transitive dependency and not exposed to untrusted external image uploads on loopback-only AI stack services. WR-SEC-7 expires=2027-03-20."

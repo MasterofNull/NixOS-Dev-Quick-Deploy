@@ -15,12 +15,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any, Dict, List, Optional, Set
+from typing import Any
 
 logger = logging.getLogger("hybrid-coordinator")
 
 # Module-level references — injected via init()
-_aidb_client: Optional[Any] = None
+_aidb_client: Any | None = None
 _aidb_key: str = ""
 
 GRAPH_PROJECT = "knowledge-graph"
@@ -39,8 +39,13 @@ def init(aidb_client: Any, aidb_api_key: str = "") -> None:
 # ---------------------------------------------------------------------------
 
 
-async def _vector_search(query: str, top_k: int) -> List[Dict[str, Any]]:
-    """Vector search in AIDB knowledge-graph project."""
+async def _vector_search(
+    query: str, top_k: int, failures: list[str] | None = None
+) -> list[dict[str, Any]]:
+    """Vector search in AIDB knowledge-graph project.
+
+    A failed search returns [] like an empty one, so the reason goes in `failures`.
+    """
     if _aidb_client is None:
         return []
     try:
@@ -52,14 +57,18 @@ async def _vector_search(query: str, top_k: int) -> List[Dict[str, Any]]:
         if resp.status_code == 200:
             data = resp.json()
             return data.get("results", [])
+        reason = f"http_{resp.status_code}"
     except Exception as exc:
         logger.debug("graph_search._vector_search error: %s", exc)
+        reason = type(exc).__name__
+    if failures is not None:
+        failures.append(reason)
     return []
 
 
-def _extract_entities(results: List[Dict[str, Any]]) -> Set[str]:
+def _extract_entities(results: list[dict[str, Any]]) -> set[str]:
     """Extract subject and object entities from triple results."""
-    entities: Set[str] = set()
+    entities: set[str] = set()
     for r in results:
         meta = r.get("metadata", {})
         subj = (meta.get("subject") or "").strip()
@@ -71,7 +80,7 @@ def _extract_entities(results: List[Dict[str, Any]]) -> Set[str]:
     return entities
 
 
-async def graph_search(query: str, depth: int = 2, top_k: int = 5) -> Dict[str, Any]:
+async def graph_search(query: str, depth: int = 2, top_k: int = 5) -> dict[str, Any]:
     """
     BFS-2 graph hop search.
 
@@ -79,6 +88,9 @@ async def graph_search(query: str, depth: int = 2, top_k: int = 5) -> Dict[str, 
     2. Depth-1: for each entity in seed results, vector search that entity name
     3. Depth-2: for each entity in depth-1 results, vector search that entity name
     4. Merge and deduplicate all results
+
+    The result carries "degraded" when any search failed or timed out, so callers
+    can tell a backend fault from a query with no matches.
     """
     t0 = time.monotonic()
     query = str(query or "").strip()[:500]
@@ -90,13 +102,14 @@ async def graph_search(query: str, depth: int = 2, top_k: int = 5) -> Dict[str, 
     if not query:
         return {"results": [], "entity_count": 0, "hop_depth": 0, "latency_ms": 0, "error": "empty_query"}
 
+    failures: list[str] = []
     try:
         async with asyncio.timeout(GRAPH_TIMEOUT_S):
             # Seed search
-            seed_results = await _vector_search(query, top_k)
-            seen_keys: Set[str] = {r.get("id", r.get("relative_path", "")) for r in seed_results}
+            seed_results = await _vector_search(query, top_k, failures)
+            seen_keys: set[str] = {r.get("id", r.get("relative_path", "")) for r in seed_results}
             all_results = list(seed_results)
-            all_entities: Set[str] = _extract_entities(seed_results)
+            all_entities: set[str] = _extract_entities(seed_results)
 
             # BFS expansion at each depth
             frontier_entities = set(all_entities)
@@ -104,10 +117,10 @@ async def graph_search(query: str, depth: int = 2, top_k: int = 5) -> Dict[str, 
                 if not frontier_entities:
                     break
                 hop_results_lists = await asyncio.gather(
-                    *[_vector_search(entity, top_k=3) for entity in list(frontier_entities)[:8]],
+                    *[_vector_search(entity, 3, failures) for entity in list(frontier_entities)[:8]],
                     return_exceptions=True,
                 )
-                new_entities: Set[str] = set()
+                new_entities: set[str] = set()
                 for hop_results in hop_results_lists:
                     if isinstance(hop_results, Exception):
                         continue
@@ -126,15 +139,22 @@ async def graph_search(query: str, depth: int = 2, top_k: int = 5) -> Dict[str, 
     except TimeoutError:
         all_results = []
         all_entities = set()
-        logger.debug("graph_search timeout query=%r depth=%s top_k=%s", query[:80], depth, top_k)
+        failures.append("timeout")
 
     latency_ms = int((time.monotonic() - t0) * 1000)
-    return {
+    result: dict[str, Any] = {
         "results": all_results[:top_k * (depth + 1)],
         "entity_count": len(all_entities),
         "hop_depth": depth,
         "latency_ms": latency_ms,
     }
+    if failures:
+        result["degraded"] = ",".join(sorted(set(failures)))
+        logger.warning(
+            "graph_search degraded reason=%s failed_searches=%d results=%d depth=%s latency_ms=%d",
+            result["degraded"], len(failures), len(result["results"]), depth, latency_ms,
+        )
+    return result
 
 
 # ---------------------------------------------------------------------------

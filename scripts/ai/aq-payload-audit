@@ -654,6 +654,39 @@ def check_rounds_shared_flag(repo: Path) -> list[Finding]:
     return findings
 
 
+def check_brief_lint(repo: Path, n: int = 20) -> list[Finding]:
+    """Lint the most recent n delegation briefs (zero tokens) and report totals and lean savings."""
+    prompts = repo / ".agents" / "delegation" / "prompts"
+    if not prompts.is_dir():
+        return []
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    try:
+        import brief_caps  # type: ignore
+    except ImportError:
+        return []
+    files = sorted((f for f in prompts.iterdir() if f.is_file() and f.suffix in (".md", ".txt")),
+                   key=lambda f: f.stat().st_mtime, reverse=True)[:n]
+    tokens = lean_tokens = 0
+    by_rule: dict = {}
+    for f in files:
+        text = read_file_text(f) or ""
+        tokens += brief_caps.est_tokens(text)
+        lean_tokens += brief_caps.est_tokens(brief_caps.lean_brief(text))
+        for fd in brief_caps.lint_brief(text, "default"):
+            by_rule[fd.rule] = by_rule.get(fd.rule, 0) + 1
+    if not files:
+        return []
+    saved = tokens - lean_tokens
+    pct = (100 * saved // tokens) if tokens else 0
+    rules = ", ".join(f"{k}={v}" for k, v in sorted(by_rule.items())) or "none"
+    return [Finding(
+        lane="briefs", check_id="brief_lint", severity="low" if by_rule else "info",
+        measured=f"{len(files)} briefs, ~{tokens} est tokens; lean saves ~{saved} ({pct}%); findings: {rules}",
+        threshold="brief_caps.py lint rules LB001-LB006 (tier caps in config/brief-caps-tiers.json)",
+        evidence_path=str(prompts),
+        fix="python3 scripts/ai/lib/brief_caps.py lint <brief>; the delegate wrappers apply lean by default")]
+
+
 def run_all_checks(repo: Path, home: Path, days: int = 2) -> list[Finding]:
     """Run all checks."""
     all_findings = []
@@ -666,6 +699,7 @@ def run_all_checks(repo: Path, home: Path, days: int = 2) -> list[Finding]:
     all_findings.extend(check_codex_dispatch_history(repo, days))
     all_findings.extend(check_local_thinking_enabled(repo))
     all_findings.extend(check_rounds_shared_flag(repo))
+    all_findings.extend(check_brief_lint(repo))
     
     return all_findings
 

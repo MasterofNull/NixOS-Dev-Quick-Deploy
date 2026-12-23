@@ -1,0 +1,19 @@
+description: Local NixOS worker sandbox.
+platform:
+  os: linux
+  linux:
+    dockerImage: aqos-sandbox:local
+x-aqos:
+  backend: systemd-nspawn
+  rootfsSource: nixos
+  pullImages: false
+  requiredControls: [landlock, seccomp, nftables]
+  egress:
+    policy: default-deny
+    allow:
+      - service: switchboard
+        endpointEnv: SWITCHBOARD_URL
+        addressScope: loopback
+  secretMounts: []
+  deniedPaths: [/run/secrets]
+  failClosed: true

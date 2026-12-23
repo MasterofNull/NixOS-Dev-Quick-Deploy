@@ -311,6 +311,27 @@ variables:
     consumers: [switchboard]
     description: "Number of local inference slots reserved exclusively for high-priority interactive requests"
 
+  - canonical: SWB_SEMANTIC_L2_ENABLED
+    aliases: []
+    default: "false"
+    layer: python
+    consumers: [switchboard]
+    description: "Enable the semantic (embedding) L2 routing tier in the switchboard router"
+
+  - canonical: SWB_SEMANTIC_L2_SHADOW
+    aliases: []
+    default: "true"
+    layer: python
+    consumers: [switchboard]
+    description: "Run semantic L2 routing in shadow mode (log decisions, do not act on them)"
+
+  - canonical: EMBEDDING_MODEL
+    aliases: []
+    default: "semantic-similarity"
+    layer: python
+    consumers: [switchboard]
+    description: "Model name sent to the embeddings endpoint (EMBEDDING_URL) for switchboard semantic routing/pruning"
+
   - canonical: SWB_ACTIVE_TOOL_SCHEMA_LIMIT
     aliases: []
     default: "7"

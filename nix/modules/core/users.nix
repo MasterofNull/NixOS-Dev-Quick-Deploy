@@ -68,7 +68,7 @@ in {
     # 3. systemd.tmpfiles.rules — adjusts existing paths on every boot and
     #    on systemd-tmpfiles --create (independent of activation script ordering)
     system.activationScripts.aiStackHomeDirTraversal = {
-      deps = [ "users" ];
+      deps = ["users"];
       text = ''
         if [ -d /home/${config.mySystem.primaryUser} ]; then
           chmod o+x /home/${config.mySystem.primaryUser}

@@ -384,26 +384,7 @@ class MetricsCollector:
 
     def _get_agent_safety_signals(self) -> Dict[str, Any]:
         """Collect agent session bloat, orphan process health, and tool readiness."""
-        home = Path.home()
-        bloated_count = 0
-        max_mb = 0.0
-        codex_db = home / ".codex" / "state_5.sqlite"
-        if codex_db.is_file():
-            try:
-                import sqlite3
-                conn = sqlite3.connect(f"file:{codex_db}?mode=ro", uri=True)
-                cur = conn.cursor()
-                cur.execute("SELECT rollout_path FROM threads ORDER BY updated_at DESC LIMIT 5")
-                for (rp,) in cur.fetchall():
-                    p = Path(rp)
-                    if p.is_file():
-                        size_mb = p.stat().st_size / (1024 * 1024)
-                        max_mb = max(max_mb, size_mb)
-                        if size_mb > 2.5:
-                            bloated_count += 1
-                conn.close()
-            except Exception:
-                pass
+        session_safety = self._read_session_safety()
 
         orphans = 0
         try:
@@ -422,21 +403,42 @@ class MetricsCollector:
         except Exception:
             pass
 
+        if orphans or session_safety["safe"] is False:
+            overall = "warning"
+        else:
+            overall = "nominal" if session_safety["safe"] else "unavailable"
         return {
-            "session_safety": {
-                "safe": bloated_count == 0,
-                "bloated_sessions": bloated_count,
-                "max_session_mb": round(max_mb, 2),
-                "threshold_mb": 2.5,
-                "status": "nominal" if bloated_count == 0 else "bloat_warning",
-            },
+            "session_safety": session_safety,
             "process_watchdog": {
                 "clean": orphans == 0,
                 "orphaned_count": orphans,
                 "status": "clean" if orphans == 0 else "orphans_detected",
             },
-            "status": "nominal" if (bloated_count == 0 and orphans == 0) else "warning",
+            "status": overall,
         }
+
+    @staticmethod
+    def _read_session_safety() -> dict[str, Any]:
+        """Codex session sizes from the on-call daemon's snapshot; ~/.codex is outside this sandbox."""
+        sessions: dict[str, Any] = {}
+        try:
+            snapshot = json.loads(Path(os.environ["AQ_ONCALL_STATUS_FILE"]).read_text(encoding="utf-8"))
+            published = datetime.fromisoformat(snapshot["heartbeat"]["last_heartbeat"])
+            age_s = (datetime.now(published.tzinfo) - published).total_seconds()
+            if 0 <= age_s <= float(os.getenv("AQ_ONCALL_HEARTBEAT_STALE_S", "120")):
+                sessions = snapshot["codex_sessions"]
+                reason = sessions.get("reason")
+            else:
+                reason = "snapshot_stale"
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            sessions, reason = {}, "snapshot_unavailable"
+        if sessions.get("available") is not True:
+            return {"safe": None, "bloated_sessions": None, "max_session_mb": None,
+                    "threshold_mb": 2.5, "status": "unavailable", "reason": reason}
+        bloated = sessions["bloated_sessions"]
+        return {"safe": bloated == 0, "bloated_sessions": bloated,
+                "max_session_mb": sessions["max_session_mb"], "threshold_mb": sessions["threshold_mb"],
+                "status": "nominal" if bloated == 0 else "bloat_warning"}
 
     @staticmethod
     def _count_active_connections() -> int:

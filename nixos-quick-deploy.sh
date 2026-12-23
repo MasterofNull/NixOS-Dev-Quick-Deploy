@@ -36,6 +36,32 @@ if [[ -d /run/wrappers/bin ]]; then
   export PATH
 fi
 
+configure_nix_experimental_features() {
+  local line features=""
+  local feature_setting='^[[:blank:]]*(extra-)?experimental-features[[:blank:]]*=(.*)$'
+  while IFS= read -r line; do
+    line="${line%%#*}"
+    if [[ "$line" =~ $feature_setting ]]; then
+      if [[ -z "${BASH_REMATCH[1]}" ]]; then
+        features=""
+      fi
+      features+=" ${BASH_REMATCH[2]}"
+    fi
+  done <<< "${NIX_CONFIG:-}"
+
+  if [[ ! "$features" =~ (^|[[:space:]])nix-command([[:space:]]|$) ||
+        ! "$features" =~ (^|[[:space:]])flakes([[:space:]]|$) ]]; then
+    if [[ -n "${NIX_CONFIG:-}" ]]; then
+      NIX_CONFIG+=$'\nextra-experimental-features = nix-command flakes'
+    else
+      NIX_CONFIG='experimental-features = nix-command flakes'
+    fi
+  fi
+  export NIX_CONFIG
+}
+
+configure_nix_experimental_features
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -f "${SCRIPT_DIR}/flake.nix" && -d "${SCRIPT_DIR}/nix" ]]; then
   REPO_ROOT="${SCRIPT_DIR}"
@@ -69,6 +95,7 @@ RUN_READINESS_ANALYSIS=true
 RUN_AI_SECRETS_BOOTSTRAP=true
 FORCE_AI_SECRETS_BOOTSTRAP=false
 SKIP_MODEL_SELECTION="${SKIP_MODEL_SELECTION:-false}"
+SKIP_MODEL_DOWNLOAD="${SKIP_MODEL_DOWNLOAD:-false}"
 ENFORCE_PRE_DEPLOY_DRY_RUN=true
 ENFORCE_PRE_DEPLOY_HOME_DRY_RUN=true
 PRE_DEPLOY_PREFLIGHT_ONLY=false
@@ -97,7 +124,18 @@ ALLOW_GUI_SWITCH="${ALLOW_GUI_SWITCH:-true}"
 HOME_MANAGER_BACKUP_EXTENSION="${HOME_MANAGER_BACKUP_EXTENSION:-backup-$(date +%Y%m%d%H%M%S)}"
 REQUIRE_HOME_MANAGER_CLI="${REQUIRE_HOME_MANAGER_CLI:-false}"
 PREFER_NIX_RUN_HOME_MANAGER="${PREFER_NIX_RUN_HOME_MANAGER:-true}"
-HOME_MANAGER_NIX_RUN_REF="${HOME_MANAGER_NIX_RUN_REF:-github:nix-community/home-manager/release-25.11#home-manager}"
+resolve_home_manager_nix_run_ref() {
+  local hm_url=""
+  if [[ -f "${REPO_ROOT}/flake.nix" ]]; then
+    hm_url="$(sed -nE 's|.*"(github:nix-community/home-manager/[^"]+)".*|\1|p' "${REPO_ROOT}/flake.nix" | head -n 1)"
+  fi
+  if [[ -n "${hm_url}" ]]; then
+    printf '%s#home-manager\n' "${hm_url}"
+  else
+    printf '%s\n' "github:nix-community/home-manager/release-26.11#home-manager"
+  fi
+}
+HOME_MANAGER_NIX_RUN_REF="${HOME_MANAGER_NIX_RUN_REF:-$(resolve_home_manager_nix_run_ref)}"
 AI_SECRETS_BOOTSTRAP_STATUS="not-evaluated"
 SUDO_KEEPALIVE_PID=""
 AI_STACK_DATA_DIR="${AI_STACK_DATA_DIR:-/var/lib/ai-stack}"
@@ -177,6 +215,7 @@ Options:
   --skip-flatpak-sync     Skip declarative Flatpak profile sync
   --skip-readiness-check  Skip bootstrap/deploy readiness analysis preflight
   --skip-model-selection  Keep current model selections; do not prompt in Phase 1
+  --skip-model-download   Skip Phase 1 and post-switch model downloads (use existing models)
   --skip-ai-secrets-bootstrap
                           Skip interactive AI stack secrets bootstrap prompt
   --ai-secrets-bootstrap  Enable interactive AI stack secrets bootstrap prompt
@@ -235,6 +274,7 @@ Environment overrides:
   PRECHECK_SHADOW_WITH_SUDO_PROMPT=false
                             Allow password prompt for /etc/shadow prechecks
   SKIP_MODEL_SELECTION=false
+  SKIP_MODEL_DOWNLOAD=false
                             Keep current model selections and skip the Phase 1
                             interactive prompt when set to true.
   MIN_ACTIVATION_MEM_AVAILABLE_MB=1024
@@ -254,7 +294,7 @@ Environment overrides:
                             Require home-manager command in PATH (disable fallback paths)
   PREFER_NIX_RUN_HOME_MANAGER=true
                             Try `nix run` home-manager before activation fallback when CLI missing
-  HOME_MANAGER_NIX_RUN_REF=github:nix-community/home-manager/release-25.11#home-manager
+  HOME_MANAGER_NIX_RUN_REF=github:nix-community/home-manager/release-26.11#home-manager
                             Flake ref used for nix-run Home Manager fallback
   POST_FLIGHT_MODE=declarative
                             Post-flight behavior: declarative|inline|both
@@ -1609,7 +1649,7 @@ resolve_host_from_flake_if_needed() {
 
 list_configuration_names() {
   local attrset="$1"
-  nix eval --json "${FLAKE_REF}#${attrset}" --apply 'x: builtins.attrNames x' 2>/dev/null \
+  nix --extra-experimental-features "nix-command flakes" eval --json "${FLAKE_REF}#${attrset}" --apply 'x: builtins.attrNames x' 2>/dev/null \
     | tr -d '[]\" ' | tr ',' ' '
 }
 
@@ -1622,7 +1662,7 @@ has_configuration_name() {
       ;;
     homeConfigurations)
       run_nix_eval_with_timeout \
-        nix eval --json \
+        nix --extra-experimental-features "nix-command flakes" eval --json \
         "${FLAKE_REF}#homeConfigurations.\"${target}\".activationPackage.type" \
         >/dev/null 2>&1
       ;;
@@ -2687,7 +2727,7 @@ verify_home_manager_cli_post_switch() {
   fi
 
   if [[ "${PREFER_NIX_RUN_HOME_MANAGER}" == "true" ]] && command -v nix >/dev/null 2>&1; then
-    if nix run --accept-flake-config "${HOME_MANAGER_NIX_RUN_REF}" -- --version >/dev/null 2>&1; then
+    if nix --extra-experimental-features "nix-command flakes" run --accept-flake-config "${HOME_MANAGER_NIX_RUN_REF}" -- --version >/dev/null 2>&1; then
       log "home-manager CLI is not in PATH yet. You can run it via: nix run --accept-flake-config ${HOME_MANAGER_NIX_RUN_REF} -- <args>"
       return 0
     fi
@@ -2710,7 +2750,7 @@ home_switch() {
   fi
 
   if [[ "${PREFER_NIX_RUN_HOME_MANAGER}" == "true" ]] && command -v nix >/dev/null 2>&1; then
-    if nix run --accept-flake-config "${HOME_MANAGER_NIX_RUN_REF}" -- switch -b "${HOME_MANAGER_BACKUP_EXTENSION}" --flake "${FLAKE_REF}#${hm_target}"; then
+    if nix --extra-experimental-features "nix-command flakes" run --accept-flake-config "${HOME_MANAGER_NIX_RUN_REF}" -- switch -b "${HOME_MANAGER_BACKUP_EXTENSION}" --flake "${FLAKE_REF}#${hm_target}"; then
       verify_home_manager_cli_post_switch
       return
     fi
@@ -2719,7 +2759,7 @@ home_switch() {
 
   local out_link
   out_link="/tmp/home-activation-${hm_target//[^a-zA-Z0-9_.-]/_}-$$"
-  nix build --out-link "$out_link" "${FLAKE_REF}#homeConfigurations.\"${hm_target}\".activationPackage"
+  nix --extra-experimental-features "nix-command flakes" build --out-link "$out_link" "${FLAKE_REF}#homeConfigurations.\"${hm_target}\".activationPackage"
   # home-manager CLI may be unavailable on fresh systems; mirror `-b <ext>` by
   # exporting HOME_MANAGER_BACKUP_EXT for direct activationPackage execution.
   HOME_MANAGER_BACKUP_EXT="${HOME_MANAGER_BACKUP_EXTENSION}" "${out_link}/activate"
@@ -2843,7 +2883,31 @@ EOF
   fi
 }
 
+ensure_new_host_scaffold() {
+  [[ "$HOST_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || die "Invalid hostname: ${HOST_NAME}"
+  local host_dir="${REPO_ROOT}/nix/hosts/${HOST_NAME}"
+  local example_dir="${REPO_ROOT}/nix/hosts/_example"
+  local hardware_source="${HOST_HARDWARE_CONFIG_SOURCE:-/etc/nixos/hardware-configuration.nix}"
+  local hardware_target="${host_dir}/hardware-configuration.nix"
+
+  [[ ! -e "${host_dir}/default.nix" && -f "${example_dir}/default.nix.sample" ]] || return 0
+  mkdir -p -- "$host_dir"
+  if [[ ! -e "${host_dir}/home.nix" && -f "${example_dir}/home.nix.sample" ]]; then
+    cp -- "${example_dir}/home.nix.sample" "${host_dir}/home.nix"
+  fi
+  if [[ ! -e "$hardware_target" && -f "$hardware_source" ]]; then
+    if [[ -r "$hardware_source" ]]; then
+      cp -- "$hardware_source" "$hardware_target"
+    else
+      run_privileged cp -- "$hardware_source" "$hardware_target"
+      run_privileged chown -- "$PRIMARY_USER" "$hardware_target"
+    fi
+  fi
+  cp -- "${example_dir}/default.nix.sample" "${host_dir}/default.nix"
+}
+
 run_discovery_step() {
+  ensure_new_host_scaffold
   if should_skip_discovery_by_cache; then
     log "Skipping hardware discovery (cache hit, TTL ${DISCOVERY_CACHE_TTL_SECONDS}s)"
     return 0
@@ -2965,6 +3029,38 @@ PYEOF
   mark_discovery_cache
 }
 
+bootstrap_preflight_tools_if_needed() {
+  [[ "${NIXOS_QUICK_DEPLOY_BOOTSTRAPPED:-}" != 1 ]] || return 0
+  local arg tool package
+  for arg in "$@"; do
+    case "$arg" in
+      --help|-h|--version|-V|version|--self-check|--list-phases|--run-privileged-helper)
+        return 0
+        ;;
+    esac
+  done
+  command -v nix >/dev/null 2>&1 || return 0
+
+  local -a missing=()
+  for tool in git jq curl python3 lspci lsusb dmidecode age-keygen sops; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      case "$tool" in
+        lspci) package=pciutils ;;
+        lsusb) package=usbutils ;;
+        age-keygen) package=age ;;
+        *) package="$tool" ;;
+      esac
+      missing+=("nixpkgs#${package}")
+    fi
+  done
+  if (( ${#missing[@]} > 0 )); then
+    export NIXOS_QUICK_DEPLOY_BOOTSTRAPPED=1
+    exec nix --extra-experimental-features "nix-command flakes" shell "${missing[@]}" --command "$0" "$@"
+  fi
+}
+
+bootstrap_preflight_tools_if_needed "$@"
+
 setup_ui
 
 while [[ $# -gt 0 ]]; do
@@ -3060,6 +3156,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-model-selection)
       SKIP_MODEL_SELECTION=true
+      shift
+      ;;
+    --skip-model-download)
+      SKIP_MODEL_DOWNLOAD=true
       shift
       ;;
     --skip-ai-secrets-bootstrap)
@@ -3511,57 +3611,75 @@ prompt_model_selection() {
   # ── Compare and decide what to download ──────────────────────────────────
   local download_chat=false
   local download_embed=false
+  local chat_file="" chat_dest="" embed_file="" embed_dest="" embed_alt=""
 
-  if [[ "$new_chat_key" != "$current_chat_key" ]]; then
-    if [[ -n "$new_chat_key" && "$new_chat_key" != "none" && "$new_chat_key" != "null" ]]; then
-      download_chat=true
-      log "→ Chat model changed: ${current_chat_key:-none} → $new_chat_key — will download"
-    else
-      log "  Chat model removed from config"
-    fi
-  else
-    # Same model — check if file is already on disk
-    local chat_info=""
-    if [[ -n "$new_chat_key" ]]; then
-      chat_info="${MODEL_CATALOG_CHAT[$new_chat_key]:-}"
-    fi
+  if [[ -n "$new_chat_key" && "$new_chat_key" != "none" && "$new_chat_key" != "null" ]]; then
+    local chat_info="${MODEL_CATALOG_CHAT[$new_chat_key]:-}"
     if [[ -n "$chat_info" ]]; then
-      local chat_file="${chat_info#*|}"; chat_file="${chat_file%%|*}"
-      if [[ -f "/var/lib/llama-cpp/models/$chat_file" ]]; then
-        log "  Chat model already on disk at $chat_file — skipping download"
-      else
-        download_chat=true
-        log "  Chat model file missing — will download"
-      fi
+      chat_file="${chat_info#*|}"; chat_file="${chat_file%%|*}"
+      chat_dest="/var/lib/llama-cpp/models/$chat_file"
     else
       log "  Chat model key unresolved — leaving current on-disk model unchanged"
     fi
+  elif [[ "$new_chat_key" != "$current_chat_key" ]]; then
+    log "  Chat model removed from config"
   fi
 
-  if [[ "$new_embed_key" != "$current_embed_key" ]]; then
-    if [[ -n "$new_embed_key" && "$new_embed_key" != "none" && "$new_embed_key" != "null" ]]; then
-      download_embed=true
-      log "→ Embedding model changed: ${current_embed_key:-none} → $new_embed_key — will download"
-    else
-      log "  Embedding model removed from config"
-    fi
-  else
-    local embed_info=""
-    if [[ -n "$new_embed_key" ]]; then
-      embed_info="${MODEL_CATALOG_EMBED[$new_embed_key]:-}"
-    fi
+  if [[ -n "$new_embed_key" && "$new_embed_key" != "none" && "$new_embed_key" != "null" ]]; then
+    local embed_info="${MODEL_CATALOG_EMBED[$new_embed_key]:-}"
     if [[ -n "$embed_info" ]]; then
-      local embed_file="${embed_info#*|}"; embed_file="${embed_file%%|*}"
-      local embed_dest=""
+      embed_file="${embed_info#*|}"; embed_file="${embed_file%%|*}"
       embed_dest="$(embed_model_store_path "$embed_file")"
-      if [[ -f "$embed_dest" ]]; then
-        log "  Embedding model already on disk at $(basename "$embed_dest") — skipping download"
-      else
-        download_embed=true
-        log "  Embedding model file missing — will download"
-      fi
+      embed_alt="/var/lib/llama-cpp/models/$embed_file"
     else
       log "  Embedding model key unresolved — leaving current on-disk model unchanged"
+    fi
+  elif [[ "$new_embed_key" != "$current_embed_key" ]]; then
+    log "  Embedding model removed from config"
+  fi
+
+  # Check on-disk model presence with at most ONE sudo invocation (timestamp_timeout=0 friendly;
+  # never redirect stderr so any sudo password prompt stays visible).
+  local chat_on_disk=false embed_on_disk=false
+  [[ -n "$chat_dest" && -s "$chat_dest" ]] && chat_on_disk=true
+  [[ -n "$embed_dest" && ( -s "$embed_dest" || -s "$embed_alt" ) ]] && embed_on_disk=true
+  if [[ ( -n "$chat_dest" && "$chat_on_disk" == false ) || ( -n "$embed_dest" && "$embed_on_disk" == false ) ]]; then
+    local probe_out=""
+    probe_out="$(run_privileged sh -c '
+      c=0; e=0
+      [ -n "$1" ] && [ -s "$1" ] && c=1
+      if [ -n "$2" ] && { [ -s "$2" ] || { [ -n "$3" ] && [ -s "$3" ]; }; }; then e=1; fi
+      printf "%s %s\n" "$c" "$e"
+    ' _ "$chat_dest" "$embed_dest" "$embed_alt" || true)"
+    local p_chat p_embed
+    read -r p_chat p_embed <<< "$probe_out"
+    [[ "${p_chat:-0}" == "1" ]] && chat_on_disk=true
+    [[ "${p_embed:-0}" == "1" ]] && embed_on_disk=true
+  fi
+
+  if [[ -n "$chat_dest" ]]; then
+    if [[ "$chat_on_disk" == true ]]; then
+      log "  Chat model already on disk at $chat_file — skipping download"
+    else
+      download_chat=true
+      if [[ "$new_chat_key" != "$current_chat_key" ]]; then
+        log "→ Chat model changed: ${current_chat_key:-none} → $new_chat_key — will download"
+      else
+        log "  Chat model file missing — will download"
+      fi
+    fi
+  fi
+
+  if [[ -n "$embed_dest" ]]; then
+    if [[ "$embed_on_disk" == true ]]; then
+      log "  Embedding model already on disk at $(basename "$embed_dest") — skipping download"
+    else
+      download_embed=true
+      if [[ "$new_embed_key" != "$current_embed_key" ]]; then
+        log "→ Embedding model changed: ${current_embed_key:-none} → $new_embed_key — will download"
+      else
+        log "  Embedding model file missing — will download"
+      fi
     fi
   fi
 
@@ -3573,7 +3691,9 @@ prompt_model_selection() {
   # ── HuggingFace authentication check ─────────────────────────────────────
   # If downloads are required, ensure we have a HuggingFace token.
   # Some models (e.g., Gemma 4) are gated and require authentication.
-  if [[ "$download_chat" == true || "$download_embed" == true ]]; then
+  if [[ "${SKIP_MODEL_DOWNLOAD}" == true ]]; then
+    log "Skipping Phase 1 model download (--skip-model-download)"
+  elif [[ "$download_chat" == true || "$download_embed" == true ]]; then
     local hf_token="${HF_TOKEN:-}"
     local hf_token_file="${HOME}/.cache/huggingface/token"
 
@@ -3728,14 +3848,24 @@ PYEOF
     local file="$2"
     local cache_dir="${HOME}/.cache/huggingface/hub"
 
-    # HuggingFace cache structure: models--{owner}_{repo}/snapshots/{hash}/{file}
-    local repo_dir="models--${repo//\//_}"
+    # Real HuggingFace hub cache uses models--{owner}--{repo}/snapshots/{hash}/{file}
+    # where snapshot entries are symlinks into ../../blobs/<sha256>. Support legacy
+    # underscore layout too and follow symlinks with `find -L`.
+    local candidate_dir cached_file
+    for candidate_dir in "models--${repo//\//--}" "models--${repo//\//_}"; do
+      if [[ -d "$cache_dir/$candidate_dir/snapshots" ]]; then
+        cached_file="$(find -L "$cache_dir/$candidate_dir/snapshots" -name "$file" -type f -size +0c 2>/dev/null | head -1 || true)"
+        if [[ -n "$cached_file" && -s "$cached_file" ]]; then
+          echo "$cached_file"
+          return 0
+        fi
+      fi
+    done
 
-    # Find the file in any snapshot
-    if [[ -d "$cache_dir/$repo_dir/snapshots" ]]; then
-      local cached_file
-      cached_file=$(find "$cache_dir/$repo_dir/snapshots" -name "$file" -type f 2>/dev/null | head -1)
-      if [[ -n "$cached_file" && -f "$cached_file" ]]; then
+    # Fallback: search anywhere under ~/.cache/huggingface for exact filename.
+    if [[ -d "${HOME}/.cache/huggingface" ]]; then
+      cached_file="$(find -L "${HOME}/.cache/huggingface" -name "$file" -type f -size +0c 2>/dev/null | head -1 || true)"
+      if [[ -n "$cached_file" && -s "$cached_file" ]]; then
         echo "$cached_file"
         return 0
       fi
@@ -3747,11 +3877,13 @@ PYEOF
   copy_from_hf_cache() {
     local cached_file="$1"
     local dest="$2"
+    local meta_ref="${3:-}"
+    local human_sz
+    human_sz="$(du -hL "$cached_file" 2>/dev/null | cut -f1 || echo unknown)"
 
-    log "  Found in HuggingFace cache, copying instead of re-downloading..."
-    if run_privileged cp "$cached_file" "$dest"; then
-      run_privileged chmod 0644 "$dest"
-      log "  ✓ Model copied from cache: $(run_privileged du -h "$dest" | cut -f1)"
+    log "  Found in HuggingFace cache ($human_sz), copying instead of re-downloading..."
+    if run_privileged sh -c 'mkdir -p "$(dirname "$2")" && cp -L "$1" "$2" && chmod 0644 "$2" && if [ -n "$3" ]; then printf "%s\n" "$3" > "$2.source-meta" && chmod 0644 "$2.source-meta"; fi' _ "$cached_file" "$dest" "$meta_ref"; then
+      log "  ✓ Model copied from cache: ${human_sz}"
       return 0
     fi
     log_warn "  Failed to copy from cache, will download instead"
@@ -3764,9 +3896,13 @@ PYEOF
   # verifies models are present, it does not re-download.
   # NOTE: /var/lib/llama-cpp/models is root-owned, so we download to /tmp first
   # then use run_privileged to move files into place.
-  if [[ "$download_chat" == true || "$download_embed" == true ]]; then
-    log "Model download: starting downloads before rebuild..."
-    run_privileged mkdir -p /var/lib/llama-cpp/models
+  if [[ "${SKIP_MODEL_DOWNLOAD}" == true ]]; then
+    log "Skipping Phase 1 model download (--skip-model-download)"
+  elif [[ "$download_chat" == true || "$download_embed" == true ]]; then
+    log "Model download: preparing selected models before rebuild..."
+    local dl_tmp_dir="/var/tmp"
+    [[ -d "$dl_tmp_dir" && -w "$dl_tmp_dir" ]] || dl_tmp_dir="${HOME}/.cache/nixos-quick-deploy-tmp"
+    mkdir -p "$dl_tmp_dir"
 
     # HuggingFace authentication: check for token in standard locations
     # Priority: HF_TOKEN env > ~/.cache/huggingface/token file
@@ -3787,47 +3923,40 @@ PYEOF
       local chat_file="${chat_info%%|*}"
       local chat_dest="/var/lib/llama-cpp/models/$chat_file"
 
-      if ! run_privileged test -f "$chat_dest"; then
-        # Check HuggingFace cache first
-        local cached_model
-        if cached_model=$(check_hf_cache "$chat_repo" "$chat_file"); then
-          log "Chat model $chat_file found in HuggingFace cache"
-          if copy_from_hf_cache "$cached_model" "$chat_dest"; then
-            run_privileged sh -c "printf '%s\n' '${chat_repo}:${chat_file}:cached' > '${chat_dest}.source-meta'"
-            run_privileged chmod 0644 "${chat_dest}.source-meta"
-          fi
-        else
-          # Model not in cache, download
-          log "Downloading chat model: $chat_repo / $chat_file"
-          local tmp_model
-          tmp_model="$(mktemp "/tmp/.dl-chat-model-XXXXXX")"
-          if curl -fL "${hf_auth_args[@]}" --retry 5 --retry-delay 10 --connect-timeout 30 --max-time 7200 \
-              -o "$tmp_model" \
-              "https://huggingface.co/${chat_repo}/resolve/main/${chat_file}" 2>&1; then
-            local sz
-            sz="$(stat -c%s "$tmp_model" 2>/dev/null || echo 0)"
-            if [[ "$sz" -gt 10485760 ]]; then
-              run_privileged mv "$tmp_model" "$chat_dest"
-              run_privileged chmod 0644 "$chat_dest"
-              local actual_sha
-              actual_sha="$(run_privileged sha256sum "$chat_dest" | awk '{print $1}')"
-              log "  Chat model downloaded: $(run_privileged du -h "$chat_dest" | cut -f1) (sha256: ${actual_sha:0:16}...)"
-              run_privileged sh -c "printf '%s\n' '${chat_repo}:${chat_file}:${actual_sha}' > '${chat_dest}.source-meta'"
-              run_privileged chmod 0644 "${chat_dest}.source-meta"
-            else
-              rm -f "$tmp_model"
-              log_warn "  Chat model download produced a small file ($sz bytes) — likely corrupt"
-            fi
+      # Check HuggingFace cache first
+      local cached_model
+      if cached_model=$(check_hf_cache "$chat_repo" "$chat_file"); then
+        log "Chat model $chat_file found in HuggingFace cache"
+        copy_from_hf_cache "$cached_model" "$chat_dest" "${chat_repo}:${chat_file}:cached" || true
+      else
+        # Model not in cache, download to disk-backed /var/tmp (never RAM-capped /tmp tmpfs)
+        log "Downloading chat model: $chat_repo / $chat_file"
+        local tmp_model
+        tmp_model="$(mktemp "${dl_tmp_dir}/.dl-chat-model-XXXXXX")"
+        if curl -fL "${hf_auth_args[@]}" --retry 5 --retry-delay 10 --connect-timeout 30 --max-time 7200 \
+            -o "$tmp_model" \
+            "https://huggingface.co/${chat_repo}/resolve/main/${chat_file}" 2>&1; then
+          local sz
+          sz="$(stat -c%s "$tmp_model" 2>/dev/null || echo 0)"
+          if [[ "$sz" -gt 10485760 ]]; then
+            local actual_sha human_sz
+            actual_sha="$(sha256sum "$tmp_model" | awk '{print $1}')"
+            human_sz="$(du -h "$tmp_model" | cut -f1)"
+            run_privileged sh -c 'mkdir -p "$(dirname "$2")" && mv "$1" "$2" && chmod 0644 "$2" && printf "%s\n" "$3" > "$2.source-meta" && chmod 0644 "$2.source-meta"' _ "$tmp_model" "$chat_dest" "${chat_repo}:${chat_file}:${actual_sha}"
+            log "  Chat model downloaded: ${human_sz} (sha256: ${actual_sha:0:16}...)"
           else
             rm -f "$tmp_model"
-            if [[ -z "$hf_token" ]]; then
-              log_warn "  Chat model download failed — may require HuggingFace authentication"
-              log_warn "  To authenticate: huggingface-cli login  OR  export HF_TOKEN=hf_..."
-            else
-              log_warn "  Chat model download failed (network error or invalid token)"
-            fi
+            log_warn "  Chat model download produced a small file ($sz bytes) — likely corrupt"
           fi
-        fi  # close check_hf_cache if
+        else
+          rm -f "$tmp_model"
+          if [[ -z "$hf_token" ]]; then
+            log_warn "  Chat model download failed — may require HuggingFace authentication"
+            log_warn "  To authenticate: huggingface-cli login  OR  export HF_TOKEN=hf_..."
+          else
+            log_warn "  Chat model download failed (network error or invalid token)"
+          fi
+        fi
       fi
     fi
 
@@ -3838,33 +3967,27 @@ PYEOF
       local embed_dest=""
       embed_dest="$(embed_model_store_path "$embed_file")"
 
-      if ! run_privileged test -f "$embed_dest"; then
-        # Check HuggingFace cache first
-        local cached_model
-        if cached_model=$(check_hf_cache "$embed_repo" "$embed_file"); then
-          log "Embedding model $embed_file found in HuggingFace cache"
-          if copy_from_hf_cache "$cached_model" "$embed_dest"; then
-            run_privileged sh -c "printf '%s\n' '${embed_repo}:${embed_file}:cached' > '${embed_dest}.source-meta'"
-            run_privileged chmod 0644 "${embed_dest}.source-meta"
-          fi
-        else
-          # Model not in cache, download
-          log "Downloading embedding model: $embed_repo / $embed_file"
-          local tmp_model
-          tmp_model="$(mktemp "/tmp/.dl-embed-model-XXXXXX")"
+      # Check HuggingFace cache first
+      local cached_model
+      if cached_model=$(check_hf_cache "$embed_repo" "$embed_file"); then
+        log "Embedding model $embed_file found in HuggingFace cache"
+        copy_from_hf_cache "$cached_model" "$embed_dest" "${embed_repo}:${embed_file}:cached" || true
+      else
+        # Model not in cache, download to disk-backed /var/tmp
+        log "Downloading embedding model: $embed_repo / $embed_file"
+        local tmp_model
+        tmp_model="$(mktemp "${dl_tmp_dir}/.dl-embed-model-XXXXXX")"
         if curl -fL "${hf_auth_args[@]}" --retry 5 --retry-delay 10 --connect-timeout 30 --max-time 3600 \
             -o "$tmp_model" \
             "https://huggingface.co/${embed_repo}/resolve/main/${embed_file}" 2>&1; then
           local sz
           sz="$(stat -c%s "$tmp_model" 2>/dev/null || echo 0)"
           if [[ "$sz" -gt 1048576 ]]; then
-            run_privileged mv "$tmp_model" "$embed_dest"
-            run_privileged chmod 0644 "$embed_dest"
-            local actual_sha
-            actual_sha="$(run_privileged sha256sum "$embed_dest" | awk '{print $1}')"
-            log "  Embedding model downloaded: $(run_privileged du -h "$embed_dest" | cut -f1) (sha256: ${actual_sha:0:16}...)"
-            run_privileged sh -c "printf '%s\n' '${embed_repo}:${embed_file}:${actual_sha}' > '${embed_dest}.source-meta'"
-            run_privileged chmod 0644 "${embed_dest}.source-meta"
+            local actual_sha human_sz
+            actual_sha="$(sha256sum "$tmp_model" | awk '{print $1}')"
+            human_sz="$(du -h "$tmp_model" | cut -f1)"
+            run_privileged sh -c 'mkdir -p "$(dirname "$2")" && mv "$1" "$2" && chmod 0644 "$2" && printf "%s\n" "$3" > "$2.source-meta" && chmod 0644 "$2.source-meta"' _ "$tmp_model" "$embed_dest" "${embed_repo}:${embed_file}:${actual_sha}"
+            log "  Embedding model downloaded: ${human_sz} (sha256: ${actual_sha:0:16}...)"
           else
             rm -f "$tmp_model"
             log_warn "  Embedding model download produced a small file ($sz bytes)"
@@ -3878,7 +4001,6 @@ PYEOF
             log_warn "  Embedding model download failed (network error or invalid token)"
           fi
         fi
-        fi  # close check_hf_cache if for embedding
       fi
     fi
   else
@@ -3921,6 +4043,8 @@ run_preflight_phase() {
   section "Preflight Validation"
   if [[ "${RUN_DISCOVERY}" == true ]]; then
     run_timed_step "Hardware Discovery" run_discovery_step
+  else
+    ensure_new_host_scaffold
   fi
 
   prepare_filtered_flake_projection
@@ -4137,6 +4261,10 @@ pre_rebuild_model_download() {
 # Primary download: Phase 1 (prompt_model_selection) - before rebuild
 # Fallback download: systemd services (llama-cpp-model-fetch) - post-switch
 verify_or_download_ai_models() {
+  if [[ "${SKIP_MODEL_DOWNLOAD}" == true ]]; then
+    log "Skipping post-switch model verification/download (--skip-model-download)"
+    return 0
+  fi
   section "Model Verification"
 
   # Extract actual model paths from the Nix-generated systemd units.
@@ -4171,16 +4299,8 @@ verify_or_download_ai_models() {
   log "Model verification: chat model target = $chat_model_path"
   log "Model verification: embedding model target = $embed_model_path"
 
-  # Remove stale metadata from previous configs so the fetch service
-  # does a fresh comparison against the NEW config.
-  if [[ -f "$chat_meta_path" ]]; then
-    log "Model verification: removing stale chat model metadata"
-    run_privileged rm -f "$chat_meta_path"
-  fi
-  if [[ -f "$embed_meta_path" ]]; then
-    log "Model verification: removing stale embedding model metadata"
-    run_privileged rm -f "$embed_meta_path"
-  fi
+  # Preserve valid .source-meta stamps written by Phase 1 or llama-cpp-model-fetch
+  # so subsequent switches never re-download already-converged models.
 
   # Also remove old model files at default paths that may be from a different config
   # (e.g. old Qwen3 model.gguf when new config uses gemma4-e4b at a different path)

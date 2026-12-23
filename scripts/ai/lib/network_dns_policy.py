@@ -1211,7 +1211,8 @@ def publish_health(
       - Closed schema validation before write
       - Stable lock (0600)
       - Root-owned 0700 dir (if privileged)
-      - Temporary regular file in same directory (0600)
+      - Temporary regular file in same directory (0600 while written, 0644 once complete:
+        the projection holds no identifiers and is the dashboard's unprivileged source)
       - File fsync, atomic rename, and directory fsync
     """
     import fcntl
@@ -1241,6 +1242,7 @@ def publish_health(
         temp_fd = os.open(str(temp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         payload = json.dumps(health_data, indent=2, sort_keys=True) + "\n"
         os.write(temp_fd, payload.encode("utf-8"))
+        os.fchmod(temp_fd, 0o644)
         os.fsync(temp_fd)
         os.close(temp_fd)
         temp_fd = -1
