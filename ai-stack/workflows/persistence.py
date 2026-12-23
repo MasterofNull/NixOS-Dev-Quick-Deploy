@@ -111,12 +111,18 @@ class WorkflowStateStore:
         if self.backend == "json":
             import asyncio as _asyncio
 
-            state_file = self._safe_json_path(execution_id)
-            if await _asyncio.to_thread(os.path.exists, state_file):
-                await _asyncio.to_thread(os.unlink, state_file)
-                logger.info(f"Deleted execution state: {execution_id}")
+            def _delete_sync() -> bool:
+                state_file = self._safe_json_path(execution_id)
+                try:
+                    os.unlink(state_file)
+                except FileNotFoundError:
+                    return False
                 return True
-            return False
+
+            deleted = await _asyncio.to_thread(_delete_sync)
+            if deleted:
+                logger.info(f"Deleted execution state: {execution_id}")
+            return deleted
         else:
             raise ValueError(f"Unsupported backend: {self.backend}")
 

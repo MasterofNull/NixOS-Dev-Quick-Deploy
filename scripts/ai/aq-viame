@@ -78,6 +78,7 @@ def cmd_list_pipelines(args: argparse.Namespace) -> int:
             _podman(), "run", "--rm", "--network=none",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges:true",
+            "--",
             args.image,
             "bash", "-lc", "set -o pipefail && ls -1 /opt/noaa/viame/configs/pipelines/*.pipe | sort",
         ],
@@ -150,6 +151,7 @@ def cmd_run_pipeline(args: argparse.Namespace) -> int:
         "--cpus", str(args.cpus),
         "-v", f"{in_dir}:/data/input:ro",
         "-v", f"{out_dir}:/data/output:rw",
+        "--",
         args.image,
         "bash", "-lc",
         "source /opt/noaa/viame/setup_viame.sh && "
