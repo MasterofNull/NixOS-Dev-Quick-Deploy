@@ -3289,7 +3289,10 @@ def _check_execution_cell_adapter_service_coverage(ctx: RunContext) -> list[Chec
     except Exception as exc:
         return [failed(5, "0.10.44", "execution-cell-adapter Service-Coverage", str(exc)[:200])]
     if run.returncode != 0:
-        detail = (run.stderr or run.stdout or f"exit {run.returncode}").strip()[-500:]
+        # stderr also carries routine denial receipts from passing fixtures, so
+        # the failing assertion names on stdout must take precedence.
+        fails = [item for item in run.stdout.splitlines() if item.startswith("[FAIL]")]
+        detail = " | ".join(fails)[:500] or (run.stderr or run.stdout or f"exit {run.returncode}").strip()[-500:]
         return [failed(5, "0.10.44", "execution-cell-adapter Service-Coverage", detail)]
     prefix = "AQ_QA_ADAPTER_FIXTURE="
     line = next((item for item in run.stdout.splitlines() if item.startswith(prefix)), "")
