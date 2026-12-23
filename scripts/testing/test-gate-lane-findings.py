@@ -175,7 +175,7 @@ semgrep = mcp_catalog["servers"].get("semgrep", {})
 check(
     "codex MCP projection declares semgrep",
     "codex" in semgrep.get("lanes", [])
-    and "mcpCodex = lib.mapAttrs" in base
+    and bool(__import__("re").search(r"mcpCodex\s*=\s*lib\.mapAttrs", base))
     and '(mcpLaneServers "codex")' in base
     and ".mcp_servers += ${builtins.toJSON mcpCodex}" in base,
 )
