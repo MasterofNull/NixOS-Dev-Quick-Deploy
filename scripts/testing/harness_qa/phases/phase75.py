@@ -51,7 +51,11 @@ def run(ctx: RunContext) -> list[CheckResult]:
                 conn.request("GET", parsed.path or "/metrics")
                 resp = conn.getresponse()
                 body = resp.read(65536).decode("utf-8", errors="replace")
-                metrics_ok = resp.status == 200 and "endlessh" in body
+                content_type = resp.getheader("Content-Type") or ""
+                # endlessh-go emits HTTP 200 text/plain with empty body until first client connects
+                metrics_ok = resp.status == 200 and (
+                    "endlessh" in body or (not body.strip() and "text/plain" in content_type)
+                )
             finally:
                 conn.close()
             if metrics_ok:
