@@ -134,7 +134,9 @@ class WorkflowStateStore:
         return cand_real
 
     async def _save_json(self, execution_id: str, state: Dict[str, Any]) -> None:
-        """Save state to JSON file."""
+        """Save state to JSON file without following leaf symlinks."""
+        import os as _os
+
         state_file = self._safe_json_path(execution_id)
 
         # Serialize workflow object if present
@@ -142,13 +144,15 @@ class WorkflowStateStore:
         if "workflow" in serialized_state and hasattr(serialized_state["workflow"], "to_dict"):
             serialized_state["workflow"] = serialized_state["workflow"].to_dict()
 
-        with open(state_file, "w") as f:
+        flags = _os.O_WRONLY | _os.O_CREAT | _os.O_TRUNC | getattr(_os, "O_NOFOLLOW", 0)
+        fd = _os.open(state_file, flags, 0o600)
+        with _os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(serialized_state, f, indent=2, default=str)
 
         logger.debug(f"Saved execution state to {state_file}")
 
     async def _load_json(self, execution_id: str) -> Optional[Dict[str, Any]]:
-        """Load state from JSON file."""
+        """Load state from JSON file without following leaf symlinks."""
         import asyncio as _asyncio
         import os as _os
 
@@ -157,7 +161,9 @@ class WorkflowStateStore:
         if not await _asyncio.to_thread(_os.path.exists, state_file):
             return None
 
-        with open(state_file, "r") as f:
+        flags = _os.O_RDONLY | getattr(_os, "O_NOFOLLOW", 0)
+        fd = _os.open(state_file, flags)
+        with _os.fdopen(fd, "r", encoding="utf-8") as f:
             state = json.load(f)
 
         logger.debug(f"Loaded execution state from {state_file}")
@@ -178,7 +184,11 @@ class WorkflowStateStore:
                 break
 
             execution_id = state_file.stem
-            state = await self._load_json(execution_id)
+            try:
+                state = await self._load_json(execution_id)
+            except (ValueError, OSError):
+                logger.warning(f"Skipping invalid or unsafe execution state file: {state_file.name}")
+                continue
 
             if not state:
                 continue

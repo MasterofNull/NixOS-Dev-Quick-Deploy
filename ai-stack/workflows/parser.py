@@ -67,7 +67,8 @@ class WorkflowParser:
             if not _os.path.exists(cand_real):
                 raise ParseError(f"File not found: {yaml_file}")
 
-            with open(cand_real, "r") as f:
+            fd = _os.open(cand_real, _os.O_RDONLY | getattr(_os, "O_NOFOLLOW", 0))
+            with _os.fdopen(fd, "r", encoding="utf-8") as f:
                 workflow_dict = yaml.safe_load(f)
 
             if not workflow_dict:

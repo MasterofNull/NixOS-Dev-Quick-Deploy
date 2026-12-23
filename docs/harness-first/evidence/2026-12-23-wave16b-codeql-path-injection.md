@@ -36,3 +36,7 @@ Environments running workflows or aider tasks outside `WORKFLOW_BASE_DIR` / `AID
 
 ## Hint Feedback
 - Reused the single-predicate `startswith(base_prefix)` pattern verified against CodeQL in Wave 16 (PR #996).
+
+## Follow-up Hardening (Codex Review)
+- `aider-wrapper/server.py`: unified `ws_real` canonical workspace identity across `_apply_bwrap()` and both subprocess `cwd` calls.
+- `workflows/persistence.py`, `workflows/parser.py`, `container-engine/server.py`: open contained files with `O_NOFOLLOW` to prevent leaf-symlink swap races; `_list_json()` skips invalid/unsafe state entries individually instead of aborting valid history.

@@ -582,7 +582,8 @@ async def validate_dockerfile(dockerfile_path: str) -> Dict[str, Any]:
         safe_path_str = os.path.realpath(str(path_obj))
         if not safe_path_str.startswith(base_prefix):
             return None
-        with open(safe_path_str, encoding="utf-8") as fh:
+        fd = os.open(safe_path_str, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
             return fh.read()
 
     try:

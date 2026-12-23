@@ -1001,7 +1001,7 @@ async def _run_aider_task(task_id: str, task: TaskRequest) -> None:
         cmd = list(base_cmd)
         sandbox_applied = False
         if AI_AIDER_SANDBOX:
-            cmd = _apply_bwrap(cmd, task.workspace)
+            cmd = _apply_bwrap(cmd, ws_real)
             sandbox_applied = True
             logger.info("aider_sandbox_enabled", bwrap=BWRAP_PATH)
 
@@ -1014,7 +1014,7 @@ async def _run_aider_task(task_id: str, task: TaskRequest) -> None:
         async def _run_command(exec_cmd: List[str], timeout_s: float) -> tuple[str, str, int]:
             proc = await asyncio.create_subprocess_exec(
                 *exec_cmd,
-                cwd=task.workspace,
+                cwd=ws_real,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -1107,7 +1107,7 @@ async def _run_aider_task(task_id: str, task: TaskRequest) -> None:
         try:
             git_proc = await asyncio.create_subprocess_exec(
                 "git", "log", "--oneline", "-5",
-                cwd=task.workspace,
+                cwd=ws_real,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
