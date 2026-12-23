@@ -88,18 +88,17 @@ def validate_path_within_base(
 
     safe_candidate = Path(safe_path_str)
 
-    # Check symlinks if not allowed: inspect original components along raw_joined
-    # (starting from base_real) without lexically collapsing `..` first.
+    # Check symlinks if not allowed: walk raw_joined components directly without
+    # calling relpath/normpath so `symlink/..` components are never collapsed first.
     if not allow_symlinks:
         if os.path.normpath(raw_joined) != safe_path_str:
             raise SafePathError(f"Symlink in path not allowed: {user_path}")
-        cur = base_real
-        rel_part = os.path.relpath(raw_joined, base_real) if os.path.isabs(raw_joined) else user_str
-        for part in Path(rel_part).parts:
-            if part in ("", "."):
+        cur = ""
+        for part in Path(raw_joined).parts:
+            if not part or part == ".":
                 continue
-            cur = os.path.join(cur, part)
-            if os.path.islink(cur):
+            cur = part if not cur else os.path.join(cur, part)
+            if part != ".." and os.path.islink(cur):
                 raise SafePathError(f"Symlink in path not allowed: {cur}")
         if os.path.islink(safe_path_str):
             raise SafePathError(f"Symlink target not allowed: {safe_candidate}")
