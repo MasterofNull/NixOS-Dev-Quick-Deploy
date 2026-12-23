@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""aq-agent-panel — agents & models HUD (lanes, local model, health, host vitals).
+
+Usage:
+  aq-agent-panel --once     one text snapshot
+  aq-agent-panel --json     machine-readable snapshot
+  aq-agent-panel            live refresh loop (q / Ctrl-C to quit)
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo, sys as _aqs
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from collections import Counter
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+LANES = ("claude", "codex", "gemini", "local")
+WINDOW_S = 24 * 3600
+DASH_URL = os.environ.get("DASHBOARD_URL") or "http://127.0.0.1:{}".format(
+    os.environ.get("DASHBOARD_PORT", "8889"))
+HTTP_TIMEOUT = float(os.environ.get("AQ_AGENT_PANEL_TIMEOUT", "2"))
+
+
+def _http_json(path: str):
+    try:
+        with urllib.request.urlopen(DASH_URL + path, timeout=HTTP_TIMEOUT) as r:  # noqa: S310
+            return json.load(r)
+    except Exception:
+        return None
+
+
+def _run_json(argv: list[str]):
+    exe = shutil.which(argv[0]) or str(HERE / argv[0])
+    if not Path(exe).exists():
+        return None
+    try:
+        out = subprocess.run([exe, *argv[1:]], capture_output=True, text=True,
+                             timeout=10, check=False).stdout
+        return json.loads(out)
+    except Exception:
+        return None
+
+
+def delegation_dir() -> Path:
+    env = os.environ.get("AQ_DELEGATION_DIR")
+    if env:
+        return Path(env)
+    for base in (REPO, *REPO.parents):
+        if base.name == "worktrees" and base.parent.name == "delegation":
+            return base.parent
+        cand = base / ".agents" / "delegation"
+        if (cand / "ledger").is_dir():
+            return cand
+    return REPO / ".agents" / "delegation"
+
+
+def collect_lanes() -> dict:
+    """Per-lane dispatch counts from the delegation ledger (last 24h)."""
+    report = _run_json(["aq-yield-report", "--json"])
+    ledger = delegation_dir() / "ledger"
+    lanes = {n: Counter() for n in LANES}
+    if isinstance(report, dict) and isinstance(report.get("lanes"), dict):
+        return {"source": "aq-yield-report", "lanes": report["lanes"]}
+    if not ledger.is_dir():
+        return {"source": "unavailable", "lanes": {}}
+    cutoff = time.time() - WINDOW_S
+    for f in ledger.glob("*.jsonl"):
+        try:
+            if f.stat().st_mtime < cutoff:
+                continue
+            lane, status = None, None
+            for ln in f.read_text(encoding="utf-8").splitlines():
+                ev = json.loads(ln)
+                if ev.get("event") == "init":
+                    lane = ev.get("lane")
+                    status = ev.get("status")
+                elif ev.get("event") == "status":
+                    status = ev.get("status")
+            if lane in lanes:
+                lanes[lane]["dispatches"] += 1
+                lanes[lane][status or "unknown"] += 1
+        except (OSError, ValueError):
+            continue
+    return {"source": "ledger-24h", "lanes": {k: dict(v) for k, v in lanes.items()}}
+
+
+def collect_models() -> dict:
+    data = _http_json("/api/models")
+    active = _http_json("/api/models/active")
+    if not data:
+        return {"reachable": False, "active": None, "catalog": []}
+    act = (active or {}).get("active") or {}
+    catalog = [{"id": m.get("id"), "state": m.get("state"),
+                "quant": m.get("quant_tier"), "ram_gb": m.get("ram_estimate_gb")}
+               for m in data.get("models", [])]
+    return {
+        "reachable": True,
+        "active": act.get("id"),
+        "catalog": catalog,
+        "actions": {
+            "download": f"curl -N {DASH_URL}/api/models/<id>/download/stream",
+            "swap": f"curl -N {DASH_URL}/api/models/<id>/promote/stream",
+            "browse": f"{DASH_URL}/",
+        },
+    }
+
+
+def collect_health() -> dict:
+    oracle = _run_json(["aq-live-oracle", "--json"])
+    alerts = None
+    try:
+        sys.path.insert(0, str(HERE / "lib"))
+        from attention_queue import get_pending  # type: ignore
+        alerts = len(get_pending())
+    except Exception:
+        alerts = None
+    dash = _http_json("/api/health")
+    return {
+        "oracle": oracle if oracle is not None else "absent",
+        "dashboard_up": dash is not None or _http_json("/api/models") is not None,
+        "alerts_pending": alerts,
+    }
+
+
+def _read(path: str) -> str | None:
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return None
+
+
+def collect_host() -> dict:
+    mem = {}
+    txt = _read("/proc/meminfo") or ""
+    for ln in txt.splitlines():
+        k, _, v = ln.partition(":")
+        if k in ("MemTotal", "MemAvailable"):
+            mem[k] = int(v.split()[0]) / 1048576
+    ram = None
+    if len(mem) == 2:
+        ram = {"total_gb": round(mem["MemTotal"], 1),
+               "used_gb": round(mem["MemTotal"] - mem["MemAvailable"], 1)}
+    temps = []
+    for z in sorted(Path("/sys/class/thermal").glob("thermal_zone*/temp")):
+        v = _read(str(z))
+        if v and v.lstrip("-").isdigit():
+            temps.append(int(v) / 1000)
+    load = os.getloadavg()[0] if hasattr(os, "getloadavg") else None
+    gpu = None
+    for cmd in (["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total",
+                 "--format=csv,noheader,nounits"], ["rocm-smi", "--showuse"]):
+        if shutil.which(cmd[0]):
+            try:
+                gpu = subprocess.run(cmd, capture_output=True, text=True, timeout=5,
+                                     check=False).stdout.strip()[:200] or None
+            except Exception:
+                gpu = None
+            break
+    return {"cpu_load1": load, "cpus": os.cpu_count(), "ram": ram,
+            "temp_c_max": round(max(temps), 1) if temps else None, "gpu": gpu}
+
+
+def snapshot() -> dict:
+    return {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "lanes": collect_lanes(), "models": collect_models(),
+            "health": collect_health(), "host": collect_host()}
+
+
+def _f(v, fmt="{}"):
+    return "--" if v is None else fmt.format(v)
+
+
+def render(s: dict) -> str:
+    L = [f"AQ-OS Agents & Models HUD  {s['ts']}", ""]
+    ln = s["lanes"]
+    tot = sum(v.get("dispatches", 0) for v in ln["lanes"].values())
+    L.append(f"Dispatches (24h, {ln['source']}): {tot}")
+    for name, v in ln["lanes"].items():
+        rest = ", ".join(f"{k}={n}" for k, n in sorted(v.items()) if k != "dispatches")
+        L.append(f"  {name:<7} {v.get('dispatches', 0):>4}  {rest}")
+    m = s["models"]
+    L += ["", f"Local model: {_f(m['active'])}" + ("" if m["reachable"] else "  (dashboard offline)")]
+    for c in m["catalog"]:
+        L.append(f"  {c['id']:<22} {c['state']:<10} {_f(c['quant'])} {_f(c['ram_gb'], '{}GB')}")
+    if m["reachable"]:
+        L.append(f"  swap:     {m['actions']['swap']}")
+        L.append(f"  download: {m['actions']['download']}")
+    h = s["health"]
+    o = h["oracle"]
+    L += ["", f"Dashboard: {'up' if h['dashboard_up'] else 'down'}   "
+              f"Alerts pending: {_f(h['alerts_pending'])}   Oracle: "
+              f"{o if isinstance(o, str) else 'ok'}"]
+    ho = s["host"]
+    ram = ho["ram"]
+    L.append("Host: load {}/{} cpu  RAM {}  temp {}  GPU {}".format(
+        _f(ho["cpu_load1"], "{:.2f}"), _f(ho["cpus"]),
+        f"{ram['used_gb']}/{ram['total_gb']}GB" if ram else "--",
+        _f(ho["temp_c_max"], "{}C"), ho["gpu"] or "--"))
+    return "\n".join(L)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--once", action="store_true")
+    ap.add_argument("--interval", type=float, default=3.0)
+    a = ap.parse_args(argv)
+    if a.json:
+        print(json.dumps(snapshot(), indent=2))
+        return 0
+    if a.once or not sys.stdout.isatty():
+        print(render(snapshot()))
+        return 0
+    try:
+        while True:
+            sys.stdout.write("\033[H\033[2J" + render(snapshot()) + "\n\n(Ctrl-C to quit)\n")
+            sys.stdout.flush()
+            time.sleep(a.interval)
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
