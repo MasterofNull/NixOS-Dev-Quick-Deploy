@@ -687,6 +687,83 @@ let
       type = "dense";
       recommended = false;
     };
+    "qwen3.5-4b" = {
+      name = "Qwen3.5 4B Instruct";
+      repo = "unsloth/Qwen3.5-4B-GGUF";
+      file = "Qwen3.5-4B-UD-Q4_K_XL.gguf";
+      sha256 = null;
+      params = "4B";
+      contextSize = 262144;
+      ramEstimate = "~2.7 GB Q4_K_XL";
+      type = "dense";
+      recommended = false;
+    };
+    "qwen3.5-9b" = {
+      name = "Qwen3.5 9B Instruct";
+      repo = "unsloth/Qwen3.5-9B-GGUF";
+      file = "Qwen3.5-9B-UD-Q4_K_XL.gguf";
+      sha256 = null;
+      params = "9B";
+      contextSize = 262144;
+      ramEstimate = "~5.6 GB Q4_K_XL";
+      type = "dense";
+      recommended = false;
+    };
+    "gpt-oss-20b" = {
+      name = "GPT-OSS 20B (MoE)";
+      repo = "unsloth/gpt-oss-20b-GGUF";
+      file = "gpt-oss-20b-UD-Q4_K_XL.gguf";
+      sha256 = null;
+      params = "21B (3.6B active MoE)";
+      contextSize = 131072;
+      ramEstimate = "~11.1 GB Q4_K_XL";
+      type = "moe";
+      recommended = false;
+    };
+    "gemma4-26b-a4b" = {
+      name = "Gemma 4 26B A4B Instruct (MoE)";
+      repo = "unsloth/gemma-4-26B-A4B-it-GGUF";
+      file = "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf";
+      sha256 = null;
+      params = "26B (4B active MoE)";
+      contextSize = 262144;
+      ramEstimate = "~15.8 GB Q4_K_XL";
+      type = "moe";
+      recommended = false;
+    };
+    "qwen3-coder-30b-a3b" = {
+      name = "Qwen3 Coder 30B A3B Instruct (MoE)";
+      repo = "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF";
+      file = "Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL.gguf";
+      sha256 = null;
+      params = "30B (3B active MoE)";
+      contextSize = 262144;
+      ramEstimate = "~16.5 GB Q4_K_XL";
+      type = "moe";
+      recommended = false;
+    };
+    "glm-4.7-flash" = {
+      name = "GLM-4.7-Flash (MoE)";
+      repo = "unsloth/GLM-4.7-Flash-GGUF";
+      file = "GLM-4.7-Flash-UD-Q4_K_XL.gguf";
+      sha256 = null;
+      params = "30B (3B active MoE)";
+      contextSize = 200000;
+      ramEstimate = "~16.3 GB Q4_K_XL";
+      type = "moe";
+      recommended = false;
+    };
+    "nemotron-3-nano-30b" = {
+      name = "Nemotron-3-Nano 30B A3B (MoE)";
+      repo = "unsloth/Nemotron-3-Nano-30B-A3B-GGUF";
+      file = "Nemotron-3-Nano-30B-A3B-UD-Q4_K_XL.gguf";
+      sha256 = null;
+      params = "30B (3B active MoE)";
+      contextSize = 262144;
+      ramEstimate = "~21.3 GB Q4_K_XL";
+      type = "moe";
+      recommended = false;
+    };
     "qwen3.6-35b" = {
       name = "Qwen3.6 35B A3B Instruct";
       repo = "unsloth/Qwen3.6-35B-A3B-GGUF";
@@ -898,6 +975,28 @@ let
       ramEstimate = "~0.6 GB Q8";
       pooling = "cls";
       recommended = true;
+    };
+    "qwen3-embed-0.6b" = {
+      name = "Qwen3 Embedding 0.6B";
+      repo = "Qwen/Qwen3-Embedding-0.6B-GGUF";
+      file = "Qwen3-Embedding-0.6B-Q8_0.gguf";
+      sha256 = null;
+      dimensions = 1024;
+      maxTokens = 32768;
+      ramEstimate = "~0.6 GB Q8";
+      pooling = "last";
+      recommended = false;
+    };
+    "qwen3-embed-4b" = {
+      name = "Qwen3 Embedding 4B";
+      repo = "Qwen/Qwen3-Embedding-4B-GGUF";
+      file = "Qwen3-Embedding-4B-Q4_K_M.gguf";
+      sha256 = null;
+      dimensions = 2560;
+      maxTokens = 32768;
+      ramEstimate = "~2.3 GB Q4";
+      pooling = "last";
+      recommended = false;
     };
     "jina-v3" = {
       name = "Jina Embeddings v3";
@@ -1263,8 +1362,8 @@ in {
         description = "llama.cpp OpenAI-compatible inference server";
         wantedBy = ["multi-user.target"];
         after = ["network.target"];
-        # Model fetch no longer blocks boot — server starts without model,
-        # logs a warning if the model file is missing.
+        # Skip cleanly until the GGUF model is fetched so fresh-host switch does not fail/timeout.
+        unitConfig.ConditionPathExists = llama.model;
         partOf = ["ai-stack.target"];
         serviceConfig = {
           Type = "simple";
@@ -1443,8 +1542,9 @@ in {
                 echo "llama-cpp: downloading model from $hf_url"
                 echo "llama-cpp: destination: $model"
 
-                tmp="$(mktemp "$model_dir/.fetch-XXXXXX")"
-                trap 'rm -f "$tmp"' EXIT
+                # Deterministic .part path allows resuming multi-GB downloads across transient
+                # CDN drops instead of discarding gigabytes of progress.
+                tmp="$model.part"
 
                 # HuggingFace authentication: check for token in standard locations
                 hf_token="''${HF_TOKEN:-}"
@@ -1452,27 +1552,36 @@ in {
                 if [ -z "$hf_token" ] && [ -f "$hf_token_file" ]; then
                   hf_token="$(cat "$hf_token_file" 2>/dev/null | tr -d '[:space:]')"
                 fi
-                hf_auth_args=""
+                hf_auth_args=()
                 if [ -n "$hf_token" ]; then
-                  hf_auth_args="-H 'Authorization: Bearer $hf_token'"
+                  hf_auth_args=(-H "Authorization: Bearer $hf_token")
                   echo "llama-cpp: using HuggingFace authentication"
                 fi
 
+                # Use HTTP/1.1 + resume (-C -) + stall detection to avoid HTTP/2 stream
+                # resets (curl exit 92) and fixed wall-clock timeouts on large GGUF files.
                 ${pkgs.curl}/bin/curl \
+                  --http1.1 \
+                  --fail \
                   --location \
-                  --retry 5 \
-                  --retry-delay 10 \
+                  --continue-at - \
+                  --retry 10 \
+                  --retry-all-errors \
+                  --retry-delay 15 \
                   --retry-connrefused \
                   --connect-timeout 30 \
-                  --max-time 7200 \
-                  --progress-bar \
+                  --speed-limit 10240 \
+                  --speed-time 120 \
+                  --silent \
+                  --show-error \
                   --output "$tmp" \
-                  $hf_auth_args \
+                  "''${hf_auth_args[@]}" \
                   "$hf_url"
 
                 sz=$(stat -c%s "$tmp" 2>/dev/null || echo 0)
                 if [ "$sz" -lt 1048576 ]; then
                   echo "llama-cpp: download appears corrupt ($sz bytes) — check HF repo/file config" >&2
+                  rm -f "$tmp"
                   exit 1
                 fi
 
@@ -1635,8 +1744,7 @@ in {
                 echo "llama-cpp-embed: downloading from $hf_url"
                 echo "llama-cpp-embed: destination: $model"
 
-                tmp="$(mktemp "$model_dir/.fetch-embed-XXXXXX")"
-                trap 'rm -f "$tmp"' EXIT
+                tmp="$model.part"
 
                 # HuggingFace authentication: check for token in standard locations
                 hf_token="''${HF_TOKEN:-}"
@@ -1644,27 +1752,34 @@ in {
                 if [ -z "$hf_token" ] && [ -f "$hf_token_file" ]; then
                   hf_token="$(cat "$hf_token_file" 2>/dev/null | tr -d '[:space:]')"
                 fi
-                hf_auth_args=""
+                hf_auth_args=()
                 if [ -n "$hf_token" ]; then
-                  hf_auth_args="-H 'Authorization: Bearer $hf_token'"
+                  hf_auth_args=(-H "Authorization: Bearer $hf_token")
                   echo "llama-cpp-embed: using HuggingFace authentication"
                 fi
 
                 ${pkgs.curl}/bin/curl \
+                  --http1.1 \
+                  --fail \
                   --location \
-                  --retry 5 \
-                  --retry-delay 10 \
+                  --continue-at - \
+                  --retry 10 \
+                  --retry-all-errors \
+                  --retry-delay 15 \
                   --retry-connrefused \
                   --connect-timeout 30 \
-                  --max-time 3600 \
-                  --progress-bar \
+                  --speed-limit 10240 \
+                  --speed-time 120 \
+                  --silent \
+                  --show-error \
                   --output "$tmp" \
-                  $hf_auth_args \
+                  "''${hf_auth_args[@]}" \
                   "$hf_url"
 
                 sz=$(stat -c%s "$tmp" 2>/dev/null || echo 0)
                 if [ "$sz" -lt 1048576 ]; then
                   echo "llama-cpp-embed: download appears corrupt ($sz bytes)" >&2
+                  rm -f "$tmp"
                   exit 1
                 fi
 
@@ -1711,7 +1826,8 @@ in {
         description = "llama.cpp embedding server (:${toString embed.port})";
         wantedBy = ["multi-user.target"];
         after = ["network.target"];
-        # Model fetch no longer blocks boot — server starts without model.
+        # Skip cleanly until the embedding GGUF model is fetched so fresh-host switch does not fail.
+        unitConfig.ConditionPathExists = embed.model;
         partOf = ["ai-stack.target"];
         serviceConfig = {
           Type = "simple";
@@ -2909,9 +3025,9 @@ in {
             # The local seat's slot queue (state, flock, lease markers): one shared dir for unit and shell jobs.
             "${cfg.mcpServers.repoPath}/.agents/delegation/scheduler"
             # codex exec keeps sessions/logs under CODEX_HOME (default ~/.codex).
-            "${config.users.users.${cfg.primaryUser}.home}/.codex"
+            "-${config.users.users.${cfg.primaryUser}.home}/.codex"
             # gemini keeps session/tmp state under ~/.gemini (the convene Gemini seat).
-            "${config.users.users.${cfg.primaryUser}.home}/.gemini"
+            "-${config.users.users.${cfg.primaryUser}.home}/.gemini"
           ];
           Environment = [
             # Activates RSI convene rounds (code default is off); RSI_CONVENE=0 is the kill switch.

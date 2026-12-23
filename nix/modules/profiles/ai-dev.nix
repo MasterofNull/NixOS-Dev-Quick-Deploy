@@ -68,6 +68,7 @@ in {
       # (trim always-on observability) — deferred to a MEASURED follow-up, not
       # bundled onto an unvalidated 24.5GB load.
       ctxSize = lib.mkDefault 8192;
+      # --flash-attn and --cache-type-{k,v} are emitted by roles/ai-stack.nix from kvCacheType.
       extraArgs = lib.mkDefault [
         "--timeout"
         "3600"
@@ -81,14 +82,6 @@ in {
         "8"
         "--threads-batch"
         "8"
-        "--flash-attn"
-        "on"
-        "--cache-type-k"
-        "q8_0"
-        "--cache-type-v"
-        "q8_0"
-        "--prompt-cache-capacity"
-        "3"
       ];
     };
 

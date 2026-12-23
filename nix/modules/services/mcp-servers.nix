@@ -921,6 +921,25 @@ in {
 
       systemd.services.postgresql.partOf = ["ai-stack.target"];
 
+      # Refresh database collations after glibc upgrades (e.g. 2.42 -> 2.44) so
+      # postgresql-setup's ensureDatabases does not fail on template1 mismatch.
+      systemd.services.postgresql-setup.preStart = lib.mkBefore ''
+        while IFS= read -r dbname; do
+          [[ -n "$dbname" ]] || continue
+          echo "Refreshing PostgreSQL collation version for database: $dbname"
+          psql -v ON_ERROR_STOP=1 -v db="$dbname" --dbname "$dbname" <<<'REINDEX DATABASE :"db";'
+          psql -v ON_ERROR_STOP=1 -v db="$dbname" --dbname postgres <<<'ALTER DATABASE :"db" REFRESH COLLATION VERSION;'
+        done < <(
+          psql -At --dbname postgres -c "
+            SELECT datname FROM pg_database
+            WHERE datallowconn
+              AND datcollversion IS NOT NULL
+              AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid)
+            ORDER BY (datname = 'template1') DESC, datname;
+          "
+        )
+      '';
+
       systemd.services.ai-pgvector-bootstrap = {
         description = "Bootstrap pgvector extension for AIDB database";
         wantedBy = ["ai-stack.target"];
@@ -2905,6 +2924,8 @@ in {
             ${repoSource}/** r,
             # Python's importer lists the root itself to resolve the scripts namespace package.
             ${repoSource}/ r,
+            ${mcp.repoPath}/** r,
+            ${mcp.repoPath}/ r,
             # TaskRegistry readers take a shared lock while projecting delegation counts.
             ${mcp.repoPath}/.agents/delegation/registry.jsonl rk,
             # Daemon-published status snapshots; the databases themselves stay out of reach.
