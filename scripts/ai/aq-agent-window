@@ -52,7 +52,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _LIB_DIR = str(Path(__file__).resolve().parent / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
-from repl_compaction import compact_messages
+from repl_compaction import compact_messages, estimate_tokens
 
 HYBRID_URL = os.getenv("HYBRID_URL", "http://127.0.0.1:8003")
 SWITCHBOARD_URL = os.getenv("SWITCHBOARD_URL", "http://127.0.0.1:8085")
@@ -359,7 +359,14 @@ class AgentWindow:
             console.print(f"[bold red]Failed to spin off sub-agent: {e}[/bold red]")
 
     async def stream_reply(self, prompt: str):
-        messages = [{"role": "system", "content": self.system_prompt}] + self.messages + [{"role": "user", "content": prompt}]
+        sys_msg = {"role": "system", "content": self.system_prompt}
+        user_msg = {"role": "user", "content": prompt}
+        self.messages, pre_compacted, pre_before, pre_after = compact_messages(
+            self.messages, reserved_tokens=estimate_tokens([sys_msg, user_msg])
+        )
+        if pre_compacted:
+            console.print(f"[dim]── [auto-compact: ~{pre_before} -> ~{pre_after} tokens][/dim]")
+        messages = [sys_msg] + self.messages + [user_msg]
         payload = {
             "model": self.lane["model"],
             "messages": messages,

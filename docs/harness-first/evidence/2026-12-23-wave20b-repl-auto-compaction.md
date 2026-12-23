@@ -26,7 +26,8 @@ Eliminate unbounded conversation history growth in interactive `aq-workspace` RE
 - `scripts/governance/tier0-validation-gate.sh --pre-commit` passed before commit.
 
 ## Live State
-- All 3 built-in `aq-workspace` REPLs (`aq-workspace local`, `aq-workspace agent <model>`, `aq-workspace coordinator`) now enforce the same 25-turn / 50k-token ceiling as the native CLI lanes (`claude`, `codex`, `gemini`).
+- Both non-frozen `aq-workspace` REPLs (`aq-workspace agent <model>` via `aq-agent-window`, `aq-workspace coordinator` via `aq-coordinator-repl`) now enforce the same 25-turn / 50k-token ceiling as the native CLI lanes (`claude`, `codex`, `gemini`). (`aq-chat` remains L2B golden-manifest frozen until milestone B1.)
+- Addressed Codex review (`codex-20261223-015211-0277b8`): summary emitted with `assistant` role (never `system`), leading `system` prompts preserved verbatim regardless of prefix, pair-wise trimming prevents orphan assistant messages, hard truncation enforces `max_tokens - reserved_tokens`, and pre-send compaction accounts for system + incoming prompt tokens.
 
 ## Risks and Rollback
 - **Risk:** Summarizing evicted turns drops verbatim text older than the last 12 messages once a chat exceeds 25 turns or 50k tokens.
