@@ -26,8 +26,8 @@ Add first-class declarative active defense and cyber deception to NixOS-Dev-Quic
 ## Validation Evidence
 - `nix eval` evaluated `mySystem.security.activeDefense` cleanly with `enable: true`, `tarpitBindAddress: "127.0.0.1"`, `tarpitPort: 2222`, `tarpitMetricsPort: 9228`, `canaryDir: "/var/lib/aq-canary"`.
 - `aq-workspace defense status --json` returned valid `aq.active_defense.v1` JSON (`auditd_active: true`, `crowdsec_active: true`).
-- `aq-workspace defense lookup 127.0.0.1 --json` returned `routable: false, rdap_queried: false` (SSRF-safe).
-- `aq-qa 75` ran cleanly: 3 passed, 0 failed, 2 skipped (the 2 live unit/vault checks turn PASS immediately after `nixos-rebuild switch`).
+- `aq-workspace defense lookup 127.0.0.1 --json` returned `routable: false, rdap_queried: false` (SSRF-safe); `--metrics-url` enforces loopback-only destinations and RDAP redirects enforce HTTPS + global-IP resolution (`_SafeRDAPRedirectHandler`); RDAP contacts are filtered by `abuse` role and `draft-report` uses an explicit `<OPERATOR_EVIDENCE_REQUIRED>` placeholder when `--evidence` is omitted.
+- `aq-qa 75` ran cleanly: 3 passed, 0 failed, 2 skipped (the 2 live unit/vault checks flip to PASS immediately after `nixos-rebuild switch`; enabled tarpit scrape errors fail instead of skipping).
 - `test-aq-workspace.py`: 23/23 tests PASS.
 
 ## Rollback Plan

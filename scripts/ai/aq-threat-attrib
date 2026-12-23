@@ -9,9 +9,11 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,8 +31,49 @@ DEFAULT_CANARY_DIR = Path(os.environ.get("AQ_CANARY_DIR", "/var/lib/aq-canary"))
 RDAP_BASE = "https://rdap.arin.net/registry/ip/"
 
 
+def _validate_loopback_url(url: str) -> str:
+    """Enforce http(s) loopback-only destination for local Prometheus metrics scrapes."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"metrics URL must use http or https scheme: {url!r}")
+    host = (parsed.hostname or "").strip().lower()
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        raise ValueError(f"metrics URL must target loopback (127.0.0.1/localhost/::1), got {host!r}")
+    return url
+
+
+def _is_global_hostname(host: str) -> bool:
+    """Verify every resolved IP for host is globally routable (prevents RDAP redirect SSRF)."""
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        try:
+            ip_obj = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            return False
+        if not ip_obj.is_global:
+            return False
+    return True
+
+
+class _SafeRDAPRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow HTTPS redirects only to globally routable hosts."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urllib.parse.urlparse(newurl)
+        host = (parsed.hostname or "").strip()
+        if parsed.scheme != "https" or not host or not _is_global_hostname(host):
+            raise urllib.error.URLError(f"blocked unsafe RDAP redirect to {newurl!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _fetch_tarpit_metrics(url: str) -> dict:
     """Fetch loopback endlessh-go Prometheus metrics without failing on offline service."""
+    _validate_loopback_url(url)
     out = {
         "reachable": False,
         "metrics_url": url,
@@ -39,8 +82,9 @@ def _fetch_tarpit_metrics(url: str) -> dict:
         "trapped_seconds_total": 0.0,
     }
     try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         req = urllib.request.Request(url, headers={"User-Agent": "aq-threat-attrib/1.0"})
-        with urllib.request.urlopen(req, timeout=2.0) as resp:
+        with opener.open(req, timeout=2.0) as resp:
             body = resp.read(262144).decode("utf-8", errors="replace")
         out["reachable"] = True
         for line in body.splitlines():
@@ -82,6 +126,7 @@ def _canary_status(canary_dir: Path) -> dict:
                 capture_output=True,
                 text=True,
                 timeout=3,
+                check=False,
             )
             audit_active = res.stdout.strip() == "active"
         except Exception:
@@ -105,6 +150,7 @@ def _crowdsec_status() -> dict:
                 capture_output=True,
                 text=True,
                 timeout=3,
+                check=False,
             )
             active = res.stdout.strip() == "active"
         except Exception:
@@ -113,7 +159,11 @@ def _crowdsec_status() -> dict:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    tarpit = _fetch_tarpit_metrics(args.metrics_url)
+    try:
+        tarpit = _fetch_tarpit_metrics(args.metrics_url)
+    except ValueError as exc:
+        print(f"aq-threat-attrib: {exc}", file=sys.stderr)
+        return 2
     canary = _canary_status(Path(args.canary_dir))
     cs = _crowdsec_status()
     payload = {
@@ -136,27 +186,39 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def _extract_abuse_emails(rdap_obj: dict) -> list[str]:
-    """Extract abuse/technical contact emails from an RDAP JSON payload."""
-    emails: set[str] = set()
+def _extract_role_emails(rdap_obj: dict) -> tuple[list[str], list[str]]:
+    """Extract emails strictly by RDAP entity role: (abuse_contacts, other_contacts)."""
+    abuse_emails: set[str] = set()
+    other_emails: set[str] = set()
     email_re = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 
-    def walk(node: object) -> None:
-        if isinstance(node, dict):
-            for v in node.values():
-                walk(v)
-        elif isinstance(node, list):
-            for item in node:
-                walk(item)
-        elif isinstance(node, str):
-            s = node.strip()
+    def collect_emails(vcard: object, target: set[str]) -> None:
+        if isinstance(vcard, list):
+            for item in vcard:
+                collect_emails(item, target)
+        elif isinstance(vcard, dict):
+            for v in vcard.values():
+                collect_emails(v, target)
+        elif isinstance(vcard, str):
+            s = vcard.strip()
             if s.lower().startswith("mailto:"):
                 s = s[7:].strip()
             if email_re.match(s):
-                emails.add(s)
+                target.add(s)
 
-    walk(rdap_obj.get("entities", []))
-    return sorted(emails)
+    def walk_entities(entities: object) -> None:
+        if not isinstance(entities, list):
+            return
+        for ent in entities:
+            if not isinstance(ent, dict):
+                continue
+            roles = {str(r).strip().lower() for r in (ent.get("roles") or []) if isinstance(r, str)}
+            target = abuse_emails if "abuse" in roles else other_emails
+            collect_emails(ent.get("vcardArray"), target)
+            walk_entities(ent.get("entities"))
+
+    walk_entities(rdap_obj.get("entities"))
+    return sorted(abuse_emails), sorted(other_emails - abuse_emails)
 
 
 def _lookup_ip(ip_str: str) -> dict:
@@ -172,6 +234,7 @@ def _lookup_ip(ip_str: str) -> dict:
             "handle": None,
             "country": None,
             "abuse_contacts": [],
+            "other_contacts": [],
         }
 
     url = f"{RDAP_BASE}{ip_obj}"
@@ -179,9 +242,21 @@ def _lookup_ip(ip_str: str) -> dict:
         url,
         headers={"Accept": "application/rdap+json", "User-Agent": "aq-threat-attrib/1.0"},
     )
+    opener = urllib.request.build_opener(_SafeRDAPRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=5.0) as resp:
+        with opener.open(req, timeout=5.0) as resp:
             data = json.loads(resp.read(524288).decode("utf-8", errors="replace"))
+        if not isinstance(data, dict):
+            return {
+                "ip": str(ip_obj),
+                "routable": True,
+                "classification": "public",
+                "rdap_queried": True,
+                "error": "invalid_rdap_payload_shape",
+                "abuse_contacts": [],
+                "other_contacts": [],
+            }
+        abuse_contacts, other_contacts = _extract_role_emails(data)
         return {
             "ip": str(ip_obj),
             "routable": True,
@@ -190,7 +265,8 @@ def _lookup_ip(ip_str: str) -> dict:
             "network_name": data.get("name"),
             "handle": data.get("handle"),
             "country": data.get("country"),
-            "abuse_contacts": _extract_abuse_emails(data),
+            "abuse_contacts": abuse_contacts,
+            "other_contacts": other_contacts,
         }
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
         return {
@@ -200,6 +276,7 @@ def _lookup_ip(ip_str: str) -> dict:
             "rdap_queried": True,
             "error": type(exc).__name__,
             "abuse_contacts": [],
+            "other_contacts": [],
         }
 
 
@@ -228,17 +305,25 @@ def cmd_draft_report(args: argparse.Namespace) -> int:
         print(f"aq-threat-attrib: invalid IP address: {exc}", file=sys.stderr)
         return 2
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    contacts = ", ".join(info.get("abuse_contacts") or ["<manual-lookup-required>"])
+    contacts = ", ".join(info.get("abuse_contacts") or ["<manual-abuse-contact-lookup-required>"])
+    other = ", ".join(info.get("other_contacts") or [])
+    evidence_text = (
+        args.evidence.strip()
+        if args.evidence and args.evidence.strip()
+        else "<OPERATOR_EVIDENCE_REQUIRED: attach verified timestamps, source/dest ports, and log excerpts before sending>"
+    )
+    other_line = f"- **Other RDAP Contacts (non-abuse role):** {other}\n" if other else ""
     draft = (
         f"# Abuse Report Draft (OWNER REVIEW REQUIRED — NOT AUTO-SENT)\n\n"
         f"- **Generated (UTC):** {now}\n"
         f"- **Source IP:** `{info['ip']}` ({info['classification']})\n"
         f"- **Network / Handle:** {info.get('network_name') or 'unknown'} / {info.get('handle') or 'unknown'}\n"
-        f"- **Abuse Contacts (RDAP):** {contacts}\n\n"
-        f"## Observed Intrusion / Tarpit Activity\n\n"
-        f"{args.evidence or 'Automated SSH tarpit / intrusion attempt observed by local active-defense telemetry.'}\n\n"
+        f"- **Abuse Contacts (RDAP `abuse` role):** {contacts}\n"
+        f"{other_line}\n"
+        f"## Observed Activity / Evidence\n\n"
+        f"{evidence_text}\n\n"
         f"## Requested Action\n\n"
-        f"Please investigate the host at `{info['ip']}` for unauthorized scanning or credential-stuffing activity.\n"
+        f"Please investigate the host at `{info['ip']}` based on the attached evidence.\n"
     )
     if args.out:
         out_path = Path(args.out).resolve()
