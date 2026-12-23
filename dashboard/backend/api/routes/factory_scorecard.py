@@ -120,6 +120,18 @@ def _read_calibration(root: Path) -> dict[str, Any]:
         return {"available": False, "total_fixtures": 0, "poisoned_count": 0, "benign_count": 0, "error": "read_failed"}
 
 
+def _env_port(var_name: str, default: int) -> int:
+    raw = (os.getenv(var_name) or "").strip()
+    if not raw:
+        return default
+    try:
+        port = int(raw)
+        return port if 1 <= port <= 65535 else default
+    except ValueError:
+        logger.warning("Invalid port override for %s; using default %d", var_name, default)
+        return default
+
+
 async def _tcp_up(port: int, host: str = "127.0.0.1", timeout: float = 0.25) -> bool:
     import asyncio as _asyncio
     try:
@@ -166,12 +178,12 @@ async def _read_ecosystems(root: Path) -> dict[str, Any]:
             ("glslc", "glslc"),
         )
     }
-    nats_port = int(os.getenv("NATS_PORT", "4222"))
-    temporal_port = int(os.getenv("TEMPORAL_PORT", "7233"))
-    artex_port = int(os.getenv("ARTEX_PORT", "8097"))
-    openclaw_port = int(os.getenv("OPENCLAW_PORT", "18789"))
-    litellm_port = int(os.getenv("LITELLM_PORT", "4000"))
-    runner_port = int(os.getenv("FACTORY_RUNNER_PORT", "8098"))
+    nats_port = _env_port("NATS_PORT", 4222)
+    temporal_port = _env_port("TEMPORAL_PORT", 7233)
+    artex_port = _env_port("ARTEX_PORT", 8097)
+    openclaw_port = _env_port("OPENCLAW_PORT", 18789)
+    litellm_port = _env_port("LITELLM_PORT", 4000)
+    runner_port = _env_port("FACTORY_RUNNER_PORT", 8098)
     nats_up, temporal_up, artex_up, openclaw_up, litellm_up, runner_up = await _asyncio.gather(
         _tcp_up(nats_port),
         _tcp_up(temporal_port),
@@ -237,7 +249,7 @@ def _read_security_posture(root: Path) -> dict[str, Any]:
                         1 for it in items if isinstance(it, dict) and it.get("status") in (None, "pending", "open")
                     )
                     alerts_available = True
-                break
+                    break
             except Exception:
                 logger.warning("Failed to read attention queue", exc_info=True)
 
