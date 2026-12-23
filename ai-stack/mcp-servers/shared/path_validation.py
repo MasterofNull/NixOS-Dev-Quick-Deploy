@@ -67,41 +67,40 @@ def validate_path_within_base(
     if not base.is_dir():
         raise SafePathError(f"Base directory does not exist: {base_dir}")
 
-    # Handle both absolute and relative paths
-    user_path_obj = Path(user_path)
-
-    if user_path_obj.is_absolute():
-        # Absolute path: must be within base
-        candidate = user_path_obj.resolve()
-    else:
-        # Relative path: join with base and resolve
-        candidate = (base / user_path_obj).resolve()
-
-    # Check symlinks if not allowed
-    if not allow_symlinks:
-        # Check if any component is a symlink
-        try:
-            for parent in candidate.parents:
-                if parent.is_symlink():
-                    raise SafePathError(f"Symlink in path not allowed: {parent}")
-            if candidate.exists() and candidate.is_symlink():
-                raise SafePathError(f"Symlink target not allowed: {candidate}")
-        except OSError:
-            pass  # Path doesn't exist yet, which is fine
-
-    # Ensure resolved path is within base directory (canonical os.path.realpath + commonpath
-    # containment recognized by both runtime and CodeQL py/path-injection analysis)
+    # Canonicalize base and candidate using os.path.normpath + os.path.realpath
+    # and enforce a strict prefix barrier (recognized by both runtime and CodeQL py/path-injection).
     base_real = os.path.realpath(str(base))
-    cand_real = os.path.realpath(str(candidate))
-    if os.path.commonpath([base_real, cand_real]) != base_real:
+    user_str = os.fspath(user_path)
+    if os.path.isabs(user_str):
+        joined = os.path.normpath(user_str)
+    else:
+        joined = os.path.normpath(os.path.join(base_real, user_str))
+
+    cand_real = os.path.realpath(joined)
+    base_prefix = base_real if base_real.endswith(os.sep) else base_real + os.sep
+    if cand_real != base_real and not cand_real.startswith(base_prefix):
         raise SafePathError(
             f"Path escapes base directory: {user_path} resolves to {cand_real}, "
             f"which is not within {base_real}"
         )
+
     safe_candidate = Path(cand_real)
 
+    # Check symlinks if not allowed
+    if not allow_symlinks:
+        if joined != cand_real:
+            raise SafePathError(f"Symlink in path not allowed: {user_path}")
+        try:
+            for parent in safe_candidate.parents:
+                if parent.is_symlink():
+                    raise SafePathError(f"Symlink in path not allowed: {parent}")
+            if safe_candidate.exists() and safe_candidate.is_symlink():
+                raise SafePathError(f"Symlink target not allowed: {safe_candidate}")
+        except OSError:
+            pass  # Path doesn't exist yet, which is fine
+
     # Check existence if required
-    if must_exist and not safe_candidate.exists():
+    if must_exist and not os.path.exists(cand_real):
         raise FileNotFoundError(f"Path does not exist: {safe_candidate}")
 
     return safe_candidate
