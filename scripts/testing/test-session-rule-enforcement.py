@@ -295,6 +295,7 @@ class SessionStart(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name)
         (self.repo / ".agent" / "collaboration").mkdir(parents=True)
+        (self.repo / ".agent" / "WORKFLOW-CANON.md").touch()
 
     def fake_bin(self, body):
         p = self.repo / "fake-session-start"

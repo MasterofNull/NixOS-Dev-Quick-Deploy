@@ -39,6 +39,7 @@ class AutoSessionStart(unittest.TestCase):
         (self.tmp / ".agent/collaboration").mkdir(parents=True)
         (self.tmp / ".agent/collaboration/RESUME.json").write_text(
             json.dumps({"current_objective": "obj-x", "phase": "p", "resume_hint": "h"}))
+        (self.tmp / ".agent/WORKFLOW-CANON.md").touch()
         self.calls = self.tmp / "calls"
         self.stub = self.tmp / "stub"
         self.stub.write_text(f'#!/bin/sh\nsleep 3\necho "$@ agent=$AQ_AGENT_NAME" >> "{self.calls}"\n')
