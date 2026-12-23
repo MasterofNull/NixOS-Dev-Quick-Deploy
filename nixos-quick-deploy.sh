@@ -423,7 +423,7 @@ discovery_cache_file() {
   cache_root="${XDG_CACHE_HOME:-${HOME}/.cache}/nixos-quick-deploy"
   host_s="$(printf '%s' "${HOST_NAME}" | tr -c '[:alnum:]._-' '_')"
   profile_s="$(printf '%s' "${PROFILE}" | tr -c '[:alnum:]._-' '_')"
-  printf '%s/discovery-%s-%s.stamp\n' "${cache_root}" "${host_s}" "${profile_s}"
+  printf '%s/discovery-%s-%s-%s.stamp\n' "${cache_root}" "${host_s}" "${profile_s}" "$(printf '%s' "${PRIMARY_USER}" | tr -c '[:alnum:]._-' '_')"
 }
 
 should_skip_discovery_by_cache() {
@@ -2054,6 +2054,7 @@ bootstrap_ai_stack_secrets_if_needed() {
   [[ "${SKIP_SYSTEM_SWITCH}" == false ]] || return 0
 
   local ai_enabled secrets_enabled profile_hint
+  local -a manage_secrets_cmd=("${REPO_ROOT}/scripts/governance/manage-secrets.sh" --user "$PRIMARY_USER")
   if ! ai_enabled="$(nix_eval_raw_safe "${FLAKE_REF}#nixosConfigurations.\"${NIXOS_TARGET}\".config.mySystem.roles.aiStack.enable" 2>/dev/null)"; then
     ai_enabled="unknown"
   fi
@@ -2073,11 +2074,13 @@ bootstrap_ai_stack_secrets_if_needed() {
   if [[ "${secrets_enabled}" == "unknown" ]]; then
     # Fallback 1: check deploy-options.local.nix for secrets.enable = true
     local _local_opts="${REPO_ROOT}/nix/hosts/${HOST_NAME}/deploy-options.local.nix"
+    local existing_bundle
+    existing_bundle="$("${manage_secrets_cmd[@]}" paths --host "$HOST_NAME" 2>/dev/null | sed -n 's/^bundle=//p')" || existing_bundle=""
     if grep -qE 'secrets\.enable\s*=.*true' "${_local_opts}" 2>/dev/null; then
       secrets_enabled="true"
       log "AI secrets bootstrap fallback: secrets.enable=true found in deploy-options.local.nix."
     # Fallback 2: sops secrets file already exists → already bootstrapped
-    elif [[ -f "/home/${PRIMARY_USER}/.local/share/nixos-quick-deploy/secrets/${HOST_NAME}/secrets.sops.yaml" ]]; then
+    elif [[ -n "$existing_bundle" && -f "$existing_bundle" ]]; then
       secrets_enabled="true"
       log "AI secrets bootstrap fallback: secrets file exists — already bootstrapped."
     else
@@ -2091,19 +2094,18 @@ bootstrap_ai_stack_secrets_if_needed() {
     AI_SECRETS_BOOTSTRAP_STATUS="skipped:ai-stack-disabled"
     return 0
   fi
-  local manage_secrets_cmd="${REPO_ROOT}/scripts/governance/manage-secrets.sh"
 
   if [[ "${secrets_enabled}" == "true" && "${FORCE_AI_SECRETS_BOOTSTRAP}" != "true" ]]; then
-    if [[ -x "${manage_secrets_cmd}" ]]; then
-      "${manage_secrets_cmd}" ensure-local-config --host "${HOST_NAME}" >/dev/null 2>&1 || true
+    if [[ -x "${manage_secrets_cmd[0]}" ]]; then
+      "${manage_secrets_cmd[@]}" ensure-local-config --host "${HOST_NAME}" >/dev/null 2>&1 || true
       # Backfill any newly required core secrets (non-destructive: preserves existing keys)
       # so upgrades or partial bundles never fail sops-install-secrets at switch time.
       local _secrets_core_ready="unknown"
-      _secrets_core_ready="$("${manage_secrets_cmd}" status --host "${HOST_NAME}" --format json 2>/dev/null \
+      _secrets_core_ready="$("${manage_secrets_cmd[@]}" status --host "${HOST_NAME}" --format json 2>/dev/null \
         | python3 -c 'import json,sys; d=json.load(sys.stdin); print("true" if d.get("core_ready") else "false")' 2>/dev/null || echo "unknown")"
       if [[ "${_secrets_core_ready}" == "false" ]]; then
         log "AI stack secrets bundle is missing required core keys; backfilling via manage-secrets.sh"
-        "${manage_secrets_cmd}" bootstrap --host "${HOST_NAME}" --mode auto \
+        "${manage_secrets_cmd[@]}" bootstrap --host "${HOST_NAME}" --mode auto \
           || die "AI stack secrets backfill failed."
         AI_SECRETS_BOOTSTRAP_STATUS="backfilled"
         return 0
@@ -2149,11 +2151,11 @@ bootstrap_ai_stack_secrets_if_needed() {
     return 0
   fi
 
-  [[ -x "${manage_secrets_cmd}" ]] || die "Missing secrets manager: ${manage_secrets_cmd}"
+  [[ -x "${manage_secrets_cmd[0]}" ]] || die "Missing secrets manager: ${manage_secrets_cmd}"
   log "Bootstrapping AI stack secrets via manage-secrets.sh"
-  "${manage_secrets_cmd}" bootstrap --host "${HOST_NAME}" || die "AI stack secrets bootstrap failed."
+  "${manage_secrets_cmd[@]}" bootstrap --host "${HOST_NAME}" || die "AI stack secrets bootstrap failed."
 
-  paths_output="$("${manage_secrets_cmd}" paths --host "${HOST_NAME}" 2>/dev/null || true)"
+  paths_output="$("${manage_secrets_cmd[@]}" paths --host "${HOST_NAME}" 2>/dev/null || true)"
   bundle_path="$(printf '%s\n' "${paths_output}" | awk -F= '$1=="bundle"{print $2; exit}')"
   override_path="$(printf '%s\n' "${paths_output}" | awk -F= '$1=="deploy_options_local"{print $2; exit}')"
 
@@ -2903,19 +2905,29 @@ ensure_new_host_scaffold() {
   local hardware_target="${host_dir}/hardware-configuration.nix"
 
   [[ ! -e "${host_dir}/default.nix" && -f "${example_dir}/default.nix.sample" ]] || return 0
-  mkdir -p -- "$host_dir"
+  local scaffold_owner=""
+  if [[ "${EUID}" -eq 0 ]]; then
+    scaffold_owner="${SUDO_USER:-}"
+  fi
+  if [[ ! -d "$host_dir" ]]; then
+    mkdir -p -- "$host_dir"
+    if [[ -n "$scaffold_owner" ]]; then chown -- "$scaffold_owner" "$host_dir"; fi
+  fi
   if [[ ! -e "${host_dir}/home.nix" && -f "${example_dir}/home.nix.sample" ]]; then
     cp -- "${example_dir}/home.nix.sample" "${host_dir}/home.nix"
+    if [[ -n "$scaffold_owner" ]]; then chown -- "$scaffold_owner" "${host_dir}/home.nix"; fi
   fi
   if [[ ! -e "$hardware_target" && -f "$hardware_source" ]]; then
     if [[ -r "$hardware_source" ]]; then
       cp -- "$hardware_source" "$hardware_target"
+      if [[ -n "$scaffold_owner" ]]; then chown -- "$scaffold_owner" "$hardware_target"; fi
     else
       run_privileged cp -- "$hardware_source" "$hardware_target"
-      run_privileged chown -- "$PRIMARY_USER" "$hardware_target"
+      run_privileged chown -- "${SUDO_USER:-$(id -un)}" "$hardware_target"
     fi
   fi
   cp -- "${example_dir}/default.nix.sample" "${host_dir}/default.nix"
+  if [[ -n "$scaffold_owner" ]]; then chown -- "$scaffold_owner" "${host_dir}/default.nix"; fi
 }
 
 run_discovery_step() {
@@ -2953,13 +2965,13 @@ run_discovery_step() {
     ROOT_FSCK_MODE_OVERRIDE="skip" \
     INITRD_EMERGENCY_ACCESS_OVERRIDE="true" \
     EARLY_KMS_POLICY_OVERRIDE="off" \
-    "${local_ai_env[@]}" \
+    env "${local_ai_env[@]}" \
     "${REPO_ROOT}/scripts/governance/discover-system-facts.sh"
   else
     HOSTNAME_OVERRIDE="${HOST_NAME}" \
     PRIMARY_USER_OVERRIDE="${PRIMARY_USER}" \
     PROFILE_OVERRIDE="${PROFILE}" \
-    "${local_ai_env[@]}" \
+    env "${local_ai_env[@]}" \
     "${REPO_ROOT}/scripts/governance/discover-system-facts.sh"
   fi
 
@@ -3043,7 +3055,7 @@ PYEOF
 
 bootstrap_preflight_tools_if_needed() {
   [[ "${NIXOS_QUICK_DEPLOY_BOOTSTRAPPED:-}" != 1 ]] || return 0
-  local arg tool package
+  local arg tool package script_abs
   for arg in "$@"; do
     case "$arg" in
       --help|-h|--version|-V|version|--self-check|--list-phases|--run-privileged-helper)
@@ -3066,8 +3078,9 @@ bootstrap_preflight_tools_if_needed() {
     fi
   done
   if (( ${#missing[@]} > 0 )); then
+    script_abs="$(readlink -f -- "$0")" || die "Cannot resolve deployment script path."
     export NIXOS_QUICK_DEPLOY_BOOTSTRAPPED=1
-    exec nix --extra-experimental-features "nix-command flakes" shell "${missing[@]}" --command "$0" "$@"
+    exec nix --extra-experimental-features "nix-command flakes" shell "${missing[@]}" --command bash "$script_abs" "$@"
   fi
 }
 
@@ -3607,7 +3620,7 @@ prompt_model_selection() {
 
   # Chat model selection
   echo -n "Chat model key [${current_chat_key:-none}]: "
-  read -r new_chat_key
+  read -r new_chat_key || new_chat_key=""
   new_chat_key="${new_chat_key:-$current_chat_key}"
   if [[ -z "$new_chat_key" ]]; then
     log "No chat model selected — keeping current (${current_chat_key:-none})"
@@ -3619,7 +3632,7 @@ prompt_model_selection() {
 
   # Embedding model selection
   echo -n "Embedding model key [${current_embed_key:-none}]: "
-  read -r new_embed_key
+  read -r new_embed_key || new_embed_key=""
   new_embed_key="${new_embed_key:-$current_embed_key}"
   if [[ -z "$new_embed_key" ]]; then
     log "No embedding model selected — keeping current (${current_embed_key:-none})"
@@ -4060,18 +4073,26 @@ run_ai_secrets_bootstrap_phase() {
   log "AI secrets bootstrap status: ${AI_SECRETS_BOOTSTRAP_STATUS}"
 }
 
-run_preflight_phase() {
-  section "Preflight Validation"
+# Must precede model selection: a fresh host has no facts.nix until discovery runs.
+run_host_discovery_phase() {
   if [[ "${RUN_DISCOVERY}" == true ]]; then
     run_timed_step "Hardware Discovery" run_discovery_step
   else
     ensure_new_host_scaffold
   fi
+}
 
+run_preflight_phase() {
+  section "Preflight Validation"
   prepare_filtered_flake_projection
   ensure_host_facts_access
   assert_host_storage_config
   assert_previous_boot_fsck_clean
+  PRIMARY_USER_NEEDS_PASSWORD=false
+  if ! getent passwd "$PRIMARY_USER" >/dev/null && [[ "$MODE" == switch && "$SKIP_SYSTEM_SWITCH" == false ]]; then
+    is_interactive_tty || die "Initial password setup for ${PRIMARY_USER} requires an interactive switch."
+    PRIMARY_USER_NEEDS_PASSWORD=true
+  fi
   assert_runtime_account_unlocked "${PRIMARY_USER}" false
   # Snapshot current password hash so we can detect accidental changes post-switch.
   snapshot_password_hash "${PRIMARY_USER}"
@@ -4608,6 +4629,9 @@ run_switch_mode_workflow() {
     run_timed_step "System Switch" run_privileged \
       nixos-rebuild switch --flake "${FLAKE_REF}#${NIXOS_TARGET}"
     resume_activation_memory_relief_units
+    if [[ "${PRIMARY_USER_NEEDS_PASSWORD:-false}" == true ]]; then
+      run_privileged passwd -- "$PRIMARY_USER" || die "Initial password setup failed for ${PRIMARY_USER}."
+    fi
   else
     log "Skipping system switch (--skip-system-switch)"
   fi
@@ -4887,6 +4911,7 @@ print_completion_summary() {
 }
 
 main() {
+  run_host_discovery_phase
   run_phase1_model_selection
   run_preflight_phase
 

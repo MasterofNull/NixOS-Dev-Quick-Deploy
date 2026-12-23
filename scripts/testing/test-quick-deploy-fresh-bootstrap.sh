@@ -41,6 +41,9 @@ printf 'PASS: NIX_CONFIG export and five explicit Nix feature flags\n'
 
 fixture="$(mktemp -d)"
 mkdir -p "$fixture/bin"
+readlink_bin="$(command -v readlink)"
+ln -s "$readlink_bin" "$fixture/bin/readlink"
+expected_script="$(readlink -f -- "$0")"
 for tool in nix git curl python3; do
   printf '#!%s\n[[ "$NIXOS_QUICK_DEPLOY_BOOTSTRAPPED" == 1 ]] || exit 1\nprintf "%%s\\n" "$@"\n' "$BASH" > "$fixture/bin/$tool"
   chmod +x "$fixture/bin/$tool"
@@ -49,11 +52,11 @@ done
 actual="$(
   unset NIXOS_QUICK_DEPLOY_BOOTSTRAPPED
   PATH="$fixture/bin"
-  bootstrap_preflight_tools_if_needed --host hptower --user 'test user'
+  bootstrap_preflight_tools_if_needed --host testbox --user alice --profile ai-dev
 )"
 expected="$(printf '%s\n' --extra-experimental-features 'nix-command flakes' shell \
   nixpkgs#jq nixpkgs#pciutils nixpkgs#usbutils nixpkgs#dmidecode nixpkgs#age nixpkgs#sops \
-  --command "$0" --host hptower --user 'test user')"
+  --command bash "$expected_script" --host testbox --user alice --profile ai-dev)"
 [[ "$actual" == "$expected" ]]
 for flag in --help -h --version --self-check --list-phases --run-privileged-helper; do
   [[ -z "$(NIXOS_QUICK_DEPLOY_BOOTSTRAPPED=0 PATH="$fixture/bin" bootstrap_preflight_tools_if_needed "$flag")" ]]
@@ -62,7 +65,7 @@ done
 printf 'PASS: missing-tool bootstrap arguments and bypasses\n'
 
 REPO_ROOT="$fixture/repo"
-HOST_NAME=hptower
+HOST_NAME=testbox
 HOST_HARDWARE_CONFIG_SOURCE="$fixture/etc/nixos/hardware-configuration.nix"
 example="$REPO_ROOT/nix/hosts/_example"
 host="$REPO_ROOT/nix/hosts/$HOST_NAME"
@@ -83,3 +86,53 @@ hm_from_flake="$(sed -nE 's|.*"(github:nix-community/home-manager/[^"]+)".*|\1|p
 [[ "$(resolve_home_manager_nix_run_ref)" == "$hm_from_flake" ]]
 ! grep -qE '(^|[^[:alnum:]_])(userName|userEmail)([^[:alnum:]_]|$)' nix/hosts/_example/home.nix.sample scripts/governance/discover-system-facts.sh
 printf 'PASS: flake.nix Home Manager SSOT derivation and 26.11 template hygiene\n'
+
+# Discovery/scaffold must precede model selection, or a host without facts.nix skips it.
+# shellcheck disable=SC1090
+source <(sed -n '
+  /^run_host_discovery_phase() {$/,/^}$/p
+  /^main() {$/,/^}$/p
+' "$deploy")
+for discovery in true false; do
+  order="$(
+    RUN_DISCOVERY="$discovery" PRE_DEPLOY_PREFLIGHT_ONLY=true
+    run_timed_step() { shift; "$@"; }
+    run_discovery_step() { echo discovery; }
+    ensure_new_host_scaffold() { echo scaffold; }
+    run_phase1_model_selection() { echo selection; }
+    run_preflight_phase() { echo preflight; }
+    log() { :; }
+    main
+  )"
+  first=discovery
+  [[ "$discovery" == true ]] || first=scaffold
+  [[ "$order" == "$(printf '%s\n' "$first" selection preflight)" ]]
+done
+printf 'PASS: host discovery/scaffold runs before model selection\n'
+
+# An expanded NAME=value array is only an assignment list when passed through env.
+[[ "$(grep -cF 'env "${local_ai_env[@]}" \' "$deploy")" == 2 ]]
+! grep -qE '^[[:space:]]*"\$\{local_ai_env\[@\]\}"' "$deploy"
+printf 'PASS: AI override variables exported to discovery\n'
+python3 - "$fixture/repo" <<'PYTEST'
+import importlib.util
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("manage_secrets", "scripts/governance/manage-secrets.py")
+manager = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(manager)
+args = manager.build_parser().parse_args(
+    manager.normalize_global_flags(["paths", "--host", "testbox", "--user", "alice"])
+)
+with patch.object(manager, "repo_root", return_value=Path(sys.argv[1])), \
+     patch.object(manager.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="installer")), \
+     patch.object(manager.Path, "home", return_value=Path("/home/installer")):
+    _, host, user, paths = manager.resolve_runtime_context(args)
+assert (host, user) == ("testbox", "alice")
+assert paths["bundle"] == Path("/home/installer/.local/share/nixos-quick-deploy/users/alice/secrets/testbox/secrets.sops.yaml")
+assert paths["age_key_file"] == Path("/home/installer/.local/share/nixos-quick-deploy/users/alice/age/keys.txt")
+PYTEST
+printf 'PASS: arbitrary-user secrets path resolution\n'

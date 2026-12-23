@@ -9,6 +9,8 @@ import getpass
 import json
 import os
 from pathlib import Path
+import pwd
+import re
 import secrets
 import shutil
 import socket
@@ -209,7 +211,17 @@ def resolve_primary_user() -> str:
 
 
 def host_paths(root: Path, host: str, primary_user: str) -> Dict[str, Path]:
-    secrets_root = Path.home() / ".local" / "share" / "nixos-quick-deploy" / "secrets" / host
+    if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.-]*", primary_user):
+        raise SystemExit("Invalid primary username")
+    operator = pwd.getpwuid(os.geteuid()).pw_name
+    operator_home = Path.home()
+    storage_root = operator_home / ".local" / "share" / "nixos-quick-deploy"
+    age_key_dir = operator_home / ".config" / "sops" / "age"
+    # A fresh target account may have no UID or home until activation.
+    if primary_user != operator:
+        storage_root = storage_root / "users" / primary_user
+        age_key_dir = storage_root / "age"
+    secrets_root = storage_root / "secrets" / host
     return {
         "repo_root": root,
         "host_dir": root / "nix" / "hosts" / host,
@@ -217,17 +229,16 @@ def host_paths(root: Path, host: str, primary_user: str) -> Dict[str, Path]:
         "secrets_root": secrets_root,
         "bundle": secrets_root / "secrets.sops.yaml",
         "sops_config": secrets_root / ".sops.yaml",
-        "age_key_dir": Path.home() / ".config" / "sops" / "age",
-        "age_key_file": Path.home() / ".config" / "sops" / "age" / "keys.txt",
+        "age_key_dir": age_key_dir,
+        "age_key_file": age_key_dir / "keys.txt",
         "backups_dir": secrets_root / "backups",
-        "primary_user": Path("/home") / primary_user,
     }
 
 
 def resolve_runtime_context(args: argparse.Namespace) -> tuple[Path, str, str, Dict[str, Path]]:
     root = repo_root()
     host = resolve_host(root, args.host)
-    primary_user = resolve_primary_user()
+    primary_user = args.user or os.environ.get("PRIMARY_USER") or resolve_primary_user()
     return root, host, primary_user, host_paths(root, host, primary_user)
 
 
@@ -1034,6 +1045,7 @@ def interactive_menu(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Manage external SOPS secrets for the AI stack.")
     parser.add_argument("--host", help="Host config name under nix/hosts/")
+    parser.add_argument("--user", help="Target account for the secrets bundle.")
     subparsers = parser.add_subparsers(dest="command")
 
     status_parser = subparsers.add_parser("status", help="Show presence/absence of managed secrets.")
@@ -1070,25 +1082,35 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def normalize_global_host_flag(argv: List[str]) -> List[str]:
-    normalized = list(argv)
-    if "--host" not in normalized:
-        return normalized
-    if normalized.index("--host") == 0:
-        return normalized
-    if normalized[0] != "--host":
-        idx = normalized.index("--host")
-        if idx + 1 >= len(normalized):
-            raise SystemExit("--host requires a value")
-        host_args = normalized[idx : idx + 2]
-        del normalized[idx : idx + 2]
-        normalized = host_args + normalized
-    return normalized
+def normalize_global_flags(argv: List[str]) -> List[str]:
+    global_args = []
+    command_args = []
+    args = iter(argv)
+    for arg in args:
+        if arg == "--":
+            command_args.extend([arg, *args])
+            break
+        if arg in ("--host", "--user"):
+            value = next(args, None)
+            if value is None or value.startswith("-"):
+                raise SystemExit(f"{arg} requires a value")
+            global_args.extend((arg, value))
+        elif arg.startswith(("--host=", "--user=")):
+            global_args.append(arg)
+        else:
+            command_args.append(arg)
+    return global_args + command_args
 
 
 def main() -> int:
     parser = build_parser()
-    args = parser.parse_args(normalize_global_host_flag(sys.argv[1:]))
+    args = parser.parse_args(normalize_global_flags(sys.argv[1:]))
+    if os.geteuid() == 0 and os.environ.get("SUDO_USER") not in (None, "root"):
+        operator = pwd.getpwnam(os.environ["SUDO_USER"])
+        os.initgroups(operator.pw_name, operator.pw_gid)
+        os.setgid(operator.pw_gid)
+        os.setuid(operator.pw_uid)
+        os.environ["HOME"] = operator.pw_dir
     if not args.command:
         if sys.stdin.isatty():
             return interactive_menu(args)
