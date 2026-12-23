@@ -226,19 +226,24 @@ def _safe_workspace_file(workspace: Path, rel: str) -> str | None:
 
 
 def _resolve_allowed_workspace(workspace: str) -> tuple[str | None, bool]:
-    """Resolve workspace path and verify containment under AIDER_WORKSPACE_BASE_DIR or tempdir."""
+    """Resolve workspace and verify containment under WORKSPACE, AIDER_WORKSPACE_BASE_DIR or tempdir."""
     import tempfile as _tempfile
 
     allowed_base = os.path.realpath(os.environ.get("AIDER_WORKSPACE_BASE_DIR", "/home"))
     tmp_base = os.path.realpath(_tempfile.gettempdir())
-    allowed_prefix = allowed_base if allowed_base.endswith(os.sep) else allowed_base + os.sep
-    tmp_prefix = tmp_base if tmp_base.endswith(os.sep) else tmp_base + os.sep
+    configured = os.path.realpath(WORKSPACE)
     ws_real = os.path.realpath(workspace)
-    in_allowed = ws_real == allowed_base or ws_real.startswith(allowed_prefix)
-    in_tmp = ws_real.startswith(tmp_prefix)
-    if not in_allowed and not in_tmp:
+    # Bare /home would expose every user's tree to the agent.
+    if ws_real == os.path.realpath("/home"):
         return None, False
-    return ws_real, os.path.exists(ws_real)
+    for root in (configured, allowed_base):
+        if ws_real == root:
+            return root, os.path.exists(root)
+    for root in (configured, allowed_base, tmp_base):
+        prefix = root if root.endswith(os.sep) else root + os.sep
+        if ws_real.startswith(prefix):
+            return ws_real, os.path.exists(ws_real)
+    return None, False
 
 
 def _derive_effective_files(workspace: Path, prompt: str, files: List[str], max_files: int) -> List[str]:
