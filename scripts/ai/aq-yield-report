@@ -110,10 +110,12 @@ def compute(rows: list[dict], since_days: float | None = None, role: str | None 
         status = r.get("status")
         g = groups[(str(r.get("effective_lane") if r.get("effective_lane") not in (None, "unknown") else r.get("agent") or "unknown"), model_of(r))]
         g["dispatches"] += 1
+        is_verified = False
         if status == "done":
             g["done"] += 1
             if (_num(r.get("output_bytes")) or 0) > 0:
                 g["verified"] += 1
+                is_verified = True
         elif status in DECIDED_FAIL:
             g["failed"] += 1
         else:
@@ -124,16 +126,19 @@ def compute(rows: list[dict], since_days: float | None = None, role: str | None 
             g["unmetered"] += 1
         else:
             g["tokens"].append((tin or 0) + (tout or 0))
+            if is_verified:
+                g["metered_verified"] = g.get("metered_verified", 0) + 1
     out = []
     for (lane, model), g in groups.items():
         decided = g["done"] + g["failed"]
+        metered_verified = g.get("metered_verified", 0)
         out.append({
             "lane": lane, "model": model, "dispatches": g["dispatches"], "decided": decided,
             "done": g["done"], "verified": g["verified"], "abandoned": g["abandoned"],
             "pass_rate": round(g["done"] / decided, 4) if decided else None,
             "median_tokens": int(statistics.median(g["tokens"])) if g["tokens"] else None,
             "metered": len(g["tokens"]), "unmetered": g["unmetered"],
-            "tokens_per_verified": round(sum(g["tokens"]) / g["verified"]) if g["tokens"] and g["verified"] else None,
+            "tokens_per_verified": round(sum(g["tokens"]) / metered_verified) if g["tokens"] and metered_verified else None,
             "yield_score": round(wilson_lower(g["verified"], decided), 4),
         })
     out.sort(key=lambda x: (-x["yield_score"], -x["decided"], x["lane"], x["model"]))

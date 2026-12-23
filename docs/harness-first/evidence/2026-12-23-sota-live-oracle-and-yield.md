@@ -32,3 +32,7 @@ Low: older delegation registry rows with null token counts display `--` and are 
 
 ## Hint Feedback
 Running real non-mocked behavioral probes in <1s catches runtime regressions (tarpit metrics, pgvector ABI, auth fail-closed, traversal) immediately after any switch.
+
+## Review Follow-Ups Addressed (Gemini `gemini-20261223-134218-llc8fu`)
+- `scripts/ai/aq-yield-report`: tracked `metered_verified` separately so `tokens_per_verified` never divides metered tokens by unmetered verified rows.
+- `config/ci-checks.json`: added `scripts/testing/aq-live-oracle` and `scripts/ai/aq-yield-report` to `tests-aq.paths`.

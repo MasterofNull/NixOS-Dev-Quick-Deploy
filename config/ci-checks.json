@@ -938,6 +938,8 @@
       "id": "tests-aq",
       "cmd": "scripts/testing/run-test-group.py tests-aq",
       "paths": [
+        "scripts/testing/aq-live-oracle",
+        "scripts/ai/aq-yield-report",
         "scripts/testing/test-aq-live-oracle-and-yield.py",
         "scripts/maintenance/aq-main-sync",
         "scripts/ai/aq-ledger-sync",
