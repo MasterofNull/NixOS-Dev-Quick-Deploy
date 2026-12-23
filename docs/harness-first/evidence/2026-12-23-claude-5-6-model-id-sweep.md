@@ -1,36 +1,31 @@
 # Evidence: Claude 5.6 Model-ID Sweep Across Orchestrator, Hybrid Coordinator & Role Router
 
 ## Objective
-Replace all remaining stale `claude-opus-5-5` / `claude-sonnet-5-5` runtime API model IDs with the live-verified `claude-opus-5-6` / `claude-sonnet-5-6` IDs so `remote_agents.py`, `hybrid-coordinator`, and `aq-role-route` match `config/model-coordinator.json` (PR #1002).
+Replace all remaining stale `claude-opus-5-5` / `claude-sonnet-5-5` runtime API model IDs with the live-verified `claude-opus-5-6` / `claude-sonnet-5-6` IDs across `remote_agents.py`, `hybrid-coordinator`, and `aq-role-route` so they align with `config/model-coordinator.json` (PR #1002).
 
-## Scope
-- `ai-stack/local-orchestrator/remote_agents.py`
-- `ai-stack/mcp-servers/hybrid-coordinator/core/config.py`
-- `ai-stack/mcp-servers/hybrid-coordinator/core/routing_contract.py`
-- `ai-stack/mcp-servers/hybrid-coordinator/knowledge/llm_router.py`
-- `ai-stack/mcp-servers/hybrid-coordinator/tests/test_advisor_fallback_chains.py`
-- `scripts/ai/aq-role-route`
+## Workflow/Session IDs
+- Branch: `fix/remote-agents-claude-5-6-pins` (PR #1005)
+- Implementation runs: `claude-20261223-020129-5jj4xf`, `claude-20261223-020432-pjln12`
+- Independent review run: `codex-20261223-021044-g1a093`
 
-## Plan
-1. Dispatch Claude 5.6 (`claude-sonnet-5-6`, `--role implement --context-profile lean --force-budget`) in isolated worktree `fix/remote-agents-claude-5-6-pins`.
-2. Update all 6 files (`12 insertions, 12 deletions`) without touching `config/model-coordinator.json` (owned by PR #1002).
-3. Validate with `py_compile`, `pytest` (`8 passed`), and `scripts/governance/tier0-validation-gate.sh --pre-commit`.
+## Delegation Decision
+- Implemented by Claude 5.6 (`claude-sonnet-5-6`, `--role implement --context-profile lean`) in isolated worktree; independently reviewed by Codex (`gpt-6.2-sol`) per Rules 17/18.
 
-## Changes
-- Updated 12 lines across the 6 files above from `claude-opus-5-5` / `claude-sonnet-5-5` to `claude-opus-5-6` / `claude-sonnet-5-6`.
+## Commands Executed
+- `python3 -m py_compile` across all 6 modified Python/CLI files.
+- `python3 -m pytest -q ai-stack/mcp-servers/hybrid-coordinator/tests/test_advisor_fallback_chains.py`.
+- `scripts/governance/tier0-validation-gate.sh --pre-commit`.
 
-## Verification
-- Live Claude CLI `2.1.354` probes verified `claude-opus-5-6` (`OK opus-5-6`) and `claude-sonnet-5-6` (`OK sonnet-5-6`) in Wave 20.
-- `python3 -m py_compile` on all 6 files -> `COMPILE_OK`.
-- `python3 -m pytest -q ai-stack/mcp-servers/hybrid-coordinator/tests/test_advisor_fallback_chains.py` -> `8 passed in 0.31s`.
-- `scripts/governance/tier0-validation-gate.sh --pre-commit` passed before commit.
+## Validation Evidence
+- Live Claude CLI `2.1.354` probes verified `claude-opus-5-6` (`OK opus-5-6`) and `claude-sonnet-5-6` (`OK sonnet-5-6`).
+- `py_compile`: `COMPILE_OK` on all 6 files; `test_advisor_fallback_chains.py`: `8 passed in 0.31s`.
+- `tier0-validation-gate.sh --pre-commit`: 82/82 PASS.
 
-## Live State
-- Aligns all runtime routing tables (`hybrid-coordinator`, `local-orchestrator`, `aq-role-route`) with `config/model-coordinator.json` once PR #1002 + this PR merge and services restart on next rebuild.
+## Rollback Plan
+- `git revert` of PR #1005 squash commit cleanly restores the prior 5.5 model IDs.
 
-## Risks and Rollback
-- **Risk:** Low — both `claude-opus-5-6` and `claude-sonnet-5-6` were live-probed on this host.
-- **Rollback:** `git revert` cleanly restores prior 5.5 IDs.
+## Residual Risk
+- Low: environment overrides and fallback ordering are unchanged; Claude OAuth expires 2026-12-27 to 2026-12-30 and must be renewed before then.
 
-## Follow-ups
-- Renew Claude OAuth before 2026-12-27.
+## Hint Feedback
+- `config/harness-first-policy.json` required evidence sections applied.
