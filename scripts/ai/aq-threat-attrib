@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""aq-threat-attrib — Active defense telemetry, passive RDAP attribution, and owner-approved abuse report drafter."""
+
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+# aq-usage-hook
+try:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+    import aq_usage
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+DEFAULT_METRICS_URL = os.environ.get("AQ_TARPIT_METRICS_URL", "http://127.0.0.1:9228/metrics")
+DEFAULT_CANARY_DIR = Path(os.environ.get("AQ_CANARY_DIR", "/var/lib/aq-canary"))
+RDAP_BASE = "https://rdap.arin.net/registry/ip/"
+
+
+def _fetch_tarpit_metrics(url: str) -> dict:
+    """Fetch loopback endlessh-go Prometheus metrics without failing on offline service."""
+    out = {
+        "reachable": False,
+        "metrics_url": url,
+        "open_clients": 0,
+        "total_connections": 0,
+        "trapped_seconds_total": 0.0,
+    }
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "aq-threat-attrib/1.0"})
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            body = resp.read(262144).decode("utf-8", errors="replace")
+        out["reachable"] = True
+        for line in body.splitlines():
+            if line.startswith("#") or not line.strip():
+                continue
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            metric, raw_val = parts[0], parts[1]
+            try:
+                val = float(raw_val)
+            except ValueError:
+                continue
+            if metric.startswith("endlessh_client_open_count_total"):
+                out["total_connections"] += int(val)
+            elif metric.startswith("endlessh_client_open_count"):
+                out["open_clients"] += int(val)
+            elif metric.startswith("endlessh_trapped_time_seconds_total"):
+                out["trapped_seconds_total"] += round(val, 2)
+    except Exception:
+        pass
+    return out
+
+
+def _canary_status(canary_dir: Path) -> dict:
+    """Check honey-token vault directory and auditd watch rule presence."""
+    exists = canary_dir.is_dir()
+    decoys: list[str] = []
+    if exists:
+        try:
+            decoys = sorted(p.name for p in canary_dir.iterdir() if p.is_file())
+        except PermissionError:
+            decoys = ["<root-only-0750>"]
+    audit_active = False
+    if shutil.which("systemctl"):
+        try:
+            res = subprocess.run(
+                ["systemctl", "is-active", "auditd.service"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            audit_active = res.stdout.strip() == "active"
+        except Exception:
+            pass
+    return {
+        "canary_dir": str(canary_dir),
+        "vault_present": exists,
+        "decoy_count": len(decoys),
+        "decoys": decoys,
+        "auditd_active": audit_active,
+    }
+
+
+def _crowdsec_status() -> dict:
+    """Check CrowdSec service status without requiring elevated privileges."""
+    active = False
+    if shutil.which("systemctl"):
+        try:
+            res = subprocess.run(
+                ["systemctl", "is-active", "crowdsec.service"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            active = res.stdout.strip() == "active"
+        except Exception:
+            pass
+    return {"crowdsec_active": active}
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    tarpit = _fetch_tarpit_metrics(args.metrics_url)
+    canary = _canary_status(Path(args.canary_dir))
+    cs = _crowdsec_status()
+    payload = {
+        "schema_version": "aq.active_defense.v1",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "ssh_tarpit": tarpit,
+        "canary_vault": canary,
+        "crowdsec": cs,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2))
+    else:
+        print(
+            f"[aq-threat-attrib] tarpit={tarpit['reachable']} "
+            f"(open={tarpit['open_clients']} total={tarpit['total_connections']} "
+            f"trapped_s={tarpit['trapped_seconds_total']}) "
+            f"canary={canary['vault_present']} (decoys={canary['decoy_count']} auditd={canary['auditd_active']}) "
+            f"crowdsec={cs['crowdsec_active']}"
+        )
+    return 0
+
+
+def _extract_abuse_emails(rdap_obj: dict) -> list[str]:
+    """Extract abuse/technical contact emails from an RDAP JSON payload."""
+    emails: set[str] = set()
+    email_re = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+        elif isinstance(node, str):
+            s = node.strip()
+            if s.lower().startswith("mailto:"):
+                s = s[7:].strip()
+            if email_re.match(s):
+                emails.add(s)
+
+    walk(rdap_obj.get("entities", []))
+    return sorted(emails)
+
+
+def _lookup_ip(ip_str: str) -> dict:
+    """Validate IP and perform passive RDAP attribution for public routable IPs only."""
+    ip_obj = ipaddress.ip_address(ip_str.strip())
+    if not ip_obj.is_global:
+        return {
+            "ip": str(ip_obj),
+            "routable": False,
+            "classification": "loopback" if ip_obj.is_loopback else "non_global",
+            "rdap_queried": False,
+            "network_name": None,
+            "handle": None,
+            "country": None,
+            "abuse_contacts": [],
+        }
+
+    url = f"{RDAP_BASE}{ip_obj}"
+    req = urllib.request.Request(
+        url,
+        headers={"Accept": "application/rdap+json", "User-Agent": "aq-threat-attrib/1.0"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            data = json.loads(resp.read(524288).decode("utf-8", errors="replace"))
+        return {
+            "ip": str(ip_obj),
+            "routable": True,
+            "classification": "public",
+            "rdap_queried": True,
+            "network_name": data.get("name"),
+            "handle": data.get("handle"),
+            "country": data.get("country"),
+            "abuse_contacts": _extract_abuse_emails(data),
+        }
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        return {
+            "ip": str(ip_obj),
+            "routable": True,
+            "classification": "public",
+            "rdap_queried": True,
+            "error": type(exc).__name__,
+            "abuse_contacts": [],
+        }
+
+
+def cmd_lookup(args: argparse.Namespace) -> int:
+    try:
+        info = _lookup_ip(args.ip)
+    except ValueError as exc:
+        print(f"aq-threat-attrib: invalid IP address: {exc}", file=sys.stderr)
+        return 2
+    if getattr(args, "json", False):
+        print(json.dumps(info, indent=2))
+    else:
+        print(
+            f"[aq-threat-attrib] ip={info['ip']} class={info['classification']} "
+            f"net={info.get('network_name')} country={info.get('country')} "
+            f"abuse={','.join(info.get('abuse_contacts', [])) or 'none'}"
+        )
+    return 0
+
+
+def cmd_draft_report(args: argparse.Namespace) -> int:
+    """Draft an RFC-style abuse report for explicit owner review and manual submission."""
+    try:
+        info = _lookup_ip(args.ip)
+    except ValueError as exc:
+        print(f"aq-threat-attrib: invalid IP address: {exc}", file=sys.stderr)
+        return 2
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    contacts = ", ".join(info.get("abuse_contacts") or ["<manual-lookup-required>"])
+    draft = (
+        f"# Abuse Report Draft (OWNER REVIEW REQUIRED — NOT AUTO-SENT)\n\n"
+        f"- **Generated (UTC):** {now}\n"
+        f"- **Source IP:** `{info['ip']}` ({info['classification']})\n"
+        f"- **Network / Handle:** {info.get('network_name') or 'unknown'} / {info.get('handle') or 'unknown'}\n"
+        f"- **Abuse Contacts (RDAP):** {contacts}\n\n"
+        f"## Observed Intrusion / Tarpit Activity\n\n"
+        f"{args.evidence or 'Automated SSH tarpit / intrusion attempt observed by local active-defense telemetry.'}\n\n"
+        f"## Requested Action\n\n"
+        f"Please investigate the host at `{info['ip']}` for unauthorized scanning or credential-stuffing activity.\n"
+    )
+    if args.out:
+        out_path = Path(args.out).resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(draft, encoding="utf-8")
+        print(f"[aq-threat-attrib] draft written to {out_path} (review before sending)")
+    else:
+        print(draft)
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--metrics-url", default=DEFAULT_METRICS_URL)
+    parser.add_argument("--canary-dir", default=str(DEFAULT_CANARY_DIR))
+    sub = parser.add_subparsers(dest="cmd")
+
+    p_status = sub.add_parser("status", help="Show SSH tarpit, canary vault, and CrowdSec posture")
+    p_status.add_argument("--json", action="store_true")
+
+    p_lookup = sub.add_parser("lookup", help="Passive RDAP/ASN attribution for an IP address")
+    p_lookup.add_argument("ip")
+    p_lookup.add_argument("--json", action="store_true")
+
+    p_draft = sub.add_parser("draft-report", help="Draft an owner-reviewed abuse report (never auto-sent)")
+    p_draft.add_argument("ip")
+    p_draft.add_argument("--evidence", default="")
+    p_draft.add_argument("--out", default="")
+
+    args = parser.parse_args()
+    cmd = args.cmd or "status"
+    if cmd == "status":
+        return cmd_status(args)
+    if cmd == "lookup":
+        return cmd_lookup(args)
+    if cmd == "draft-report":
+        return cmd_draft_report(args)
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
