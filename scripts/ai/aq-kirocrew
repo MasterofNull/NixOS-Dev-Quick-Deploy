@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""aq-kirocrew — Sandboxed rootless Podman control-plane wrapper for kirodotdev/KiroCrew Gateway."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+# aq-usage-hook
+try:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+    import aq_usage
+    aq_usage.record(__file__, __name__)
+except Exception:
+    pass
+
+DEFAULT_IMAGE = os.environ.get("AQ_KIROCREW_IMAGE", "ghcr.io/kirodotdev/kirocrew:stable")
+DEFAULT_CONTAINER = os.environ.get("AQ_KIROCREW_CONTAINER", "aq-kirocrew")
+DEFAULT_VOLUME = os.environ.get("AQ_KIROCREW_VOLUME", "aq-kirocrew-home")
+DEFAULT_PORT = os.environ.get("AQ_KIROCREW_PORT", "5476")
+
+
+def _parse_port(raw: str) -> int:
+    try:
+        port = int(str(raw).strip())
+        if 1 <= port <= 65535:
+            return port
+    except (TypeError, ValueError):
+        pass
+    raise ValueError(f"invalid port: {raw!r} (expected 1..65535)")
+
+
+def _podman() -> str:
+    bin_path = shutil.which("podman")
+    if not bin_path:
+        raise RuntimeError("podman not found on PATH (enable mySystem.aiStack.containerRuntime)")
+    return bin_path
+
+
+def _container_state(container: str) -> str:
+    podman_bin = shutil.which("podman")
+    if not podman_bin:
+        return "podman_missing"
+    res = subprocess.run(
+        [podman_bin, "inspect", "--format", "{{.State.Status}}", container],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    if res.returncode != 0:
+        return "not_created"
+    return res.stdout.strip() or "unknown"
+
+
+def _image_present(image: str) -> bool:
+    podman_bin = shutil.which("podman")
+    if not podman_bin:
+        return False
+    res = subprocess.run(
+        [podman_bin, "image", "exists", image],
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    return res.returncode == 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    port = _parse_port(args.port)
+    info = {
+        "schema_version": "aq.kirocrew.v1",
+        "podman_available": shutil.which("podman") is not None,
+        "image": args.image,
+        "image_present": _image_present(args.image),
+        "container": args.container,
+        "container_state": _container_state(args.container),
+        "volume": args.volume,
+        "bind": f"127.0.0.1:{port}",
+        "dashboard_url": f"http://127.0.0.1:{port}",
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(info, indent=2))
+    else:
+        print(
+            f"[aq-kirocrew] podman={info['podman_available']} image_cached={info['image_present']} "
+            f"container={info['container_state']} url={info['dashboard_url']}"
+        )
+    return 0
+
+
+def cmd_verify_attestation(args: argparse.Namespace) -> int:
+    gh_bin = shutil.which("gh")
+    if not gh_bin:
+        print("aq-kirocrew: gh CLI not found on PATH", file=sys.stderr)
+        return 2
+    ref = f"oci://{args.image}"
+    res = subprocess.run(
+        [gh_bin, "attestation", "verify", ref, "--repo", "kirodotdev/KiroCrew"],
+        check=False,
+    )
+    return res.returncode
+
+
+def cmd_pull(args: argparse.Namespace) -> int:
+    res = subprocess.run([_podman(), "pull", args.image], check=False)
+    return res.returncode
+
+
+def cmd_start(args: argparse.Namespace) -> int:
+    port = _parse_port(args.port)
+    podman_bin = _podman()
+    state = _container_state(args.container)
+    if state == "running":
+        print(f"[aq-kirocrew] already running at http://127.0.0.1:{port}")
+        return 0
+    if state != "not_created":
+        res = subprocess.run([podman_bin, "start", args.container], check=False)
+        return res.returncode
+
+    cmd = [
+        podman_bin, "run", "-d",
+        "--name", args.container,
+        "--security-opt=no-new-privileges:true",
+        "--memory", args.memory,
+        "--cpus", str(args.cpus),
+        "-p", f"127.0.0.1:{port}:5476",
+        "-v", f"{args.volume}:/home/kirocrew:rw",
+        args.image,
+    ]
+    if args.dry_run:
+        print(json.dumps({"dry_run": True, "cmd": cmd}, indent=2))
+        return 0
+    res = subprocess.run(cmd, check=False)
+    if res.returncode == 0:
+        print(f"[aq-kirocrew] started at http://127.0.0.1:{port}")
+        print("[aq-kirocrew] first-run: aq-workspace kiro login && aq-workspace kiro token")
+    return res.returncode
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    res = subprocess.run([_podman(), "stop", args.container], check=False)
+    return res.returncode
+
+
+def cmd_logs(args: argparse.Namespace) -> int:
+    cmd = [_podman(), "logs", "--tail", str(args.tail)]
+    if args.follow:
+        cmd.append("-f")
+    cmd.append(args.container)
+    res = subprocess.run(cmd, check=False)
+    return res.returncode
+
+
+def cmd_exec(args: argparse.Namespace, subcmd: list[str], interactive: bool = False) -> int:
+    cmd = [_podman(), "exec"]
+    if interactive:
+        cmd.append("-it")
+    cmd.extend([args.container, "kirocrew", *subcmd])
+    res = subprocess.run(cmd, check=False)
+    return res.returncode
+
+
+def cmd_mcp_bridge(args: argparse.Namespace) -> int:
+    """Emit MCP server config connecting KiroCrew Gateway to our local NixOS AI stack."""
+    aidb_port = _parse_port(os.environ.get("AIDB_PORT", "8002"))
+    hybrid_port = _parse_port(os.environ.get("HYBRID_COORDINATOR_PORT", "8003"))
+    cfg = {
+        "mcpServers": {
+            "aq-aidb": {
+                "url": f"http://127.0.0.1:{aidb_port}/mcp",
+                "description": "Local AIDB knowledge base & RAG collections",
+            },
+            "aq-hybrid-coordinator": {
+                "url": f"http://127.0.0.1:{hybrid_port}/mcp",
+                "description": "Local MemoryBroker & hybrid agent coordinator",
+            },
+        }
+    }
+    print(json.dumps(cfg, indent=2))
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", default=DEFAULT_IMAGE)
+    parser.add_argument("--container", default=DEFAULT_CONTAINER)
+    parser.add_argument("--volume", default=DEFAULT_VOLUME)
+    parser.add_argument("--port", default=DEFAULT_PORT)
+    sub = parser.add_subparsers(dest="cmd")
+
+    p_status = sub.add_parser("status", help="Show rootless Podman & KiroCrew Gateway status")
+    p_status.add_argument("--json", action="store_true")
+
+    sub.add_parser("verify-attestation", help="Verify SLSA build provenance of the official KiroCrew OCI image")
+    sub.add_parser("pull", help="Pull the official KiroCrew OCI container image")
+
+    p_start = sub.add_parser("start", help="Start KiroCrew Gateway on loopback 127.0.0.1:<port>")
+    p_start.add_argument("--memory", default="4g")
+    p_start.add_argument("--cpus", type=int, default=2)
+    p_start.add_argument("--dry-run", action="store_true")
+
+    sub.add_parser("stop", help="Stop KiroCrew Gateway container")
+
+    p_logs = sub.add_parser("logs", help="Show KiroCrew Gateway logs")
+    p_logs.add_argument("--tail", type=int, default=50)
+    p_logs.add_argument("-f", "--follow", action="store_true")
+
+    p_token = sub.add_parser("token", help="Mint a short-lived dashboard login link from the running container")
+    p_token.add_argument("--ttl", default="2h")
+
+    sub.add_parser("login", help="Run interactive `kirocrew kas login` inside the running container")
+    sub.add_parser("whoami", help="Show active KiroCrew identity inside the running container")
+    sub.add_parser("mcp-bridge", help="Print MCP config wiring local AIDB & Hybrid Coordinator into KiroCrew")
+
+    args = parser.parse_args()
+    cmd = args.cmd or "status"
+    try:
+        if cmd == "status":
+            return cmd_status(args)
+        if cmd == "verify-attestation":
+            return cmd_verify_attestation(args)
+        if cmd == "pull":
+            return cmd_pull(args)
+        if cmd == "start":
+            return cmd_start(args)
+        if cmd == "stop":
+            return cmd_stop(args)
+        if cmd == "logs":
+            return cmd_logs(args)
+        if cmd == "token":
+            return cmd_exec(args, ["token", "--ttl", args.ttl])
+        if cmd == "login":
+            return cmd_exec(args, ["kas", "login"], interactive=True)
+        if cmd == "whoami":
+            return cmd_exec(args, ["kas", "whoami"])
+        if cmd == "mcp-bridge":
+            return cmd_mcp_bridge(args)
+    except (ValueError, RuntimeError) as exc:
+        print(f"aq-kirocrew: {exc}", file=sys.stderr)
+        return 2
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

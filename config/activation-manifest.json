@@ -373,6 +373,22 @@
           "ref": "_model_tier.small_resident_url"
         }
       ]
+    },
+    {
+      "feature": "KiroCrew sandboxed persistent agent gateway wrapper (aq-kirocrew)",
+      "entrypoint": "scripts/ai/aq-kirocrew",
+      "live_caller": "scripts/ai/aq-workspace",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-kirocrew:cmd_status",
+      "state": "live: invoked via aq-workspace kiro [status|verify-attestation|pull|start|stop|logs|token|login|whoami|mcp-bridge]; runs rootless Podman bound to 127.0.0.1:5476.",
+      "observed_by": "scripts/ai/aq-workspace kiro status --json",
+      "consumers": [
+        {
+          "path": "scripts/ai/aq-workspace",
+          "kind": "caller",
+          "ref": "aq-kirocrew"
+        }
+      ]
     }
   ]
 }

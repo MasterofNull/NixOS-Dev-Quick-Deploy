@@ -81,6 +81,7 @@ Usage:
   aq-workspace run [track]        Trigger durable factory run (software | game | security) via Temporal+NATS
   aq-workspace gamedev [args]     Verify Game-Dev Cell (Godot 4 headless, glslc SPIR-V, Vulkan ICD)
   aq-workspace fabric [sub]       Inspect or probe distributed GPU/builder fabric (hyperd <-> hptower)
+  aq-workspace kiro [sub]         Manage sandboxed KiroCrew persistent gateway (status|pull|start|stop|token|mcp-bridge)
   aq-workspace proof [args]       Run Layer 12 formal proof checkers (Z3 / Lean 4 / TLA+)
   aq-workspace warp [sync|open]   Sync factory.yaml workflows to Warp (or open warp-terminal)
   aq-workspace security [sub]     Run live security audits (kernel | net | arena | artex | all)
@@ -180,6 +181,9 @@ case "${1:-}" in
     ;;
   fabric)
     exec "${SCRIPT_DIR}/aq-fabric" "${@:2}"
+    ;;
+  kiro|kirocrew)
+    exec "${SCRIPT_DIR}/aq-kirocrew" "${@:2}"
     ;;
   proof|proofs)
     exec "${SCRIPT_DIR}/aq-proof-check" "${@:2}"
