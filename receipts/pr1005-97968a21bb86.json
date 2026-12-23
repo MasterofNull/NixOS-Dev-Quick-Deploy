@@ -1,0 +1,21 @@
+{
+  "schema": 2,
+  "pr": 1005,
+  "reviewed_head_sha": "97968a21bb86d7020096cbaefbff10e8a7bf80b7",
+  "run_id": "codex-20261223-085400-x16d82",
+  "reviewer_lane": "codex",
+  "author_lane": "claude",
+  "verdict": "PASS",
+  "reviewer_instance": "Simurg@codex/gpt-6.2-sol#codex-20",
+  "author_instance": "Simurg@claude/unknown",
+  "output_file": ".agents/delegation/outputs/codex-20261223-085400-x16d82.log",
+  "output_sha256": "70efef277ef9918acd71efcab491aceec4ac9c83a2ef64ee1d1ffdbdcb2d66d0",
+  "output_bytes": 15257,
+  "registry_output_sha256": "70efef277ef9918acd71efcab491aceec4ac9c83a2ef64ee1d1ffdbdcb2d66d0",
+  "created_at": "2026-12-23T16:55:53Z",
+  "repo": "MasterofNull/NixOS-Dev-Quick-Deploy",
+  "policy_version": "review-receipts/1",
+  "tree": "2ce4b92c6d33083ed05e43ca02fda0848d0b3e8d",
+  "base_commit": "8f8b52e17fb137f93b9c17a1f04cde75b807875a",
+  "subject_diff_sha256": "9508ee5cc1d7e9c25696611af69abed7a63fbff6a51f92eb41090fd317e260fd"
+}
