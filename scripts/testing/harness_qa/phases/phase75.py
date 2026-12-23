@@ -79,14 +79,13 @@ def run(ctx: RunContext) -> list[CheckResult]:
     if canary_dir.is_dir() and audit_ok:
         try:
             decoys = [p.name for p in canary_dir.iterdir() if p.is_file()]
-            has_decoys = len(decoys) > 0
         except PermissionError:
-            # 0750 root:root vault exists; non-root cannot enumerate decoys directly
-            has_decoys = True
-        if has_decoys:
-            results.append(passed(1, "75.2", f"Canary vault {canary_dir} present + auditd active", phase="75"))
+            results.append(skipped(1, "75.2", "Canary vault + auditd", f"auditd active and {canary_dir} exists, but unprivileged runner cannot enumerate 0750 decoys", phase="75"))
         else:
-            results.append(failed(1, "75.2", "Canary vault + auditd", f"{canary_dir} exists but contains 0 decoy files", phase="75"))
+            if decoys:
+                results.append(passed(1, "75.2", f"Canary vault {canary_dir} ({len(decoys)} decoys) + auditd active", phase="75"))
+            else:
+                results.append(failed(1, "75.2", "Canary vault + auditd", f"{canary_dir} exists but contains 0 decoy files", phase="75"))
     else:
         results.append(skipped(1, "75.2", "Canary vault + auditd", f"canary_dir={canary_dir.is_dir()} auditd_active={audit_ok} (system rebuild required)", phase="75"))
 

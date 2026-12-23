@@ -60,14 +60,30 @@ def _is_global_hostname(host: str) -> bool:
     return True
 
 
+RIR_RDAP_HOSTS = frozenset({
+    "rdap.arin.net",
+    "rdap.db.ripe.net",
+    "rdap.apnic.net",
+    "rdap.lacnic.net",
+    "rdap.afrinic.net",
+})
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Forbid all HTTP redirects on loopback Prometheus metrics scrapes."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.URLError(f"redirects forbidden on loopback metrics endpoint: {newurl!r}")
+
+
 class _SafeRDAPRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Allow HTTPS redirects only to globally routable hosts."""
+    """Allow HTTPS redirects only to the 5 IANA Regional Internet Registry RDAP hosts."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         parsed = urllib.parse.urlparse(newurl)
-        host = (parsed.hostname or "").strip()
-        if parsed.scheme != "https" or not host or not _is_global_hostname(host):
-            raise urllib.error.URLError(f"blocked unsafe RDAP redirect to {newurl!r}")
+        host = (parsed.hostname or "").strip().lower()
+        if parsed.scheme != "https" or host not in RIR_RDAP_HOSTS or not _is_global_hostname(host):
+            raise urllib.error.URLError(f"blocked non-RIR RDAP redirect to {newurl!r}")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -82,7 +98,7 @@ def _fetch_tarpit_metrics(url: str) -> dict:
         "trapped_seconds_total": 0.0,
     }
     try:
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
         req = urllib.request.Request(url, headers={"User-Agent": "aq-threat-attrib/1.0"})
         with opener.open(req, timeout=2.0) as resp:
             body = resp.read(262144).decode("utf-8", errors="replace")
@@ -212,7 +228,8 @@ def _extract_role_emails(rdap_obj: dict) -> tuple[list[str], list[str]]:
         for ent in entities:
             if not isinstance(ent, dict):
                 continue
-            roles = {str(r).strip().lower() for r in (ent.get("roles") or []) if isinstance(r, str)}
+            raw_roles = ent.get("roles")
+            roles = {r.strip().lower() for r in raw_roles if isinstance(r, str)} if isinstance(raw_roles, list) else set()
             target = abuse_emails if "abuse" in roles else other_emails
             collect_emails(ent.get("vcardArray"), target)
             walk_entities(ent.get("entities"))
@@ -310,7 +327,7 @@ def cmd_draft_report(args: argparse.Namespace) -> int:
     evidence_text = (
         args.evidence.strip()
         if args.evidence and args.evidence.strip()
-        else "<OPERATOR_EVIDENCE_REQUIRED: attach verified timestamps, source/dest ports, and log excerpts before sending>"
+        else "<OPERATOR_EVIDENCE_REQUIRED>"
     )
     other_line = f"- **Other RDAP Contacts (non-abuse role):** {other}\n" if other else ""
     draft = (
