@@ -10325,7 +10325,9 @@ async function loadFactoryScorecard() {
     setTxt("fs-eco-tools", eco.warp || eco.proof_checkers ? `${fmt("warp")} / ${fmt("proof_checkers")}` : "--");
     setTxt("fs-eco-factory", eco.factory_runner || eco.gamedev ? `${fmt("factory_runner")} / ${fmt("gamedev")}` : "--");
     const sp = d.security_posture || {};
-    setTxt("fs-sec-alerts", typeof sp.pending_alerts === "number" ? `${sp.pending_alerts} alerts / ${sp.active_cve_exceptions ?? 0} CVE` : "--");
+    const alertsTxt = sp.alerts_available ? `${sp.pending_alerts} alerts` : "-- alerts";
+    const cveTxt = sp.cve_exceptions_available ? `${sp.active_cve_exceptions} CVE` : "-- CVE";
+    setTxt("fs-sec-alerts", (sp.alerts_available || sp.cve_exceptions_available) ? `${alertsTxt} / ${cveTxt}` : "--");
   } catch (_) {
     // Non-fatal scorecard fetch
   }
