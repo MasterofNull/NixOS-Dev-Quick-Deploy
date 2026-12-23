@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""aq-yield-report — measured per-lane/model delegation yield.
+
+Reads the existing delegation registry (.agents/delegation/registry.jsonl);
+keeps no store of its own. Later rows for the same id override earlier ones.
+
+  pass_rate    done / (done + failed + timeout + partial-success)
+  verified     done AND a recorded non-empty output (output_bytes > 0)
+  yield_score  Wilson 95% lower bound of verified/decided, so a lane with
+               3/3 does not outrank one with 90/100
+  Abandoned rows (cancelled/stale/orphaned/running) are counted, not scored.
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo, sys as _aqs
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import math
+import os
+import statistics
+import sys
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+DECIDED_FAIL = {"failed", "timeout", "partial-success", "failed_orphaned_no_output"}
+ABANDONED = {"cancelled", "stale", "orphaned", "running"}
+
+
+def find_registry() -> Path | None:
+    env = os.environ.get("AQ_DELEGATION_DIR")
+    if env:
+        p = Path(env) / "registry.jsonl"
+        return p if p.is_file() else None
+    for parent in Path(__file__).resolve().parents:  # worktrees nest under the main checkout
+        for cand in (parent / ".agents" / "delegation" / "registry.jsonl",
+                     parent / "registry.jsonl" if parent.name == "delegation" else None):
+            if cand and cand.is_file():
+                return cand
+    return None
+
+
+def load_rows(path: Path) -> list[dict]:
+    merged: dict[str, dict] = {}
+    with path.open(encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            text = line.strip()
+            if not text.startswith("{"):
+                continue
+            try:
+                row = json.loads(text)
+            except ValueError:
+                continue
+            rid = row.get("id") if isinstance(row, dict) else None
+            if isinstance(rid, str) and rid:
+                merged.setdefault(rid, {}).update(row)
+    return list(merged.values())
+
+
+def _ts(row: dict) -> datetime | None:
+    raw = row.get("created") or row.get("created_at")
+    try:
+        return datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _num(v: object) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def wilson_lower(successes: int, n: int, z: float = 1.96) -> float:
+    if n == 0:
+        return 0.0
+    p = successes / n
+    denom = 1 + z * z / n
+    centre = p + z * z / (2 * n)
+    margin = z * math.sqrt((p * (1 - p) + z * z / (4 * n)) / n)
+    return max(0.0, (centre - margin) / denom)
+
+
+def model_of(row: dict) -> str:
+    for key in ("model_effective", "resolved_model", "model_id", "model_requested"):
+        v = row.get(key)
+        if isinstance(v, str) and v and v not in ("None", "unknown"):
+            return v
+    return "unknown"
+
+
+def compute(rows: list[dict], since_days: float | None = None, role: str | None = None, now: datetime | None = None) -> list[dict]:
+    cutoff = None
+    if since_days is not None:
+        cutoff = (now or datetime.now(UTC)) - timedelta(days=since_days)
+    groups: dict[tuple[str, str], dict] = defaultdict(
+        lambda: {"dispatches": 0, "done": 0, "failed": 0, "verified": 0, "abandoned": 0, "tokens": [], "unmetered": 0})
+    for r in rows:
+        if role and r.get("role") != role:
+            continue
+        if cutoff is not None:
+            ts = _ts(r)
+            if ts is None or ts.astimezone(UTC) < cutoff:
+                continue
+        status = r.get("status")
+        g = groups[(str(r.get("effective_lane") if r.get("effective_lane") not in (None, "unknown") else r.get("agent") or "unknown"), model_of(r))]
+        g["dispatches"] += 1
+        if status == "done":
+            g["done"] += 1
+            if (_num(r.get("output_bytes")) or 0) > 0:
+                g["verified"] += 1
+        elif status in DECIDED_FAIL:
+            g["failed"] += 1
+        else:
+            g["abandoned"] += 1
+            continue
+        tin, tout = _num(r.get("tokens_in")), _num(r.get("tokens_out"))
+        if tin is None and tout is None:
+            g["unmetered"] += 1
+        else:
+            g["tokens"].append((tin or 0) + (tout or 0))
+    out = []
+    for (lane, model), g in groups.items():
+        decided = g["done"] + g["failed"]
+        out.append({
+            "lane": lane, "model": model, "dispatches": g["dispatches"], "decided": decided,
+            "done": g["done"], "verified": g["verified"], "abandoned": g["abandoned"],
+            "pass_rate": round(g["done"] / decided, 4) if decided else None,
+            "median_tokens": int(statistics.median(g["tokens"])) if g["tokens"] else None,
+            "metered": len(g["tokens"]), "unmetered": g["unmetered"],
+            "tokens_per_verified": round(sum(g["tokens"]) / g["verified"]) if g["tokens"] and g["verified"] else None,
+            "yield_score": round(wilson_lower(g["verified"], decided), 4),
+        })
+    out.sort(key=lambda x: (-x["yield_score"], -x["decided"], x["lane"], x["model"]))
+    return out
+
+
+def fmt(v: object, pct: bool = False) -> str:
+    if v is None:
+        return "--"
+    return f"{v * 100:.0f}%" if pct else str(v)
+
+
+def render_table(stats: list[dict]) -> str:
+    head = ["lane", "model", "disp", "done", "verif", "aband", "pass", "med_tok", "metered", "tok/ver", "yield"]
+    rows = [[s["lane"], s["model"], s["dispatches"], s["done"], s["verified"], s["abandoned"],
+             fmt(s["pass_rate"], True), fmt(s["median_tokens"]), f'{s["metered"]}/{s["metered"] + s["unmetered"]}',
+             fmt(s["tokens_per_verified"]), f'{s["yield_score"]:.2f}'] for s in stats]
+    widths = [max(len(str(x)) for x in col) for col in zip(head, *rows, strict=True)] if rows else [len(h) for h in head]
+    line = lambda cells: "  ".join(str(c).ljust(w) for c, w in zip(cells, widths, strict=False)).rstrip()
+    return "\n".join([line(head), line(["-" * w for w in widths]), *(line(r) for r in rows)])
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Measured per-lane/model delegation yield")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--since-days", type=float, default=None, help="only dispatches created in the last N days")
+    ap.add_argument("--role", default=None, help="only this role (implement, review, ...)")
+    ap.add_argument("--registry", default=None, help="registry.jsonl path (default: auto-detect / AQ_DELEGATION_DIR)")
+    args = ap.parse_args(argv)
+    path = Path(args.registry) if args.registry else find_registry()
+    if path is None or not path.is_file():
+        print("aq-yield-report: registry.jsonl not found (set AQ_DELEGATION_DIR or --registry)", file=sys.stderr)
+        return 2
+    stats = compute(load_rows(path), args.since_days, args.role)
+    if args.json:
+        print(json.dumps({"registry": str(path), "groups": stats}, indent=2))
+    else:
+        print(render_table(stats))
+        print("\nyield = Wilson 95% lower bound of verified/decided; '--' = not measured (null tokens are never counted as 0)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

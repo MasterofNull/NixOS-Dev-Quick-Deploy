@@ -92,6 +92,8 @@ Usage:
   aq-workspace bench [args]       Run local model A/B benchmark (aq-model-ab-bench)
   aq-workspace review [args]      Mint sanctioned peer-review receipt (aq-review-mint)
   aq-workspace halt [args]        Emergency factory halt / lease revocation control (aq-halt)
+  aq-workspace oracle [args]      Run live behavioral probes on the running stack (aq-live-oracle; --json)
+  aq-workspace yield [args]       Measured per-lane/model pass rate, tokens and yield (aq-yield-report; --json)
   aq-workspace qa [phase]         Run aq-qa live integration suite (default: phase 74)
   aq-workspace compact [agent]    Read-only session size diagnostics
   aq-workspace reap               Reap detached/orphaned background agent daemons & monitors
@@ -251,6 +253,12 @@ case "${1:-}" in
     ;;
   qa)
     exec env PYTHONPATH="${REPO_ROOT}/scripts/testing${PYTHONPATH:+:${PYTHONPATH}}" python3 -m harness_qa.main "${2:-74}" "${@:3}"
+    ;;
+  oracle|live-oracle)
+    exec python3 "${REPO_ROOT}/scripts/testing/aq-live-oracle" "${@:2}"
+    ;;
+  yield|yields)
+    exec python3 "${SCRIPT_DIR}/aq-yield-report" "${@:2}"
     ;;
   compact|autocompact)
     exec python3 "${SCRIPT_DIR}/aq-session-compact" "${@:2}"
