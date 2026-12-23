@@ -42,6 +42,7 @@ Use this skill whenever analyzing marine animal imagery or video for movement tr
    ```
 
 ## Security & Data Integrity Rules
-- Input photo directories are always mounted `:ro` (read-only) — raw field imagery is never modified.
+- Input photo directories are always mounted `:ro` (read-only) — raw field imagery is never modified. `--output-dir` must be disjoint from `--input-dir` (identical or nested paths are rejected) and `input_list.txt` is written with `O_NOFOLLOW` to prevent symlink traversal.
 - Inference containers always run with `--network=none` and `--security-opt=no-new-privileges:true`.
+- `summarize` includes 9-column unclassified rows under `unknown` and reports malformed confidence scores with row numbers in `warnings[]`.
 - Always store derived CSV/JSON outputs alongside survey metadata (date, GPS/site ID, camera calibration) in the restoration study repo.
