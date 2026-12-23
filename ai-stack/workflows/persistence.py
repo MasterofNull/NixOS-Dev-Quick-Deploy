@@ -109,12 +109,27 @@ class WorkflowStateStore:
             True if deleted, False if not found
         """
         if self.backend == "json":
-            state_file = self.storage_dir / f"{execution_id}.json"
-            if state_file.exists():
-                state_file.unlink()
-                logger.info(f"Deleted execution state: {execution_id}")
+            import asyncio as _asyncio
+
+            def _delete_sync() -> bool:
+                # Validate execution_id + containment, then unlink the directory entry
+                # directly (without following a leaf symlink to another state file).
+                self._safe_json_path(execution_id)
+                base_real = os.path.realpath(str(self.storage_dir))
+                base_prefix = base_real if base_real.endswith(os.sep) else base_real + os.sep
+                entry_path = os.path.normpath(os.path.join(base_real, f"{execution_id}.json"))
+                if not entry_path.startswith(base_prefix):
+                    raise ValueError(f"Execution state path escapes storage_dir: {execution_id!r}")
+                try:
+                    os.unlink(entry_path)
+                except FileNotFoundError:
+                    return False
                 return True
-            return False
+
+            deleted = await _asyncio.to_thread(_delete_sync)
+            if deleted:
+                logger.info(f"Deleted execution state: {execution_id}")
+            return deleted
         else:
             raise ValueError(f"Unsupported backend: {self.backend}")
 
