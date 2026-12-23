@@ -327,6 +327,45 @@
       },
       "compliance": "partial",
       "next_slice": "Typed resume outcome telemetry for the small resident daemon alongside llama-cpp-inference SR-3."
+    },
+    {
+      "id": "ai-ssh-tarpit",
+      "workload_class": "managed-daemon",
+      "implementation_paths": [
+        "nix/modules/services/active-defense.nix",
+        "scripts/ai/aq-threat-attrib"
+      ],
+      "suspend_behavior": {
+        "mode": "stateless_restart_on_resume",
+        "resume_trigger": "ai-ssh-tarpit.service (Restart=on-failure; stateless loopback SSH tarpit)",
+        "implementation_status": "implemented"
+      },
+      "state_safety": {
+        "checkpoint_required": false,
+        "idempotency": "Stateless tarpit daemon with in-memory Prometheus counters; safe to restart cleanly across suspend/resume.",
+        "signal_behavior": "systemd stop/restart lifecycle"
+      },
+      "readiness": {
+        "strategy": "http_metrics_probe",
+        "evidence": "scripts/testing/harness_qa/phases/phase75.py probes http://127.0.0.1:9228/metrics",
+        "max_wait_seconds": 15,
+        "implementation_status": "implemented"
+      },
+      "resume_outcomes": {
+        "required": [
+          "ready",
+          "timeout",
+          "interrupted"
+        ],
+        "implementation_status": "implemented"
+      },
+      "observability": {
+        "telemetry": "implemented",
+        "dashboard": "planned",
+        "qa": "implemented"
+      },
+      "compliance": "partial",
+      "next_slice": "Expose ai-ssh-tarpit Prometheus counters directly on the Command Center Dashboard Defense card."
     }
   ]
 }
