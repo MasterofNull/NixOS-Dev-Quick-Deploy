@@ -1,4 +1,4 @@
-{ ... }:
+{...}:
 # ---------------------------------------------------------------------------
 # facts.nix — aqos-install-vm: disposable disko install-MECHANICS harness
 # host (slice s1a, .agents/plans/aqos-installer-experience/
@@ -80,7 +80,7 @@
       layout = "gpt-efi-ext4";
       device = "/dev/vda";
       luks.enable = false;
-      btrfsSubvolumes = [ "@root" "@home" "@nix" ];
+      btrfsSubvolumes = ["@root" "@home" "@nix"];
     };
 
     # No secure boot in a disposable VM — also keeps systemd-boot (not

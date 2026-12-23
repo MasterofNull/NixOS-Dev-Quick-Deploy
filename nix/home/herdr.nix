@@ -1,5 +1,10 @@
 # AQ-OS Herdr H1: package/config/facade only.  Runtime is structurally inert.
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 with lib; let
   cfg = config.programs.aqHerdr;
   herdr = pkgs.callPackage ../pkgs/herdr.nix {};
@@ -24,10 +29,12 @@ in {
 
   config = mkMerge [
     {
-      assertions = [{
-        assertion = !cfg.runtimeEnable;
-        message = "AQ-OS Herdr H1 boundary: programs.aqHerdr.runtimeEnable must remain false; runtime activation requires a later owner-authorized slice.";
-      }];
+      assertions = [
+        {
+          assertion = !cfg.runtimeEnable;
+          message = "AQ-OS Herdr H1 boundary: programs.aqHerdr.runtimeEnable must remain false; runtime activation requires a later owner-authorized slice.";
+        }
+      ];
     }
     (mkIf cfg.enable {
       # Keep the raw upstream CLI out of the shared user PATH.  The passthru
@@ -36,10 +43,12 @@ in {
       # adapter boundary.
       home.packages = [
         (facade.overrideAttrs (old: {
-          passthru = (old.passthru or {}) // {
-            herdrBuild = herdr;
-            herdrRevision = "ef4c23f5775bb8cfec05f05d0844226ff959a07a";
-          };
+          passthru =
+            (old.passthru or {})
+            // {
+              herdrBuild = herdr;
+              herdrRevision = "ef4c23f5775bb8cfec05f05d0844226ff959a07a";
+            };
         }))
       ];
       xdg.configFile."herdr/config.toml".text = ''

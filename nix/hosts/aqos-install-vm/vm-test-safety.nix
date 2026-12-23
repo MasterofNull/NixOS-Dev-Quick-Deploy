@@ -1,4 +1,9 @@
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 # ---------------------------------------------------------------------------
 # extraSystemConfig for inputs.disko.lib.testLib.makeDiskoTest (see
 # flake.nix checks.x86_64-linux.aqos-install-vm-disko-{plain,luks}).

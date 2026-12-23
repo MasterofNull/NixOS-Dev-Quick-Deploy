@@ -1,4 +1,4 @@
-{ ... }:
+{...}:
 # ---------------------------------------------------------------------------
 # Placeholder hardware configuration for the aqos-vm dogfood host.
 #

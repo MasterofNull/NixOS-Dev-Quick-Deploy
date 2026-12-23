@@ -67,7 +67,7 @@ let
   };
   mcpServerSpec = s:
     if s ? url
-    then { inherit (s) url; }
+    then {inherit (s) url;}
     else {
       command = mcpExpandRepo s.command;
       args = map mcpExpandRepo s.args;
@@ -78,26 +78,47 @@ let
     lib.mapAttrs (_: mcpServerSpec) (lib.filterAttrs
       (_: s: builtins.elem lane s.lanes && !(builtins.elem lane (s.externally_managed_lanes or [])))
       mcpCatalog.servers);
-  mcpDropEmptyEnv = v: if (v.env or {}) == {} then removeAttrs v ["env"] else v;
-  mcpClaude = lib.mapAttrs (_: v: if v ? url then { type = "http"; inherit (v) url; } else { type = "stdio"; } // v) (mcpLaneServers "claude");
-  mcpCodex = lib.mapAttrs
-    (n: v: mcpDropEmptyEnv v // { default_tools_approval_mode = mcpCatalog.servers.${n}.codex_approval or "prompt"; })
+  mcpDropEmptyEnv = v:
+    if (v.env or {}) == {}
+    then removeAttrs v ["env"]
+    else v;
+  mcpClaude = lib.mapAttrs (_: v:
+    if v ? url
+    then {
+      type = "http";
+      inherit (v) url;
+    }
+    else {type = "stdio";} // v) (mcpLaneServers "claude");
+  mcpCodex =
+    lib.mapAttrs
+    (n: v: mcpDropEmptyEnv v // {default_tools_approval_mode = mcpCatalog.servers.${n}.codex_approval or "prompt";})
     (mcpLaneServers "codex");
   mcpGemini = lib.mapAttrs (_: mcpDropEmptyEnv) (mcpLaneServers "gemini");
-  mcpOpencode = lib.mapAttrs
+  mcpOpencode =
+    lib.mapAttrs
     (_: v:
       if v ? url
-      then { type = "remote"; inherit (v) url; enabled = true; }
-      else ({ type = "local"; command = [ v.command ] ++ v.args; enabled = true; }
-        // lib.optionalAttrs ((v.env or {}) != {}) { environment = v.env; }))
+      then {
+        type = "remote";
+        inherit (v) url;
+        enabled = true;
+      }
+      else
+        ({
+            type = "local";
+            command = [v.command] ++ v.args;
+            enabled = true;
+          }
+          // lib.optionalAttrs ((v.env or {}) != {}) {environment = v.env;}))
     (mcpLaneServers "opencode");
   # Generic ~/.mcp/config.json: the Claude-lane set.
   mcpGeneric = lib.mapAttrs (_: mcpDropEmptyEnv) (mcpLaneServers "claude");
   # jq defs for the exact legacy MCP entries (see legacy-mcp.jq); user-added servers are never matched.
   # The text is inlined into jq programs inside single-quoted shell strings, so an apostrophe would break activation.
-  legacyMcpJq =
-    let t = builtins.readFile ./legacy-mcp.jq;
-    in assert lib.assertMsg (!(lib.hasInfix "'" t)) "legacy-mcp.jq must not contain a single quote (inlined into single-quoted shell)"; t;
+  legacyMcpJq = let
+    t = builtins.readFile ./legacy-mcp.jq;
+  in
+    assert lib.assertMsg (!(lib.hasInfix "'" t)) "legacy-mcp.jq must not contain a single quote (inlined into single-quoted shell)"; t;
   # Codex/Gemini tool-policy hook: "warn" prints the contract violation but does not
   # block until the payload shape is probed live on each CLI; flip to "enforce" afterwards.
   agentBashPolicyMode = "warn";
@@ -951,7 +972,7 @@ in {
   systemd.user.sessionVariables = {
     CLAUDE_CODE_TMPDIR = claudeCodeTmpDir;
     CLAUDE_CODE_AUTO_COMPACT_WINDOW = "200000";
-    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = "55";  # see the derivation above
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = "55"; # see the derivation above
   };
 
   # Durable Claude Code state dirs. No age field: retention archives before removal
@@ -1370,70 +1391,71 @@ in {
 
   # Install runtime-mutable extensions that write inside their own install dir.
   home.activation.ensureMutableRuntimeVscodeExtensions = lib.hm.dag.entryAfter ["linkGeneration"] ''
-    _codium="${vscodiumWrapped}/bin/codium"
-    if [[ ! -x "$_codium" ]]; then
-      echo "[vscodium] codium not found at ${vscodiumWrapped}/bin/codium; skipping mutable extension install"
-    elif pgrep -u "$USER" -x codium >/dev/null 2>&1; then
-      echo "[vscodium] codium is running; skipping extension install (run vscodium-repair after closing)"
-    else
-      ext_root="$HOME/.vscode-oss/extensions"
-      mkdir -p "$ext_root"
-      # Clear stale Continue quarantine markers from earlier immutable installs.
-      rm -rf "$ext_root"/continue.continue-*.disabled 2>/dev/null || true
-      # Continue mutates files under its own extension dir; install a pinned
-      # writable VSIX copy instead of immutable Nix-store linkage.
-      echo "[vscodium] Installing Continue extension..."
-      if (set -o pipefail; env -u NIXOS_OZONE_WL ${pkgs.coreutils}/bin/timeout 120 "$_codium" --install-extension ${continueMutableVsix} --force 2>&1 | tail -3); then
-        echo "[vscodium] Continue extension installed"
-      else
-        echo "[vscodium] Skipped continue.continue (timeout or failure); install later: codium --install-extension continue.continue --force" >&2
-      fi
-      for ext_id in ${lib.concatStringsSep " " vscodeMutableRuntimeExtensions}; do
-        alias_path="$ext_root/$ext_id"
-        if [ -L "$alias_path" ]; then
-          rm -f "$alias_path"
+        _codium="${vscodiumWrapped}/bin/codium"
+        if [[ ! -x "$_codium" ]]; then
+          echo "[vscodium] codium not found at ${vscodiumWrapped}/bin/codium; skipping mutable extension install"
+        elif pgrep -u "$USER" -x codium >/dev/null 2>&1; then
+          echo "[vscodium] codium is running; skipping extension install (run vscodium-repair after closing)"
+        else
+          ext_root="$HOME/.vscode-oss/extensions"
+          mkdir -p "$ext_root"
+          # Clear stale Continue quarantine markers from earlier immutable installs.
+          rm -rf "$ext_root"/continue.continue-*.disabled 2>/dev/null || true
+          # Continue mutates files under its own extension dir; install a pinned
+          # writable VSIX copy instead of immutable Nix-store linkage.
+          echo "[vscodium] Installing Continue extension..."
+          if (set -o pipefail; env -u NIXOS_OZONE_WL ${pkgs.coreutils}/bin/timeout 120 "$_codium" --install-extension ${continueMutableVsix} --force 2>&1 | tail -3); then
+            echo "[vscodium] Continue extension installed"
+          else
+            echo "[vscodium] Skipped continue.continue (timeout or failure); install later: codium --install-extension continue.continue --force" >&2
+          fi
+          for ext_id in ${lib.concatStringsSep " " vscodeMutableRuntimeExtensions}; do
+            alias_path="$ext_root/$ext_id"
+            if [ -L "$alias_path" ]; then
+              rm -f "$alias_path"
+            fi
+            env -u NIXOS_OZONE_WL ${pkgs.coreutils}/bin/timeout 120 "$_codium" --install-extension "$ext_id" --force 2>/dev/null ||
+              echo "[vscodium] Skipped $ext_id (timeout or failure); install later: codium --install-extension $ext_id --force" >&2 || true
+          done
+          obsolete="$ext_root/.obsolete"
+          if [ -f "$obsolete" ] && command -v python3 >/dev/null 2>&1; then
+            python3 -c 'import json,pathlib,sys; p=pathlib.Path(sys.argv[1]); prefixes=("continue.","qwenlm.qwen-code-vscode-ide-companion-","openai.chatgpt-","anthropic.claude-code-"); data=json.loads(p.read_text(encoding="utf-8")); changed=False
+    if isinstance(data, dict):
+        for key in list(data):
+            if key.lower().startswith(prefixes):
+                data.pop(key, None); changed=True
+    if changed:
+        p.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")' "$obsolete" || true
+          fi
+          unset ext_root ext_id alias_path obsolete
         fi
-        env -u NIXOS_OZONE_WL ${pkgs.coreutils}/bin/timeout 120 "$_codium" --install-extension "$ext_id" --force 2>/dev/null ||
-          echo "[vscodium] Skipped $ext_id (timeout or failure); install later: codium --install-extension $ext_id --force" >&2 || true
-      done
-      obsolete="$ext_root/.obsolete"
-      if [ -f "$obsolete" ] && command -v python3 >/dev/null 2>&1; then
-        python3 -c 'import json,pathlib,sys; p=pathlib.Path(sys.argv[1]); prefixes=("continue.","qwenlm.qwen-code-vscode-ide-companion-","openai.chatgpt-","anthropic.claude-code-"); data=json.loads(p.read_text(encoding="utf-8")); changed=False
-if isinstance(data, dict):
-    for key in list(data):
-        if key.lower().startswith(prefixes):
-            data.pop(key, None); changed=True
-if changed:
-    p.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")' "$obsolete" || true
-      fi
-      unset ext_root ext_id alias_path obsolete
-    fi
   '';
 
-  home.activation.clearAiVscodeObsoleteMarkers = lib.hm.dag.entryAfter [
-    "createContinueConfig"
-    "createVSCodiumSettings"
-    "enforceCodexVscodeSettings"
-    "ensureMutableRuntimeVscodeExtensions"
-    "migrateClaudeVscodeSettings"
-    "pruneHeavyExtensionGlobalState"
-    "reconcileVscodeExtensionAliases"
-    "resetContinueVscodeState"
-    "seedClaudeSettings"
-    "vscodeProfiles"
-  ] ''
-    obsolete="$HOME/.vscode-oss/extensions/.obsolete"
-    if [ -f "$obsolete" ] && command -v python3 >/dev/null 2>&1; then
-      python3 -c 'import json,pathlib,sys; p=pathlib.Path(sys.argv[1]); prefixes=("continue.","qwenlm.qwen-code-vscode-ide-companion-","openai.chatgpt-","anthropic.claude-code-"); data=json.loads(p.read_text(encoding="utf-8")); changed=False
-if isinstance(data, dict):
-    for key in list(data):
-        if key.lower().startswith(prefixes):
-            data.pop(key, None); changed=True
-if changed:
-    p.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")' "$obsolete" || true
-    fi
-    unset obsolete
-  '';
+  home.activation.clearAiVscodeObsoleteMarkers =
+    lib.hm.dag.entryAfter [
+      "createContinueConfig"
+      "createVSCodiumSettings"
+      "enforceCodexVscodeSettings"
+      "ensureMutableRuntimeVscodeExtensions"
+      "migrateClaudeVscodeSettings"
+      "pruneHeavyExtensionGlobalState"
+      "reconcileVscodeExtensionAliases"
+      "resetContinueVscodeState"
+      "seedClaudeSettings"
+      "vscodeProfiles"
+    ] ''
+          obsolete="$HOME/.vscode-oss/extensions/.obsolete"
+          if [ -f "$obsolete" ] && command -v python3 >/dev/null 2>&1; then
+            python3 -c 'import json,pathlib,sys; p=pathlib.Path(sys.argv[1]); prefixes=("continue.","qwenlm.qwen-code-vscode-ide-companion-","openai.chatgpt-","anthropic.claude-code-"); data=json.loads(p.read_text(encoding="utf-8")); changed=False
+      if isinstance(data, dict):
+          for key in list(data):
+              if key.lower().startswith(prefixes):
+                  data.pop(key, None); changed=True
+      if changed:
+          p.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")' "$obsolete" || true
+          fi
+          unset obsolete
+    '';
 
   home.activation.cleanupVscodiumDesktopEntries = lib.hm.dag.entryAfter ["writeBoundary"] ''
     codium_desktop="$HOME/.local/share/applications/codium.desktop"
@@ -2001,7 +2023,7 @@ if changed:
     mkdir -p "$HOME/.mcp"
     mcp_config="$HOME/.mcp/config.json"
     mcp_new="$(mktemp)"
-    mcp_managed_file=${pkgs.writeText "mcp-managed.json" (builtins.toJSON { mcpServers = mcpGeneric; })}
+    mcp_managed_file=${pkgs.writeText "mcp-managed.json" (builtins.toJSON {mcpServers = mcpGeneric;})}
     mcp_ok=1
     if [ -f "$mcp_config" ]; then
       # Merge: managed server ids win; user-added servers and other top-level keys stay.

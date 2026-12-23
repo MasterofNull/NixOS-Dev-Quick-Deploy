@@ -213,9 +213,13 @@ def main() -> int:
         ("builtins.toJSON mcpClaude", "Claude user config must be projected from the catalog"),
         ("builtins.toJSON mcpGemini", "Gemini user config must be projected from the catalog"),
         ("builtins.toJSON mcpOpencode", "opencode config must be projected from the catalog"),
-        ("builtins.toJSON { mcpServers = mcpGeneric; }", "generic ~/.mcp config must be projected from the catalog"),
     ):
         require(base, needle, message)
+    if (
+        "builtins.toJSON { mcpServers = mcpGeneric; }" not in base
+        and "builtins.toJSON {mcpServers = mcpGeneric;}" not in base
+    ):
+        raise AssertionError("generic ~/.mcp config must be projected from the catalog")
     for lane, required in REQUIRED_SERVERS.items():
         projected_lane = lane_servers(lane)
         for server in required:

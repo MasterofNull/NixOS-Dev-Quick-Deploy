@@ -122,7 +122,8 @@
   };
   aqTool = "${config.mySystem.mcpServers.repoPath}/scripts/ai/aq-tool";
   tier3ShimPackages = lib.mapAttrsToList (bin: attr:
-    pkgs.writeShellScriptBin bin ''exec "${aqTool}" ${attr} "$@"'') tier3Shims;
+    pkgs.writeShellScriptBin bin ''exec "${aqTool}" ${attr} "$@"'')
+  tier3Shims;
 
   knownProfileNames = builtins.attrNames toolchainProfiles;
 
@@ -176,7 +177,9 @@ in {
   };
 
   config = lib.mkIf cfg.enable {
-    environment.systemPackages = baselinePackages ++ selectedProfilePackages
+    environment.systemPackages =
+      baselinePackages
+      ++ selectedProfilePackages
       ++ lib.optionals (builtins.elem "polyglot" cfg.profiles) tier3ShimPackages;
 
     environment.sessionVariables = {

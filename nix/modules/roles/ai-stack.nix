@@ -1427,12 +1427,20 @@ in {
               # normalized to safe strings just above), interpolating it directly
               # previously failed eval ("cannot coerce null to a string") for any
               # aiStack host that doesn't set huggingFaceRepo.
-              desired_ref="${if hfRepo != null then hfRepo else ""}:${hfFile}:${hfSha256}"
+              desired_ref="${
+                if hfRepo != null
+                then hfRepo
+                else ""
+              }:${hfFile}:${hfSha256}"
 
               check_model_directory "$model_dir" yes
 
               if retain_existing_model "$model" "$model_meta" "$desired_ref" \
-                  ${lib.escapeShellArg hfFile} ${lib.escapeShellArg (lib.toLower hfSha256)} ${lib.escapeShellArg (if hfRepo != null then hfRepo else "")}; then
+                  ${lib.escapeShellArg hfFile} ${lib.escapeShellArg (lib.toLower hfSha256)} ${lib.escapeShellArg (
+                if hfRepo != null
+                then hfRepo
+                else ""
+              )}; then
                 echo "llama-cpp: model filename matches requested source; metadata recorded ($model)"
                 exit 0
               fi
@@ -1620,11 +1628,19 @@ in {
               model=${lib.escapeShellArg embed.model}
               model_dir="$(dirname -- "$model")"
               model_meta="$model.source-meta"
-              desired_ref="${if embedHfRepo != null then embedHfRepo else ""}:${embedHfFile}:${embedHfSha256}"
+              desired_ref="${
+                if embedHfRepo != null
+                then embedHfRepo
+                else ""
+              }:${embedHfFile}:${embedHfSha256}"
               check_model_directory "$model_dir" yes
 
               if retain_existing_model "$model" "$model_meta" "$desired_ref" \
-                  ${lib.escapeShellArg embedHfFile} ${lib.escapeShellArg (lib.toLower embedHfSha256)} ${lib.escapeShellArg (if embedHfRepo != null then embedHfRepo else "")}; then
+                  ${lib.escapeShellArg embedHfFile} ${lib.escapeShellArg (lib.toLower embedHfSha256)} ${lib.escapeShellArg (
+                if embedHfRepo != null
+                then embedHfRepo
+                else ""
+              )}; then
                 echo "llama-cpp-embed: verified model and provenance available at $model"
                 exit 0
               fi
@@ -2140,7 +2156,7 @@ in {
         LOCAL_AGENT_REMOTE_PROBE_TIMEOUT_SECONDS = "10";
         LOCAL_AGENT_REMOTE_TIMEOUT_SECONDS = "600";
         AGENT_TIMEOUT = "600";
-        # Task profile selects thinking mode + token budget. 
+        # Task profile selects thinking mode + token budget.
         AGENT_MAX_TOKENS = "1024";
 
         # Tool paths (backwards compatible)
@@ -2704,19 +2720,21 @@ in {
           # Needs network for Gemini API and Qdrant rebuild
           PrivateNetwork = false;
           MemoryMax = "512M";
-          Environment = [
-            "GAPS_JSONL=${mutableLogDir}/query-gaps.jsonl"
-            "AQ_DELEGATION_DIR=${stateDir}/.agents/delegation"
-            "GAP_IMPORT_LANE=local"
-            "AIDB_PORT=${toString cfg.mcpServers.aidbPort}"
-            "AIDB_URL=http://127.0.0.1:${toString cfg.mcpServers.aidbPort}"
-            "LLAMA_PORT=${toString llama.port}"
-            "MIN_OCCURRENCES=3"
-            "MAX_GAPS=5"
-          ] ++ lib.optionals cfg.secrets.enable [
-            "AIDB_API_KEY_FILE=/run/secrets/${cfg.secrets.names.aidbApiKey}"
-            "POSTGRES_PASSWORD_FILE=/run/secrets/${cfg.secrets.names.postgresPassword}"
-          ];
+          Environment =
+            [
+              "GAPS_JSONL=${mutableLogDir}/query-gaps.jsonl"
+              "AQ_DELEGATION_DIR=${stateDir}/.agents/delegation"
+              "GAP_IMPORT_LANE=local"
+              "AIDB_PORT=${toString cfg.mcpServers.aidbPort}"
+              "AIDB_URL=http://127.0.0.1:${toString cfg.mcpServers.aidbPort}"
+              "LLAMA_PORT=${toString llama.port}"
+              "MIN_OCCURRENCES=3"
+              "MAX_GAPS=5"
+            ]
+            ++ lib.optionals cfg.secrets.enable [
+              "AIDB_API_KEY_FILE=/run/secrets/${cfg.secrets.names.aidbApiKey}"
+              "POSTGRES_PASSWORD_FILE=/run/secrets/${cfg.secrets.names.postgresPassword}"
+            ];
         };
       };
 
@@ -3009,7 +3027,11 @@ in {
       systemd.timers.ai-rsi-sweep = {
         description = "Periodic RSI incident detection sweep";
         wantedBy = ["timers.target"];
-        timerConfig = {OnBootSec = "10min"; OnUnitActiveSec = "15min"; Persistent = true;};
+        timerConfig = {
+          OnBootSec = "10min";
+          OnUnitActiveSec = "15min";
+          Persistent = true;
+        };
       };
 
       # Daily capability audit: classifies every capability (ACTIVE / UNUSED-AVAILABLE /
@@ -3056,7 +3078,11 @@ in {
       systemd.timers.ai-capability-audit = {
         description = "Daily capability audit";
         wantedBy = ["timers.target"];
-        timerConfig = {OnCalendar = "*-*-* 05:20:00"; Persistent = true; RandomizedDelaySec = "30min";};
+        timerConfig = {
+          OnCalendar = "*-*-* 05:20:00";
+          Persistent = true;
+          RandomizedDelaySec = "30min";
+        };
       };
 
       # Weekly bounded, review-gated frontier scan (owner-approved 2026-10-14 amendment to
@@ -3088,13 +3114,21 @@ in {
       systemd.timers.ai-frontier-scan = lib.mkIf ai.aiHarness.runtime.frontierScan.enable {
         description = "Weekly frontier source scan";
         wantedBy = ["timers.target"];
-        timerConfig = {OnCalendar = "weekly"; Persistent = true; RandomizedDelaySec = "6h";};
+        timerConfig = {
+          OnCalendar = "weekly";
+          Persistent = true;
+          RandomizedDelaySec = "6h";
+        };
       };
 
       systemd.timers.ai-prsi-rsi-dispatch = {
         description = "Periodic bounded PRSI incident queue sweep";
         wantedBy = ["timers.target"];
-        timerConfig = {OnBootSec = "5min"; OnUnitActiveSec = "5min"; Persistent = true;};
+        timerConfig = {
+          OnBootSec = "5min";
+          OnUnitActiveSec = "5min";
+          Persistent = true;
+        };
       };
 
       systemd.timers.ai-prsi-orchestrator = {

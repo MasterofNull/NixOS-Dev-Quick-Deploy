@@ -154,7 +154,8 @@
 
     hostEntries = builtins.readDir ./nix/hosts;
     isSourceVisibleHost = name:
-      hostEntries.${name} == "directory"
+      hostEntries.${name}
+      == "directory"
       && builtins.pathExists (hostDefaultPath name)
       && builtins.pathExists (factsPath name);
     hostDirs = lib.sort builtins.lessThan (
@@ -192,144 +193,152 @@
     in
       lib.nixosSystem {
         system = system';
-        specialArgs = { inherit inputs; };
-        modules = [
-          # Layering contract:
-          # 1. facts.nix: discovered machine facts only
-          # 2. core/roles/services/profiles: reusable policy
-          # 3. host-classes/: reusable machine-family overlays
-          # 4. nix/hosts/<host>/*.nix: host-only exceptions
-          ({lib, ...}: {
-            mySystem.nixpkgsTrack = lib.mkDefault nixpkgsTrack;
-            nixpkgs.pkgs = mkPkgs selectedNixpkgs system';
-            nixpkgs.hostPlatform = lib.mkDefault system';
-            # Record the deployed git revision (nixos-version --json -> configurationRevision);
-            # read by aq-health-spider to detect deploys from a stale/non-main source.
-            system.configurationRevision = lib.mkDefault (
-              self.rev or self.dirtyRev or (
-                let revFile = "${inputs.deployRev}/rev";
-                    explicitRev = if builtins.pathExists revFile then lib.removeSuffix "\n" (builtins.readFile revFile) else "";
-                in if builtins.match "[0-9a-f]{40}" explicitRev != null then explicitRev else "unknown"
-              )
-            );
-            warnings =
-              lib.optional (nixpkgsTrack == "unstable" && !hasUnstableInput)
-              "Host '${hostName}' requested mySystem.nixpkgsTrack=unstable, but flake input 'nixpkgs-unstable' is unavailable; falling back to stable nixpkgs.";
-          })
-          ./nix/modules/core/options.nix
-          ./nix/modules/core/base.nix
-          ./nix/modules/core/hospital-classified.nix
-          ./nix/modules/core/network.nix
-          ./nix/modules/core/logging.nix
-          ./nix/modules/core/localhost-isolation.nix
-          ./nix/modules/core/users.nix
-          ./nix/modules/core/secrets.nix
-          ./nix/modules/core/guardrail-alerts.nix
-          ./nix/modules/core/fs-integrity-monitor.nix
-          ./nix/modules/core/disk-health-monitor.nix
-          ./nix/modules/core/power-policy.nix
-          ./nix/modules/core/timer-stagger.nix
-          ./nix/modules/core/custom-kernel.nix
-          ./nix/modules/roles/default.nix
-          ./nix/modules/services/default.nix
-          ./nix/modules/profiles/minimal.nix
-          ./nix/modules/profiles/ai-dev.nix
-          ./nix/modules/profiles/aqos-workstation.nix
-          ./nix/modules/host-classes/p14s-amd-ai-workstation.nix
-          ./nix/modules/profiles/gaming.nix
-          ./nix/modules/hardware/default.nix
-          ./nix/modules/disk/default.nix
-          ./nix/modules/secureboot.nix
-          inputs.sops-nix.nixosModules.sops
-          inputs.nix-index-database.nixosModules.nix-index
-          {programs.nix-index-database.comma.enable = true;}
-          ({
-            lib,
-            config,
-            ...
-          }: let
-            moduleName = requestedNixosHardwareModule;
-            hasNixosHardwareInput = builtins.hasAttr "nixos-hardware" inputs;
-            nixosHardwareModules =
-              if hasNixosHardwareInput
-              then inputs."nixos-hardware".nixosModules
-              else {};
-            moduleExists =
-              moduleName != null && builtins.hasAttr moduleName nixosHardwareModules;
-            hasDiskoInput = builtins.hasAttr "disko" inputs;
-            hasDiskoModule =
-              hasDiskoInput
-              && inputs.disko ? nixosModules
-              && inputs.disko.nixosModules ? disko;
-            hasLanzabooteInput = builtins.hasAttr "lanzaboote" inputs;
-            hasLanzabooteModule =
-              hasLanzabooteInput
-              && inputs.lanzaboote ? nixosModules
-              && inputs.lanzaboote.nixosModules ? lanzaboote;
-            hasImpermanenceInput = builtins.hasAttr "impermanence" inputs;
-            hasImpermanenceModule =
-              hasImpermanenceInput
-              && inputs.impermanence ? nixosModules
-              && inputs.impermanence.nixosModules ? impermanence;
-            wantsDisko = (config.mySystem.disk.layout or "none") != "none";
-            wantsSecureboot = config.mySystem.secureboot.enable or false;
-          in {
-            # Import optional upstream modules unconditionally when available.
-            # Their effects are gated by local modules/options (mkIf), which avoids
-            # recursive module argument evaluation from config-driven imports.
-            imports =
-              lib.optional moduleExists nixosHardwareModules.${moduleName}
-              ++ lib.optional hasDiskoModule inputs.disko.nixosModules.disko
-              ++ lib.optional hasLanzabooteModule inputs.lanzaboote.nixosModules.lanzaboote
-              ++ lib.optional hasImpermanenceModule inputs.impermanence.nixosModules.impermanence;
-            warnings =
-              lib.optional (moduleName != null && !hasNixosHardwareInput)
-              "nixos-hardware module '${moduleName}' requested but flake input 'nixos-hardware' is not configured."
-              ++ lib.optional (moduleName != null && hasNixosHardwareInput && !moduleExists)
-              "nixos-hardware module '${moduleName}' not found in flake input."
-              ++ lib.optional (wantsDisko && !hasDiskoInput)
-              "Disk layout '${config.mySystem.disk.layout}' requested but flake input 'disko' is not configured."
-              ++ lib.optional (wantsDisko && hasDiskoInput && !hasDiskoModule)
-              "Disk layout '${config.mySystem.disk.layout}' requested but disko module export is unavailable."
-              ++ lib.optional (wantsSecureboot && !hasLanzabooteInput)
-              "Secure boot requested but flake input 'lanzaboote' is not configured."
-              ++ lib.optional (wantsSecureboot && hasLanzabooteInput && !hasLanzabooteModule)
-              "Secure boot requested but lanzaboote module export is unavailable.";
-          })
-          ({lib, ...}: {
-            mySystem.hostName = lib.mkDefault hostName;
-            mySystem.profile = lib.mkForce profile;
-          })
-          # Pass flake self as flakeRepoPath for pure evaluation access to repo files
-          ({...}: {
-            mySystem.mcpServers.flakeRepoPath = self;
-          })
-          ({lib, ...}: {
-            assertions =
-              [
-                {
-                  assertion = hasHostFacts;
-                  message = "Host '${hostName}' is missing '${toString (factsPath hostName)}'. Run scripts/governance/discover-system-facts.sh before flake evaluation/deploy so hardware/kernel settings are generated from the local machine.";
-                }
-              ]
-              ++ lib.optional (!hasHostHardwareConfig && (hostFacts.disk.layout or "none") == "none") {
-                assertion = false;
-                message = "Host '${hostName}' uses disk layout 'none' but '${toString (hostHardwarePath hostName)}' is missing. Add host hardware-configuration.nix or set mySystem.disk.layout to a disko layout.";
+        specialArgs = {inherit inputs;};
+        modules =
+          [
+            # Layering contract:
+            # 1. facts.nix: discovered machine facts only
+            # 2. core/roles/services/profiles: reusable policy
+            # 3. host-classes/: reusable machine-family overlays
+            # 4. nix/hosts/<host>/*.nix: host-only exceptions
+            ({lib, ...}: {
+              mySystem.nixpkgsTrack = lib.mkDefault nixpkgsTrack;
+              nixpkgs.pkgs = mkPkgs selectedNixpkgs system';
+              nixpkgs.hostPlatform = lib.mkDefault system';
+              # Record the deployed git revision (nixos-version --json -> configurationRevision);
+              # read by aq-health-spider to detect deploys from a stale/non-main source.
+              system.configurationRevision = lib.mkDefault (
+                self.rev or self.dirtyRev or (
+                  let
+                    revFile = "${inputs.deployRev}/rev";
+                    explicitRev =
+                      if builtins.pathExists revFile
+                      then lib.removeSuffix "\n" (builtins.readFile revFile)
+                      else "";
+                  in
+                    if builtins.match "[0-9a-f]{40}" explicitRev != null
+                    then explicitRev
+                    else "unknown"
+                )
+              );
+              warnings =
+                lib.optional (nixpkgsTrack == "unstable" && !hasUnstableInput)
+                "Host '${hostName}' requested mySystem.nixpkgsTrack=unstable, but flake input 'nixpkgs-unstable' is unavailable; falling back to stable nixpkgs.";
+            })
+            ./nix/modules/core/options.nix
+            ./nix/modules/core/base.nix
+            ./nix/modules/core/hospital-classified.nix
+            ./nix/modules/core/network.nix
+            ./nix/modules/core/logging.nix
+            ./nix/modules/core/localhost-isolation.nix
+            ./nix/modules/core/users.nix
+            ./nix/modules/core/secrets.nix
+            ./nix/modules/core/guardrail-alerts.nix
+            ./nix/modules/core/fs-integrity-monitor.nix
+            ./nix/modules/core/disk-health-monitor.nix
+            ./nix/modules/core/power-policy.nix
+            ./nix/modules/core/timer-stagger.nix
+            ./nix/modules/core/custom-kernel.nix
+            ./nix/modules/roles/default.nix
+            ./nix/modules/services/default.nix
+            ./nix/modules/profiles/minimal.nix
+            ./nix/modules/profiles/ai-dev.nix
+            ./nix/modules/profiles/aqos-workstation.nix
+            ./nix/modules/host-classes/p14s-amd-ai-workstation.nix
+            ./nix/modules/profiles/gaming.nix
+            ./nix/modules/hardware/default.nix
+            ./nix/modules/disk/default.nix
+            ./nix/modules/secureboot.nix
+            inputs.sops-nix.nixosModules.sops
+            inputs.nix-index-database.nixosModules.nix-index
+            {programs.nix-index-database.comma.enable = true;}
+            ({
+              lib,
+              config,
+              ...
+            }: let
+              moduleName = requestedNixosHardwareModule;
+              hasNixosHardwareInput = builtins.hasAttr "nixos-hardware" inputs;
+              nixosHardwareModules =
+                if hasNixosHardwareInput
+                then inputs."nixos-hardware".nixosModules
+                else {};
+              moduleExists =
+                moduleName != null && builtins.hasAttr moduleName nixosHardwareModules;
+              hasDiskoInput = builtins.hasAttr "disko" inputs;
+              hasDiskoModule =
+                hasDiskoInput
+                && inputs.disko ? nixosModules
+                && inputs.disko.nixosModules ? disko;
+              hasLanzabooteInput = builtins.hasAttr "lanzaboote" inputs;
+              hasLanzabooteModule =
+                hasLanzabooteInput
+                && inputs.lanzaboote ? nixosModules
+                && inputs.lanzaboote.nixosModules ? lanzaboote;
+              hasImpermanenceInput = builtins.hasAttr "impermanence" inputs;
+              hasImpermanenceModule =
+                hasImpermanenceInput
+                && inputs.impermanence ? nixosModules
+                && inputs.impermanence.nixosModules ? impermanence;
+              wantsDisko = (config.mySystem.disk.layout or "none") != "none";
+              wantsSecureboot = config.mySystem.secureboot.enable or false;
+            in {
+              # Import optional upstream modules unconditionally when available.
+              # Their effects are gated by local modules/options (mkIf), which avoids
+              # recursive module argument evaluation from config-driven imports.
+              imports =
+                lib.optional moduleExists nixosHardwareModules.${moduleName}
+                ++ lib.optional hasDiskoModule inputs.disko.nixosModules.disko
+                ++ lib.optional hasLanzabooteModule inputs.lanzaboote.nixosModules.lanzaboote
+                ++ lib.optional hasImpermanenceModule inputs.impermanence.nixosModules.impermanence;
+              warnings =
+                lib.optional (moduleName != null && !hasNixosHardwareInput)
+                "nixos-hardware module '${moduleName}' requested but flake input 'nixos-hardware' is not configured."
+                ++ lib.optional (moduleName != null && hasNixosHardwareInput && !moduleExists)
+                "nixos-hardware module '${moduleName}' not found in flake input."
+                ++ lib.optional (wantsDisko && !hasDiskoInput)
+                "Disk layout '${config.mySystem.disk.layout}' requested but flake input 'disko' is not configured."
+                ++ lib.optional (wantsDisko && hasDiskoInput && !hasDiskoModule)
+                "Disk layout '${config.mySystem.disk.layout}' requested but disko module export is unavailable."
+                ++ lib.optional (wantsSecureboot && !hasLanzabooteInput)
+                "Secure boot requested but flake input 'lanzaboote' is not configured."
+                ++ lib.optional (wantsSecureboot && hasLanzabooteInput && !hasLanzabooteModule)
+                "Secure boot requested but lanzaboote module export is unavailable.";
+            })
+            ({lib, ...}: {
+              mySystem.hostName = lib.mkDefault hostName;
+              mySystem.profile = lib.mkForce profile;
+            })
+            # Pass flake self as flakeRepoPath for pure evaluation access to repo files
+            ({...}: {
+              mySystem.mcpServers.flakeRepoPath = self;
+            })
+            ({lib, ...}: {
+              assertions =
+                [
+                  {
+                    assertion = hasHostFacts;
+                    message = "Host '${hostName}' is missing '${toString (factsPath hostName)}'. Run scripts/governance/discover-system-facts.sh before flake evaluation/deploy so hardware/kernel settings are generated from the local machine.";
+                  }
+                ]
+                ++ lib.optional (!hasHostHardwareConfig && (hostFacts.disk.layout or "none") == "none") {
+                  assertion = false;
+                  message = "Host '${hostName}' uses disk layout 'none' but '${toString (hostHardwarePath hostName)}' is missing. Add host hardware-configuration.nix or set mySystem.disk.layout to a disko layout.";
+                };
+            })
+            (hostDefaultPath hostName)
+            ({lib, ...}: {
+              imports = lib.optionals (builtins.pathExists (hostDeployOptionsPath hostName)) [(hostDeployOptionsPath hostName)];
+            })
+            ({lib, ...}: {
+              imports = import ./nix/lib/host-local-modules.nix {
+                hostLocalSrc = inputs.hostLocal;
+                inherit hostName;
+                inTreeLocalPath = hostDeployOptionsLocalPath hostName;
               };
-          })
-          (hostDefaultPath hostName)
-          ({lib, ...}: {
-            imports = lib.optionals (builtins.pathExists (hostDeployOptionsPath hostName)) [(hostDeployOptionsPath hostName)];
-          })
-          ({lib, ...}: {
-            imports = import ./nix/lib/host-local-modules.nix {
-              hostLocalSrc = inputs.hostLocal;
-              inherit hostName;
-              inTreeLocalPath = hostDeployOptionsLocalPath hostName;
-            };
-          })
-        ]
-        ++ extraModules;
+            })
+          ]
+          ++ extraModules;
       };
 
     mkHostConfigs =
@@ -430,10 +439,11 @@
     formatter.x86_64-linux = treefmtEval.config.build.wrapper;
     packages = lib.genAttrs devSystems (system': {
       harness-contracts = (mkPkgs nixpkgs system').callPackage ./nix/pkgs/harness-contracts.nix {};
-      aqos-cosmic-iso = (nixpkgs.lib.nixosSystem {
-        system = system';
-        modules = [./nix/iso/aqos-cosmic-iso.nix];
-      }).config.system.build.isoImage;
+      aqos-cosmic-iso =
+        (nixpkgs.lib.nixosSystem {
+          system = system';
+          modules = [./nix/iso/aqos-cosmic-iso.nix];
+        }).config.system.build.isoImage;
     });
     # s1a disk/install MECHANICS proof (rootless, no sudo — see
     # .agents/plans/aqos-installer-experience/END-TO-END-BARE-METAL-PLAN.md

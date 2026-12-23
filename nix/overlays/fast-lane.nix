@@ -72,7 +72,10 @@
         resolved = resolveFromUnstable name;
       in
         if resolved != null
-        then {inherit name; value = resolved;}
+        then {
+          inherit name;
+          value = resolved;
+        }
         else null) (manifest.leaf or [])
     )
   );
@@ -86,7 +89,10 @@ in
           unstableName = manifest.renames.${name} or name;
         in
           if resolved != null
-          then {inherit name; value = wrapRenamedBinary name unstableName resolved;}
+          then {
+            inherit name;
+            value = wrapRenamedBinary name unstableName resolved;
+          }
           else null # no override — prev's own value (if any) is unaffected
       )
       manifest.active

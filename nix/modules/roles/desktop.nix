@@ -97,7 +97,8 @@ in {
     };
     # NixOS 26.11 deprecated services.pipewire.jack.enable (global LD_LIBRARY_PATH
     # impurity). JACK clients run via the `pw-jack <app>` wrapper instead.
-    environment.systemPackages = [ config.services.pipewire.package.jack ]
+    environment.systemPackages =
+      [config.services.pipewire.package.jack]
       # Monitoring/network TUIs launched by `sysmenu` (nix/home/cosmic-admin.nix).
       # bandwhich and trippy come from the capability wrappers below.
       ++ (with pkgs; [

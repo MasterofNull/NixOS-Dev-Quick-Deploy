@@ -29,19 +29,19 @@ with lib; let
   # claim markers, receipts, lane-state — never nudges the IDE). One wake handles one drop; a later drop
   # re-triggers the path unit.
   wakeScript = pkgs.writeShellScript "aq-antigravity-auto-wake" ''
-    set -u
-    # aq-antigravity-inbox's wake invokes the `antigravity` IDE binary by bare name (PATH lookup); the
-    # systemd USER service PATH omits the system profile, so without this the wake fails
-    # `cli-nudge-binary-missing`. Prepend the runtime system + wrapper bins so `antigravity` resolves.
-    export PATH="/run/current-system/sw/bin:/run/wrappers/bin:$PATH"
-    next="$(${pkgs.python3}/bin/python3 "${aqInbox}" status --json 2>/dev/null \
-      | ${pkgs.python3}/bin/python3 -c 'import sys,json;
-d=json.load(sys.stdin) if not sys.stdin.isatty() else {};
-print(d.get("next_eligible") or "")' 2>/dev/null)"
-    if [ -n "$next" ]; then
-      exec ${pkgs.python3}/bin/python3 "${aqInbox}" wake "$(${pkgs.coreutils}/bin/basename "$next")" \
-        --actor owner-manual --timeout ${toString cfg.wakeTimeout}
-    fi
+        set -u
+        # aq-antigravity-inbox's wake invokes the `antigravity` IDE binary by bare name (PATH lookup); the
+        # systemd USER service PATH omits the system profile, so without this the wake fails
+        # `cli-nudge-binary-missing`. Prepend the runtime system + wrapper bins so `antigravity` resolves.
+        export PATH="/run/current-system/sw/bin:/run/wrappers/bin:$PATH"
+        next="$(${pkgs.python3}/bin/python3 "${aqInbox}" status --json 2>/dev/null \
+          | ${pkgs.python3}/bin/python3 -c 'import sys,json;
+    d=json.load(sys.stdin) if not sys.stdin.isatty() else {};
+    print(d.get("next_eligible") or "")' 2>/dev/null)"
+        if [ -n "$next" ]; then
+          exec ${pkgs.python3}/bin/python3 "${aqInbox}" wake "$(${pkgs.coreutils}/bin/basename "$next")" \
+            --actor owner-manual --timeout ${toString cfg.wakeTimeout}
+        fi
   '';
   # Honest drain-verification: a `cli-nudge-ok` wake is NOT proof the IDE agent processed the task
   # (root cause of the premature "FIXED" — the nudge fired but 3 advisories sat pending with empty
