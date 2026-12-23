@@ -1,40 +1,36 @@
-# RSI Evidence: Fix aq-qa:0.10.44 (execution-cell-adapter Service-Coverage)
+# RSI Evidence: Fix aq-qa:0.10.44 Dependencies & Assertion Diagnostics
 
 ## Objective
-Resolve the root cause of the recurring hourly `aq-qa` phase-0 check `0.10.44` failure (`execution-cell-adapter Service-Coverage`) and surface actionable assertion failures instead of truncated receipt logs.
+Fix the missing runtime PATH dependencies (`convergePython` with `cryptography`, `bubblewrap`, `git`) in `ai-auto-remediate.service` and improve `aq-qa` phase-0 check `0.10.44` (`execution-cell-adapter Service-Coverage`) failure reporting to surface actual failed assertions instead of routine receipt log tails. Resolving the `ai-auto-remediate.service` systemd sandbox (`RestrictNamespaces`/`ProtectKernelTunables`/`RestrictAddressFamilies`/`ProtectControlGroups`) blocking `bwrap` is explicitly deferred to an owner-decided follow-up slice so automated-remediation hardening is not silently weakened.
 
-## Scope
-- `nix/modules/services/mcp-servers.nix` — add packaged CLI Python (with `cryptography`), `bubblewrap`, and `git` to `ai-auto-remediate.service` PATH.
-- `scripts/testing/harness_qa/phases/phase0.py` — extract and display the failing assertion from `0.10.44` instead of routine receipt tail output.
-- `scripts/testing/test-qa-execution-cell-adapter-detail.py` & `config/ci-checks.json` — regression test (`3/3` pass) registered in CI manifest.
-- `.agent/memory/issues-backlog.md` — logged follow-up sandbox choice for `ai-auto-remediate.service`.
+## Workflow/Session IDs
+- Branch: `fix/rsi-qa-0-10-44-execution-cell-adapter` (PR #1006)
+- Implementation run: `claude-20261223-020057-cjx0dl`
+- Independent review run: `codex-20261223-084738-ftyyo9`
 
-## Plan
-1. Dispatch Claude 5.6 (`claude-sonnet-5-6`, `--role rsi --context-profile lean --force-budget`) in isolated worktree `fix/rsi-qa-0-10-44-execution-cell-adapter`.
-2. Reproduce `0.10.44` failure under bare Python and emulated systemd sandboxes.
-3. Fix unit PATH dependencies and assertion diagnostics without weakening systemd hardening.
-4. Validate with `py_compile`, `unittest`, `nix-instantiate --parse`, `check-ci-test-coverage.sh`, and `tier0-validation-gate.sh --pre-commit`.
+## Delegation Decision
+- Implemented by Claude 5.6 (`claude-sonnet-5-6`, `--role rsi --context-profile lean`) in isolated worktree; independently reviewed by Codex (`gpt-6.2-sol`) per Rules 17/18.
 
-## Changes
-- `nix/modules/services/mcp-servers.nix`: added packaged CLI Python, `bubblewrap`, and `git` to `ai-auto-remediate.service`.
-- `scripts/testing/harness_qa/phases/phase0.py`: improved `0.10.44` failure detail extraction.
-- `scripts/testing/test-qa-execution-cell-adapter-detail.py`: added 3 regression tests and registered in `config/ci-checks.json`.
-- `.agent/memory/issues-backlog.md`: logged sandbox trade-off for owner decision.
+## Commands Executed
+- `python3 -m py_compile scripts/testing/harness_qa/phases/phase0.py scripts/testing/test-qa-execution-cell-adapter-detail.py`
+- `ruff check scripts/testing/test-qa-execution-cell-adapter-detail.py`
+- `python3 scripts/testing/test-qa-execution-cell-adapter-detail.py`
+- `bash scripts/governance/tier0.d/check-ci-test-coverage.sh`
+- `nix-instantiate --parse nix/modules/services/mcp-servers.nix`
+- `scripts/governance/tier0-validation-gate.sh --pre-commit`
 
-## Verification
-- `python3 -m py_compile scripts/testing/harness_qa/phases/phase0.py scripts/testing/test-qa-execution-cell-adapter-detail.py` -> PASS.
-- `python3 scripts/testing/test-qa-execution-cell-adapter-detail.py` -> `Ran 3 tests ... OK`.
-- `bash scripts/governance/tier0.d/check-ci-test-coverage.sh` -> `PASS (906 tests: 818 declared, 88 exempt)`.
-- `nix-instantiate --parse nix/modules/services/mcp-servers.nix` -> PASS.
-- `0.10.44` with new unit PATH (no sandbox) and under emulated health-monitor sandbox -> `Status.PASS 0.10.44`.
-- `scripts/governance/tier0-validation-gate.sh --pre-commit` passed before commit.
+## Validation Evidence
+- `test-qa-execution-cell-adapter-detail.py`: 3/3 OK, `ruff` 0 warnings.
+- `check-ci-test-coverage.sh`: PASS (906 tests: 818 declared, 88 exempt).
+- `nix-instantiate --parse nix/modules/services/mcp-servers.nix`: PASS.
+- `0.10.44` with new unit PATH (unsandboxed) and under emulated `ai-stack-health-monitor` sandbox: `Status.PASS 0.10.44`.
+- `tier0-validation-gate.sh --pre-commit`: 83/83 PASS.
 
-## Live State
-- Activates on next `sudo nixos-rebuild switch --flake path:${PWD}#hyperd-ai-dev`.
+## Rollback Plan
+- `git revert` of PR #1006 squash commit cleanly restores prior `ai-auto-remediate.service` PATH and `phase0.py` formatting.
 
-## Risks and Rollback
-- **Risk:** `ai-auto-remediate.service` still enforces `RestrictNamespaces`/`ProtectKernelTunables`/`RestrictAddressFamilies`/`ProtectControlGroups`, which intentionally blocks `bwrap`; hardening was NOT relaxed without owner approval.
-- **Rollback:** `git revert` cleanly restores prior unit PATH and `phase0.py` formatting.
+## Residual Risk
+- Deferred (owner decision tracked in `.agent/memory/issues-backlog.md`): `ai-auto-remediate.service` keeps its tighter systemd sandbox (which blocks `bwrap`) until the owner chooses between consuming `ai-stack-health-monitor` phase-0 results (recommended) or relaxing the 4 sandbox directives.
 
-## Follow-ups
-- Owner decision: (1, recommended) have `ai-auto-remediate.service` consume the hourly health monitor's phase-0 results (keeps full hardening), or (2) relax the 4 sandbox restrictions on `ai-auto-remediate.service`.
+## Hint Feedback
+- `config/harness-first-policy.json` required evidence sections applied.
