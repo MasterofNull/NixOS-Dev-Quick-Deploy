@@ -214,6 +214,38 @@ def _is_analysis_only_task(prompt: str, files: List[str]) -> bool:
     )
 
 
+def _safe_workspace_file(workspace: Path, rel: str) -> str | None:
+    """Resolve rel inside workspace and return a contained path string, or None on escape."""
+    base_real = os.path.realpath(str(workspace))
+    base_prefix = base_real if base_real.endswith(os.sep) else base_real + os.sep
+    raw = os.path.join(base_real, str(rel))
+    cand_real = os.path.realpath(raw)
+    if not cand_real.startswith(base_prefix):
+        return None
+    return cand_real
+
+
+def _resolve_allowed_workspace(workspace: str) -> tuple[str | None, bool]:
+    """Resolve workspace and verify containment under WORKSPACE, AIDER_WORKSPACE_BASE_DIR or tempdir."""
+    import tempfile as _tempfile
+
+    allowed_base = os.path.realpath(os.environ.get("AIDER_WORKSPACE_BASE_DIR", "/home"))
+    tmp_base = os.path.realpath(_tempfile.gettempdir())
+    configured = os.path.realpath(WORKSPACE)
+    ws_real = os.path.realpath(workspace)
+    # Bare /home would expose every user's tree to the agent.
+    if ws_real == os.path.realpath("/home"):
+        return None, False
+    for root in (configured, allowed_base):
+        if ws_real == root:
+            return root, os.path.exists(root)
+    for root in (configured, allowed_base, tmp_base):
+        prefix = root if root.endswith(os.sep) else root + os.sep
+        if ws_real.startswith(prefix):
+            return ws_real, os.path.exists(ws_real)
+    return None, False
+
+
 def _derive_effective_files(workspace: Path, prompt: str, files: List[str], max_files: int) -> List[str]:
     """Use declared files first, then infer file paths from prompt mentions."""
     existing: List[str] = []
@@ -222,8 +254,8 @@ def _derive_effective_files(workspace: Path, prompt: str, files: List[str], max_
         r = str(rel).strip()
         if not r or r in seen:
             continue
-        p = workspace / r
-        if p.exists() and p.is_file():
+        safe_p = _safe_workspace_file(workspace, r)
+        if safe_p and os.path.isfile(safe_p):
             seen.add(r)
             existing.append(r)
     if existing or not AI_AIDER_AUTO_FILE_SCOPE:
@@ -239,8 +271,8 @@ def _derive_effective_files(workspace: Path, prompt: str, files: List[str], max_
         raw = raw.lstrip("./")
         if raw in seen:
             continue
-        p = workspace / raw
-        if p.exists() and p.is_file():
+        safe_p = _safe_workspace_file(workspace, raw)
+        if safe_p and os.path.isfile(safe_p):
             seen.add(raw)
             existing.append(raw)
         if len(existing) >= max_files:
@@ -251,14 +283,17 @@ def _derive_effective_files(workspace: Path, prompt: str, files: List[str], max_
 def _read_file_snippets(workspace: Path, files: List[str], max_files: int = 3, max_chars: int = 1200) -> List[Dict[str, str]]:
     snippets: List[Dict[str, str]] = []
     for rel in (files or [])[:max_files]:
-        path = workspace / rel
+        safe_p = _safe_workspace_file(workspace, rel)
+        if not safe_p:
+            continue
         try:
-            if not path.exists() or not path.is_file():
+            if not os.path.isfile(safe_p):
                 continue
-            text = path.read_text(encoding="utf-8", errors="replace")
+            with open(safe_p, encoding="utf-8", errors="replace") as fh:
+                text = fh.read(max_chars)
             snippets.append({
                 "file": rel,
-                "snippet": text[:max_chars],
+                "snippet": text,
             })
         except Exception:
             continue
@@ -741,13 +776,13 @@ async def _run_aider_task(task_id: str, task: TaskRequest) -> None:
         _tasks[task_id]["started_at"] = _now_iso()
         start_time = datetime.now()
 
-        workspace_path = Path(task.workspace)
-        if not await asyncio.to_thread(workspace_path.exists):
+        ws_real, ws_exists = await asyncio.to_thread(_resolve_allowed_workspace, str(task.workspace))
+        if not ws_real or not ws_exists:
             _set_terminal_task(
                 task_id,
                 status="error",
                 output="",
-                error=f"Workspace does not exist: {task.workspace}",
+                error=f"Workspace does not exist or is outside allowed root: {task.workspace}",
                 files_modified=[],
                 git_commits=[],
                 duration_seconds=0.0,
@@ -755,6 +790,7 @@ async def _run_aider_task(task_id: str, task: TaskRequest) -> None:
                 completed=False,
             )
             return
+        workspace_path = Path(ws_real)
 
         try:
             effective_files = _derive_effective_files(
@@ -959,9 +995,9 @@ async def _run_aider_task(task_id: str, task: TaskRequest) -> None:
         else:
             base_cmd.extend(["--map-tokens", str(max(0, AIDER_DEFAULT_MAP_TOKENS))])
         for file in effective_files:
-            file_path = workspace_path / file
-            if file_path.exists():
-                base_cmd.extend(["--read", str(file_path)] if analysis_only else ["--file", str(file_path)])
+            safe_file = _safe_workspace_file(workspace_path, file)
+            if safe_file and await asyncio.to_thread(os.path.exists, safe_file):
+                base_cmd.extend(["--read", safe_file] if analysis_only else ["--file", safe_file])
             else:
                 logger.warning("file_not_found", file=file)
         base_cmd.extend(["--message", message_for_aider])
@@ -970,7 +1006,7 @@ async def _run_aider_task(task_id: str, task: TaskRequest) -> None:
         cmd = list(base_cmd)
         sandbox_applied = False
         if AI_AIDER_SANDBOX:
-            cmd = _apply_bwrap(cmd, task.workspace)
+            cmd = _apply_bwrap(cmd, ws_real)
             sandbox_applied = True
             logger.info("aider_sandbox_enabled", bwrap=BWRAP_PATH)
 
@@ -983,7 +1019,7 @@ async def _run_aider_task(task_id: str, task: TaskRequest) -> None:
         async def _run_command(exec_cmd: List[str], timeout_s: float) -> tuple[str, str, int]:
             proc = await asyncio.create_subprocess_exec(
                 *exec_cmd,
-                cwd=task.workspace,
+                cwd=ws_real,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -1076,7 +1112,7 @@ async def _run_aider_task(task_id: str, task: TaskRequest) -> None:
         try:
             git_proc = await asyncio.create_subprocess_exec(
                 "git", "log", "--oneline", "-5",
-                cwd=task.workspace,
+                cwd=ws_real,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )

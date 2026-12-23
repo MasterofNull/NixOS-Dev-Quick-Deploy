@@ -117,17 +117,17 @@ async def list_models(request: Request):
     try:
         registry = get_registry()
         models = await registry.list_models()
-    except PermissionError as e:
-        logger.warning("models route: permission denied scanning model dir: %s", e)
+    except PermissionError:
+        logger.exception("models route: permission denied scanning model dir")
         return _stub_catalog("PermissionError scanning model dir")
-    except Exception as e:
-        logger.error("models route: unexpected error listing models: %s", e)
-        return _stub_catalog(type(e).__name__)
+    except Exception:
+        logger.exception("models route: unexpected error listing models")
+        return _stub_catalog("unexpected error listing models")
     # Enrich with disk presence — guard against PermissionError on restricted model dirs
     for m in models:
         local = m.get("local_path")
         try:
-            m["file_exists"] = bool(local and Path(local).exists())
+            m["file_exists"] = bool(local and await asyncio.to_thread(os.path.exists, local))
         except PermissionError:
             m["file_exists"] = None
     return {"models": models, "count": len(models), "freshness": _model_freshness()}
@@ -155,7 +155,7 @@ async def get_model(model_id: str, request: Request):
     if entry is None:
         raise HTTPException(status_code=404, detail=f"Model {model_id!r} not found")
     local = entry.get("local_path")
-    entry["file_exists"] = bool(local and Path(local).exists())
+    entry["file_exists"] = bool(local and await asyncio.to_thread(os.path.exists, local))
     return entry
 
 
@@ -317,8 +317,9 @@ async def promote_progress_stream(model_id: str, request: Request):
         yield _sse_event("phase", {"phase": "symlink_update"})
         try:
             result = await manager.promote_model(model_id)
-        except Exception as exc:
-            yield _sse_event("error", {"message": str(exc)})
+        except Exception:
+            logger.exception("models route: promotion failed for %s", model_id)
+            yield _sse_event("error", {"message": "promotion failed; see server logs"})
             return
 
         yield _sse_event("done", result)
@@ -468,11 +469,12 @@ def _model_freshness() -> Dict[str, Any]:
     profile: Dict[str, Any] = {}
     try:
         profile = json.loads(_MODEL_PROFILE_PATH.read_text())
-    except Exception as exc:
+    except Exception:
+        logger.exception("models route: failed to load model profile")
         return {
             "status": "unknown",
             "action_required": True,
-            "reason": f"model profile unavailable: {exc}",
+            "reason": "model profile unavailable",
             "profile_path": str(_MODEL_PROFILE_PATH),
         }
 

@@ -327,18 +327,23 @@ async def export_telemetry(format: str = Query("jsonl", regex="^(jsonl|csv|json)
 
     Supports: jsonl (default), csv, json
     """
+    ALLOWED_EXPORT_FORMATS = {"jsonl": "jsonl", "json": "json", "csv": "csv"}
+    ext = ALLOWED_EXPORT_FORMATS.get((format or "jsonl").strip().lower())
+    if ext is None:
+        raise HTTPException(status_code=400, detail="Unsupported export format (expected jsonl, json, or csv)")
+
     try:
         if not TELEMETRY_FILE.exists():
             raise HTTPException(status_code=404, detail="No telemetry data available")
 
-        export_file = TELEMETRY_DIR / f"vscode-telemetry-export-{datetime.now().strftime('%Y%m%d_%H%M%S')}.{format}"
+        export_file = TELEMETRY_DIR / f"vscode-telemetry-export-{datetime.now().strftime('%Y%m%d_%H%M%S')}.{ext}"
 
-        if format == "jsonl":
+        if ext == "jsonl":
             # Just copy the file
             import shutil
             shutil.copy(TELEMETRY_FILE, export_file)
 
-        elif format == "json":
+        elif ext == "json":
             # Convert JSONL to JSON array
             events = []
             with open(TELEMETRY_FILE, "r") as f:
@@ -351,7 +356,7 @@ async def export_telemetry(format: str = Query("jsonl", regex="^(jsonl|csv|json)
             with open(export_file, "w") as f:
                 json.dump(events, f, indent=2)
 
-        elif format == "csv":
+        elif ext == "csv":
             # Convert to CSV
             import csv
             events = []
@@ -376,9 +381,11 @@ async def export_telemetry(format: str = Query("jsonl", regex="^(jsonl|csv|json)
         return {
             "status": "exported",
             "file": str(export_file),
-            "format": format,
+            "format": ext,
             "message": f"Telemetry data exported to {export_file}"
         }
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to export: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=500, detail="Failed to export telemetry data")

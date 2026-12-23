@@ -109,38 +109,76 @@ class WorkflowStateStore:
             True if deleted, False if not found
         """
         if self.backend == "json":
-            state_file = self.storage_dir / f"{execution_id}.json"
-            if state_file.exists():
-                state_file.unlink()
-                logger.info(f"Deleted execution state: {execution_id}")
+            import asyncio as _asyncio
+
+            def _delete_sync() -> bool:
+                # Validate execution_id + containment, then unlink the directory entry
+                # directly (without following a leaf symlink to another state file).
+                self._safe_json_path(execution_id)
+                base_real = os.path.realpath(str(self.storage_dir))
+                base_prefix = base_real if base_real.endswith(os.sep) else base_real + os.sep
+                entry_path = os.path.normpath(os.path.join(base_real, f"{execution_id}.json"))
+                if not entry_path.startswith(base_prefix):
+                    raise ValueError(f"Execution state path escapes storage_dir: {execution_id!r}")
+                try:
+                    os.unlink(entry_path)
+                except FileNotFoundError:
+                    return False
                 return True
-            return False
+
+            deleted = await _asyncio.to_thread(_delete_sync)
+            if deleted:
+                logger.info(f"Deleted execution state: {execution_id}")
+            return deleted
         else:
             raise ValueError(f"Unsupported backend: {self.backend}")
 
     # JSON backend implementation
+    def _safe_json_path(self, execution_id: str) -> str:
+        """Validate execution_id and return a contained JSON file path under storage_dir."""
+        import os as _os
+        import re as _re
+
+        if not isinstance(execution_id, str) or not _re.fullmatch(r"[A-Za-z0-9._-]{1,128}", execution_id) or ".." in execution_id:
+            raise ValueError(f"Invalid execution_id: {execution_id!r}")
+        base_real = _os.path.realpath(str(self.storage_dir))
+        base_prefix = base_real if base_real.endswith(_os.sep) else base_real + _os.sep
+        cand_real = _os.path.realpath(_os.path.join(base_real, f"{execution_id}.json"))
+        if not cand_real.startswith(base_prefix):
+            raise ValueError(f"Execution state path escapes storage_dir: {execution_id!r}")
+        return cand_real
+
     async def _save_json(self, execution_id: str, state: Dict[str, Any]) -> None:
-        """Save state to JSON file."""
-        state_file = self.storage_dir / f"{execution_id}.json"
+        """Save state to JSON file without following leaf symlinks."""
+        import os as _os
+
+        state_file = self._safe_json_path(execution_id)
 
         # Serialize workflow object if present
         serialized_state = state.copy()
         if "workflow" in serialized_state and hasattr(serialized_state["workflow"], "to_dict"):
             serialized_state["workflow"] = serialized_state["workflow"].to_dict()
 
-        with open(state_file, "w") as f:
+        flags = _os.O_WRONLY | _os.O_CREAT | _os.O_TRUNC | getattr(_os, "O_NOFOLLOW", 0)
+        fd = _os.open(state_file, flags, 0o600)
+        with _os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(serialized_state, f, indent=2, default=str)
 
         logger.debug(f"Saved execution state to {state_file}")
 
     async def _load_json(self, execution_id: str) -> Optional[Dict[str, Any]]:
-        """Load state from JSON file."""
-        state_file = self.storage_dir / f"{execution_id}.json"
+        """Load state from JSON file without following leaf symlinks."""
+        import asyncio as _asyncio
+        import os as _os
 
-        if not state_file.exists():
+        state_file = self._safe_json_path(execution_id)
+
+        if not await _asyncio.to_thread(_os.path.exists, state_file):
             return None
 
-        with open(state_file, "r") as f:
+        flags = _os.O_RDONLY | getattr(_os, "O_NOFOLLOW", 0)
+        fd = _os.open(state_file, flags)
+        with _os.fdopen(fd, "r", encoding="utf-8") as f:
             state = json.load(f)
 
         logger.debug(f"Loaded execution state from {state_file}")
@@ -161,7 +199,11 @@ class WorkflowStateStore:
                 break
 
             execution_id = state_file.stem
-            state = await self._load_json(execution_id)
+            try:
+                state = await self._load_json(execution_id)
+            except (ValueError, OSError):
+                logger.warning(f"Skipping invalid or unsafe execution state file: {state_file.name}")
+                continue
 
             if not state:
                 continue

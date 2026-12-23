@@ -5,7 +5,6 @@ Parses YAML workflow files into structured Workflow objects.
 """
 
 import yaml
-from pathlib import Path
 from typing import Dict, Any, Optional
 from .models import (
     Workflow,
@@ -53,17 +52,34 @@ class WorkflowParser:
             ParseError: If YAML is malformed or required fields are missing
         """
         try:
-            file_path = Path(yaml_file)
-            if not file_path.exists():
+            import os as _os
+            import tempfile as _tempfile
+
+            def _resolve_within(candidate: str, allowed_root: str) -> str | None:
+                root_real = _os.path.realpath(allowed_root)
+                root_prefix = root_real if root_real.endswith(_os.sep) else root_real + _os.sep
+                cand_real = _os.path.realpath(candidate)
+                if not cand_real.startswith(root_prefix):
+                    return None
+                return cand_real
+
+            base_dir = _os.environ.get("WORKFLOW_BASE_DIR", _os.getcwd())
+            raw_path = yaml_file if _os.path.isabs(yaml_file) else _os.path.join(base_dir, yaml_file)
+            safe_file = _resolve_within(raw_path, base_dir) or _resolve_within(raw_path, _tempfile.gettempdir())
+            if safe_file is None:
+                raise ParseError(f"Workflow path outside allowed directory: {yaml_file}")
+
+            if not _os.path.exists(safe_file):
                 raise ParseError(f"File not found: {yaml_file}")
 
-            with open(file_path, "r") as f:
+            fd = _os.open(safe_file, _os.O_RDONLY | getattr(_os, "O_NOFOLLOW", 0))
+            with _os.fdopen(fd, "r", encoding="utf-8") as f:
                 workflow_dict = yaml.safe_load(f)
 
             if not workflow_dict:
                 raise ParseError(f"Empty workflow file: {yaml_file}")
 
-            return self.parse_dict(workflow_dict, str(file_path))
+            return self.parse_dict(workflow_dict, safe_file)
 
         except yaml.YAMLError as e:
             raise ParseError(f"Invalid YAML syntax: {e}", path=yaml_file)

@@ -437,11 +437,12 @@ def _weekly_research_state() -> Dict[str, Any]:
             "sources_scanned": payload.get("sources_scanned", 0),
             "report_path": payload.get("report_path"),
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
+        logger.exception("weekly research state read failed")
         return {
             "available": False,
             "path": str(scorecard),
-            "error": str(exc),
+            "error": "research scorecard unreadable",
         }
 
 
@@ -795,8 +796,9 @@ async def _fetch_improvement_pass_stats(hours: int = 24) -> Dict[str, Any]:
             "last_report": last_metadata.get("report", {}),
             "last_probe_status": last_metadata.get("probes", {}),
         }
-    except Exception as exc:  # noqa: BLE001
-        return {"available": False, "reason": str(exc)}
+    except Exception:  # noqa: BLE001
+        logger.exception("improvement pass stats query failed")
+        return {"available": False, "reason": "improvement pass stats unavailable"}
     finally:
         if conn is not None:
             try:
@@ -877,10 +879,9 @@ async def _redis_ping_probe() -> Dict[str, Any]:
         }
     except asyncio.TimeoutError:
         result = {"redis_ping_ok": False, "redis_latency_ms": None, "redis_error": "timeout"}
-    except OSError as exc:
-        result = {"redis_ping_ok": False, "redis_latency_ms": None, "redis_error": str(exc)}
-    except Exception as exc:  # noqa: BLE001
-        result = {"redis_ping_ok": False, "redis_latency_ms": None, "redis_error": str(exc)}
+    except Exception:  # noqa: BLE001
+        logger.exception("redis ping probe failed")
+        result = {"redis_ping_ok": False, "redis_latency_ms": None, "redis_error": "connection_error"}
     _REDIS_PROBE_CACHE["ts"] = time.monotonic()
     _REDIS_PROBE_CACHE["result"] = result
     return result
@@ -951,8 +952,9 @@ async def _postgres_select1_probe() -> Dict[str, Any]:
             result = {"postgres_query_ok": True, "postgres_latency_ms": latency_ms, "postgres_error": None}
         except asyncio.TimeoutError:
             result = {"postgres_query_ok": False, "postgres_latency_ms": None, "postgres_error": "timeout"}
-        except Exception as exc:  # noqa: BLE001
-            result = {"postgres_query_ok": False, "postgres_latency_ms": None, "postgres_error": str(exc)}
+        except Exception:  # noqa: BLE001
+            logger.exception("postgres probe failed")
+            result = {"postgres_query_ok": False, "postgres_latency_ms": None, "postgres_error": "query_error"}
         finally:
             if conn is not None:
                 try:
@@ -966,7 +968,8 @@ async def _postgres_select1_probe() -> Dict[str, Any]:
                     await conn.fetchval("SELECT 1")
             latency_ms = round((time.monotonic() - t0) * 1000, 2)
             result = {"postgres_query_ok": True, "postgres_latency_ms": latency_ms, "postgres_error": None}
-        except Exception as exc:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
+            logger.exception("postgres pool probe failed")
             # Pool may have stale connections after a PG restart — close and retry once.
             global _PG_POOL
             try:
@@ -974,7 +977,7 @@ async def _postgres_select1_probe() -> Dict[str, Any]:
             except Exception:  # noqa: BLE001
                 pass
             _PG_POOL = None
-            result = {"postgres_query_ok": False, "postgres_latency_ms": None, "postgres_error": str(exc)}
+            result = {"postgres_query_ok": False, "postgres_latency_ms": None, "postgres_error": "query_error"}
 
     _POSTGRES_PROBE_CACHE["ts"] = time.monotonic()
     _POSTGRES_PROBE_CACHE["result"] = result
@@ -1044,13 +1047,14 @@ async def _redis_runtime_probe() -> Dict[str, Any]:
             "connected_clients": connected_clients,
             "error": None,
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
+        logger.exception("redis runtime probe failed")
         return {
             "keys": 0,
             "memory_bytes": None,
             "memory_human": None,
             "connected_clients": None,
-            "error": str(exc),
+            "error": "redis runtime probe failed",
         }
     finally:
         if writer is not None:
@@ -1110,13 +1114,14 @@ async def _postgres_runtime_probe() -> Dict[str, Any]:
             "database_name": pg_name,
             "error": None,
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
+        logger.exception("postgres runtime probe failed")
         return {
             "database_size_bytes": None,
             "active_connections": None,
             "idle_connections": None,
             "database_name": pg_name,
-            "error": str(exc),
+            "error": "postgres runtime probe failed",
         }
 
 
@@ -1319,7 +1324,7 @@ def _list_model_inventory() -> Dict[str, Any]:
             return inventory
     except OSError as exc:
         _log_model_inventory_degraded_once("exists_check", model_dir, exc)
-        inventory["error"] = f"{type(exc).__name__}: {exc}"
+        inventory["error"] = "model directory unreadable"
         return inventory
 
     try:
@@ -1334,7 +1339,7 @@ def _list_model_inventory() -> Dict[str, Any]:
         inventory["available"] = True
     except OSError as exc:
         _log_model_inventory_degraded_once("scan", model_dir, exc)
-        inventory["error"] = f"{type(exc).__name__}: {exc}"
+        inventory["error"] = "model directory unreadable"
 
     return inventory
 
@@ -3230,8 +3235,9 @@ async def get_trace(trace_id: str) -> Dict[str, Any]:
             node["children"].sort(key=lambda n: n["start_ts"])
         roots.sort(key=lambda n: n["start_ts"])
         return {"available": True, "trace_id": trace_id, "spans": roots, "found": bool(roots)}
-    except Exception as exc:
-        return {"available": False, "trace_id": trace_id, "error": f"{type(exc).__name__}: {exc}"}
+    except Exception:
+        logger.exception("trace lookup failed")
+        return {"available": False, "trace_id": trace_id, "error": "trace lookup failed"}
 
 
 @router.get("/scheduler/queue")
@@ -3500,14 +3506,15 @@ async def post_loop_control(body: LoopControlRequest) -> Dict[str, Any]:
             "stderr": "systemctl command timed out",
             "status": status,
         }
-    except OSError as exc:
+    except OSError:
+        logger.exception("loop control command failed")
         status = await get_loop_status()
         return {
             "ok": False,
             "action": action,
             "returncode": None,
             "stdout": "",
-            "stderr": str(exc),
+            "stderr": "systemctl command failed",
             "status": status,
         }
 
@@ -3603,10 +3610,11 @@ def _local_tool_registry_security_summary() -> Dict[str, Any]:
             "sandbox_profiles": sandbox_profiles,
             "network_policies": network_policies,
         }
-    except Exception as exc:
+    except Exception:
+        logger.exception("tool registry security summary failed")
         return {
             "available": False,
-            "reason": str(exc)[:200],
+            "reason": "tool registry summary unavailable",
             "complete": False,
             "missing_count": None,
         }
@@ -3747,7 +3755,7 @@ async def get_capabilities_overview() -> Dict[str, Any]:
         }
     except Exception as e:
         logger.error(f"Error getting capabilities overview: {e}", exc_info=True)
-        return {"status": "error", "error": str(e)}
+        return {"status": "error", "error": "capabilities overview unavailable"}
 
 
 @router.get("/aistack/candidate-pipeline")
@@ -4967,7 +4975,8 @@ async def _fetch_prsi_stats() -> Dict[str, Any]:
             "last_gap_at": last_gap_at,
             "sync_loop_active": True,
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
+        logger.exception("prsi stats query failed")
         return {
             "available": False,
             "gap_count": 0,
@@ -4977,7 +4986,7 @@ async def _fetch_prsi_stats() -> Dict[str, Any]:
             "synced_gaps": 0,
             "last_gap_at": None,
             "sync_loop_active": False,
-            "error": str(exc),
+            "error": "prsi stats unavailable",
         }
     finally:
         if conn is not None:
@@ -5685,14 +5694,14 @@ async def get_security_audit() -> Dict[str, Any]:
         try:
             with open(latest_report) as f:
                 report_data = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
-            logger.error(f"Failed to read security audit report: {e}")
+        except (json.JSONDecodeError, OSError):
+            logger.exception("Failed to read security audit report")
             report_data = {
                 "status": "error",
                 "generated_at": "unknown",
                 "summary": {},
             }
-            message = f"Failed to parse audit report: {str(e)}"
+            message = "Failed to parse audit report"
 
     # Check for high severity alert
     high_severity_alert = None
@@ -5718,9 +5727,10 @@ async def get_security_audit() -> Dict[str, Any]:
             npm_monitor["generated_at"] = npm_report_data.get("generated_at")
             npm_monitor["severity_counts"] = npm_report_data.get("severity_counts", {})
             npm_monitor["summary"] = npm_report_data.get("summary", {})
-        except (json.JSONDecodeError, OSError) as e:
+        except (json.JSONDecodeError, OSError):
+            logger.exception("Failed to parse npm monitor report")
             npm_monitor["status"] = "error"
-            npm_monitor["message"] = f"Failed to parse npm monitor report: {str(e)}"
+            npm_monitor["message"] = "Failed to parse npm monitor report"
 
     if _path_readable(npm_quarantine):
         try:
@@ -5762,11 +5772,12 @@ async def get_security_audit() -> Dict[str, Any]:
         try:
             with open(dashboard_scan) as f:
                 payload["dashboard_operator"] = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
+        except (json.JSONDecodeError, OSError):
+            logger.exception("Failed to parse dashboard scan report")
             payload["dashboard_operator"] = {
                 "status": "error",
                 "report_path": str(dashboard_scan),
-                "message": f"Failed to parse dashboard scan report: {str(e)}",
+                "message": "Failed to parse dashboard scan report",
             }
     else:
         payload["dashboard_operator"] = {
@@ -5777,11 +5788,12 @@ async def get_security_audit() -> Dict[str, Any]:
         try:
             with open(secrets_rotation) as f:
                 payload["secrets_rotation"] = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
+        except (json.JSONDecodeError, OSError):
+            logger.exception("Failed to parse secrets rotation report")
             payload["secrets_rotation"] = {
                 "status": "error",
                 "report_path": str(secrets_rotation),
-                "message": f"Failed to parse secrets rotation report: {str(e)}",
+                "message": "Failed to parse secrets rotation report",
             }
     else:
         payload["secrets_rotation"] = {
@@ -6067,10 +6079,10 @@ async def get_orchestration_events(
             "truncated": False,
             "filters": filters,
             "events": [],
-            "no_data_reason": str(exc),
+            "no_data_reason": "workflow trajectory source unavailable",
         }
-    except Exception as exc:
-        logger.warning("orchestration/events error: %s", exc)
+    except Exception:
+        logger.exception("orchestration/events error")
         return {
             "available": False,
             "source": "workflow-trajectory",
@@ -6078,7 +6090,7 @@ async def get_orchestration_events(
             "truncated": False,
             "filters": filters,
             "events": [],
-            "no_data_reason": str(exc),
+            "no_data_reason": "workflow trajectory query failed",
         }
 
 
@@ -6978,18 +6990,27 @@ async def post_agent_run_guidance(
 
 
 # DP-4 — Query active guidance for a run
+def _read_guidance(run_id: str) -> Any:
+    """Read a run's guidance spool file, refusing paths outside the spool dir."""
+    spool_root = os.path.realpath(_get_guidance_spool_dir())
+    guidance_file = os.path.realpath(os.path.join(spool_root, f"{run_id}.json"))
+    if not guidance_file.startswith(spool_root + os.sep):
+        return None
+    try:
+        with open(guidance_file, encoding="utf-8") as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return None
+    except Exception:
+        logger.exception("guidance spool file unreadable")
+        return None
+
+
 @router.get("/agent-runs/{run_id}/guidance")
 async def get_agent_run_guidance(run_id: str) -> Dict[str, Any]:
     """Return active pending guidance for an agent run."""
-    spool_dir = _get_guidance_spool_dir()
-    guidance_file = spool_dir / f"{run_id}.json"
-    if guidance_file.exists():
-        try:
-            data = json.loads(guidance_file.read_text(encoding="utf-8"))
-            return {"run_id": run_id, "has_guidance": True, "guidance": data}
-        except Exception:
-            pass
-    return {"run_id": run_id, "has_guidance": False, "guidance": None}
+    data = await asyncio.to_thread(_read_guidance, run_id)
+    return {"run_id": run_id, "has_guidance": data is not None, "guidance": data}
 
 
 # 93.13 — Dashboard effectiveness scorecard endpoint
@@ -7025,11 +7046,12 @@ async def get_effectiveness_scorecard() -> Dict[str, Any]:
     try:
         raw = await asyncio.to_thread(aq_report_latest.read_text, encoding="utf-8")
         report = json.loads(raw)
-    except Exception as exc:
+    except Exception:
+        logger.exception("failed to read aq-report artifact")
         return {
             "available": False,
             "status": "no_data",
-            "reason": f"failed to read aq-report artifact: {exc}",
+            "reason": "failed to read aq-report artifact",
             "effectiveness_scorecard": None,
         }
 
@@ -7101,8 +7123,9 @@ async def get_local_agent_monitor() -> Dict[str, Any]:
                 payload = _finalize_monitor_payload(monitor, str(aq_report_latest))
                 payload["fallback_reason"] = reason
                 return payload
-        except Exception as exc:
-            reason = f"{reason}; aq-report fallback failed: {exc}"
+        except Exception:
+            logger.exception("local-agent monitor aq-report fallback failed")
+            reason = f"{reason}; aq-report fallback failed"
         return {
             "available": False,
             "status": "blocked",
@@ -7118,15 +7141,17 @@ async def get_local_agent_monitor() -> Dict[str, Any]:
         sys.path.insert(0, str(lib_dir))
     try:
         from task_registry import TaskRegistry  # type: ignore
-    except Exception as exc:
-        return _report_artifact_fallback(f"TaskRegistry import failed: {exc}")
+    except Exception:
+        logger.exception("TaskRegistry import failed")
+        return _report_artifact_fallback("TaskRegistry import failed")
 
     try:
         registry = TaskRegistry(repo_root / ".agents" / "delegation", repo_root=repo_root)
         payload = registry.monitor_payload(limit=20)
         return _finalize_monitor_payload(payload, str(registry.registry_file))
-    except Exception as exc:
-        return _report_artifact_fallback(str(exc))
+    except Exception:
+        logger.exception("TaskRegistry monitor payload failed")
+        return _report_artifact_fallback("TaskRegistry read failed")
 
 
 def _synthesize_scorecard_from_report(report: dict) -> dict:
@@ -7268,9 +7293,9 @@ async def get_mcp_v2_tools() -> Dict[str, Any]:
     except aiohttp.ClientError as e:
         logger.warning(f"MCP v2 tools unavailable (pending rebuild?): {e}")
         return {"available": False, "reason": "MCP JSON-RPC 2.0 not yet deployed — pending nixos-rebuild"}
-    except Exception as e:
-        logger.warning(f"MCP v2 tools error: {e}")
-        return {"available": False, "reason": str(e)}
+    except Exception:
+        logger.exception("MCP v2 tools error")
+        return {"available": False, "reason": "MCP v2 tools unavailable"}
 
 
 # ---------------------------------------------------------------------------
@@ -7296,9 +7321,9 @@ async def get_fact_chain(
     path = "/knowledge/graph/fact-chain?" + "&".join(params)
     try:
         return await _hybrid_get(path)
-    except Exception as e:
-        logger.warning(f"fact-chain unavailable: {e}")
-        return {"facts": [], "total": 0, "active": 0, "superseded": 0, "error": str(e)}
+    except Exception:
+        logger.exception("fact-chain unavailable")
+        return {"facts": [], "total": 0, "active": 0, "superseded": 0, "error": "fact-chain unavailable"}
 
 
 # ---------------------------------------------------------------------------
@@ -9322,8 +9347,9 @@ async def get_candidate_pipeline_counts() -> Dict[str, Any]:
             "states": states,
             "generated_at": data.get("generated_at"),
         }
-    except Exception as exc:
-        return {"available": False, "error": str(exc), "states": {}, "total": 0}
+    except Exception:
+        logger.exception("capability lifecycle stats unavailable")
+        return {"available": False, "error": "capability lifecycle stats unavailable", "states": {}, "total": 0}
 
 
 # ── Phase 184C — Observability panels (12 new panels) ─────────────────────────
@@ -9590,8 +9616,9 @@ async def get_ragas_scores() -> Dict[str, Any]:
         return {"available": False, "reason": "aq-report not found"}
     try:
         report = json.loads(await asyncio.to_thread(_AQ_REPORT_PATH.read_text))
-    except Exception as exc:
-        return {"available": False, "error": str(exc)}
+    except Exception:
+        logger.exception("ragas report unreadable")
+        return {"available": False, "error": "ragas report unreadable"}
     ragas = report.get("ragas_metrics") or {}
     if not ragas:
         return {"available": False, "reason": "ragas_metrics not in aq-report"}
@@ -9631,8 +9658,9 @@ async def get_memory_collections() -> Dict[str, Any]:
                         results[coll] = 0
             except Exception:
                 results[coll] = 0
-    except Exception as exc:
-        return {"available": False, "error": str(exc)}
+    except Exception:
+        logger.exception("qdrant collection stats unavailable")
+        return {"available": False, "error": "qdrant collection stats unavailable"}
     total = sum(results.values())
     return {
         "available": True,
@@ -9670,8 +9698,9 @@ async def get_tool_performance() -> Dict[str, Any]:
             })
         rows.sort(key=lambda x: x["calls"], reverse=True)
         return {"available": True, "tools": rows, "generated_at": result.get("generated_at")}
-    except Exception as exc:
-        return {"available": False, "error": str(exc)}
+    except Exception:
+        logger.exception("tool performance stats unavailable")
+        return {"available": False, "error": "tool performance stats unavailable"}
 
 
 @router.get("/network-policy")
@@ -9738,8 +9767,9 @@ async def post_triage_classify(payload: Dict[str, Any]) -> Dict[str, Any]:
             "summary": res.summary,
             "reproduction_cmd": res.reproduction_cmd,
         }
-    except Exception as exc:
-        return {"error": str(exc), "actionable": False}
+    except Exception:
+        logger.exception("incident triage failed")
+        return {"error": "incident triage failed", "actionable": False}
 
 
 @router.get("/durable/status")
