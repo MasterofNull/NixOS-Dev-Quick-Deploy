@@ -41,56 +41,140 @@ def _podman() -> str:
     return bin_path
 
 
-def _container_state(container: str) -> str:
-    podman_bin = shutil.which("podman")
-    if not podman_bin:
-        return "podman_missing"
-    res = subprocess.run(
-        [podman_bin, "inspect", "--format", "{{.State.Status}}", container],
-        capture_output=True,
-        text=True,
-        timeout=5,
-        check=False,
-    )
+def _is_rootless(podman_bin: str) -> tuple[bool, str | None]:
+    if os.geteuid() == 0:
+        return False, "running as root (euid=0); rootless Podman required"
+    try:
+        res = subprocess.run(
+            [podman_bin, "info", "--format", "{{.Host.Security.Rootless}}"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "podman info timed out"
     if res.returncode != 0:
-        return "not_created"
-    return res.stdout.strip() or "unknown"
+        return False, (res.stderr or res.stdout or "podman info failed").strip()
+    val = res.stdout.strip().lower()
+    if val != "true":
+        return False, f"podman is not rootless (Host.Security.Rootless={val!r})"
+    return True, None
 
 
-def _image_present(image: str) -> bool:
-    podman_bin = shutil.which("podman")
-    if not podman_bin:
-        return False
-    res = subprocess.run(
-        [podman_bin, "image", "exists", image],
-        capture_output=True,
-        timeout=10,
-        check=False,
-    )
-    return res.returncode == 0
+def _inspect_container(podman_bin: str, container: str) -> tuple[str, dict | None, str | None]:
+    """Return (state, inspect_dict_or_none, error_or_none) distinguishing missing vs probe failure."""
+    try:
+        res = subprocess.run(
+            [podman_bin, "inspect", container],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return "probe_error", None, "podman inspect timed out"
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout or "").strip()
+        if "no such container" in err.lower() or "no such object" in err.lower():
+            return "not_created", None, None
+        return "probe_error", None, err or f"podman inspect rc={res.returncode}"
+    try:
+        arr = json.loads(res.stdout)
+        if isinstance(arr, list) and arr and isinstance(arr[0], dict):
+            obj = arr[0]
+            state = str((obj.get("State") or {}).get("Status") or "unknown")
+            return state, obj, None
+    except json.JSONDecodeError as exc:
+        return "probe_error", None, f"invalid inspect JSON: {exc}"
+    return "probe_error", None, "unexpected podman inspect output"
+
+
+def _validate_existing_container(obj: dict, port: int, volume: str) -> list[str]:
+    """Verify an existing container satisfies loopback-only, no-new-privileges, and volume policy."""
+    issues: list[str] = []
+    hc = obj.get("HostConfig") or {}
+    sec_opts = [str(s) for s in (hc.get("SecurityOpt") or [])]
+    if not any("no-new-privileges" in s for s in sec_opts):
+        issues.append("missing security-opt no-new-privileges")
+    bindings = (hc.get("PortBindings") or {}).get("5476/tcp") or []
+    if not bindings or any(b.get("HostIp") != "127.0.0.1" or str(b.get("HostPort")) != str(port) for b in bindings):
+        issues.append(f"port binding does not match 127.0.0.1:{port}->5476/tcp")
+    mounts = obj.get("Mounts") or []
+    if not any(m.get("Destination") == "/home/kirocrew" and m.get("Name") == volume for m in mounts):
+        issues.append(f"missing expected persistent volume mount {volume}:/home/kirocrew")
+    return issues
+
+
+def _image_digest(podman_bin: str, image: str) -> tuple[bool, str | None, str | None]:
+    """Return (present, repo_digest, error)."""
+    try:
+        res = subprocess.run(
+            [podman_bin, "image", "inspect", "--format", "{{index .RepoDigests 0}}", image],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False, None, "podman image inspect timed out"
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout or "").strip()
+        if "image not known" in err.lower() or "no such image" in err.lower():
+            return False, None, None
+        return False, None, err or f"podman image inspect rc={res.returncode}"
+    digest = res.stdout.strip()
+    return True, (digest if "@sha256:" in digest else None), None
 
 
 def cmd_status(args: argparse.Namespace) -> int:
     port = _parse_port(args.port)
+    podman_bin = shutil.which("podman")
+    errors: list[str] = []
+    rootless = False
+    img_present = False
+    img_digest: str | None = None
+    c_state = "podman_missing"
+    policy_issues: list[str] = []
+
+    if podman_bin:
+        rootless, rl_err = _is_rootless(podman_bin)
+        if rl_err:
+            errors.append(rl_err)
+        img_present, img_digest, img_err = _image_digest(podman_bin, args.image)
+        if img_err:
+            errors.append(img_err)
+        c_state, c_obj, c_err = _inspect_container(podman_bin, args.container)
+        if c_err:
+            errors.append(c_err)
+        elif c_obj is not None:
+            policy_issues = _validate_existing_container(c_obj, port, args.volume)
+    else:
+        errors.append("podman not found on PATH")
+
     info = {
         "schema_version": "aq.kirocrew.v1",
-        "podman_available": shutil.which("podman") is not None,
+        "podman_available": podman_bin is not None,
+        "rootless": rootless,
         "image": args.image,
-        "image_present": _image_present(args.image),
+        "image_present": img_present,
+        "image_digest": img_digest,
         "container": args.container,
-        "container_state": _container_state(args.container),
+        "container_state": c_state,
+        "policy_issues": policy_issues,
         "volume": args.volume,
         "bind": f"127.0.0.1:{port}",
         "dashboard_url": f"http://127.0.0.1:{port}",
+        "errors": errors,
     }
     if getattr(args, "json", False):
         print(json.dumps(info, indent=2))
     else:
         print(
-            f"[aq-kirocrew] podman={info['podman_available']} image_cached={info['image_present']} "
-            f"container={info['container_state']} url={info['dashboard_url']}"
+            f"[aq-kirocrew] podman={info['podman_available']} rootless={rootless} "
+            f"image_cached={img_present} container={c_state} url={info['dashboard_url']}"
         )
-    return 0
+    return 1 if errors else 0
 
 
 def cmd_verify_attestation(args: argparse.Namespace) -> int:
@@ -98,7 +182,21 @@ def cmd_verify_attestation(args: argparse.Namespace) -> int:
     if not gh_bin:
         print("aq-kirocrew: gh CLI not found on PATH", file=sys.stderr)
         return 2
-    ref = f"oci://{args.image}"
+    target = args.image
+    if "@sha256:" not in target:
+        podman_bin = _podman()
+        present, digest, err = _image_digest(podman_bin, target)
+        if err:
+            print(f"aq-kirocrew: {err}", file=sys.stderr)
+            return 2
+        if not present or not digest:
+            print(
+                f"aq-kirocrew: pull {target} first (or pass an @sha256:... digest) so attestation verifies the exact local digest",
+                file=sys.stderr,
+            )
+            return 2
+        target = digest
+    ref = f"oci://{target}"
     res = subprocess.run(
         [gh_bin, "attestation", "verify", ref, "--repo", "kirodotdev/KiroCrew"],
         check=False,
@@ -114,30 +212,59 @@ def cmd_pull(args: argparse.Namespace) -> int:
 def cmd_start(args: argparse.Namespace) -> int:
     port = _parse_port(args.port)
     podman_bin = _podman()
-    state = _container_state(args.container)
-    if state == "running":
-        print(f"[aq-kirocrew] already running at http://127.0.0.1:{port}")
-        return 0
-    if state != "not_created":
-        res = subprocess.run([podman_bin, "start", args.container], check=False)
+    rootless, rl_err = _is_rootless(podman_bin)
+    if not rootless:
+        raise RuntimeError(rl_err or "rootless Podman is required")
+
+    state, c_obj, c_err = _inspect_container(podman_bin, args.container)
+    if c_err:
+        raise RuntimeError(c_err)
+
+    if c_obj is not None:
+        issues = _validate_existing_container(c_obj, port, args.volume)
+        if issues:
+            raise RuntimeError(
+                f"existing container {args.container!r} violates isolation policy: {'; '.join(issues)}"
+            )
+        if state == "running":
+            print(f"[aq-kirocrew] already running at http://127.0.0.1:{port}")
+            return 0
+        start_cmd = [podman_bin, "start", args.container]
+        if args.dry_run:
+            print(json.dumps({"dry_run": True, "action": "start_existing", "cmd": start_cmd}, indent=2))
+            return 0
+        res = subprocess.run(start_cmd, check=False)
         return res.returncode
+
+    present, digest, img_err = _image_digest(podman_bin, args.image)
+    if img_err:
+        raise RuntimeError(img_err)
+    run_ref = digest or args.image
 
     cmd = [
         podman_bin, "run", "-d",
+        "--pull=never",
         "--name", args.container,
         "--security-opt=no-new-privileges:true",
         "--memory", args.memory,
         "--cpus", str(args.cpus),
+        "--add-host=host.containers.internal:host-gateway",
         "-p", f"127.0.0.1:{port}:5476",
         "-v", f"{args.volume}:/home/kirocrew:rw",
-        args.image,
+        run_ref,
     ]
     if args.dry_run:
-        print(json.dumps({"dry_run": True, "cmd": cmd}, indent=2))
+        print(json.dumps({"dry_run": True, "action": "create_and_start", "image_cached": present, "cmd": cmd}, indent=2))
         return 0
+    if not present:
+        print(
+            f"aq-kirocrew: image {args.image} is not cached locally; run: aq-workspace kiro pull && aq-workspace kiro verify-attestation",
+            file=sys.stderr,
+        )
+        return 2
     res = subprocess.run(cmd, check=False)
     if res.returncode == 0:
-        print(f"[aq-kirocrew] started at http://127.0.0.1:{port}")
+        print(f"[aq-kirocrew] started ({run_ref}) at http://127.0.0.1:{port}")
         print("[aq-kirocrew] first-run: aq-workspace kiro login && aq-workspace kiro token")
     return res.returncode
 
@@ -166,18 +293,19 @@ def cmd_exec(args: argparse.Namespace, subcmd: list[str], interactive: bool = Fa
 
 
 def cmd_mcp_bridge(args: argparse.Namespace) -> int:
-    """Emit MCP server config connecting KiroCrew Gateway to our local NixOS AI stack."""
+    """Emit MCP server config reachable from inside the KiroCrew Podman container."""
     aidb_port = _parse_port(os.environ.get("AIDB_PORT", "8002"))
     hybrid_port = _parse_port(os.environ.get("HYBRID_COORDINATOR_PORT", "8003"))
+    host_alias = os.environ.get("AQ_KIROCREW_HOST_GATEWAY", "host.containers.internal")
     cfg = {
         "mcpServers": {
             "aq-aidb": {
-                "url": f"http://127.0.0.1:{aidb_port}/mcp",
-                "description": "Local AIDB knowledge base & RAG collections",
+                "url": f"http://{host_alias}:{aidb_port}/mcp",
+                "description": "Local AIDB knowledge base & RAG collections (via Podman host-gateway)",
             },
             "aq-hybrid-coordinator": {
-                "url": f"http://127.0.0.1:{hybrid_port}/mcp",
-                "description": "Local MemoryBroker & hybrid agent coordinator",
+                "url": f"http://{host_alias}:{hybrid_port}/mcp",
+                "description": "Local MemoryBroker & hybrid agent coordinator (via Podman host-gateway)",
             },
         }
     }
@@ -196,7 +324,7 @@ def main() -> int:
     p_status = sub.add_parser("status", help="Show rootless Podman & KiroCrew Gateway status")
     p_status.add_argument("--json", action="store_true")
 
-    sub.add_parser("verify-attestation", help="Verify SLSA build provenance of the official KiroCrew OCI image")
+    sub.add_parser("verify-attestation", help="Verify SLSA build provenance of the exact local/pinned KiroCrew digest")
     sub.add_parser("pull", help="Pull the official KiroCrew OCI container image")
 
     p_start = sub.add_parser("start", help="Start KiroCrew Gateway on loopback 127.0.0.1:<port>")
@@ -240,7 +368,7 @@ def main() -> int:
             return cmd_exec(args, ["kas", "whoami"])
         if cmd == "mcp-bridge":
             return cmd_mcp_bridge(args)
-    except (ValueError, RuntimeError) as exc:
+    except (ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
         print(f"aq-kirocrew: {exc}", file=sys.stderr)
         return 2
     parser.print_help()

@@ -15,18 +15,18 @@ All operations run through `aq-workspace kiro` (backed by rootless Podman in `sc
 # 1. Check readiness (Podman, cached image, container state, loopback URL)
 aq-workspace kiro status --json
 
-# 2. Verify SLSA provenance and pull official image
-aq-workspace kiro verify-attestation
+# 2. Pull image and verify SLSA provenance of the exact pulled digest
 aq-workspace kiro pull
+aq-workspace kiro verify-attestation
 
-# 3. Start sandboxed loopback gateway (127.0.0.1:5476, persistent volume aq-kirocrew-home)
+# 3. Start sandboxed rootless loopback gateway (--pull=never, 127.0.0.1:5476, persistent volume aq-kirocrew-home)
 aq-workspace kiro start
 
 # 4. First-run sign-in and short-lived dashboard login link
 aq-workspace kiro login
 aq-workspace kiro token --ttl 2h
 
-# 5. Print local MCP bridge config for AIDB (:8002) and Hybrid Coordinator (:8003)
+# 5. Print container-reachable MCP bridge config (host.containers.internal) for AIDB (:8002) and Hybrid (:8003)
 aq-workspace kiro mcp-bridge
 ```
 
