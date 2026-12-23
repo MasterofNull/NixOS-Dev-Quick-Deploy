@@ -79,6 +79,13 @@ class ReplCompactionTests(unittest.TestCase):
         ]
         self.assertEqual(len(summaries), 1)
 
+    def test_exhausted_reservation_drops_history_cleanly(self):
+        msgs = [{"role": "user", "content": "x" * 2000}]
+        out, compacted, _, after = MOD.compact_messages(msgs, max_turns=25, max_tokens=50000, reserved_tokens=49999)
+        self.assertTrue(compacted)
+        self.assertEqual(out, [])
+        self.assertEqual(after, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

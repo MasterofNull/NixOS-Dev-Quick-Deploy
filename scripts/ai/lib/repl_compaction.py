@@ -80,7 +80,7 @@ def compact_messages(
     Returns (new_messages, compacted, before_tokens, after_tokens).
     """
     before_tokens = estimate_tokens(messages)
-    effective_budget = max(256, max_tokens - max(0, reserved_tokens))
+    effective_budget = max(0, max_tokens - max(0, reserved_tokens))
     leading_system: list[dict[str, Any]] = []
     conversation: list[dict[str, Any]] = []
     in_leading = True
@@ -95,6 +95,10 @@ def compact_messages(
     max_msgs = max(2, max_turns * 2)
     if len(conversation) <= max_msgs and before_tokens <= effective_budget:
         return list(messages), False, before_tokens, before_tokens
+
+    if effective_budget == 0:
+        compacted = list(leading_system)
+        return compacted, True, before_tokens, estimate_tokens(compacted)
 
     keep = max(2, min(keep_recent, len(conversation)))
     if keep % 2 == 1 and keep < len(conversation):
@@ -119,8 +123,12 @@ def compact_messages(
     # Hard ceiling enforcement when even the final pair exceeds effective_budget.
     if after_tokens > effective_budget and recent:
         fixed_tokens = estimate_tokens(leading_system + summary_msgs)
-        remaining_tokens = max(64, effective_budget - fixed_tokens)
-        per_msg_chars = max(128, (remaining_tokens * 4) // len(recent) - 40)
+        remaining_tokens = max(0, effective_budget - fixed_tokens)
+        if remaining_tokens == 0:
+            # Drop summary + recent history when reserved_tokens consumes the full budget.
+            compacted = list(leading_system)
+            return compacted, True, before_tokens, estimate_tokens(compacted)
+        per_msg_chars = max(32, (remaining_tokens * 4) // len(recent) - 40)
         trimmed_recent: list[dict[str, Any]] = []
         for msg in recent:
             text = str(msg.get("content", ""))
@@ -129,5 +137,8 @@ def compact_messages(
             trimmed_recent.append({**msg, "content": text})
         compacted = leading_system + summary_msgs + trimmed_recent
         after_tokens = estimate_tokens(compacted)
+        if after_tokens > effective_budget:
+            compacted = list(leading_system)
+            after_tokens = estimate_tokens(compacted)
 
     return compacted, True, before_tokens, after_tokens

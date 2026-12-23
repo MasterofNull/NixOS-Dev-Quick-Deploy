@@ -30,8 +30,8 @@ Eliminate unbounded conversation history growth in interactive `aq-workspace` RE
 - Addressed Codex review (`codex-20261223-015211-0277b8`): summary emitted with `assistant` role (never `system`), leading `system` prompts preserved verbatim regardless of prefix, pair-wise trimming prevents orphan assistant messages, hard truncation enforces `max_tokens - reserved_tokens`, and pre-send compaction accounts for system + incoming prompt tokens.
 
 ## Risks and Rollback
-- **Risk:** Summarizing evicted turns drops verbatim text older than the last 12 messages once a chat exceeds 25 turns or 50k tokens.
-- **Mitigation:** Leading system prompts and the most recent 12 messages remain verbatim; evicted user topics are retained in a concise summary block.
+- **Risk:** Summarizing or truncating evicted turns drops older verbatim history once a chat exceeds 25 turns or the 50k estimated token budget.
+- **Mitigation:** Leading system prompts remain verbatim; recent turns are retained up to the remaining `max_tokens - reserved_tokens` budget (or dropped cleanly when `reserved_tokens` exhausts the budget).
 - **Rollback:** `git revert` cleanly restores prior unbounded append behavior.
 
 ## Follow-ups
