@@ -40,3 +40,4 @@ Environments running workflows or aider tasks outside `WORKFLOW_BASE_DIR` / `AID
 ## Follow-up Hardening (Codex Review)
 - `aider-wrapper/server.py`: unified `ws_real` canonical workspace identity across `_apply_bwrap()` and both subprocess `cwd` calls.
 - `workflows/persistence.py`, `workflows/parser.py`, `container-engine/server.py`: open contained files with `O_NOFOLLOW` to prevent leaf-symlink swap races; `_list_json()` skips invalid/unsafe state entries individually instead of aborting valid history.
+- `workflows/parser.py`: split compound `and` guard into `if cand_real.startswith(base_prefix): ... elif cand_real.startswith(tmp_prefix): ...` so CodeQL `py/path-injection` recognizes every branch's single-predicate containment barrier.
