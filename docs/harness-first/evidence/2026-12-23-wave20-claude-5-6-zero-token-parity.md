@@ -32,7 +32,7 @@ Qualify returning Claude 5.6 models (`claude-opus-5-6`, `claude-sonnet-5-6`) via
 - `python3 -m unittest scripts/testing/test-aq-session-compact.py`.
 - `--print-prompt --context-profile lean` verified across `delegate-to-claude`, `delegate-to-gemini`, and `delegate-to-local`.
 - `scripts/governance/tier0-validation-gate.sh --pre-commit` passed before commit.
-- Addressed Claude 5.6 (`claude-20261223-013647-ls1x7p`) review findings: `delegate-to-gemini` never auto-downgrades write modes to `lean` (keeps full constraints + no-commit in lean header), `delegate-to-local` switches `HARNESS_GROUNDING_FILE` between `local-agent-grounding.md` (2024t) and `local-agent-grounding-micro.md` (337t), `AQ_BRIEF_LINT` opt-out + `full-auto` lint mode match Codex, `aq-agent-launcher` parses `tmp/chats/*.json` session IDs, and `test-aq-session-compact.py` covers `tmp/chats` and symlinks (`7/7` pass).
+- Addressed Claude 5.6 (`claude-20261223-013647-ls1x7p` + `claude-20261223-014644-qbbv7e`) review findings: `delegate-to-gemini` never auto-downgrades write modes to `lean` (keeps full constraints + no-commit in lean header), `delegate-to-local` preserves explicit `HARNESS_GROUNDING_FILE` overrides and keeps `auto` on `lean` (micro grounding) unless `--context-profile full` is explicit, `AQ_BRIEF_LINT` opt-out + `full-auto` lint mode match Codex, `aq-agent-launcher` parses `tmp/chats/*.json` session IDs, and `test-aq-session-compact.py` covers `tmp/chats` and symlinks (`7/7` pass).
 
 ## Live State
 - Local host (`hyperd`) already runs `lean-ctx` hooks/MCP across interactive Claude, Codex, Gemini CLI, and Antigravity CLI, plus Redis `EmbeddingCache` + `SemanticCache` in `ai-hybrid-coordinator`.

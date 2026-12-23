@@ -112,6 +112,8 @@ export DIRECT_MAX_TOKENS="${DIRECT_MAX_TOKENS:-4096}"
 # The local single-slot prefill has a hard character ceiling. Keep local
 # dispatches on the compact grounding projection; remote lanes retain the full
 # supplement. An explicit caller override remains authoritative.
+CALLER_GROUNDING_SET=false
+[[ -n "${HARNESS_GROUNDING_FILE:-}" ]] && CALLER_GROUNDING_SET=true
 export HARNESS_GROUNDING_FILE="${HARNESS_GROUNDING_FILE:-$REPO_ROOT/config/local-agent-grounding-micro.md}"
 # P2.3 TURNED ON: GBNF repair-retry for the dispatched aq-agent-loop lane (the coordinator lane is
 # turned on via its systemd Environment). 'repair' only constrains a malformed tool-call retry —
@@ -280,16 +282,13 @@ case "$CONTEXT_PROFILE" in
 esac
 
 resolve_context_profile() {
-    local requested="${1:-auto}" role="${2:-auto}" prompt="${3:-}"
+    local requested="${1:-auto}"
     case "$requested" in
         full|lean) echo "$requested"; return 0 ;;
     esac
-    local threshold="${DELEGATE_LOCAL_LEAN_PROMPT_CHARS:-1800}"
-    if [[ "$role" == *review* || "${#prompt}" -lt "$threshold" ]]; then
-        echo lean
-    else
-        echo full
-    fi
+    # Local single-slot prefill has a hard character ceiling: keep auto on lean
+    # (micro grounding) and use full only when --context-profile full is explicit.
+    echo lean
 }
 
 # ── subcommands ───────────────────────────────────────────────────────────────
@@ -387,11 +386,13 @@ case "${SUBCMD:-}" in
             printf '%s' "$PROMPT" | python3 "${LIB_DIR}/brief_lint.py" --mode "$_lint_mode" \
                 --repo-root "${AQ_DELEGATE_CWD:-$REPO_ROOT}" || exit 2
         fi
-        EFF_CONTEXT_PROFILE="$(resolve_context_profile "$CONTEXT_PROFILE" "$ROLE" "$PROMPT")"
-        if [[ "$EFF_CONTEXT_PROFILE" == "full" && -f "$REPO_ROOT/config/local-agent-grounding.md" ]]; then
-            export HARNESS_GROUNDING_FILE="$REPO_ROOT/config/local-agent-grounding.md"
-        else
-            export HARNESS_GROUNDING_FILE="$REPO_ROOT/config/local-agent-grounding-micro.md"
+        EFF_CONTEXT_PROFILE="$(resolve_context_profile "$CONTEXT_PROFILE")"
+        if [[ "$CALLER_GROUNDING_SET" != "true" ]]; then
+            if [[ "$EFF_CONTEXT_PROFILE" == "full" && -f "$REPO_ROOT/config/local-agent-grounding.md" ]]; then
+                export HARNESS_GROUNDING_FILE="$REPO_ROOT/config/local-agent-grounding.md"
+            else
+                export HARNESS_GROUNDING_FILE="$REPO_ROOT/config/local-agent-grounding-micro.md"
+            fi
         fi
         if [[ "$PRINT_PROMPT" == "true" ]]; then
             _gbytes=0
