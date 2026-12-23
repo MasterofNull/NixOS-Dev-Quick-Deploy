@@ -299,6 +299,7 @@ let
       "**/result-*" = true;
     };
     "terminal.integrated.defaultProfile.linux" = "zsh";
+    "terminal.integrated.fontFamily" = "MesloLGS Nerd Font Mono";
     "terminal.integrated.fontSize" = 13;
     "terminal.integrated.scrollback" = 10000;
     "workbench.colorTheme" = "Activate SCARLET protocol (beta)";
@@ -814,8 +815,10 @@ in {
       source ${pkgs.zsh-powerlevel10k}/share/zsh-powerlevel10k/powerlevel10k.zsh-theme
 
       # First interactive shell after switch: run wizard, then run
-      # `p10k configure` to generate ~/.p10k.zsh (wizard only writes vars).
-      if [[ -o interactive ]] && [[ -t 0 ]] && [[ -t 1 ]] && [[ -f "$HOME/.config/p10k/.pending-first-run" || ! -f "$HOME/.p10k.zsh" ]]; then
+      # `p10k configure` to generate $ZDOTDIR/.p10k.zsh (wizard only writes vars).
+      _p10k_file="''${ZDOTDIR:-$HOME}/.p10k.zsh"
+      [[ ! -f "$_p10k_file" && -f "$HOME/.p10k.zsh" ]] && _p10k_file="$HOME/.p10k.zsh"
+      if [[ -o interactive ]] && [[ -t 0 ]] && [[ -t 1 ]] && [[ -f "$HOME/.config/p10k/.pending-first-run" || ! -f "$_p10k_file" ]]; then
         mkdir -p "$HOME/.config/p10k"
         _p10k_marker="$HOME/.config/p10k/.configured"
         _p10k_wizard="$HOME/.local/bin/p10k-setup-wizard.sh"
@@ -823,14 +826,16 @@ in {
         if [[ ! -f "$_p10k_marker" ]] && [[ -x "$_p10k_wizard" ]]; then
           "$_p10k_wizard" || true
         fi
-        if [[ ! -f "$HOME/.p10k.zsh" ]] && (( ''${+functions[p10k]} )); then
+        if [[ ! -f "$_p10k_file" ]] && (( ''${+functions[p10k]} )); then
           p10k configure
         fi
-        [[ -f "$HOME/.p10k.zsh" ]] && rm -f "$_p10k_pending"
+        [[ -f "''${ZDOTDIR:-$HOME}/.p10k.zsh" ]] && _p10k_file="''${ZDOTDIR:-$HOME}/.p10k.zsh"
+        [[ -f "$_p10k_file" ]] && rm -f "$_p10k_pending"
         unset _p10k_marker _p10k_wizard _p10k_pending
       fi
 
-      [[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
+      [[ ! -f "$_p10k_file" ]] || source "$_p10k_file"
+      unset _p10k_file
 
       # NixOS rebuild functions with checkout freshness guard
       # nrs-force: rebuild immediately, bypassing pre-rebuild preflight but NOT the deploy-source/checkout guards
@@ -865,12 +870,12 @@ in {
   };
 
   # Queue first-run prompt setup for the next interactive terminal after
-  # each switch when ~/.p10k.zsh is missing.
+  # each switch when neither ~/.config/zsh/.p10k.zsh nor ~/.p10k.zsh exists.
   home.activation.queueP10kFirstRun = lib.hm.dag.entryAfter ["writeBoundary"] ''
     _p10k_cfg_dir="$HOME/.config/p10k"
     _p10k_pending="$_p10k_cfg_dir/.pending-first-run"
     mkdir -p "$_p10k_cfg_dir"
-    if [ ! -f "$HOME/.p10k.zsh" ]; then
+    if [ ! -f "$HOME/.config/zsh/.p10k.zsh" ] && [ ! -f "$HOME/.p10k.zsh" ]; then
       : > "$_p10k_pending"
     else
       rm -f "$_p10k_pending"
