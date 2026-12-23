@@ -14,14 +14,14 @@ Qualify returning Claude 5.6 models (`claude-opus-5-6`, `claude-sonnet-5-6`) via
 - Live Claude CLI `2.1.354` probes for `claude-sonnet-5-6` and `claude-opus-5-6`.
 - `bash -n` and `shellcheck -S warning` on `delegate-to-claude`, `delegate-to-gemini`, `delegate-to-local`, `aq-agent-launcher`.
 - `python3 -m unittest -v scripts/testing/test-aq-session-compact.py`.
-- `python3 scripts/testing/test-work-ledger.py` and `python3 scripts/testing/test-delegate-gemini-launch-boundary.py`.
+- `python3 scripts/testing/test-work-ledger.py` and `python3 scripts/testing/test-claude-dispatch-payload-safety.py`.
 - `scripts/governance/tier0-validation-gate.sh --pre-commit`.
 
 ## Validation Evidence
 - Live probes: `OK sonnet-5-6`, `OK opus-5-6`.
 - `shellcheck -S warning`: 0 warnings.
 - `test-aq-session-compact.py`: 7/7 OK.
-- `delegate-to-claude` only defaults `model_tier=balanced` when `config/model-coordinator.json` exists (keeps synthetic temp-dir tests passing); `delegate-to-gemini` runs `check_prompt_size` before `brief_lint.py` so oversize prompts exit 3 as contracted.
+- `delegate-to-claude` only defaults `model_tier=balanced` when `config/model-coordinator.json` exists (keeps synthetic temp-dir tests passing); `delegate-to-gemini` runs `check_prompt_size` before `brief_lint.py` so oversize prompts fail at `check_prompt_size` before hitting the brief linter; `test-claude-dispatch-payload-safety.py` (2/2 OK) verifies the lean header plus intact inert payload.
 - `scripts/governance/tier0-validation-gate.sh --pre-commit`: PASS.
 
 ## Rollback Plan
