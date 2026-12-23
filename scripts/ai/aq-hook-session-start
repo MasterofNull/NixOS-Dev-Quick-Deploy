@@ -43,7 +43,7 @@ def harness_root(start):
     try:
         here = Path(start).resolve()
         for candidate in (here, *here.parents):
-            if any((candidate / marker).is_file() for marker in HARNESS_MARKERS):
+            if all((candidate / marker).is_file() for marker in HARNESS_MARKERS):
                 return candidate
             if (candidate / ".git").exists():
                 break

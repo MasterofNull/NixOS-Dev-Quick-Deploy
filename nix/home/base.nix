@@ -2181,7 +2181,7 @@ in {
     fi
     gemini_cfg="$HOME/.gemini/settings.json"
     if [ -f "$gemini_cfg" ]; then
-      if ${pkgs.jq}/bin/jq -e 'type == "object"' "$gemini_cfg" >/dev/null 2>&1; then
+      if ${pkgs.jq}/bin/jq -se 'length == 1 and (.[0] | type == "object")' "$gemini_cfg" >/dev/null 2>&1; then
         gemini_tmp="$(mktemp)" || { echo "error: mktemp failed for $gemini_cfg" >&2; exit 1; }
         # Gemini timeouts are milliseconds and lifecycle matchers are exact strings.
         if ${pkgs.jq}/bin/jq --arg policy "$policy_cmd" --arg session "$session_cmd --format gemini" '
@@ -2206,7 +2206,7 @@ in {
     if [ ! -e "$claude_cfg" ]; then
       printf '{}\n' > "$claude_cfg" && chmod 600 "$claude_cfg" || echo "warning: cannot initialise $claude_cfg" >&2
     fi
-    if ${pkgs.jq}/bin/jq -e 'type == "object"' "$claude_cfg" >/dev/null 2>&1; then
+    if ${pkgs.jq}/bin/jq -se 'length == 1 and (.[0] | type == "object")' "$claude_cfg" >/dev/null 2>&1; then
       claude_tmp="$(mktemp)" || { echo "error: mktemp failed for $claude_cfg" >&2; exit 1; }
       if ${pkgs.jq}/bin/jq --arg session "$session_cmd" '
         def strip($frag): map(.hooks |= map(select((.command // "") | contains($frag) | not))) | map(select((.hooks | length) > 0));

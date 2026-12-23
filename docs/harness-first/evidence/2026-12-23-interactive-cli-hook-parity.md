@@ -28,6 +28,7 @@ Bring interactive Claude Code (`~/.claude/settings.json`) and Gemini CLI (`~/.ge
 - `test-agent-surface-parity`: PASS.
 - `nix-instantiate --parse nix/home/base.nix`: PASS.
 - `tier0-validation-gate.sh --pre-commit`: PASS.
+- Addressed Codex review (`codex-20261223-090944-fcmhbo`): `aq-hook-session-start` now requires BOTH `.agent/WORKFLOW-CANON.md` and `scripts/ai/aq-session-start` at the same root (4/4 tests OK), and `nix/home/base.nix` validates Claude & Gemini JSON settings with `jq -se 'length == 1 and (.[0] | type == "object")'`.
 
 ## Rollback Plan
 - `git revert` of PR #1007 squash commit cleanly restores prior `nix/home/base.nix` hook reconciliation and `aq-hook-session-start` behavior.
