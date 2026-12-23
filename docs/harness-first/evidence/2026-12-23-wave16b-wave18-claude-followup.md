@@ -23,7 +23,7 @@ Fix the 3 security and functional regression findings surfaced by Claude 5.6's c
 - `ruff check` delta vs `HEAD`: 0 new errors across all 3 files.
 - Behavioral checks: configured `WORKSPACE`, `/home/x`, `/tmp/x` allowed; `/home`, `/etc`, `/tmp`, `<workspace>-evil` rejected; `persistence.delete()` rejects `../x` and `a/b`; `aq-viame` rejects `:` paths, includes `--cap-drop=ALL`, outputs `max_diag_px: 5.0` for 3x4 box.
 - `scripts/governance/tier0-validation-gate.sh --pre-commit` passed before commit.
-- Addressed Codex review (`codex-20261223-014851-9st6mp`): moved `_safe_json_path` + `os.unlink` into a single `asyncio.to_thread` helper catching `FileNotFoundError` (race-free, non-blocking) and inserted `--` before `args.image` in both `podman run` calls.
+- Addressed Codex reviews (`codex-20261223-014851-9st6mp`, `codex-20261223-015520-egv5sy`): single-worker `asyncio.to_thread` `delete()` validates `execution_id` and unlinks the directory entry directly (preserving symlink targets and catching `FileNotFoundError`), and inserted `--` before `args.image` in both `podman run` calls.
 
 ## Live State
 - Prevents a post-rebuild regression on `ai-aider-wrapper.service` (which defaults to `AIDER_WORKSPACE=/var/lib/ai-stack/aider-wrapper/workspace` in `nix/modules/services/mcp-servers.nix`).

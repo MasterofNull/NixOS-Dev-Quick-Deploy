@@ -112,9 +112,16 @@ class WorkflowStateStore:
             import asyncio as _asyncio
 
             def _delete_sync() -> bool:
-                state_file = self._safe_json_path(execution_id)
+                # Validate execution_id + containment, then unlink the directory entry
+                # directly (without following a leaf symlink to another state file).
+                self._safe_json_path(execution_id)
+                base_real = os.path.realpath(str(self.storage_dir))
+                base_prefix = base_real if base_real.endswith(os.sep) else base_real + os.sep
+                entry_path = os.path.normpath(os.path.join(base_real, f"{execution_id}.json"))
+                if not entry_path.startswith(base_prefix):
+                    raise ValueError(f"Execution state path escapes storage_dir: {execution_id!r}")
                 try:
-                    os.unlink(state_file)
+                    os.unlink(entry_path)
                 except FileNotFoundError:
                     return False
                 return True
