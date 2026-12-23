@@ -14,7 +14,11 @@ in {
     mySystem.roles.server.enable = lib.mkDefault false;
     mySystem.roles.cppDev.enable = lib.mkDefault true;
     mySystem.roles.virtualization.enable = lib.mkDefault true;
-    mySystem.roles.gaming.enable = lib.mkDefault false;
+    # Owner 2026-12-23: ai-dev is the one opinionated base — gaming/performance
+    # stack (Steam, gamescope, gamemode, 32-bit graphics) is ON by default;
+    # hosts may still override with mySystem.roles.gaming.enable = false.
+    mySystem.roles.gaming.enable = lib.mkDefault true;
+    programs.gamemode.enable = lib.mkDefault true;
     mySystem.roles.desktop.enable = lib.mkDefault true;
     # Factory shared toolchain (ST-1, .agents/plans/factory-shared-toolchain/
     # DESIGN.md): baseline agentic dev toolchain (Playwright driver +

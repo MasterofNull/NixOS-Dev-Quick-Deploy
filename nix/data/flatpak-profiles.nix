@@ -40,7 +40,7 @@ let
   gaming =
     core
     ++ [
-      "com.valvesoftware.Steam"
+      # Native NixOS programs.steam.enable is used instead of Flatpak Steam
       "net.lutris.Lutris"
       "com.heroicgameslauncher.hgl"
       "com.usebottles.bottles"
