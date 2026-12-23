@@ -10,6 +10,10 @@
       "timeout_s": 360,
       "reason": "WrapperLedgerTest drives the real delegate-to-{codex,gemini,claude,local} wrappers across 4 lanes x 2 modes with stub providers: 34-66 s wall unloaded to moderate and 156 s at load ~35 (no network; the flock slot race that also made it fail was fixed in the production delegate-to-claude wrapper and worker, not in the test env). Allow over twice the worst observed wall; follow-up: virtual-clock the status polling."
     },
+    "scripts/testing/test-aqos-cosmic-iso-installer.sh": {
+      "timeout_s": 300,
+      "reason": "Evaluates nix/iso/aqos-cosmic-iso.nix and runs aqos-install-flake dry-run (~89s warm store); needs headroom above the 120s default."
+    },
     "scripts/testing/test-aq-land.py": {
       "timeout_s": 450,
       "reason": "161 subprocess-heavy landing tests: 104.9 s and 112.2 s unloaded-to-moderate, and still running at the 225 s cap (killed, wall=225.4 s) in a 4-worker tests-aq run at load 21 on 16 cores. Allow twice the worst observed wall time; follow-up: split or virtual-clock the file."
@@ -1182,6 +1186,9 @@
       "id": "tests-aqos",
       "cmd": "scripts/testing/run-test-group.py tests-aqos",
       "paths": [
+        "nix/iso/aqos-cosmic-iso.nix",
+        "nix/modules/aqos-first-boot.nix",
+        "nix/pkgs/aqos-first-boot.nix",
         "scripts/testing/test-aqos-cosmic-iso-installer.sh",
         "scripts/testing/run-test-group.py",
         "scripts/testing/test-aqos-adapter-parity.py",

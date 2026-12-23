@@ -177,7 +177,7 @@
         echo '    content = { type = "gpt"; partitions = {'
         echo '      ESP = { size = "512M"; type = "EF00"; content = { type = "filesystem"; format = "vfat"; mountpoint = "/boot"; mountOptions = [ "umask=0077" ]; }; };'
         if [[ $LUKS -eq 1 ]]; then
-          echo '      cryptroot = { size = "100%"; content = { type = "luks"; name = "cryptroot"; settings = { keyFile = "/run/aqos-luks.key"; allowDiscards = true; };'
+          echo '      cryptroot = { size = "100%"; content = { type = "luks"; name = "cryptroot"; passwordFile = "/run/aqos-luks.key"; settings = { allowDiscards = true; };'
           echo '        content = {'
         else
           echo '      root = { size = "100%"; content = {'
@@ -203,8 +203,11 @@
           [[ "$CONFIRM_ERASE" == "YES" ]] || { echo "Aborted." >&2; exit 1; }
         fi
         if [[ $LUKS -eq 1 ]]; then
+          trap 'if [[ -f /run/aqos-luks.key ]]; then : > /run/aqos-luks.key; rm -f /run/aqos-luks.key; fi; rm -f "$DISKO_NIX"' EXIT
           (umask 077; printf '%s' "$LUKS_PASS" > /run/aqos-luks.key)
           LUKS_PASS=""
+        else
+          trap 'rm -f "$DISKO_NIX"' EXIT
         fi
         disko --mode destroy,format,mount "$DISKO_NIX"
         [[ $LUKS -eq 1 ]] && : > /run/aqos-luks.key

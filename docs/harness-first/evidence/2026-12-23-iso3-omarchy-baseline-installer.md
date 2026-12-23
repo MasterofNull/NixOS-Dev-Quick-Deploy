@@ -31,3 +31,7 @@ Low: live disk-wiping `disko` + TPM2 enrollment + Secure Boot `sbctl` paths have
 
 ## Hint Feedback
 Embedding `/etc/aqos-repo` directly in the ISO eliminates network/9p dependencies during fresh installs.
+
+## Review Follow-Ups Addressed (Gemini `gemini-20261223-134809-0m0yqp`)
+- `nix/iso/aqos-cosmic-iso.nix`: added `EXIT` trap before writing `/run/aqos-luks.key` and `$DISKO_NIX` so plaintext LUKS passphrase is always truncated and removed on failure/interrupt; switched `disko` LUKS config to `passwordFile = "/run/aqos-luks.key"` with `settings = { allowDiscards = true; }`.
+- `config/ci-checks.json`: added `nix/iso/aqos-cosmic-iso.nix`, `nix/modules/aqos-first-boot.nix`, `nix/pkgs/aqos-first-boot.nix` to `tests-aqos.paths` and added a 300s `test_timeouts` entry for `scripts/testing/test-aqos-cosmic-iso-installer.sh`.
