@@ -21,6 +21,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
+import os
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Tuple
 
@@ -304,7 +305,8 @@ class CollaborativePlanning:
 
     def __init__(self, state_dir: Optional[Path] = None):
         """Initialize collaborative planning."""
-        self.state_dir = state_dir or Path.home() / ".cache" / "ai-harness" / "planning"
+        cache_root = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+        self.state_dir = state_dir or cache_root / "ai-harness" / "planning"
         self.state_dir.mkdir(parents=True, exist_ok=True)
 
         self.active_plans: Dict[str, CollaborativePlan] = {}
