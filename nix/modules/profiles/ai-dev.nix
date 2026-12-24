@@ -78,9 +78,17 @@ in {
       # draft heads (matches --spec-type draft-mtp for speculative decoding). Chosen
       # over the smaller gemma4-e4b for capability; the A3B MoE keeps it fast despite
       # 35B total. Roadmap: move to Qwen3.8-35B once its GGUF lands.
-      activeModel = lib.mkDefault "qwen3.6-35b-mtp-q5";
+      # systemRamGb is floored from MemTotal; hosts below 32GB get Q4, below
+      # 24GB the small gemma. Pin activeModel in host facts to override.
+      activeModel = lib.mkDefault (
+        if cfg.hardware.systemRamGb >= 32
+        then "qwen3.6-35b-mtp-q5"
+        else if cfg.hardware.systemRamGb >= 24
+        then "qwen3.6-35b-mtp"
+        else "gemma4-e4b"
+      );
       inferenceTimeoutSeconds = lib.mkDefault 3600;
-      # Q5_K_S (~24.5GB) on 27GB RAM is tight: model + KV + OS/services must fit.
+      # Large MoE on limited RAM is tight: model + KV + OS/services must fit.
       # 8192 is the proven ctx for the 35B (KV ~1GB at q8_0+flash-attn); the prior
       # 16384 was sized for the ~3GB gemma. Raising ctx requires first freeing RAM
       # (trim always-on observability) — deferred to a MEASURED follow-up, not

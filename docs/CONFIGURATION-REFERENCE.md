@@ -1,6 +1,13 @@
 # Configuration Reference
 
-This document is the source of truth for deployment configuration in the clean flake-first path.
+This document is the source of truth for deployment configuration. AQ-OS has one opinionated profile, `ai-dev`; you tune it with host facts and overrides, not by choosing a different profile. To install, start with [INSTALL.md](INSTALL.md).
+
+## What you configure, and what you do not
+
+- **Per-host facts and overrides:** yes (`nix/hosts/<host>/facts.nix`, `deploy-options.local.nix`, env overrides below).
+- **Models:** chosen after install in the AI Command Center (<http://127.0.0.1:8889>, **Models**); the catalog is `config/model-catalog.yaml`. Not set at deploy time.
+- **Themes and wallpaper:** seeded once at install, then owned by you. Rebuilds do not overwrite them.
+- **Secrets:** never in tracked Nix files. Use SOPS/Age; see `docs/operations/AQ-UNIVERSAL-INSTALLER-GUIDE.md`. `deploy-options.local.nix` is gitignored and holds local wiring only.
 
 ## Configuration Surfaces
 
@@ -42,7 +49,7 @@ This document is the source of truth for deployment configuration in the clean f
 Use one-off overrides:
 
 ```bash
-AI_STACK_NAMESPACE=ai-stack-dev KUBECTL_TIMEOUT=90 ./nixos-quick-deploy.sh
+AI_STACK_NAMESPACE=ai-stack-dev KUBECTL_TIMEOUT=90 bash nixos-quick-deploy.sh
 ```
 
 Or validate a custom env file before deploy:
@@ -54,7 +61,7 @@ Or validate a custom env file before deploy:
 ## Best Practices
 
 - Keep all runtime overrides in environment files, not inline edits across multiple scripts.
-- Change ports only through `config/settings.sh` or explicit env overrides.
+- Change ports only through `nix/modules/core/options.nix` (the SSOT) or explicit env overrides; never hardcode them.
 - Keep host hardware and profile facts in `nix/hosts/<host>/facts.nix`.
 - Run config validation before deploy and in CI.
 

@@ -1,97 +1,76 @@
-# Clean Setup (Flake-First Only)
+# Clean Setup: Deploy Script Reference
 
-This is the minimal deployment path.  
-No template rendering. No legacy 9-phase orchestration.
+First time here? Start with **[INSTALL.md](INSTALL.md)**. This page covers the options of the deploy script for people running AQ-OS on an existing NixOS host.
+
+AQ-OS ships one opinionated profile, `ai-dev` (COSMIC desktop, gaming/performance tuning, local AI stack). The script applies it; there is no profile picker. `scripts/deploy/deploy-clean.sh` is a deprecated shim that forwards to `nixos-quick-deploy.sh`; use the latter.
 
 ## 1. Prerequisites
 
 - NixOS already installed and booted
 - `nix` and `nixos-rebuild` available
 - Repository cloned locally
-- `home-manager` is optional (script auto-falls back to activation package mode)
+- `home-manager` is optional (the script falls back to activation-package mode)
 
-## 2. Single Command
+## 2. Single command
 
 ```bash
-./scripts/deploy/deploy-clean.sh.
+bash nixos-quick-deploy.sh --host <name> --user <user>
 ```
 
-What it does:
-- runs hardware discovery (`scripts/governance/discover-system-facts.sh`)
-- builds/switches `nixosConfigurations.<host>-<profile>`
-- builds/switches `homeConfigurations.<user>-<host>` (fallback: `<user>`)
-- syncs declarative Flatpak profile apps (`mySystem.profileData.flatpakApps`) when `flatpak` is available
-- works even when `home-manager` CLI is not installed
-- runs health check (if `scripts/health/system-health-check.sh` exists)
-- runs installed-vs-intended package comparison
+Both flags default to the current host and user. What it does:
 
-## 3. Common Options
+- runs hardware discovery (`scripts/governance/discover-system-facts.sh`)
+- builds and switches `nixosConfigurations.<host>-ai-dev`
+- builds and switches `homeConfigurations.<user>-<host>` (fallback: `<user>`)
+- syncs declarative Flatpak apps when `flatpak` is available
+- runs the post-switch health check and an installed-vs-intended package comparison
+
+Models are not downloaded by the deploy. After the switch, open the AI Command Center at <http://127.0.0.1:8889>, go to **Models**, and download one marked Recommended for your RAM.
+
+## 3. Common options
 
 ```bash
 # Build only (no switch)
-./scripts/deploy/deploy-clean.sh. --build-only
+bash nixos-quick-deploy.sh --build-only
 
 # Stage next generation for reboot (no live switch)
-./scripts/deploy/deploy-clean.sh. --boot
+bash nixos-quick-deploy.sh --boot
 
 # Update flake.lock + apply updates
-./scripts/deploy/deploy-clean.sh. --update-lock
+bash nixos-quick-deploy.sh --update-lock
 
 # Validate flake lock compatibility/security and generate report
 ./scripts/testing/validate-flake-inputs.sh --flake-ref path:.
 
-# Explicit host/profile
-./scripts/deploy/deploy-clean.sh. --host nixos --profile ai-dev
-
 # Skip health check
-./scripts/deploy/deploy-clean.sh. --skip-health-check
+bash nixos-quick-deploy.sh --skip-health-check
 
 # Skip Flatpak profile sync
-./scripts/deploy/deploy-clean.sh. --skip-flatpak-sync
+bash nixos-quick-deploy.sh --skip-flatpak-sync
 
 # Optional destructive pre-install disk layout apply (Disko)
-DISKO_CONFIRM=YES ./scripts/deploy/deploy-clean.sh. --host nixos --profile ai-dev --phase0-disko
+DISKO_CONFIRM=YES bash nixos-quick-deploy.sh --phase0-disko
 
 # Optional secure-boot key enrollment (sbctl)
-SECUREBOOT_ENROLL_CONFIRM=YES ./scripts/deploy/deploy-clean.sh. --host nixos --profile ai-dev --enroll-secureboot-keys
+SECUREBOOT_ENROLL_CONFIRM=YES bash nixos-quick-deploy.sh --enroll-secureboot-keys
 
-# Recovery-mode deploy for fsck/emergency-loop incidents
-./scripts/deploy/deploy-clean.sh. --host nixos --profile ai-dev --recovery-mode
-
-# If you specifically want "stage then reboot" behavior, combine with --boot
-./scripts/deploy/deploy-clean.sh. --host nixos --profile ai-dev --recovery-mode --boot
-
-# If previous boot had root-fs fsck failure signatures, switch-mode is blocked.
-# Use recovery boot mode first:
-./scripts/deploy/deploy-clean.sh. --host nixos --profile ai-dev --recovery-mode --boot
+# Recovery-mode deploy for fsck/emergency-loop incidents (stage, then reboot)
+bash nixos-quick-deploy.sh --recovery-mode --boot
 ```
 
-## 4. Profile Values
+If the previous boot had root-filesystem fsck failure signatures, live switching is blocked. Run offline `fsck`, or use `--recovery-mode --boot` as a temporary fallback. Run `bash nixos-quick-deploy.sh --help` for every flag.
 
-- `ai-dev`
-- `gaming`
-- `minimal`
+## 4. Themes survive upgrades
 
-## 5. Scope
+The default theme and wallpaper are seeded once, at install. Re-running the deploy, `nixos-rebuild switch` or `home-manager switch` does not overwrite your changes. See [INSTALL.md](INSTALL.md#themes-and-updates).
 
-This clean path is the canonical deployment workflow going forward.
-Legacy/template paths should be treated as migration debt and removed.
+## 5. Lifecycle
 
-## 6. Lifecycle
+- Fresh install on an existing host: `bash nixos-quick-deploy.sh`
+- Update or change: `bash nixos-quick-deploy.sh --update-lock`
+- Optional validation before switching: `./scripts/testing/validate-flake-inputs.sh --flake-ref path:.`
 
-- Fresh install bootstrap: run `./scripts/deploy/deploy-clean.sh.`
-- Existing system update/upgrade/change: run `./scripts/deploy/deploy-clean.sh. --update-lock`
-- Optional validation gate before switching: run `./scripts/testing/validate-flake-inputs.sh --flake-ref path:.`
-
-## 7. Legacy Fallback and Rollback
-
-Current flake-first mode remains the supported deployment path:
-
-```bash
-./nixos-quick-deploy.sh --host nixos --profile ai-dev
-```
-
-Generation rollback commands:
+## 6. Rollback
 
 ```bash
 # System rollback
@@ -102,6 +81,6 @@ home-manager generations
 home-manager switch --generation <GENERATION_ID>
 ```
 
-Deprecation policy:
-- Legacy phase/template mode is deprecated.
-- Planned removal target: **July 1, 2026** (after one stable release cycle).
+If the system will not boot, pick the previous generation in the boot menu.
+
+See also: [CONFIGURATION-REFERENCE.md](CONFIGURATION-REFERENCE.md), [BOOT-FS-RESILIENCE-GUARDRAILS.md](BOOT-FS-RESILIENCE-GUARDRAILS.md).
