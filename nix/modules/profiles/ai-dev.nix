@@ -268,6 +268,10 @@ in {
         (lib.mkDefault "/run/secrets/${config.mySystem.secrets.names.crowdsecBouncerApiKey}");
     };
 
+    # Security: Active Defense & Cyber Deception (Wave 17)
+    # Sandboxed endlessh-go SSH tarpit (loopback by default) + auditd honey-token canary vault.
+    mySystem.security.activeDefense.enable = lib.mkDefault true;
+
     # Security: Secure Boot via lanzaboote
     mySystem.secureboot.enable = lib.mkDefault true;
 

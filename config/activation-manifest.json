@@ -421,6 +421,48 @@
           "ref": "aq-kirocrew"
         }
       ]
+    },
+    {
+      "feature": "Active Defense & Cyber Deception (ai-ssh-tarpit endlessh-go + auditd honey-token canary vault)",
+      "entrypoint": "nix/modules/services/active-defense.nix",
+      "live_caller": "nix/modules/services/default.nix",
+      "enable": "mySystem.security.activeDefense.enable",
+      "health_signal": "nix/modules/services/active-defense.nix:ai-ssh-tarpit",
+      "state": "on: enabled by mkDefault true in nix/modules/profiles/ai-dev.nix (Wave 17). ai-ssh-tarpit binds loopback 127.0.0.1:2222 with Prometheus metrics on 127.0.0.1:9228, and auditd monitors /var/lib/aq-canary with key aq_canary_trip.",
+      "observed_by": "systemctl status ai-ssh-tarpit; curl http://127.0.0.1:9228/metrics; scripts/ai/aq-qa 75; scripts/ai/aq-workspace defense status --json",
+      "consumers": [
+        {
+          "path": "nix/modules/services/default.nix",
+          "kind": "unit",
+          "ref": "./active-defense.nix"
+        },
+        {
+          "path": "scripts/testing/harness_qa/phases/phase75.py",
+          "kind": "test-only",
+          "ref": "ai-ssh-tarpit.service"
+        }
+      ]
+    },
+    {
+      "feature": "Active Defense telemetry & passive RDAP threat attribution CLI (aq-threat-attrib)",
+      "entrypoint": "scripts/ai/aq-threat-attrib",
+      "live_caller": "scripts/ai/aq-workspace",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-threat-attrib:cmd_status",
+      "state": "live: invoked via aq-workspace defense [status|lookup|draft-report] and verified by aq-qa phase 75.",
+      "observed_by": "scripts/ai/aq-workspace defense status --json; scripts/ai/aq-qa 75",
+      "consumers": [
+        {
+          "path": "scripts/ai/aq-workspace",
+          "kind": "caller",
+          "ref": "aq-threat-attrib"
+        },
+        {
+          "path": "scripts/testing/harness_qa/phases/phase75.py",
+          "kind": "test-only",
+          "ref": "aq-threat-attrib"
+        }
+      ]
     }
   ]
 }

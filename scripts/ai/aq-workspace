@@ -82,6 +82,7 @@ Usage:
   aq-workspace run [track]        Trigger durable factory run (software | game | security) via Temporal+NATS
   aq-workspace gamedev [args]     Verify Game-Dev Cell (Godot 4 headless, glslc SPIR-V, Vulkan ICD)
   aq-workspace fabric [sub]       Inspect or probe distributed GPU/builder fabric (hyperd <-> hptower)
+  aq-workspace defense [sub]      Active defense telemetry (SSH tarpit, canary vault, passive RDAP attribution)
   aq-workspace viame [sub]        Run sandboxed VIAME marine animal detection, tracking & measurement
   aq-workspace kiro [sub]         Manage sandboxed KiroCrew persistent gateway (status|pull|start|stop|token|mcp-bridge)
   aq-workspace proof [args]       Run Layer 12 formal proof checkers (Z3 / Lean 4 / TLA+)
@@ -188,6 +189,9 @@ case "${1:-}" in
     ;;
   fabric)
     exec "${SCRIPT_DIR}/aq-fabric" "${@:2}"
+    ;;
+  defense|tarpit|canary)
+    exec "${SCRIPT_DIR}/aq-threat-attrib" "${@:2}"
     ;;
   viame)
     exec "${SCRIPT_DIR}/aq-viame" "${@:2}"
