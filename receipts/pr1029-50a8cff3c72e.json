@@ -1,0 +1,21 @@
+{
+  "schema": 2,
+  "pr": 1029,
+  "reviewed_head_sha": "50a8cff3c72e06daa4e5eee8948b32000464b8d6",
+  "run_id": "local-20261224-124814-6gqovp",
+  "reviewer_lane": "local-direct",
+  "author_lane": "gemini",
+  "verdict": "PASS",
+  "reviewer_instance": "Simurg@local-direct/var-lib-llama-cpp-models-active.gguf#local-20",
+  "author_instance": "Simurg@gemini/unknown",
+  "output_file": ".agents/delegation/outputs/local-20261224-124814-6gqovp.log",
+  "output_sha256": "03bb4385a2163fa25c7f6db0662f25c2427649f6ea490b4738a9c67e6e1fd0d4",
+  "output_bytes": 457,
+  "registry_output_sha256": "03bb4385a2163fa25c7f6db0662f25c2427649f6ea490b4738a9c67e6e1fd0d4",
+  "created_at": "2026-12-24T21:06:58Z",
+  "repo": "MasterofNull/NixOS-Dev-Quick-Deploy",
+  "policy_version": "review-receipts/1",
+  "tree": "4edcc3786a8bf2a7d5657a5fe551c0ab53c84d7a",
+  "base_commit": "fed32aa09ac32fe8b7b19e8f59470436f780200f",
+  "subject_diff_sha256": "861870e1f61a88c99e2d001a2bf27e2804baa3a8ff66e771da59f0c540d16713"
+}
