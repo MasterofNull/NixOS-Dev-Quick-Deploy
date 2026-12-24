@@ -124,16 +124,16 @@ in {
 
     # Automated Active Defense Monitor: polls SSH tarpit metrics, auditd
     # aq_canary_trip events, and CrowdSec bans every 30s; publishes Dashboard
-    # status JSON and writes alerts into its own state directory.
-    # Runs unprivileged and imports exclusively from immutable Nix store paths
-    # so user-writable repo checkouts can never execute with elevated privileges.
+    # status JSON and writes alerts into its own root-owned state directory.
+    # Runs as root (required for ausearch /var/log/audit and cscli /etc/crowdsec)
+    # with ProtectHome=true, ProtectSystem=strict, and immutable Nix-store-only
+    # Python imports so user-writable checkouts can never execute as root.
     systemd.services.ai-active-defense-monitor = let
       storeLibDir = pkgs.runCommand "aq-active-defense-lib" {} ''
         mkdir -p "$out"
         cp ${../../../scripts/ai/lib/attention_queue.py} "$out/attention_queue.py"
+        cp ${../../../scripts/ai/lib/nats_events.py} "$out/nats_events.py"
       '';
-      svcUser = config.mySystem.mcpServers.serviceUser or "ai-mcp";
-      svcGroup = config.mySystem.mcpServers.serviceGroup or "ai-mcp";
     in {
       description = "Active Defense sensor monitor (tarpit + auditd canary + CrowdSec -> Dashboard)";
       after = ["ai-ssh-tarpit.service" "auditd.service"];
@@ -147,25 +147,87 @@ in {
       };
       serviceConfig = {
         Type = "oneshot";
-        User = svcUser;
-        Group = svcGroup;
         StateDirectory = "aq-active-defense";
         StateDirectoryMode = "0755";
         ExecStart = "${pkgs.python3}/bin/python3 ${../../../scripts/security/aq-active-defense-monitor.py}";
-        NoNewPrivileges = true;
         ProtectSystem = "strict";
         ProtectHome = true;
         PrivateTmp = true;
         PrivateDevices = true;
         ProtectKernelTunables = true;
         ProtectKernelModules = true;
-        ProtectControlGroups = true;
         RestrictNamespaces = true;
         RestrictRealtime = true;
         LockPersonality = true;
-        CapabilityBoundingSet = "CAP_AUDIT_READ";
-        AmbientCapabilities = "CAP_AUDIT_READ";
         MemoryMax = "128M";
+      };
+    };
+
+    # Unprivileged alert forwarder: copies pending alerts from the root collector's
+    # read-only StateDirectory into the operator's repo attention queue without
+    # ever letting root touch user-writable directories.
+    systemd.services.ai-active-defense-alert-forwarder = let
+      primaryUser = config.mySystem.primaryUser;
+      repoDir = config.mySystem.mcpServers.repoPath or "/home/${primaryUser}/Documents/NixOS-Dev-Quick-Deploy";
+      storeLibDir = pkgs.runCommand "aq-active-defense-forwarder-lib" {} ''
+        mkdir -p "$out"
+        cp ${../../../scripts/ai/lib/attention_queue.py} "$out/attention_queue.py"
+      '';
+      forwarderScript = pkgs.writeScript "aq-active-defense-forwarder.py" ''
+        #!${pkgs.python3}/bin/python3
+        import json, os, sys
+        from pathlib import Path
+        sys.path.insert(0, os.environ["AQ_LIB_DIR"])
+        import attention_queue as aq
+        src = Path("/var/lib/aq-active-defense/attention/ATTENTION.json")
+        if not src.is_file():
+            sys.exit(0)
+        try:
+            items = json.loads(src.read_text(encoding="utf-8"))
+        except Exception:
+            sys.exit(0)
+        if not isinstance(items, list):
+            sys.exit(0)
+        for item in items:
+            if not isinstance(item, dict) or item.get("status", "pending") != "pending":
+                continue
+            aq.push(
+                source=str(item.get("source") or "ai-active-defense-monitor"),
+                severity=str(item.get("severity") or "high"),
+                autonomy_boundary=str(item.get("autonomy_boundary") or "human_gate"),
+                title=str(item.get("title") or "Active Defense alert")[:80],
+                detail=str(item.get("detail") or ""),
+                proposed_action=str(item.get("proposed_action") or ""),
+                payload=item.get("payload") if isinstance(item.get("payload"), dict) else {},
+                dedup_key=str(item.get("dedup_key") or ""),
+                why=str(item.get("why") or ""),
+                next_step=str(item.get("next_step") or ""),
+                command=str(item.get("command") or ""),
+            )
+      '';
+    in {
+      description = "Unprivileged Active Defense alert forwarder (/var/lib/aq-active-defense -> repo attention queue)";
+      after = ["ai-active-defense-monitor.service"];
+      environment = {
+        AQ_LIB_DIR = "${storeLibDir}";
+        ATTENTION_QUEUE_DIR = "${repoDir}/.agents/attention";
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        User = primaryUser;
+        ExecStart = "${forwarderScript}";
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        MemoryMax = "64M";
+      };
+    };
+
+    systemd.paths.ai-active-defense-alert-forwarder = {
+      description = "Watch /var/lib/aq-active-defense/attention/ATTENTION.json for new alerts";
+      wantedBy = ["multi-user.target"];
+      pathConfig = {
+        PathChanged = "/var/lib/aq-active-defense/attention/ATTENTION.json";
+        Unit = "ai-active-defense-alert-forwarder.service";
       };
     };
 

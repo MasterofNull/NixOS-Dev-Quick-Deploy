@@ -108,7 +108,7 @@ if [ -f "$ROOT/$BASE_NIX" ]; then
         if [ -z "$pin_line" ]; then
             fail "$BASE_NIX:$start" "telemetryBin-unpinned: no 'property string telemetryBin' in shell.qml" \
                  "add: readonly property string telemetryBin: \"\${ourosQuickshellTelemetry}/bin/ouros-quickshell-telemetry\""
-        elif ! sed -n "${pin_line}p" "$ROOT/$BASE_NIX" | grep -Fq '${ourosQuickshellTelemetry}'; then
+        elif ! grep -Fq "\${ourosQuickshellTelemetry}" <<< "$(sed -n "${pin_line}p" "$ROOT/$BASE_NIX")"; then
             fail "$BASE_NIX:$pin_line" "telemetryBin-not-store-path: telemetryBin is not pinned via \${ourosQuickshellTelemetry}" \
                  "set telemetryBin to \"\${ourosQuickshellTelemetry}/bin/ouros-quickshell-telemetry\""
         fi

@@ -287,7 +287,9 @@ def run_once(write_files: bool = True) -> dict[str, Any]:
 
     # Emit live active-defense telemetry onto the local ai-nats event spine
     try:
-        lib_dir = str(REPO_ROOT / "scripts" / "ai" / "lib")
+        lib_dir = os.environ.get("AQ_LIB_DIR", "").strip()
+        if not lib_dir:
+            lib_dir = str(Path(__file__).resolve().parents[1] / "ai" / "lib")
         if lib_dir not in sys.path:
             sys.path.insert(0, lib_dir)
         import nats_events  # type: ignore
