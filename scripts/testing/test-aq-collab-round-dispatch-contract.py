@@ -42,12 +42,15 @@ def test_parse_task_id_ignores_trailing_lines():
     assert mod._parse_task_id("[delegate-to-codex] Output file: /x.log\n") == ""
 
 
-def test_codex_dispatched_isolated_not_shared(tmp_path):
+def test_codex_dispatched_shared_safe_reviewer(tmp_path):
     pf = tmp_path / "p.txt"; pf.write_text("x")
     with mock.patch.object(mod.subprocess, "Popen", _popen("[d] Delegating task: codex-1\n")) as run:
         assert mod._dispatch_process("codex", pf, 60) == "codex-1"
     cmd = run.call_args.args[0]
-    assert "--shared" not in cmd and "--mode" in cmd
+    assert "--shared" in cmd
+    assert "--mode" in cmd and cmd[cmd.index("--mode") + 1] == "safe"
+    assert "--role" in cmd and cmd[cmd.index("--role") + 1] == "reviewer"
+    assert "edit" not in cmd
 
 
 def test_refused_launch_is_reported_not_recorded(tmp_path):
