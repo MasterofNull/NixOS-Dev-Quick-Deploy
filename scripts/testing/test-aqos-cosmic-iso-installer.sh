@@ -41,7 +41,7 @@ fi
 [[ -n "$OFFLINE" && -f "$OFFLINE/flake.nix" ]] || fail "embedded /etc/aqos-repo snapshot missing flake.nix"
 for ex in .git .agents .reports result; do [[ ! -e "$OFFLINE/$ex" ]] || fail "snapshot contains excluded $ex"; done
 # The installer must default to the embedded path.
-rg -a -q -F 'AQOS_OFFLINE_REPO:-/etc/aqos-repo' "$INSTALLER" || fail "installer does not default to /etc/aqos-repo"
+grep -a -q -F 'AQOS_OFFLINE_REPO:-/etc/aqos-repo' "$INSTALLER" || fail "installer does not default to /etc/aqos-repo"
 
 printf '%s\n' "$PLAIN_PW" > "$WORK/pw"
 chmod 600 "$WORK/pw"
@@ -71,15 +71,15 @@ HASH="$TARGET/etc/aqos-passwords/alice.hash"
 [[ "$(head -c3 "$HASH")" == '$6$' ]] || fail "hash is not sha-512 crypt"
 [[ -s "$TARGET/etc/nixos/hardware-configuration.nix" ]] || fail "missing target hardware config"
 
-rg -a -q -F 'Disk plan: disk=/dev/vda luks=1 fs=btrfs(zstd)' "$LOG" || fail "LUKS/btrfs disk plan missing"
-rg -a -q -F 'would run: disko --mode destroy,format,mount' "$LOG" || fail "disko dry-run plan missing"
+grep -a -q -F 'Disk plan: disk=/dev/vda luks=1 fs=btrfs(zstd)' "$LOG" || fail "LUKS/btrfs disk plan missing"
+grep -a -q -F 'would run: disko --mode destroy,format,mount' "$LOG" || fail "disko dry-run plan missing"
 DISKO="$H/disko-install.nix"
 [[ -s "$DISKO" ]] || fail "missing disko-install.nix"
 nix-instantiate --parse "$DISKO" >/dev/null || fail "generated disko layout does not parse"
 for needle in 'type = "luks"' 'type = "btrfs"' 'compress=zstd' '"@root"' '"@home"' '"@nix"'; do
-  rg -a -q -F "$needle" "$DISKO" || fail "disko layout lacks $needle"
+  grep -a -q -F "$needle" "$DISKO" || fail "disko layout lacks $needle"
 done
-rg -a -q -F '../../modules/aqos-first-boot.nix' "$H/default.nix" || fail "scaffold does not import aqos-first-boot"
+grep -a -q -F '../../modules/aqos-first-boot.nix' "$H/default.nix" || fail "scaffold does not import aqos-first-boot"
 [[ -f "$DEST/nix/modules/aqos-first-boot.nix" ]] || fail "first-boot module absent from repo copy"
 
 # --no-luks variant must produce a plain btrfs layout.
@@ -89,8 +89,8 @@ AQOS_PASSWORD_FILE="$WORK/pw" AQOS_DISK=/dev/vda AQOS_SKIP_EVAL=1 "$INSTALLER" -
   || { cat "$WORK/nl.log" >&2; fail "--no-luks dry run failed"; }
 NLD="$NL/home/bob/Documents/NixOS-Dev-Quick-Deploy/nix/hosts/nolukbox/disko-install.nix"
 nix-instantiate --parse "$NLD" >/dev/null || fail "no-luks layout does not parse"
-rg -a -q -F 'type = "luks"' "$NLD" && fail "no-luks layout still has LUKS"
-rg -a -q -F 'type = "btrfs"' "$NLD" || fail "no-luks layout lacks btrfs"
+grep -a -q -F 'type = "luks"' "$NLD" && fail "no-luks layout still has LUKS"
+grep -a -q -F 'type = "btrfs"' "$NLD" || fail "no-luks layout lacks btrfs"
 
 # Without LUKS passphrase source and without --no-luks, a real (non-dry) run must refuse.
 if HOST=x USER_NAME=carol PROFILE=ai-dev AQOS_TARGET_ROOT="$WORK/refuse" AQOS_PASSWORD_FILE="$WORK/pw" AQOS_DISK=/dev/null \
@@ -98,7 +98,7 @@ if HOST=x USER_NAME=carol PROFILE=ai-dev AQOS_TARGET_ROOT="$WORK/refuse" AQOS_PA
 
 git -C "$DEST" ls-files --error-unmatch "nix/hosts/$HOST/facts.nix" >/dev/null || fail "host not git-added"
 
-if rg -a -q -F --hidden --no-ignore --glob "!aqos-passwords/**" -e "$PLAIN_PW" "$TARGET" "$LOG"; then
+if grep -a -q -F -r --exclude-dir=aqos-passwords -e "$PLAIN_PW" "$TARGET" "$LOG"; then
   fail "plaintext password found on disk or in log"
 fi
 eval_tail="$(tail -n 3 "$LOG")"
@@ -106,7 +106,7 @@ eval_tail="$(tail -n 3 "$LOG")"
 
 if [[ -n "$FIRST_BOOT" ]]; then
   AQOS_FIRST_BOOT_ASSUME=no XDG_STATE_HOME="$WORK/state" "$FIRST_BOOT" </dev/null >"$WORK/fb.log" 2>&1 || { cat "$WORK/fb.log" >&2; fail "aqos-first-boot failed"; }
-  rg -a -q -F 'System Ready' "$WORK/fb.log" || fail "aqos-first-boot did not print System Ready banner"
+  grep -a -q -F 'System Ready' "$WORK/fb.log" || fail "aqos-first-boot did not print System Ready banner"
 fi
 
 echo "PASS: aqos-install-flake dry-run scaffolded $HOST/$USER_NAME ($PROFILE)"
