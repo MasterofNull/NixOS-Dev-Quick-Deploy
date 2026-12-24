@@ -4,20 +4,21 @@ Implements:
 - `GET /api/pm/progress`: program-wide PM rollup projected from read-only git
   evidence by `scripts/ai/aq-pm-tracker --all-json`, backed by a 15-second TTL
   in-memory cache (`?refresh=1` bypasses cache) and enriched with Beads-style
-  `dev_tracker` metadata (`ready_count`, `claims`, `cache_hit`, `latency_ms`).
+  `dev_tracker` metadata (`ready_count`, `ready_ids`, `claims`, `cache_hit`,
+  `latency_ms`).
 - `GET /api/pm/ready`: Beads `bd ready` unblocked task queue + lane claims.
 - `POST /api/pm/accept`: strictly owner-gated acceptance sign-off + cache clear.
 - `POST /api/pm/claim`: lane claim assignment + cache clear.
 
 Deliberately SHELLS OUT to `aq-pm-tracker` rather than importing its project()
-functions directly, and loads the stdlib-only `scripts/ai/lib/dev_tracker.py`
-lazily so this route stays free of extra runtime dependencies.
+functions directly, and imports the stdlib-only `scripts/ai/lib/dev_tracker.py`
+on demand so this route stays free of extra runtime dependencies.
 """
 
 from __future__ import annotations
 
 import asyncio
-import importlib.util
+import hmac
 import json
 import logging
 import os
@@ -37,9 +38,10 @@ _TRACKER_ENV = {
     "AQ_PM_ALLOW_CACHE": "1",
 }
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 logger = logging.getLogger(__name__)
+_API_KEY = os.getenv("HYBRID_COORDINATOR_API_KEY", "")
 
 
 def _resolve_repo_root() -> Path:
@@ -58,7 +60,7 @@ def _resolve_repo_root() -> Path:
 
 _REPO_ROOT = _resolve_repo_root()
 _TRACKER_CLI = _REPO_ROOT / "scripts" / "ai" / "aq-pm-tracker"
-_DEV_TRACKER_LIB = _REPO_ROOT / "scripts" / "ai" / "lib" / "dev_tracker.py"
+_DEV_TRACKER_LIB_DIR = _REPO_ROOT / "scripts" / "ai" / "lib"
 _SUBPROCESS_TIMEOUT_SECONDS = 30
 _PROGRESS_CACHE_TTL_SECONDS = 15.0
 
@@ -81,30 +83,57 @@ def _invalidate_progress_cache() -> None:
 def _load_dev_tracker() -> Any:
     if _DEV_TRACKER_STATE["mod"] is not None:
         return _DEV_TRACKER_STATE["mod"]
-    if not _DEV_TRACKER_LIB.is_file():
+    lib_dir = _DEV_TRACKER_LIB_DIR
+    if not (lib_dir / "dev_tracker.py").is_file():
         return None
-    spec = importlib.util.spec_from_file_location("ouros_dev_tracker", _DEV_TRACKER_LIB)
-    if spec is None or spec.loader is None:
+    lib_str = str(lib_dir)
+    if lib_str not in sys.path:
+        sys.path.insert(0, lib_str)
+    try:
+        import dev_tracker  # type: ignore[import-not-found]
+    except Exception as exc:
+        logger.warning("failed to import dev_tracker: %s", exc)
         return None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    _DEV_TRACKER_STATE["mod"] = mod
-    return mod
+    _DEV_TRACKER_STATE["mod"] = dev_tracker
+    return dev_tracker
 
 
-def _dev_tracker_summary(cache_hit: bool, elapsed_ms: float) -> dict[str, Any]:
+def _check_operator_write_auth(request: Any) -> None:
+    """Authorize mutating PM actions: loopback or valid API key (same posture as models.py)."""
+    if request is None:
+        return
+    client_host = (request.client.host if getattr(request, "client", None) else "") or ""
+    headers = getattr(request, "headers", None) or {}
+    provided = headers.get("X-API-Key", "")
+    if client_host in ("127.0.0.1", "::1", "localhost", "testclient"):
+        return
+    if _API_KEY and hmac.compare_digest(provided.encode(), _API_KEY.encode()):
+        return
+    raise HTTPException(status_code=403, detail="unauthorized")
+
+
+def _dev_tracker_summary_sync(
+    cache_hit: bool,
+    elapsed_ms: float,
+    projected_data: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     mod = _load_dev_tracker()
     ready_count = 0
+    ready_ids: list[str] = []
     claims: dict[str, Any] = {}
     if mod is not None:
         try:
+            if projected_data is not None:
+                mod.sync(repo_root=_REPO_ROOT, write_jsonl=False, projected_data=projected_data)
             ready_items = mod.get_ready_queue(repo_root=_REPO_ROOT)
             ready_count = len(ready_items)
+            ready_ids = [str(it.get("beads_id") or "") for it in ready_items if it.get("beads_id")]
             claims = mod.get_claims(repo_root=_REPO_ROOT)
         except Exception as exc:
             logger.warning("dev_tracker summary degraded: %s", exc)
     return {
         "ready_count": ready_count,
+        "ready_ids": ready_ids,
         "claims": claims,
         "cache_hit": cache_hit,
         "latency_ms": round(elapsed_ms, 2),
@@ -116,8 +145,8 @@ async def get_pm_progress(refresh: int = 0) -> dict[str, Any]:
     """Live program-management rollup for the dashboard's Program tab.
 
     Returns the `aq-pm-tracker --all-json` aggregate enriched with `dev_tracker`
-    (`ready_count`, `claims`, `cache_hit`, `latency_ms`), backed by a 15s TTL
-    in-memory cache (bypass with `?refresh=1`).
+    (`ready_count`, `ready_ids`, `claims`, `cache_hit`, `latency_ms`), backed by
+    a 15s TTL in-memory cache (bypass with `?refresh=1`).
     """
     t0 = time.monotonic()
     now = t0
@@ -133,7 +162,7 @@ async def get_pm_progress(refresh: int = 0) -> dict[str, Any]:
     if cache_fresh and isinstance(cached_data, dict):
         result: dict[str, Any] = dict(cached_data)
         elapsed_ms = (time.monotonic() - t0) * 1000.0
-        result["dev_tracker"] = _dev_tracker_summary(cache_hit=True, elapsed_ms=elapsed_ms)
+        result["dev_tracker"] = await asyncio.to_thread(_dev_tracker_summary_sync, True, elapsed_ms, None)
         return result
 
     if not _TRACKER_CLI.is_file():
@@ -179,7 +208,7 @@ async def get_pm_progress(refresh: int = 0) -> dict[str, Any]:
 
     result = dict(data)
     elapsed_ms = (time.monotonic() - t0) * 1000.0
-    result["dev_tracker"] = _dev_tracker_summary(cache_hit=False, elapsed_ms=elapsed_ms)
+    result["dev_tracker"] = await asyncio.to_thread(_dev_tracker_summary_sync, False, elapsed_ms, data)
     return result
 
 
@@ -191,8 +220,8 @@ async def get_pm_ready(lane: str | None = None) -> dict[str, Any]:
     if mod is None:
         raise HTTPException(status_code=503, detail="dev-tracker library unavailable")
     try:
-        ready = mod.get_ready_queue(lane=lane, repo_root=_REPO_ROOT)
-        claims = mod.get_claims(repo_root=_REPO_ROOT)
+        ready = await asyncio.to_thread(mod.get_ready_queue, lane=lane, repo_root=_REPO_ROOT)
+        claims = await asyncio.to_thread(mod.get_claims, repo_root=_REPO_ROOT)
     except ValueError:
         raise HTTPException(status_code=400, detail="invalid lane filter") from None
     except Exception as exc:
@@ -209,8 +238,9 @@ async def get_pm_ready(lane: str | None = None) -> dict[str, Any]:
 
 
 @router.post("/pm/accept")
-async def post_pm_accept(payload: dict[str, Any]) -> dict[str, Any]:
+async def post_pm_accept(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     """Strictly owner-gated acceptance recording; clears progress TTL cache."""
+    _check_operator_write_auth(request)
     mod = _load_dev_tracker()
     if mod is None:
         raise HTTPException(status_code=503, detail="dev-tracker library unavailable")
@@ -224,11 +254,13 @@ async def post_pm_accept(payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="plan_id, item_id, and by are required")
 
     try:
-        result = mod.record_owner_acceptance(
+        result = await asyncio.to_thread(
+            mod.record_owner_acceptance,
             plan_id=plan_id,
             item_id=item_id,
             owner=by,
             note=note,
+            door="dashboard",
             repo_root=_REPO_ROOT,
         )
     except PermissionError:
@@ -250,13 +282,15 @@ async def post_pm_accept(payload: dict[str, Any]) -> dict[str, Any]:
         "plan_id": result["plan_id"],
         "item_id": result["item_id"],
         "acceptance": result["acceptance"],
+        "approval_ref": result.get("approval_ref"),
         "status": "accepted",
     }
 
 
 @router.post("/pm/claim")
-async def post_pm_claim(payload: dict[str, Any]) -> dict[str, Any]:
+async def post_pm_claim(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     """Record a lane claim on a plan item; clears progress TTL cache."""
+    _check_operator_write_auth(request)
     mod = _load_dev_tracker()
     if mod is None:
         raise HTTPException(status_code=503, detail="dev-tracker library unavailable")
@@ -269,7 +303,8 @@ async def post_pm_claim(payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="plan_id, item_id, and lane are required")
 
     try:
-        claim = mod.claim_task(
+        claim = await asyncio.to_thread(
+            mod.claim_task,
             plan_id=plan_id,
             item_id=item_id,
             lane=lane,

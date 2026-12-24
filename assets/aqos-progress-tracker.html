@@ -881,6 +881,9 @@
     btn.textContent = '✓ Accept';
     btn.title = `Record owner acceptance for ${planId}:${itemId} (by hyperd)`;
     btn.addEventListener('click', async () => {
+      if (typeof window.confirm === 'function' && !window.confirm(`Record owner acceptance for ${planId}:${itemId} as hyperd?`)) {
+        return;
+      }
       btn.disabled = true;
       btn.textContent = 'Accepting…';
       try {
@@ -1161,6 +1164,12 @@
       awaiting_accept: { label: 'Awaiting Owner Accept', items: [] },
       shipped: { label: 'Shipped', items: [] },
     };
+    const serverReadyIds = new Set(
+      (data && data.dev_tracker && Array.isArray(data.dev_tracker.ready_ids))
+        ? data.dev_tracker.ready_ids
+        : []
+    );
+    const hasServerReady = data && data.dev_tracker && Array.isArray(data.dev_tracker.ready_ids);
     const allItemsByPlan = new Map();
     (data.plans || []).forEach(plan => {
       const items = (plan.items || []).map(item => normalizedItem(item, plan.id));
@@ -1174,12 +1183,16 @@
         } else if (item.status === 'IN-PROGRESS') {
           buckets.in_progress.items.push(enriched);
         } else if (item.status !== 'BLOCKED') {
-          const planMap = allItemsByPlan.get(enriched.planId);
-          const depsOk = item.deps.every(depId => {
-            const dep = planMap && planMap.get(depId);
-            return dep && (dep.status === 'SHIPPED' || dep.status === 'ACTIVATED' || dep.status === 'IN-PROGRESS');
-          });
-          if (depsOk) buckets.ready.items.push(enriched);
+          if (hasServerReady) {
+            if (serverReadyIds.has(item.itemId)) buckets.ready.items.push(enriched);
+          } else {
+            const planMap = allItemsByPlan.get(enriched.planId);
+            const depsOk = item.deps.every(depId => {
+              const dep = planMap && planMap.get(depId);
+              return dep && (dep.status === 'SHIPPED' || dep.status === 'ACTIVATED');
+            });
+            if (depsOk) buckets.ready.items.push(enriched);
+          }
         }
       });
     });

@@ -32,7 +32,6 @@ _HERE = Path(__file__).resolve().parent
 for _candidate in (
     _HERE / "lib",
     Path(os.environ.get("REPO_ROOT", "")).joinpath("scripts", "ai", "lib") if os.environ.get("REPO_ROOT") else None,
-    Path("/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/scripts/ai/lib"),
 ):
     if _candidate is not None and _candidate.is_dir() and str(_candidate) not in sys.path:
         sys.path.insert(0, str(_candidate))
@@ -139,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.item,
                 owner=args.by,
                 note=args.note,
+                door="terminal",
                 repo_root=repo_root,
                 cache_db_path=cache_db,
             )

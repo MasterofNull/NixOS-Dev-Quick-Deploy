@@ -197,12 +197,33 @@ class DevTrackerCoreTests(unittest.TestCase):
         self.assertEqual(res["acceptance"]["status"], "accepted")
         self.assertEqual(res["acceptance"]["by"], "hyperd")
 
-        # Verify tracker.json updated without hand-typing status
-        manifest = json.loads((self.root / ".agents" / "plans" / "alpha" / "tracker.json").read_text(encoding="utf-8"))
+        # Verify tracker.json updated without hand-typing status, with valid approval_ref
+        tracker_raw = (self.root / ".agents" / "plans" / "alpha" / "tracker.json").read_text(encoding="utf-8")
+        manifest = json.loads(tracker_raw)
         a2 = next(it for it in manifest["items"] if it["id"] == "A2")
         self.assertEqual(a2["acceptance"]["status"], "accepted")
         self.assertEqual(a2["acceptance"]["by"], "hyperd")
         self.assertNotIn("status", a2)
+        self.assertIn("approval_ref", a2["acceptance"])
+        ref = a2["acceptance"]["approval_ref"]
+        self.assertTrue((self.root / ref["record"]).is_file())
+        self.assertTrue((self.root / ".agent" / "approvals" / "acceptance" / "LOG.jsonl").is_file())
+
+        # Verify aq-pm-tracker's own _owner_item_verdict accepts this approval_ref cleanly
+        from importlib import machinery, util
+
+        pm_cli = REPO_ROOT / "scripts" / "ai" / "aq-pm-tracker"
+        spec = util.spec_from_loader("aq_pm_tracker_verify", machinery.SourceFileLoader("aq_pm_tracker_verify", str(pm_cli)))
+        assert spec is not None and spec.loader is not None
+        pm_mod: Any = util.module_from_spec(spec)
+        spec.loader.exec_module(pm_mod)
+        orig_repo = pm_mod.REPO
+        pm_mod.REPO = self.root
+        try:
+            verdict, msg = pm_mod._owner_item_verdict("alpha", a2, a2["acceptance"], set())
+            self.assertEqual(verdict, "recorded", f"expected recorded verdict, got {verdict}: {msg}")
+        finally:
+            pm_mod.REPO = orig_repo
 
         # Verify audit log written
         audit_lines = (self.root / ".beads" / "owner-acceptances.jsonl").read_text(encoding="utf-8").splitlines()
@@ -211,6 +232,50 @@ class DevTrackerCoreTests(unittest.TestCase):
         self.assertEqual(audit_row["plan_id"], "alpha")
         self.assertEqual(audit_row["item_id"], "A2")
         self.assertEqual(audit_row["by"], "hyperd")
+
+    def test_unicode_preserved_and_projected_shipped_excluded_from_ready(self) -> None:
+        _write_plan(
+            self.root,
+            "uni",
+            [
+                {
+                    "id": "U1",
+                    "name": "Phase A → Phase B",
+                    "phase": "p1",
+                    "kind": "slice",
+                    "goal": "Preserve → unicode",
+                    "deps": [],
+                    "detection": {},
+                    "acceptance": {"status": "pending", "by": None, "date": None, "note": ""},
+                },
+                {
+                    "id": "U2",
+                    "name": "Already shipped in git",
+                    "phase": "p1",
+                    "kind": "slice",
+                    "goal": "Shipped item",
+                    "deps": [],
+                    "detection": {},
+                    "acceptance": {"status": "pending", "by": None, "date": None, "note": ""},
+                },
+            ],
+        )
+        dev_tracker.record_owner_acceptance(
+            "uni", "U1", owner="hyperd", note="Verified → ok", repo_root=self.root, cache_db_path=self.cache_db
+        )
+        raw = (self.root / ".agents" / "plans" / "uni" / "tracker.json").read_text(encoding="utf-8")
+        self.assertIn("→", raw)
+        self.assertNotIn("\\u2192", raw)
+
+        # Sync with projected_data marking U2 as SHIPPED -> must not appear in ready queue
+        dev_tracker.sync(
+            repo_root=self.root,
+            cache_db_path=self.cache_db,
+            write_jsonl=False,
+            projected_data={"plans": [{"id": "uni", "items": [{"id": "U2", "status": "SHIPPED"}]}]},
+        )
+        ready_ids = {r["beads_id"] for r in dev_tracker.get_ready_queue(repo_root=self.root, cache_db_path=self.cache_db)}
+        self.assertNotIn("uni:U2", ready_ids)
 
     def test_openspec_archive_lifecycle(self) -> None:
         # Incomplete plan refused without --force-deferred
@@ -309,7 +374,7 @@ class PmRouteApiTests(unittest.TestCase):
         pm = _load_module("pm_route_sota_test", PM_ROUTE_PATH)
         pm._REPO_ROOT = self.root
         pm._TRACKER_CLI = self.root / "scripts" / "ai" / "aq-pm-tracker"
-        pm._DEV_TRACKER_LIB = LIB_PATH
+        pm._DEV_TRACKER_LIB_DIR = LIB_PATH.parent
         pm._DEV_TRACKER_STATE["mod"] = None
         pm._invalidate_progress_cache()
 
@@ -442,6 +507,7 @@ class PmRouteApiTests(unittest.TestCase):
 
         fa.APIRouter = _R
         fa.HTTPException = _E
+        fa.Request = object
         orig_fa = sys.modules.get("fastapi")
         sys.modules["fastapi"] = fa
         try:
@@ -453,10 +519,10 @@ class PmRouteApiTests(unittest.TestCase):
             self.assertEqual(call_count["n"], 1)
 
             with self.assertRaises(_E) as ctx:
-                asyncio.run(pm.post_pm_accept({"plan_id": "beta", "item_id": "B1", "by": "claude"}))
+                asyncio.run(pm.post_pm_accept({"plan_id": "beta", "item_id": "B1", "by": "claude"}, None))
             self.assertEqual(ctx.exception.status_code, 403)
 
-            ok = asyncio.run(pm.post_pm_accept({"plan_id": "beta", "item_id": "B1", "by": "hyperd"}))
+            ok = asyncio.run(pm.post_pm_accept({"plan_id": "beta", "item_id": "B1", "by": "hyperd"}, None))
             self.assertTrue(ok["ok"])
         finally:
             if orig_fa is None:

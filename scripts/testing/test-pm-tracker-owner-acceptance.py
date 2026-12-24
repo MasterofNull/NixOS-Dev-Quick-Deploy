@@ -408,6 +408,7 @@ def _load_pm_route():
             def __init__(self, status_code=500, detail=""):
                 self.status_code, self.detail = status_code, detail
         fa.APIRouter, fa.HTTPException = _R, _E
+        fa.Request = object  # type: ignore[attr-defined]
         sys.modules["fastapi"] = fa
     spec = importlib.util.spec_from_file_location("pm_route_under_test", REAL / "dashboard" / "backend" / "api" / "routes" / "pm.py")
     mod = importlib.util.module_from_spec(spec)

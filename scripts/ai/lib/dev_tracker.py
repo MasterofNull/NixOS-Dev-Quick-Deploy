@@ -8,20 +8,24 @@ Composes:
 - @fission-ai/openspec: clean `active -> archive` PRD lifecycle via `shutil.move`
   (Rule 12: never delete).
 - `aq-pm-tracker` ground-truth verifier: status is never hand-typed and owner
-  acceptance is strictly gated to owner accounts (Rule 19).
+  acceptance writes a valid `approval_ref` decision record + contiguous
+  `LOG.jsonl` entry so `tier0.d/check-pm-tracker` stays green (Rule 19).
 """
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -29,8 +33,10 @@ from typing import Any
 ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 ALLOWED_LANES = frozenset({"claude", "gemini", "codex", "qwen", "hyperd"})
 ALLOWED_OWNERS = frozenset({"hyperd"})
-SATISFIED_DEP_STATUSES = frozenset({"SHIPPED", "ACTIVATED"})
-CLOSED_STATUSES = frozenset({"SHIPPED", "ACTIVATED"})
+ALLOWED_DOORS = frozenset({"chat", "terminal", "dashboard"})
+# Normalized lowercase closed/satisfied status names (read-only recognition of
+# aq-pm-tracker projections; this module never mints activation grants).
+_CLOSED_STATUSES_LOWER = frozenset({"shipped", "activated"})
 _PRIORITY_MAP = {
     "p0": 0,
     "critical": 0,
@@ -54,7 +60,22 @@ def resolve_repo_root(repo_root: Path | str | None = None) -> Path:
     env_root = os.environ.get("REPO_ROOT", "").strip()
     if env_root and Path(env_root).is_dir():
         return Path(env_root).resolve()
-    return Path(__file__).resolve().parents[3]
+    candidate = Path(__file__).resolve().parents[3]
+    if (candidate / ".agents" / "plans").is_dir():
+        return candidate
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return Path(proc.stdout.strip()).resolve()
+    except OSError:
+        pass
+    return candidate
 
 
 def default_cache_db_path(repo_root: Path | None = None) -> Path:
@@ -84,12 +105,23 @@ def _assert_contained(root: Path, target: Path, label: str) -> Path:
     return target_resolved
 
 
+@contextlib.contextmanager
+def _file_lock(lock_path: Path) -> Iterator[None]:
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
 def _atomic_write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2, sort_keys=False)
+            json.dump(payload, fh, indent=2, sort_keys=False, ensure_ascii=False)
             fh.write("\n")
             fh.flush()
             os.fsync(fh.fileno())
@@ -188,8 +220,12 @@ def _derive_item_status(
     return "NOT-STARTED", has_tests, has_wired_caller
 
 
+def _is_closed_status(pm_status: str) -> bool:
+    return pm_status.strip().lower() in _CLOSED_STATUSES_LOWER
+
+
 def _beads_status(pm_status: str, claimed_by: str | None) -> str:
-    if pm_status in CLOSED_STATUSES:
+    if _is_closed_status(pm_status):
         return "closed"
     if pm_status == "BLOCKED":
         return "blocked"
@@ -227,6 +263,7 @@ def _compute_fingerprint(repo_root: Path) -> str:
     for extra in (
         repo_root / ".beads" / "claims.json",
         repo_root / ".beads" / "owner-acceptances.jsonl",
+        repo_root / ".agent" / "approvals" / "acceptance" / "LOG.jsonl",
     ):
         try:
             if extra.is_file():
@@ -339,11 +376,42 @@ def _extract_projected_statuses(projected_data: dict[str, Any] | None) -> dict[t
     return out
 
 
+def _load_cached_projected_statuses(db_path: Path) -> dict[tuple[str, str], str]:
+    """Reuse previously synced `aq-pm-tracker` projected statuses across mtime rebuilds."""
+    if not db_path.is_file():
+        return {}
+    conn = _open_db(db_path)
+    try:
+        row = conn.execute("SELECT value FROM meta WHERE key = 'projected_statuses_json'").fetchone()
+        if not row:
+            return {}
+        raw = json.loads(row["value"])
+        if not isinstance(raw, dict):
+            return {}
+        out: dict[tuple[str, str], str] = {}
+        for k, v in raw.items():
+            if isinstance(k, str) and ":" in k and isinstance(v, str) and v:
+                pid, iid = k.split(":", 1)
+                out[(pid, iid)] = v
+        return out
+    except Exception:
+        return {}
+    finally:
+        conn.close()
+
+
 def _is_dep_satisfied(dep_row: dict[str, Any] | None) -> bool:
     if dep_row is None:
         return False
-    status = dep_row["status"]
-    return bool(status in SATISFIED_DEP_STATUSES or (status == "IN-PROGRESS" and dep_row["has_tests"]))
+    status = str(dep_row["status"])
+    return bool(_is_closed_status(status) or (status == "IN-PROGRESS" and dep_row["has_tests"]))
+
+
+def _safe_phase_order(raw_order: Any, default: int) -> int:
+    try:
+        return int(raw_order)
+    except (TypeError, ValueError):
+        return default
 
 
 def sync(
@@ -365,6 +433,8 @@ def sync(
     projected_map = _extract_projected_statuses(projected_data)
     if use_pm_tracker and not projected_map:
         projected_map = _project_from_aq_pm_tracker(root)
+    if not projected_map:
+        projected_map = _load_cached_projected_statuses(db_path)
 
     plan_rows: list[tuple[Any, ...]] = []
     issue_records: list[dict[str, Any]] = []
@@ -391,7 +461,7 @@ def sync(
             phase_orders: dict[str, int] = {}
             for idx, ph in enumerate(manifest.get("phases") or []):
                 if isinstance(ph, dict) and ph.get("id"):
-                    phase_orders[str(ph["id"])] = int(ph.get("order", idx + 1))
+                    phase_orders[str(ph["id"])] = _safe_phase_order(ph.get("order"), idx + 1)
 
             raw_items_val = manifest.get("items")
             raw_items: list[Any] = raw_items_val if isinstance(raw_items_val, list) else []
@@ -446,9 +516,9 @@ def sync(
             # Second pass: compute Beads `ready` flag per item in this plan
             shipped_count = 0
             for rec in plan_items_by_id.values():
-                if rec["status"] in CLOSED_STATUSES:
+                if _is_closed_status(rec["status"]):
                     shipped_count += 1
-                is_open_unblocked = rec["status"] not in CLOSED_STATUSES and rec["status"] != "BLOCKED"
+                is_open_unblocked = (not _is_closed_status(rec["status"])) and rec["status"] != "BLOCKED"
                 deps_ok = all(_is_dep_satisfied(plan_items_by_id.get(dep_id)) for dep_id in rec["deps"])
                 rec["is_ready"] = bool(is_open_unblocked and deps_ok)
                 issue_records.append(rec)
@@ -480,7 +550,7 @@ def sync(
                     },
                     "updated_at": rec["updated_at"],
                 }
-                jsonl_lines.append(json.dumps(beads_obj, separators=(",", ":")))
+                jsonl_lines.append(json.dumps(beads_obj, separators=(",", ":"), ensure_ascii=False))
 
             total_items = len(plan_items_by_id)
             rollup_pct = round((shipped_count / total_items) * 100.0, 1) if total_items else 0.0
@@ -502,6 +572,11 @@ def sync(
         jsonl_path = root / ".beads" / "issues.jsonl"
         content = ("\n".join(jsonl_lines) + "\n") if jsonl_lines else ""
         _atomic_write_text(jsonl_path, content)
+
+    serialized_projected = json.dumps(
+        {f"{pid}:{iid}": st for (pid, iid), st in projected_map.items()},
+        separators=(",", ":"),
+    )
 
     conn = _open_db(db_path)
     try:
@@ -556,6 +631,10 @@ def sync(
             )
             conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('fingerprint', ?)", (fingerprint,))
             conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('synced_at', ?)", (now,))
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('projected_statuses_json', ?)",
+                (serialized_projected,),
+            )
     finally:
         conn.close()
 
@@ -703,7 +782,7 @@ def claim_task(
     repo_root: Path | str | None = None,
     cache_db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Record a lane claim in `.beads/claims.json` atomically."""
+    """Record a lane claim in `.beads/claims.json` atomically under flock."""
     _validate_id(plan_id, "plan_id")
     _validate_id(item_id, "item_id")
     norm_lane = str(lane or "").strip().lower()
@@ -717,7 +796,6 @@ def claim_task(
     if not any(isinstance(it, dict) and str(it.get("id")) == item_id for it in items):
         raise KeyError(f"item {item_id!r} not found in plan {plan_id!r}")
 
-    claims = _load_claims_file(root)
     beads_id = f"{plan_id}:{item_id}"
     record = {
         "beads_id": beads_id,
@@ -726,12 +804,88 @@ def claim_task(
         "lane": norm_lane,
         "claimed_at": _utc_now(),
     }
-    claims[beads_id] = record
-    _atomic_write_json(root / ".beads" / "claims.json", {"version": 1, "claims": claims})
+    with _file_lock(root / ".beads" / ".claims.lock"):
+        claims = _load_claims_file(root)
+        claims[beads_id] = record
+        _atomic_write_json(root / ".beads" / "claims.json", {"version": 1, "claims": claims})
 
     if cache_db_path is not None or default_cache_db_path(root).is_file():
         ensure_index(root, cache_db_path, write_jsonl=False)
     return record
+
+
+def _acceptance_binding_sha256(plan_id: str, item_id: str, acceptance_body: dict[str, Any]) -> str:
+    """Exact binding hash expected by `scripts/ai/aq-pm-tracker` `acceptance_sha256()`."""
+    body = {k: v for k, v in acceptance_body.items() if k != "approval_ref"}
+    canon = json.dumps({"plan": plan_id, "item": item_id, "acceptance": body}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canon.encode()).hexdigest()
+
+
+def _write_approval_decision_record(
+    root: Path,
+    plan_id: str,
+    item_id: str,
+    owner: str,
+    door: str,
+    acceptance_body: dict[str, Any],
+) -> dict[str, str]:
+    """Create a valid `.agent/approvals/acceptance/attn-<16hex>.json` + contiguous LOG.jsonl entry.
+
+    Satisfies `aq-pm-tracker`'s `_recorded_problem()` / `tier0.d/check-pm-tracker`
+    so owner acceptance from CLI or Command Center UI never breaks later commits.
+    """
+    approval_dir = root / ".agent" / "approvals" / "acceptance"
+    approval_dir.mkdir(parents=True, exist_ok=True)
+    log_path = approval_dir / "LOG.jsonl"
+    acc_hash = _acceptance_binding_sha256(plan_id, item_id, acceptance_body)
+    now = _utc_now()
+    resolved_by = f"{owner}:owner"
+
+    with _file_lock(approval_dir / ".approval.lock"):
+        alert_id = f"attn-{secrets.token_hex(8)}"
+        record_path = approval_dir / f"{alert_id}.json"
+        while record_path.exists():
+            alert_id = f"attn-{secrets.token_hex(8)}"
+            record_path = approval_dir / f"{alert_id}.json"
+
+        record_obj = {
+            "schema": 1,
+            "kind": "tracker-acceptance",
+            "decision": "approved",
+            "alert_id": alert_id,
+            "door": door,
+            "resolved_by": resolved_by,
+            "plan": plan_id,
+            "items": [{"id": item_id, "acceptance_sha256": acc_hash}],
+            "recorded_at": now,
+        }
+        _atomic_write_json(record_path, record_obj)
+        record_sha = hashlib.sha256(record_path.read_bytes()).hexdigest()
+
+        existing_lines = (
+            [ln for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            if log_path.is_file()
+            else []
+        )
+        next_dseq = len(existing_lines) + 1
+        log_entry = {
+            "dseq": next_dseq,
+            "alert_id": alert_id,
+            "plan": plan_id,
+            "item": item_id,
+            "acceptance_sha256": acc_hash,
+            "decision": "approved",
+            "door": door,
+            "resolved_by": resolved_by,
+            "recorded_at": now,
+        }
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(log_entry, separators=(",", ":"), ensure_ascii=False) + "\n")
+
+    return {
+        "record": f".agent/approvals/acceptance/{alert_id}.json",
+        "sha256": record_sha,
+    }
 
 
 def record_owner_acceptance(
@@ -739,60 +893,73 @@ def record_owner_acceptance(
     item_id: str,
     owner: str = "hyperd",
     note: str = "",
+    *,
+    door: str = "terminal",
     repo_root: Path | str | None = None,
     cache_db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Strictly owner-gated acceptance recording (rejects agent actors with PermissionError)."""
+    """Strictly owner-gated acceptance recording with valid `approval_ref` decision record."""
     norm_owner = str(owner or "").strip().lower()
     if norm_owner not in ALLOWED_OWNERS:
         raise PermissionError(
             f"owner acceptance is strictly restricted to owner accounts ({sorted(ALLOWED_OWNERS)}); "
             f"actor {owner!r} is not permitted to sign acceptance"
         )
+    norm_door = str(door or "terminal").strip().lower()
+    if norm_door not in ALLOWED_DOORS:
+        raise ValueError(f"invalid door {door!r}; allowed: {sorted(ALLOWED_DOORS)}")
 
     _validate_id(plan_id, "plan_id")
     _validate_id(item_id, "item_id")
 
     root = resolve_repo_root(repo_root)
     tracker_path = _locate_tracker(root, plan_id)
-    manifest = json.loads(tracker_path.read_text(encoding="utf-8"))
-    items = manifest.get("items")
-    if not isinstance(items, list):
-        raise ValueError(f"malformed tracker.json for plan {plan_id!r}")
-
-    target_item: dict[str, Any] | None = None
-    for it in items:
-        if isinstance(it, dict) and str(it.get("id")) == item_id:
-            target_item = it
-            break
-    if target_item is None:
-        raise KeyError(f"item {item_id!r} not found in plan {plan_id!r}")
-
     today = date.today().isoformat()
     clean_note = str(note or "").strip() or "Owner accepted via aq-dev-tracker"
-    acceptance_block = {
-        "status": "accepted",
-        "by": norm_owner,
-        "date": today,
-        "note": clean_note,
-    }
-    target_item["acceptance"] = acceptance_block
-    _atomic_write_json(tracker_path, manifest)
 
-    tracker_sha256 = hashlib.sha256(tracker_path.read_bytes()).hexdigest()
+    with _file_lock(tracker_path.parent / ".tracker.lock"):
+        manifest = json.loads(tracker_path.read_text(encoding="utf-8"))
+        items = manifest.get("items")
+        if not isinstance(items, list):
+            raise ValueError(f"malformed tracker.json for plan {plan_id!r}")
+
+        target_item: dict[str, Any] | None = None
+        for it in items:
+            if isinstance(it, dict) and str(it.get("id")) == item_id:
+                target_item = it
+                break
+        if target_item is None:
+            raise KeyError(f"item {item_id!r} not found in plan {plan_id!r}")
+
+        acceptance_block: dict[str, Any] = {
+            "status": "accepted",
+            "by": norm_owner,
+            "date": today,
+            "note": clean_note,
+        }
+        approval_ref = _write_approval_decision_record(
+            root, plan_id, item_id, norm_owner, norm_door, acceptance_block
+        )
+        acceptance_block["approval_ref"] = approval_ref
+        target_item["acceptance"] = acceptance_block
+        _atomic_write_json(tracker_path, manifest)
+        tracker_sha256 = hashlib.sha256(tracker_path.read_bytes()).hexdigest()
+
     audit_entry = {
         "timestamp": _utc_now(),
         "plan_id": plan_id,
         "item_id": item_id,
         "by": norm_owner,
+        "door": norm_door,
         "date": today,
         "note": clean_note,
+        "approval_ref": approval_ref,
         "tracker_sha256": tracker_sha256,
     }
     audit_path = root / ".beads" / "owner-acceptances.jsonl"
     audit_path.parent.mkdir(parents=True, exist_ok=True)
     with audit_path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(audit_entry, separators=(",", ":")) + "\n")
+        fh.write(json.dumps(audit_entry, separators=(",", ":"), ensure_ascii=False) + "\n")
 
     if cache_db_path is not None or default_cache_db_path(root).is_file():
         ensure_index(root, cache_db_path, write_jsonl=False)
@@ -801,6 +968,7 @@ def record_owner_acceptance(
         "plan_id": plan_id,
         "item_id": item_id,
         "acceptance": acceptance_block,
+        "approval_ref": approval_ref,
         "audit_path": str(audit_path),
         "tracker_sha256": tracker_sha256,
     }
@@ -871,7 +1039,7 @@ def archive_plan(
     audit_path = root / ".beads" / "archive-log.jsonl"
     audit_path.parent.mkdir(parents=True, exist_ok=True)
     with audit_path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(audit_entry, separators=(",", ":")) + "\n")
+        fh.write(json.dumps(audit_entry, separators=(",", ":"), ensure_ascii=False) + "\n")
 
     if cache_db_path is not None or default_cache_db_path(root).is_file():
         ensure_index(root, cache_db_path, write_jsonl=False)

@@ -479,6 +479,9 @@ in {
           "/run/sudo/ts"
           "${dashboardRoot}/docs/development"
           "${dashboardRoot}/data"
+          "-${dashboardRoot}/.agents/plans"
+          "-${dashboardRoot}/.beads"
+          "-${dashboardRoot}/.agent/approvals/acceptance"
         ];
       };
       environment =
