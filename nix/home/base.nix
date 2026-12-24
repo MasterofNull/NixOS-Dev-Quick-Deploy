@@ -584,6 +584,26 @@ in {
     unset theme_dir
   '';
 
+  # Launchers only: new desktop entries; no COSMIC theme/wallpaper files touched.
+  xdg.desktopEntries = {
+    aq-agent-panel = {
+      name = "AQ-OS Agents & Models HUD";
+      comment = "Agent lanes, local model, health and host vitals";
+      exec = "cosmic-term -e ${repoPath}/scripts/ai/aq-agent-panel";
+      icon = "utilities-system-monitor";
+      terminal = false;
+      categories = ["System" "Monitor"];
+    };
+    aq-system-monitor = {
+      name = "AQ-OS System Monitor";
+      comment = "btop resource monitor";
+      exec = "cosmic-term -e btop";
+      icon = "utilities-system-monitor";
+      terminal = false;
+      categories = ["System" "Monitor"];
+    };
+  };
+
   # ---- Core user packages -------------------------------------------------
   home.packages = with pkgs; [
     zensical # S9 Owner User Manual
