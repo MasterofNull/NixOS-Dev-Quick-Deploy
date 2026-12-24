@@ -92,13 +92,15 @@
       "kind": "systemd_service",
       "active_callers": [
         "ai-stack/mcp-servers/shared/llm_config.py",
-        "ai-stack/mcp-servers/hybrid-coordinator/config.py"
+        "ai-stack/mcp-servers/hybrid-coordinator/config.py",
+        "scripts/ai/aq-commit-facts",
+        "scripts/ai/aq-triage"
       ],
-      "integrates_with": "local LLM inference routing (llama-cpp / switchboard) and OTel trace export (ai-otel-collector)",
+      "integrates_with": "dual-tier local LLM inference routing (local-fast llama-cpp-small-resident / local-default llama-cpp / switchboard) and OTel trace export (ai-otel-collector)",
       "live_traffic_proof": {
         "signal_type": "api_live_payload",
         "command_or_endpoint": "GET http://127.0.0.1:4000/v1/models and POST http://127.0.0.1:4000/v1/chat/completions",
-        "expected_non_zero_evidence": "HTTP 200 model list including local-default/qwen (or HTTP 401 auth challenge when master key omitted) and non-empty chat completion JSON with W3C traceparent propagation"
+        "expected_non_zero_evidence": "HTTP 200 model list including local-fast and local-default/qwen (or HTTP 401 auth challenge when master key omitted) and non-empty chat completion JSON with W3C traceparent propagation"
       },
       "traffic_state": "ACTIVE_TRAFFIC"
     }

@@ -2585,7 +2585,8 @@
         "scripts/testing/test-top10-inference-research.py",
         "scripts/testing/test-topic-drift.py",
         "scripts/testing/test-wave4c-security.py",
-        "scripts/testing/test-wave4d-frontier.py"
+        "scripts/testing/test-wave4d-frontier.py",
+        "scripts/testing/test-local-model-perf-and-routing.py"
       ],
       "needs": [
         "python3",
@@ -2688,6 +2689,7 @@
         "scripts/testing/test-vscodium-gpu-mitigation.py",
         "scripts/testing/test-wave4c-security.py",
         "scripts/testing/test-wave4d-frontier.py",
+        "scripts/testing/test-local-model-perf-and-routing.py",
         "scripts/testing/test-workflow-automation.py",
         "scripts/testing/test-workflow-blueprints.py",
         "scripts/testing/test-workflow-deviation-c1a.py",

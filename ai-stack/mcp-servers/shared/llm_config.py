@@ -94,6 +94,20 @@ def persona_micro() -> str:
     return PERSONA_MICRO_TEMPLATE.format(model=os.environ.get("AI_LOCAL_MODEL_ID") or "local")
 
 
+def canonical_system_prefix() -> str:
+    """Return the exact default system prefix injected by build_llama_payload().
+
+    Used by aq-llama-warm so the warmed/persisted KV slot matches the prefix
+    sent by real local callers (Fable-parity + Simurg persona blocks).
+    """
+    blocks: list[str] = []
+    if os.environ.get("FABLE_PARITY", "1") != "0":
+        blocks.append(FABLE_PARITY_SYSTEM_PROMPT)
+    if os.environ.get("PERSONA", "1") != "0":
+        blocks.append(persona_micro())
+    return "\n\n".join(blocks)
+
+
 def _append_system_block(messages: list, block: str, marker: str) -> list:
     """Append block to the first system message (or add one); idempotent on marker.
 
@@ -487,6 +501,170 @@ def _default_llama_url() -> str:
         or os.environ.get("LLAMA_CPP_BASE_URL")
         or f"http://127.0.0.1:{port}"
     ).strip().rstrip("/")
+
+
+def _default_small_resident_url() -> str:
+    port = os.environ.get("SMALL_RESIDENT_PORT", "8083").strip() or "8083"
+    return (
+        os.environ.get("SMALL_RESIDENT_URL")
+        or os.environ.get("LLAMA_SMALL_RESIDENT_URL")
+        or f"http://127.0.0.1:{port}"
+    ).strip().rstrip("/")
+
+
+_LITELLM_DEFAULT_KEY_PATHS = (
+    "/run/secrets/litellm_master_key",
+    "/var/lib/ai-litellm/master.key",
+)
+
+
+def _load_litellm_api_key(
+    api_key: str | None = None,
+    *,
+    key_file: str | None = None,
+) -> str:
+    """Resolve LiteLLM bearer key from explicit arg, env, or secret file without hardcoding."""
+    if api_key and api_key.strip():
+        return api_key.strip()
+    for env_name in ("LITELLM_API_KEY", "LITELLM_MASTER_KEY"):
+        val = (os.environ.get(env_name) or "").strip()
+        if val:
+            return val
+    candidates: list[str] = []
+    if key_file:
+        candidates.append(key_file)
+    env_key_file = (os.environ.get("LITELLM_KEY_FILE") or "").strip()
+    if env_key_file:
+        candidates.append(env_key_file)
+    candidates.extend(_LITELLM_DEFAULT_KEY_PATHS)
+    for path in candidates:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                secret = fh.read().strip()
+            if secret:
+                return secret
+        except OSError:
+            continue
+    return ""
+
+
+def build_litellm_headers(
+    api_key: str | None = None,
+    *,
+    key_file: str | None = None,
+    trace_id: str | None = None,
+    parent_id: str | None = None,
+    caller: str | None = None,
+    extra_headers: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Build LiteLLM request headers with W3C traceparent and optional Bearer auth.
+
+    Loads the master key from ``api_key``, ``LITELLM_API_KEY`` / ``LITELLM_MASTER_KEY``,
+    or ``/run/secrets/litellm_master_key`` (then ``/var/lib/ai-litellm/master.key``).
+    Never hardcodes secrets.
+    """
+    headers = build_trace_headers(
+        trace_id=trace_id,
+        parent_id=parent_id,
+        caller=caller,
+        extra_headers=extra_headers,
+    )
+    headers.setdefault("Content-Type", "application/json")
+    resolved_key = _load_litellm_api_key(api_key=api_key, key_file=key_file)
+    if resolved_key:
+        headers["Authorization"] = f"Bearer {resolved_key}"
+    return headers
+
+
+def resolve_local_tier(
+    tier: str = "fast",
+    *,
+    use_litellm: bool | None = None,
+    litellm_url: str | None = None,
+    small_resident_url: str | None = None,
+    llama_url: str | None = None,
+    api_key: str | None = None,
+    key_file: str | None = None,
+    check_reachable: bool = True,
+    timeout: float = 0.5,
+    caller: str | None = None,
+) -> dict[str, Any]:
+    """Resolve dual-tier local LLM routing (``fast`` vs ``deep``).
+
+    - ``fast``: targets ``local-fast`` (``llama-cpp-small-resident``, CPU-resident 1.5B)
+      for sub-second triage, classification, and commit-fact extraction, with graceful
+      fallback to ``local-default`` (``llama-cpp``) when small-resident is unavailable.
+    - ``deep`` (alias ``default``): targets ``local-default`` (``llama-cpp``, 35B MoE)
+      for deeper local synthesis and reasoning.
+
+    Prefers LiteLLM when enabled/reachable AND a master key is available (avoiding 401),
+    otherwise falls back cleanly to the direct loopback llama.cpp tier endpoint.
+    """
+    normalized = (tier or "").strip().lower()
+    if normalized in ("fast", "small", "small-resident"):
+        canonical_tier = "fast"
+        litellm_model = "local-fast"
+    elif normalized in ("deep", "default", "primary"):
+        canonical_tier = "deep"
+        litellm_model = "local-default"
+    else:
+        raise ValueError(f"Unsupported local tier: {tier!r} (expected 'fast' or 'deep')")
+
+    deep_direct = (llama_url or _default_llama_url()).strip().rstrip("/")
+    fast_direct = (small_resident_url or _default_small_resident_url()).strip().rstrip("/")
+    headers = build_litellm_headers(api_key=api_key, key_file=key_file, caller=caller)
+    has_litellm_auth = "Authorization" in headers
+
+    # Route through LiteLLM when explicitly requested or auto-detected with auth key.
+    candidate_litellm = (litellm_url or _default_litellm_url()).strip().rstrip("/")
+    if use_litellm is True or (use_litellm is None and has_litellm_auth):
+        resolved_ep = resolve_llm_endpoint(
+            use_litellm=True,
+            litellm_url=candidate_litellm,
+            llama_url=deep_direct,
+            check_reachable=check_reachable,
+            timeout=timeout,
+        )
+        if resolved_ep == candidate_litellm:
+            return {
+                "tier": canonical_tier,
+                "base_url": candidate_litellm,
+                "model": litellm_model,
+                "via_litellm": True,
+                "fallback_used": False,
+                "headers": headers,
+            }
+
+    # Direct loopback tier routing (strip Bearer token when talking directly to llama.cpp).
+    direct_headers = build_trace_headers(caller=caller, extra_headers={"Content-Type": "application/json"})
+    if canonical_tier == "fast":
+        if not check_reachable or _is_endpoint_reachable(fast_direct, timeout=timeout):
+            return {
+                "tier": "fast",
+                "base_url": fast_direct,
+                "model": "local-fast",
+                "via_litellm": False,
+                "fallback_used": False,
+                "headers": direct_headers,
+            }
+        # Graceful fallback to primary llama-cpp tier if small-resident is down.
+        return {
+            "tier": "fast",
+            "base_url": deep_direct,
+            "model": "local-default",
+            "via_litellm": False,
+            "fallback_used": True,
+            "headers": direct_headers,
+        }
+
+    return {
+        "tier": "deep",
+        "base_url": deep_direct,
+        "model": "local-default",
+        "via_litellm": False,
+        "fallback_used": False,
+        "headers": direct_headers,
+    }
 
 
 def _is_endpoint_reachable(url: str, timeout: float = 0.5) -> bool:
