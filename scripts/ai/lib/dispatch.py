@@ -1612,6 +1612,50 @@ def _log_context_assembly(output_file: Path, assembled) -> None:
         pass
 
 
+def build_causal_packet_prompt(
+    task: str,
+    files: list[str] | None = None,
+    *,
+    max_tokens: int = 1200,
+) -> str:
+    """Build a strictly token-bounded causal context packet prompt prefix.
+
+    Fails open to '' when causal_context is unavailable or an error occurs so
+    subagent dispatch is never blocked.
+    """
+    try:
+        import causal_context as _causal_context  # type: ignore
+        return _causal_context.build_causal_packet_prompt(
+            task,
+            files,
+            max_tokens=max_tokens,
+            repo_root=_REPO_ROOT,
+        )
+    except Exception:
+        return ""
+
+
+def _apply_causal_context_packet(prompt: str) -> str:
+    """Opt-in causal context prefix enrichment for subagent dispatches.
+
+    Enabled when AQ_CAUSAL_CONTEXT_PACKET=1. Fails open on any error.
+    """
+    if os.environ.get("AQ_CAUSAL_CONTEXT_PACKET", "0") != "1":
+        return prompt
+    if "<causal-context-packet>" in prompt:
+        return prompt
+    with contextlib.suppress(Exception):
+        candidates = re.findall(r"(?<![/\w.-])([a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)+)", prompt)
+        repo_files = [
+            c for c in dict.fromkeys(candidates)
+            if not c.startswith("..") and (_REPO_ROOT / c).is_file()
+        ][:6]
+        prefix = build_causal_packet_prompt(prompt[:400], files=repo_files, max_tokens=1200)
+        if prefix:
+            return prefix + "\n\n" + prompt
+    return prompt
+
+
 def _apply_context_assembler(prompt: str, task_id: str, output_file: Path) -> str:
     """Prepend front-loaded prior-knowledge context to `prompt` for local
     inference modes (direct/agent). Returns `prompt` unchanged on any error,
@@ -1903,6 +1947,7 @@ def dispatch_task(
     # context). Kill switch: AQ_CONTEXT_ASSEMBLER=0.
     if config.mode in ("direct", "agent"):
         prompt = _apply_context_assembler(prompt, task_id, output_file)
+        prompt = _apply_causal_context_packet(prompt)
 
     # Embedded-assist pre-context for direct/coding tasks.
     # Prefers LiteLLM when reachable and falls back transparently to switchboard.

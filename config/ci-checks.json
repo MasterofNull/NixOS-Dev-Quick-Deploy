@@ -1307,7 +1307,13 @@
       "id": "tests-context",
       "cmd": "scripts/testing/run-test-group.py tests-context",
       "paths": [
+        "scripts/ai/aq-context-packet",
+        "scripts/ai/lib/causal_context.py",
+        "scripts/ai/lib/dispatch.py",
+        "scripts/ai/aq-workspace",
+        "dashboard/backend/api/routes/observability.py",
         "scripts/testing/run-test-group.py",
+        "scripts/testing/test-causal-context-packet.py",
         "scripts/testing/test-context-assembler.py",
         "scripts/testing/test-context-boundary.py",
         "scripts/testing/test-context-cache.py",
@@ -1329,6 +1335,7 @@
       ],
       "ci_workflow": ".github/workflows/test.yml#syntax",
       "tests": [
+        "scripts/testing/test-causal-context-packet.py",
         "scripts/testing/test-context-assembler.py",
         "scripts/testing/test-context-boundary.py",
         "scripts/testing/test-context-cache.py",

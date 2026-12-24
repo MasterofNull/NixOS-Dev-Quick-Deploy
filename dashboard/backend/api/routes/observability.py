@@ -14,7 +14,9 @@ from datetime import datetime, timezone
 import json
 import logging
 import os
+from pathlib import Path
 import re
+import sys
 import time
 from typing import Any, Dict, List, Optional
 from urllib.error import HTTPError, URLError
@@ -819,3 +821,52 @@ async def get_live_workflow_traces() -> Dict[str, Any]:
         "runs": runs,
         "error": trace_error,
     }
+
+
+def _load_causal_context_module():
+    repo_root = Path(__file__).resolve().parents[4]
+    lib_dir = repo_root / "scripts" / "ai" / "lib"
+    if str(lib_dir) not in sys.path:
+        sys.path.insert(0, str(lib_dir))
+    import causal_context  # type: ignore
+
+    return causal_context, repo_root
+
+
+@router.get("/observability/causal-packet")
+async def get_causal_context_packet(
+    task: str = Query(..., min_length=1, max_length=1000, description="Task description"),
+    files: Optional[str] = Query(
+        default=None,
+        max_length=2000,
+        description="Comma-separated repo-relative file paths",
+    ),
+    max_tokens: int = Query(default=2000, ge=64, le=2000),
+) -> Dict[str, Any]:
+    """Build a strictly token-bounded Unified Causal Context Packet (read-only)."""
+    raw_files: List[str] = [p.strip() for p in files.split(",") if p.strip()] if files else []
+    try:
+        causal_context, repo_root = _load_causal_context_module()
+        # Validate file paths before running packet assembly so traversal returns 400
+        validated_files = causal_context.validate_repo_files(raw_files, repo_root)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail="Invalid file path parameter") from err
+    except Exception as err:
+        logger.exception("Failed to initialize causal context module")
+        raise HTTPException(status_code=500, detail="Causal context service unavailable") from err
+
+    try:
+        packet = await asyncio.to_thread(
+            causal_context.build_causal_context_packet,
+            task,
+            validated_files,
+            max_tokens=max_tokens,
+            repo_root=repo_root,
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail="Invalid causal context request") from err
+    except Exception as err:
+        logger.exception("Failed to assemble causal context packet")
+        raise HTTPException(status_code=500, detail="Failed to assemble causal context packet") from err
+
+    return packet

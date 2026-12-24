@@ -130,6 +130,8 @@
       mkdir -p "$out/bin/lib"
       install -m 0755 ${../../../scripts/ai/aq-dev-tracker} "$out/bin/aq-dev-tracker"
       install -m 0644 ${../../../scripts/ai/lib/dev_tracker.py} "$out/bin/lib/dev_tracker.py"
+      install -m 0755 ${../../../scripts/ai/aq-context-packet} "$out/bin/aq-context-packet"
+      install -m 0644 ${../../../scripts/ai/lib/causal_context.py} "$out/bin/lib/causal_context.py"
     '';
   };
 in {
