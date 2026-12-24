@@ -61,18 +61,26 @@ in {
   config = lib.mkIf cfg.enable {
     # Kernel auditd watch on the honey-token canary vault: any read/write/exec/attr
     # access emits an immediate audit event tagged with key `aq_canary_trip`.
+    # Ordered after systemd-tmpfiles-setup.service and placed last via lib.mkAfter
+    # so a missing canary directory on first boot cannot block earlier audit rules.
     security.auditd.enable = lib.mkDefault true;
     security.audit.enable = lib.mkDefault true;
-    security.audit.rules = [
+    security.audit.rules = lib.mkAfter [
       "-w ${cfg.canaryDir} -p rwxa -k aq_canary_trip"
     ];
+    systemd.services.audit-rules-nixos = {
+      after = ["systemd-tmpfiles-setup.service"];
+      wants = ["systemd-tmpfiles-setup.service"];
+    };
 
-    # Declarative decoy honey-token vault (clearly marked non-functional decoys)
+    # Declarative decoy honey-token vault (clearly marked non-functional decoys).
+    # Mode 0755/0644 lets unprivileged processes reach the decoy files and trip
+    # the kernel auditd watch rather than getting EACCES on the parent directory.
     systemd.tmpfiles.rules = [
-      "d ${cfg.canaryDir} 0750 root root -"
-      "f ${cfg.canaryDir}/aws_prod_credentials.decoy 0640 root root - [default]\\n# CANARY-DECOY-DO-NOT-USE\\naws_access_key_id = DECOY_CANARY_KEY_000000\\n"
-      "f ${cfg.canaryDir}/stripe_live_key.decoy 0640 root root - # CANARY-DECOY-DO-NOT-USE\\nSTRIPE_DECOY_TOKEN=decoy_canary_placeholder_0000\\n"
-      "f ${cfg.canaryDir}/env_production.decoy 0640 root root - # CANARY-DECOY-DO-NOT-USE\\nDATABASE_URL=postgres://decoy:canary@127.0.0.1:5432/decoy\\n"
+      "d ${cfg.canaryDir} 0755 root root -"
+      "f ${cfg.canaryDir}/aws_prod_credentials.decoy 0644 root root - [default]\\n# CANARY-DECOY-DO-NOT-USE\\naws_access_key_id = DECOY_CANARY_KEY_000000\\n"
+      "f ${cfg.canaryDir}/stripe_live_key.decoy 0644 root root - # CANARY-DECOY-DO-NOT-USE\\nSTRIPE_DECOY_TOKEN=decoy_canary_placeholder_0000\\n"
+      "f ${cfg.canaryDir}/env_production.decoy 0644 root root - # CANARY-DECOY-DO-NOT-USE\\nDATABASE_URL=postgres://decoy:canary@127.0.0.1:5432/decoy\\n"
     ];
 
     # Sandboxed endlessh-go SSH tarpit with Prometheus metrics on loopback

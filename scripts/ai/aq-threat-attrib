@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import ipaddress
 import json
 import os
@@ -87,6 +88,43 @@ class _SafeRDAPRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def _parse_tarpit_metrics(body: str) -> dict:
+    """Parse endlessh-go Prometheus text metrics (handles spaces inside label values)."""
+    opened_total = 0
+    closed_total = 0
+    trapped_seconds = 0.0
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        metric_name = line.split("{", 1)[0].split(None, 1)[0]
+        # Prometheus text format puts optional timestamp after value; value is parts[-1]
+        # unless a trailing integer timestamp is present after the metric/labels block.
+        after_labels = line.rsplit("}", 1)[-1].strip() if "}" in line else line.split(None, 1)[1].strip()
+        val_tokens = after_labels.split()
+        if not val_tokens:
+            continue
+        try:
+            val = float(val_tokens[0])
+        except ValueError:
+            continue
+        if metric_name == "endlessh_client_open_count_total":
+            opened_total += int(val)
+        elif metric_name == "endlessh_client_closed_count_total":
+            closed_total += int(val)
+        elif metric_name == "endlessh_trapped_time_seconds_total":
+            trapped_seconds += val
+    return {
+        "open_clients": max(0, opened_total - closed_total),
+        "total_connections": opened_total,
+        "closed_connections": closed_total,
+        "trapped_seconds_total": round(trapped_seconds, 2),
+    }
+
+
 def _fetch_tarpit_metrics(url: str) -> dict:
     """Fetch loopback endlessh-go Prometheus metrics without failing on offline service."""
     _validate_loopback_url(url)
@@ -95,6 +133,7 @@ def _fetch_tarpit_metrics(url: str) -> dict:
         "metrics_url": url,
         "open_clients": 0,
         "total_connections": 0,
+        "closed_connections": 0,
         "trapped_seconds_total": 0.0,
     }
     try:
@@ -103,37 +142,43 @@ def _fetch_tarpit_metrics(url: str) -> dict:
         with opener.open(req, timeout=2.0) as resp:
             body = resp.read(262144).decode("utf-8", errors="replace")
         out["reachable"] = True
-        for line in body.splitlines():
-            if line.startswith("#") or not line.strip():
-                continue
-            parts = line.split()
-            if len(parts) < 2:
-                continue
-            metric, raw_val = parts[0], parts[1]
-            try:
-                val = float(raw_val)
-            except ValueError:
-                continue
-            if metric.startswith("endlessh_client_open_count_total"):
-                out["total_connections"] += int(val)
-            elif metric.startswith("endlessh_client_open_count"):
-                out["open_clients"] += int(val)
-            elif metric.startswith("endlessh_trapped_time_seconds_total"):
-                out["trapped_seconds_total"] += round(val, 2)
+        out.update(_parse_tarpit_metrics(body))
     except Exception:
         pass
     return out
 
 
+def _read_canary_trips() -> tuple[int | None, bool]:
+    """Query auditd for aq_canary_trip events; return (trip_count_or_None, readable)."""
+    if not shutil.which("ausearch"):
+        return None, False
+    try:
+        res = subprocess.run(
+            ["ausearch", "-k", "aq_canary_trip", "--raw"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except Exception:
+        return None, False
+    if res.returncode == 0:
+        trips = sum(1 for line in res.stdout.splitlines() if line.startswith("type=SYSCALL "))
+        return trips, True
+    if res.returncode == 1 and "no matches" in (res.stderr or "").lower():
+        return 0, True
+    return None, False
+
+
 def _canary_status(canary_dir: Path) -> dict:
-    """Check honey-token vault directory and auditd watch rule presence."""
+    """Check honey-token vault directory, auditd watch service, and aq_canary_trip events."""
     exists = canary_dir.is_dir()
     decoys: list[str] = []
     if exists:
         try:
             decoys = sorted(p.name for p in canary_dir.iterdir() if p.is_file())
         except PermissionError:
-            decoys = ["<root-only-0750>"]
+            decoys = ["<root-only>"]
     audit_active = False
     if shutil.which("systemctl"):
         try:
@@ -147,12 +192,15 @@ def _canary_status(canary_dir: Path) -> dict:
             audit_active = res.stdout.strip() == "active"
         except Exception:
             pass
+    canary_trips, audit_readable = _read_canary_trips()
     return {
         "canary_dir": str(canary_dir),
         "vault_present": exists,
         "decoy_count": len(decoys),
         "decoys": decoys,
         "auditd_active": audit_active,
+        "canary_trips": canary_trips,
+        "canary_audit_readable": audit_readable,
     }
 
 
@@ -192,11 +240,13 @@ def cmd_status(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         print(json.dumps(payload, indent=2))
     else:
+        trips_label = canary["canary_trips"] if canary["canary_audit_readable"] else "unreadable"
         print(
             f"[aq-threat-attrib] tarpit={tarpit['reachable']} "
             f"(open={tarpit['open_clients']} total={tarpit['total_connections']} "
             f"trapped_s={tarpit['trapped_seconds_total']}) "
-            f"canary={canary['vault_present']} (decoys={canary['decoy_count']} auditd={canary['auditd_active']}) "
+            f"canary={canary['vault_present']} (decoys={canary['decoy_count']} "
+            f"auditd={canary['auditd_active']} trips={trips_label}) "
             f"crowdsec={cs['crowdsec_active']}"
         )
     return 0
@@ -285,7 +335,7 @@ def _lookup_ip(ip_str: str) -> dict:
             "abuse_contacts": abuse_contacts,
             "other_contacts": other_contacts,
         }
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError, http.client.HTTPException) as exc:
         return {
             "ip": str(ip_obj),
             "routable": True,
@@ -314,6 +364,15 @@ def cmd_lookup(args: argparse.Namespace) -> int:
     return 0
 
 
+def _sanitize_markdown_inline(value: object, fallback: str = "unknown") -> str:
+    """Collapse newlines and strip markdown control characters from untrusted RDAP strings."""
+    if not isinstance(value, str):
+        return fallback
+    cleaned = re.sub(r"[\r\n\t`*_<>|\[\]]+", " ", value).strip()
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    return cleaned[:160] if cleaned else fallback
+
+
 def cmd_draft_report(args: argparse.Namespace) -> int:
     """Draft an RFC-style abuse report for explicit owner review and manual submission."""
     try:
@@ -330,11 +389,13 @@ def cmd_draft_report(args: argparse.Namespace) -> int:
         else "<OPERATOR_EVIDENCE_REQUIRED>"
     )
     other_line = f"- **Other RDAP Contacts (non-abuse role):** {other}\n" if other else ""
+    net_name = _sanitize_markdown_inline(info.get("network_name"))
+    handle = _sanitize_markdown_inline(info.get("handle"))
     draft = (
         f"# Abuse Report Draft (OWNER REVIEW REQUIRED — NOT AUTO-SENT)\n\n"
         f"- **Generated (UTC):** {now}\n"
         f"- **Source IP:** `{info['ip']}` ({info['classification']})\n"
-        f"- **Network / Handle:** {info.get('network_name') or 'unknown'} / {info.get('handle') or 'unknown'}\n"
+        f"- **Network / Handle:** {net_name} / {handle}\n"
         f"- **Abuse Contacts (RDAP `abuse` role):** {contacts}\n"
         f"{other_line}\n"
         f"## Observed Activity / Evidence\n\n"
