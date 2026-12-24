@@ -94,6 +94,20 @@ def persona_micro() -> str:
     return PERSONA_MICRO_TEMPLATE.format(model=os.environ.get("AI_LOCAL_MODEL_ID") or "local")
 
 
+def canonical_system_prefix() -> str:
+    """Return the exact default system prefix injected by build_llama_payload().
+
+    Used by aq-llama-warm so the warmed/persisted KV slot matches the prefix
+    sent by real local callers (Fable-parity + Simurg persona blocks).
+    """
+    blocks: list[str] = []
+    if os.environ.get("FABLE_PARITY", "1") != "0":
+        blocks.append(FABLE_PARITY_SYSTEM_PROMPT)
+    if os.environ.get("PERSONA", "1") != "0":
+        blocks.append(persona_micro())
+    return "\n\n".join(blocks)
+
+
 def _append_system_block(messages: list, block: str, marker: str) -> list:
     """Append block to the first system message (or add one); idempotent on marker.
 

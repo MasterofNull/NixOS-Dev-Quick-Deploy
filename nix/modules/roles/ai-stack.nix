@@ -1544,7 +1544,7 @@ in {
           ProtectHome = "read-only";
           IPAddressDeny = "any";
           IPAddressAllow = "localhost";
-          ExecStart = "${pkgs.python3}/bin/python3 ${../../../scripts/ai/aq-llama-warm} --json";
+          ExecStart = "${pkgs.python3}/bin/python3 ${../../../scripts/ai/aq-llama-warm} --restore-first --json";
         };
       };
 

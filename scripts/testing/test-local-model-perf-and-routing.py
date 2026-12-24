@@ -21,6 +21,7 @@ sys.path.insert(0, str(REPO_ROOT / "ai-stack" / "mcp-servers"))
 from shared.llm_config import (
     build_litellm_headers,
     build_llama_payload,
+    canonical_system_prefix,
     resolve_local_tier,
 )
 
@@ -121,6 +122,19 @@ class TestLocalModelPerfAndRouting(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve_local_tier("invalid-tier")
 
+    def test_aq_llama_warm_prefix_matches_real_callers(self) -> None:
+        mod = _load_aq_llama_warm()
+        warm_payload = mod.build_warmup_payload(max_tokens=1)
+        real_payload = build_llama_payload(
+            [{"role": "user", "content": "Hello"}],
+            max_tokens=256,
+            task_type="code",
+        )
+        self.assertEqual(warm_payload["messages"][0]["role"], "system")
+        self.assertEqual(real_payload["messages"][0]["role"], "system")
+        self.assertEqual(warm_payload["messages"][0]["content"], canonical_system_prefix())
+        self.assertEqual(warm_payload["messages"][0]["content"], real_payload["messages"][0]["content"])
+
     def test_aq_llama_warm_dry_run_cli(self) -> None:
         proc = subprocess.run(
             [sys.executable, str(REPO_ROOT / "scripts" / "ai" / "aq-llama-warm"), "--dry-run", "--bench", "--json"],
@@ -201,6 +215,21 @@ class TestLocalModelPerfAndRouting(unittest.TestCase):
             for path, body in calls:
                 if path == "/v1/chat/completions":
                     self.assertIs(body["chat_template_kwargs"]["enable_thinking"], False)
+            # Also verify --restore-first restores saved slot without re-warming
+            calls.clear()
+            out_restore = mod.run_warm(
+                base_url=f"http://127.0.0.1:{port}",
+                slot=0,
+                filename="ouros-system-prefix.bin",
+                do_restore=False,
+                restore_first=True,
+                do_bench=False,
+                dry_run=False,
+                timeout=5.0,
+            )
+            self.assertTrue(out_restore["kv_restored"])
+            self.assertEqual(out_restore["restore_tokens"], 64)
+            self.assertEqual([p for p, _ in calls], ["/slots/0?action=restore"])
         finally:
             server.shutdown()
             server.server_close()
@@ -208,7 +237,9 @@ class TestLocalModelPerfAndRouting(unittest.TestCase):
     def test_nix_config_assertions(self) -> None:
         litellm_nix = (REPO_ROOT / "nix" / "modules" / "services" / "litellm.nix").read_text(encoding="utf-8")
         self.assertIn('model_name = "local-fast";', litellm_nix)
+        self.assertIn("config.mySystem.aiStack.smallResident.enable", litellm_nix)
         self.assertIn("config.mySystem.aiStack.smallResident.port", litellm_nix)
+        self.assertIn('{"local-fast" = ["local-default"];}', litellm_nix)
         self.assertIn('model_name = "local-default";', litellm_nix)
 
         ai_stack_nix = (REPO_ROOT / "nix" / "modules" / "roles" / "ai-stack.nix").read_text(encoding="utf-8")

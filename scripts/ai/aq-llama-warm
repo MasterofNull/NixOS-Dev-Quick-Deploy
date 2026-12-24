@@ -49,18 +49,27 @@ for _candidate in (
 
 try:
     from shared.llm_config import (  # type: ignore[import-not-found]
-        FABLE_PARITY_SYSTEM_PROMPT,
         build_llama_payload,
         build_trace_headers,
+        canonical_system_prefix,
     )
 except ImportError:
-    FABLE_PARITY_SYSTEM_PROMPT = (
+    _FALLBACK_PARITY = (
         "Behavior: lead with the outcome; final answer self-contained. "
         "Act, don't ask, for reversible in-scope work. "
         "Never end on a plan — do it or name the blocker. "
         "Verify evidence before any state change. "
         "Report failures honestly with output; state verified work plainly."
     )
+
+    def canonical_system_prefix() -> str:
+        model = os.environ.get("AI_LOCAL_MODEL_ID") or "local"
+        persona = (
+            f"Identity: you are Simurg@local/{model}, one instance of the Simurg collective persona: "
+            "grounded, candid and kind, skeptical of your own output; say unknown when unknown. "
+            "Never review or accept your own work."
+        )
+        return f"{_FALLBACK_PARITY}\n\n{persona}"
 
     def build_llama_payload(
         messages: list[dict[str, str]],
@@ -89,10 +98,6 @@ except ImportError:
         return {"X-Ouros-Caller": caller or "aq-llama-warm"}
 
 
-OUROS_WARMUP_SYSTEM_PROMPT = (
-    "You are the Ouros local NixOS AI harness assistant. "
-    + FABLE_PARITY_SYSTEM_PROMPT
-)
 DEFAULT_FILENAME = "ouros-system-prefix.bin"
 
 
@@ -113,9 +118,9 @@ def _sanitize_filename(filename: str) -> str:
 
 
 def build_warmup_payload(*, max_tokens: int = 1, user_prompt: str = "Ready.") -> dict[str, Any]:
-    """Build canonical 1-token warmup payload via shared.llm_config SSOT."""
+    """Build canonical 1-token warmup payload matching real build_llama_payload() callers."""
     messages = [
-        {"role": "system", "content": OUROS_WARMUP_SYSTEM_PROMPT},
+        {"role": "system", "content": canonical_system_prefix()},
         {"role": "user", "content": user_prompt},
     ]
     return build_llama_payload(
@@ -151,6 +156,7 @@ def run_warm(
     slot: int,
     filename: str,
     do_restore: bool,
+    restore_first: bool = False,
     do_bench: bool,
     dry_run: bool,
     timeout: float,
@@ -175,13 +181,15 @@ def run_warm(
         "cache_n": 0,
         "kv_saved": False,
         "kv_restored": False,
+        "saved_tokens": 0,
+        "restore_tokens": 0,
     }
 
     if dry_run:
         result["planned"] = {
             "chat_url": chat_url,
             "save_url": save_url,
-            "restore_url": restore_url if do_restore else None,
+            "restore_url": restore_url if (do_restore or restore_first) else None,
             "warmup_payload": warmup_payload,
             "bench_payload": bench_payload if do_bench else None,
         }
@@ -189,10 +197,19 @@ def run_warm(
 
     if do_restore:
         restore_resp = _post_json(restore_url, {"filename": safe_name}, timeout=timeout)
-        result["kv_restored"] = True
-        result["restore_tokens"] = int(restore_resp.get("n_restored") or 0)
+        restored_n = int(restore_resp.get("n_restored") or 0)
+        result["restore_tokens"] = restored_n
+        result["kv_restored"] = restored_n > 0
+    elif restore_first:
+        try:
+            restore_resp = _post_json(restore_url, {"filename": safe_name}, timeout=timeout)
+            restored_n = int(restore_resp.get("n_restored") or 0)
+            result["restore_tokens"] = restored_n
+            result["kv_restored"] = restored_n > 0
+        except (urllib.error.URLError, OSError, json.JSONDecodeError):
+            result["kv_restored"] = False
 
-    if not do_restore or do_bench:
+    if not result["kv_restored"] and not do_restore:
         warm_resp = _post_json(chat_url, warmup_payload, timeout=timeout)
         p_tps, g_tps, cache_n = _extract_timings(warm_resp)
         result["prompt_tps"] = p_tps
@@ -200,8 +217,9 @@ def run_warm(
         result["cache_n"] = cache_n
 
         save_resp = _post_json(save_url, {"filename": safe_name}, timeout=timeout)
-        result["kv_saved"] = True
-        result["saved_tokens"] = int(save_resp.get("n_saved") or 0)
+        saved_n = int(save_resp.get("n_saved") or 0)
+        result["saved_tokens"] = saved_n
+        result["kv_saved"] = saved_n > 0
 
     if do_bench:
         bench_resp = _post_json(chat_url, bench_payload, timeout=timeout)
@@ -225,7 +243,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_FILENAME,
         help=f"KV cache filename under --slot-save-path (default: {DEFAULT_FILENAME})",
     )
-    parser.add_argument("--restore", action="store_true", help="Restore saved KV slot instead of fresh warm+save")
+    parser.add_argument("--restore", action="store_true", help="Restore saved KV slot only (fails if absent)")
+    parser.add_argument(
+        "--restore-first",
+        action="store_true",
+        help="Try restoring saved KV slot at startup; fall back to warm+save if absent",
+    )
     parser.add_argument("--bench", action="store_true", help="Run a short post-warm benchmark probe")
     parser.add_argument("--dry-run", action="store_true", help="Print planned payload/endpoints without HTTP calls")
     parser.add_argument("--timeout", type=float, default=120.0, help="HTTP timeout in seconds (default: 120)")
@@ -241,6 +264,7 @@ def main(argv: list[str] | None = None) -> int:
             slot=args.slot,
             filename=args.filename,
             do_restore=args.restore,
+            restore_first=args.restore_first,
             do_bench=args.bench,
             dry_run=args.dry_run,
             timeout=args.timeout,
