@@ -325,6 +325,41 @@ class TestHealthSpiderAutoResolveReconciler(unittest.TestCase):
         self.assertEqual(state, "unknown")
         self.assertEqual(anomalies, [])
 
+    def test_service_down_alert_resolves_after_three_healthy_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            streaks_file = Path(td) / "streaks.json"
+            pending = [
+                {
+                    "id": "svc-down-1",
+                    "source": "health-spider",
+                    "severity": "critical",
+                    "autonomy_boundary": "human_gate",
+                    "title": "Service ai-aidb.service is DOWN in zone aidb",
+                    "status": "pending",
+                }
+            ]
+            resolved_calls: list[tuple] = []
+            for idx in range(3):
+                res = self.spider.reconcile_resolved_alerts(
+                    ["HTTP Failure in zone aidb", "is DOWN in zone aidb"],
+                    streaks_path=streaks_file,
+                    pending_alerts=pending,
+                    resolve_fn=lambda aid, st, resolved_by="", note="": (resolved_calls.append((aid, note)) or True),
+                    nats_publish_fn=lambda *a, **k: True,
+                )
+                if idx < 2:
+                    self.assertEqual(res, [])
+                else:
+                    self.assertEqual(len(res), 1)
+                    self.assertEqual(res[0]["alert_id"], "svc-down-1")
+            self.assertEqual(len(resolved_calls), 1)
+
+    def test_llm_speed_probe_state_returns_unknown_without_fresh_data(self) -> None:
+        with mock.patch.object(self.spider, "_first_existing", return_value=None):
+            state, anomalies = self.spider._llm_speed_probe_state()
+        self.assertEqual(state, "unknown")
+        self.assertEqual(anomalies, [])
+
 
 class TestSemgrepSilent200Guard(unittest.TestCase):
     def test_semgrep_rule_exists_and_validates(self) -> None:

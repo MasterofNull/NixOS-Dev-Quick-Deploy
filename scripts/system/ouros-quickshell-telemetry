@@ -31,7 +31,11 @@ DEFAULT_REPO = Path(
 )
 WEATHER_CACHE = Path("/tmp/ouros-weather-waybar.json")
 CPU_STATE_FILE = Path("/tmp/ouros-qs-cpu-prev.json")
-SYSTEM_JOURNAL_CACHE_FILE = Path("/tmp/ouros-qs-sysjnl-cache.json")
+SYSTEM_JOURNAL_CACHE_FILE = (
+    Path(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")))
+    / "ouros"
+    / "sysjnl-cache.json"
+)
 SYSTEM_JOURNAL_CACHE_TTL_S = 30.0
 DEFENSE_STATUS_FILE = Path("/var/lib/aq-active-defense/status.json")
 ATTENTION_MIRROR_FILE = Path("/var/lib/ai-stack/hybrid/telemetry/attention-snapshot.json")
@@ -1776,6 +1780,14 @@ def _collect_system_journal_notifications() -> list[dict[str, Any]]:
     except Exception:
         return []
     if rc != 0:
+        # Cache empty result briefly on timeout/error so slow cold journal scans don't stall every HUD poll.
+        try:
+            SYSTEM_JOURNAL_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = SYSTEM_JOURNAL_CACHE_FILE.with_suffix(".tmp")
+            tmp.write_text("[]", encoding="utf-8")
+            os.replace(tmp, SYSTEM_JOURNAL_CACHE_FILE)
+        except Exception:
+            pass
         return []
     items = _parse_journal_entries(
         out,
@@ -1785,6 +1797,7 @@ def _collect_system_journal_notifications() -> list[dict[str, Any]]:
         source_fields=("_SYSTEMD_UNIT", "SYSLOG_IDENTIFIER"),
     )
     try:
+        SYSTEM_JOURNAL_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
         tmp = SYSTEM_JOURNAL_CACHE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(items), encoding="utf-8")
         os.replace(tmp, SYSTEM_JOURNAL_CACHE_FILE)

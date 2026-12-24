@@ -937,26 +937,43 @@ def _closed_loop_check() -> List[Dict[str, Any]]:
     return anomalies
 
 
-def _llm_speed_check() -> List[Dict[str, Any]]:
-    """Advisory: latest aq-llm-speed-probe result (non-skipped) was slow or is stale. Best-effort."""
+def _llm_speed_probe_state() -> Tuple[str, List[Dict[str, Any]]]:
+    """Return (state, anomalies) where state is 'healthy', 'unhealthy', or 'unknown'.
+
+    Returns 'unknown' when the probe file is missing, unreadable, stale (>=3h), or the
+    latest sample was skipped so missing data never advances the 3-pass auto-resolve streak.
+    """
     now = time.time()
     path = _first_existing([d / "llm-speed-probe.jsonl" for d in _LOOP_TELEMETRY_DIRS])
     if path is None:
-        return []  # probe timer not enabled on this host: nothing to assess
+        return ("unknown", [])
     try:
+        if now - path.stat().st_mtime >= 3 * 3600:
+            return ("unknown", [])
         last = None
         for line in path.read_text().splitlines()[-50:]:
             try:
                 last = json.loads(line)
             except ValueError:
                 continue
-        if last and last.get("status") == "slow" and now - path.stat().st_mtime < 3 * 3600:
-            return [{"type": "llm_speed_slow", "zone": "llama-cpp", "timestamp": now,
+        if not isinstance(last, dict):
+            return ("unknown", [])
+        status = str(last.get("status") or "").strip().lower()
+        if status == "slow":
+            return ("unhealthy", [{"type": "llm_speed_slow", "zone": "llama-cpp", "timestamp": now,
                      "detail": f"local model {last.get('gen_tokps')} tok/s (< {last.get('threshold_tokps')}); "
-                               f"cause={last.get('cause')} profile={last.get('power_profile')} ac={last.get('ac_online')}"}]
+                               f"cause={last.get('cause')} profile={last.get('power_profile')} ac={last.get('ac_online')}"}])
+        if status in {"ok", "pass", "normal", "healthy", "fast"}:
+            return ("healthy", [])
+        return ("unknown", [])
     except OSError:
-        pass
-    return []
+        return ("unknown", [])
+
+
+def _llm_speed_check() -> List[Dict[str, Any]]:
+    """Advisory: latest aq-llm-speed-probe result (non-skipped) was slow or is stale. Best-effort."""
+    _, anomalies = _llm_speed_probe_state()
+    return anomalies
 
 
 def _llama_slot_probe_state() -> Tuple[str, List[Dict[str, Any]]]:
@@ -1837,8 +1854,10 @@ class HealthSpider:
                 zone_http_failed = any(a.get("type") in ("http_failure", "service_down") for a in anomalies)
                 if zone_http_failed:
                     unhealthy_probe_keys.append(f"HTTP Failure in zone {zone}")
+                    unhealthy_probe_keys.append(f"is DOWN in zone {zone}")
                 else:
                     healthy_probe_keys.append(f"HTTP Failure in zone {zone}")
+                    healthy_probe_keys.append(f"is DOWN in zone {zone}")
                 failed_probes = {a.get("probe") for a in anomalies if a.get("type") == "dashboard_degraded"}
                 for probe in ZONES[zone].get("probes", []):
                     pname = probe["name"]
@@ -1861,10 +1880,10 @@ class HealthSpider:
             logger.error(f"[closed-loop] error: {e}")
         # Harness-level: local model throughput regression (power/memory) from aq-llm-speed-probe.
         try:
-            speed_anomalies = await asyncio.to_thread(_llm_speed_check)
-            if speed_anomalies:
+            speed_state, speed_anomalies = await asyncio.to_thread(_llm_speed_probe_state)
+            if speed_state == "unhealthy":
                 unhealthy_probe_keys.append("Closed-loop advisory: llm_speed_slow")
-            else:
+            elif speed_state == "healthy":
                 healthy_probe_keys.append("Closed-loop advisory: llm_speed_slow")
             for a in speed_anomalies:
                 if await self.handle_anomaly(a):
