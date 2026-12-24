@@ -61,6 +61,18 @@ _WARM_DIR: Path = Path(os.getenv(
     "CLM_WARM_DIR",
     "/var/lib/ai-stack/hybrid/clm-warm",
 ))
+
+
+def _warm_path_for_session(session_id: str) -> Path:
+    """Resolve and confine a session's warm archive path inside _WARM_DIR."""
+    sid = str(session_id or "").strip()
+    if not sid or "/" in sid or "\\" in sid or ".." in sid:
+        raise ValueError(f"Invalid session_id for warm storage: {session_id!r}")
+    base_real = os.path.realpath(str(_WARM_DIR))
+    target_real = os.path.realpath(os.path.join(base_real, f"{sid}.jsonl.gz"))
+    if os.path.commonpath([base_real, target_real]) != base_real:
+        raise ValueError(f"Warm path escapes base directory: {session_id!r}")
+    return Path(target_real)
 _COMPACTION_PROMPT_FILE: Path = Path(os.getenv(
     "AI_CLM_COMPACTION_PROMPT_FILE",
     str(Path(__file__).resolve().parents[4] / "config" / "clm-compaction-prompt.yaml"),
@@ -325,7 +337,7 @@ class ContextLifecycleManager:
                 "last_active": state.get("last_active", time.time()),
                 "archived_at": time.time(),
             }
-            warm_path = _WARM_DIR / f"{session_id}.jsonl.gz"
+            warm_path = _warm_path_for_session(session_id)
             with gzip.open(str(warm_path), "wt", encoding="utf-8") as fh:
                 fh.write(json.dumps(payload) + "\n")
 
@@ -374,9 +386,12 @@ class ContextLifecycleManager:
                 logger.warning("clm.cold_store_failed session=%s exc=%s", session_id, exc)
 
         # Remove warm file
-        warm_path = _WARM_DIR / f"{session_id}.jsonl.gz"
-        if warm_path.exists():
-            warm_path.unlink(missing_ok=True)
+        try:
+            warm_path = _warm_path_for_session(session_id)
+            if warm_path.exists():
+                warm_path.unlink(missing_ok=True)
+        except ValueError:
+            logger.warning("clm.demote_to_cold invalid session_id len=%d", len(str(session_id or "")))
 
         state["tier"] = "cold"
         # Prune from in-process dict after cold archival (keep last 200)
@@ -392,17 +407,17 @@ class ContextLifecycleManager:
         Returns None on failure (cold archival skipped gracefully).
         """
         prompt_template = self._load_compaction_prompt()
-        warm_path = _WARM_DIR / f"{session_id}.jsonl.gz"
 
         # Read warm snapshot content (if available)
         context = ""
-        if warm_path.exists():
-            try:
+        try:
+            warm_path = _warm_path_for_session(session_id)
+            if warm_path.exists():
                 with gzip.open(str(warm_path), "rt", encoding="utf-8") as fh:
                     payload = json.loads(fh.readline())
                 context = f"session_id={session_id}, tokens={payload.get('tokens', 0)}"
-            except Exception:
-                pass
+        except Exception:
+            pass
 
         prompt = prompt_template.replace("{session_id}", session_id).replace("{context}", context or "no context")
 

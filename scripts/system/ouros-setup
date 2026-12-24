@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# ouros-setup — Post-install welcome & onboarding helper for Ouros users (Q-20).
+set -euo pipefail
+
+CHECK_ONLY=0
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      cat <<'EOF'
+Usage: ouros-setup [--check] [-h|--help]
+
+Interactive / non-interactive post-install welcome and setup helper for Ouros.
+Checks GPU/Vulkan, AI models in /var/lib/llama-cpp/models, Tailscale/DNS,
+and Git identity, and prints quick-start pointers.
+
+Options:
+  --check      Non-interactive read-only check mode
+  -h, --help   Show this help and exit
+EOF
+      exit 0
+      ;;
+    --check)
+      CHECK_ONLY=1
+      ;;
+    *)
+      printf 'Unknown option: %s\n' "$arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+# Fall back to non-interactive check mode if stdin is not a TTY
+[[ -t 0 ]] || CHECK_ONLY=1
+
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+  C_RESET=$'\033[0m'
+  C_BOLD=$'\033[1m'
+  C_GOLD=$'\033[38;2;246;201;103m'
+  C_BORDER=$'\033[38;2;224;175;104m'
+  C_EMERALD=$'\033[38;2;52;211;153m'
+  C_SLATE=$'\033[38;2;130;140;165m'
+  C_OBSIDIAN_BG=$'\033[48;2;13;16;18m'
+  C_ROSE=$'\033[38;2;247;118;142m'
+else
+  C_RESET='' C_BOLD='' C_GOLD='' C_BORDER='' C_EMERALD='' C_SLATE='' C_OBSIDIAN_BG='' C_ROSE=''
+fi
+
+_find_repo_root() {
+  local self_path dir
+  self_path="$(readlink -f "${BASH_SOURCE[0]}")"
+  for dir in "${OUROS_REPO_DIR:-}" "$(cd "$(dirname "$self_path")/../.." && pwd)" "$HOME/Documents/NixOS-Dev-Quick-Deploy"; do
+    if [[ -n "$dir" && -f "$dir/config/service-endpoints.sh" ]]; then
+      printf '%s' "$dir"
+      return 0
+    fi
+  done
+  return 1
+}
+
+REPO_ROOT="$(_find_repo_root || true)"
+if [[ -n "$REPO_ROOT" ]]; then
+  # shellcheck disable=SC1091
+  source "${REPO_ROOT}/config/service-endpoints.sh"
+fi
+
+_badge() {
+  local st="$1"
+  case "$st" in
+    OK)   printf '%s[OK]  %s' "$C_EMERALD" "$C_RESET" ;;
+    WARN) printf '%s[WARN]%s' "$C_GOLD" "$C_RESET" ;;
+    *)    printf '%s[MISS]%s' "$C_ROSE" "$C_RESET" ;;
+  esac
+}
+
+printf '%s%s%s ◆ WELCOME TO OUROS %s %sOnboarding & Setup Helper%s\n\n' \
+  "$C_OBSIDIAN_BG" "$C_GOLD" "$C_BOLD" "$C_RESET" "$C_SLATE" "$C_RESET"
+
+# 1. GPU / Vulkan
+gpu_nodes="$(ls /dev/dri/renderD* 2>/dev/null | xargs -r basename -a | paste -sd ',' - || true)"
+vk_ver=""
+if command -v vulkaninfo >/dev/null 2>&1; then
+  vk_ver="$(timeout 3 vulkaninfo --summary 2>/dev/null | awk -F: '/Vulkan Instance Version/ {gsub(/^[ \t]+/, "", $2); print $2; exit}' || true)"
+fi
+if [[ -n "$gpu_nodes" && -n "$vk_ver" ]]; then
+  printf '%s GPU / Vulkan:    DRM %s · Vulkan %s\n' "$(_badge OK)" "$gpu_nodes" "$vk_ver"
+elif [[ -n "$gpu_nodes" ]]; then
+  printf '%s GPU / Vulkan:    DRM %s (vulkaninfo unavailable)\n' "$(_badge WARN)" "$gpu_nodes"
+else
+  printf '%s GPU / Vulkan:    No /dev/dri/renderD* device found\n' "$(_badge WARN)"
+fi
+
+# 2. AI models in /var/lib/llama-cpp/models
+MODEL_DIR="${OUROS_MODEL_DIR:-/var/lib/llama-cpp/models}"
+if [[ -d "$MODEL_DIR" ]]; then
+  gguf_count="$(find "$MODEL_DIR" -maxdepth 1 \( -name '*.gguf' -o -type l -name '*.gguf' \) 2>/dev/null | wc -l || echo 0)"
+  if [[ -L "$MODEL_DIR/active.gguf" || -f "$MODEL_DIR/active.gguf" ]]; then
+    active_target="$(basename "$(readlink -f "$MODEL_DIR/active.gguf" 2>/dev/null || echo active.gguf)")"
+    printf '%s AI Models:       %s (%s GGUF entries in %s)\n' "$(_badge OK)" "$active_target" "$gguf_count" "$MODEL_DIR"
+  elif (( gguf_count > 0 )); then
+    printf '%s AI Models:       %s GGUF file(s) found (active.gguf symlink missing)\n' "$(_badge WARN)" "$gguf_count"
+  else
+    printf '%s AI Models:       No .gguf models in %s\n' "$(_badge WARN)" "$MODEL_DIR"
+  fi
+else
+  printf '%s AI Models:       Directory %s not found\n' "$(_badge WARN)" "$MODEL_DIR"
+fi
+
+# 3. Tailscale / DNS status
+ts_state="not connected"
+if command -v tailscale >/dev/null 2>&1; then
+  if timeout 2 tailscale status --json >/dev/null 2>&1; then
+    ts_state="connected"
+  else
+    ts_state="installed (logged out / stopped)"
+  fi
+elif ip link show tailscale0 >/dev/null 2>&1; then
+  ts_state="tailscale0 interface up"
+fi
+
+dns_info="unavailable"
+if command -v resolvectl >/dev/null 2>&1; then
+  iface="$(ip route show default 2>/dev/null | awk '/default/ {print $5; exit}' || true)"
+  st="$(resolvectl status ${iface:+"$iface"} 2>/dev/null || true)"
+  cur_dns="$(printf '%s\n' "$st" | awk -F': ' '/Current DNS Server:/ {print $2; exit}')"
+  dot="DoT off"
+  printf '%s\n' "$st" | grep -qE 'DNSOverTLS=(opportunistic|yes)|\+DNSOverTLS' && dot="DoT on"
+  dns_info="${cur_dns:-dhcp} (${dot})"
+fi
+printf '%s Tailscale / DNS: Tailscale: %s · DNS: %s\n' "$(_badge OK)" "$ts_state" "$dns_info"
+
+# 4. Git identity
+git_name="$(git config --global user.name 2>/dev/null || true)"
+git_email="$(git config --global user.email 2>/dev/null || true)"
+if [[ -n "$git_name" && -n "$git_email" ]]; then
+  printf '%s Git Identity:    %s <%s>\n' "$(_badge OK)" "$git_name" "$git_email"
+else
+  printf '%s Git Identity:    Not configured (user.name / user.email missing)\n' "$(_badge WARN)"
+  if [[ "$CHECK_ONLY" -eq 0 ]]; then
+    read -r -p "  Configure Git identity now? [y/N] " ans || ans="n"
+    if [[ "$ans" =~ ^[Yy]$ ]]; then
+      read -r -p "  Git user.name: " new_name
+      read -r -p "  Git user.email: " new_email
+      [[ -n "$new_name" ]] && git config --global user.name "$new_name"
+      [[ -n "$new_email" ]] && git config --global user.email "$new_email"
+      printf '  %s✓%s Git identity saved.\n' "$C_EMERALD" "$C_RESET"
+    fi
+  fi
+fi
+
+# 5. Next-step pointers
+dash_url="${DASHBOARD_API_URL:-}"
+printf '\n%s┌────────────────────────────────────────────────────────────────────┐%s\n' "$C_BORDER" "$C_RESET"
+printf '%s│%s %sNext Steps & Core Commands%s                                         %s│%s\n' \
+  "$C_BORDER" "$C_RESET" "$C_GOLD$C_BOLD" "$C_RESET" "$C_BORDER" "$C_RESET"
+printf '%s│%s  • %-16s %s%s\n' "$C_BORDER" "$C_RESET" "ouros-doctor" "${C_SLATE}Full system & AI stack health diagnostic${C_RESET}"
+printf '%s│%s  • %-16s %s%s\n' "$C_BORDER" "$C_RESET" "ouros-menu" "${C_SLATE}Launch Ouros OS menu (Super + Alt + Space)${C_RESET}"
+printf '%s│%s  • %-16s %s%s\n' "$C_BORDER" "$C_RESET" "ouros-update" "${C_SLATE}Guided NixOS + Home Manager + Firmware update${C_RESET}"
+printf '%s│%s  • %-16s %s%s\n' "$C_BORDER" "$C_RESET" "Command Center" "${C_EMERALD}${dash_url:-configure DASHBOARD_API_URL}${C_RESET}"
+printf '%s└────────────────────────────────────────────────────────────────────┘%s\n' "$C_BORDER" "$C_RESET"

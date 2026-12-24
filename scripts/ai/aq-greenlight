@@ -42,6 +42,10 @@ def main() -> int:
                              "(default: AQ_GREENLIGHT_MAX_BEHIND or 20)")
     parser.add_argument("--audit", action="store_true",
                         help="--verify: append the acceptance to <state-dir>/audit.jsonl")
+    parser.add_argument("--ci-parity", action="store_true",
+                        help="run gates in CI-like env (CI=true) including nix flake check --no-build")
+    parser.add_argument("--gate-timeout", type=int, metavar="SECONDS",
+                        help="load-tolerant per-gate timeout in seconds (default: AQ_GREENLIGHT_GATE_TIMEOUT or 300)")
     args = parser.parse_args()
     if args.audit and not args.verify:
         parser.error("--audit requires --verify")
@@ -56,7 +60,8 @@ def main() -> int:
                                 state_dir=args.state_dir, overrides=overrides,
                                 body=args.body_file.read_text() if args.body_file else None,
                                 mode="show" if args.show else "verify" if args.verify else "run",
-                                max_behind=args.max_behind, audit=args.audit)
+                                max_behind=args.max_behind, audit=args.audit,
+                                ci_parity=args.ci_parity, gate_timeout=args.gate_timeout)
         if args.json:
             print(json.dumps(record))
         elif args.verify:

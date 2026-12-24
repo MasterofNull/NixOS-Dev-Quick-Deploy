@@ -164,6 +164,12 @@ let
     )
   '';
   llamaHasCacheReuse = lib.versionAtLeast pkgs.llama-cpp.version "12503";
+  # Wave 4D: zero-VRAM n-gram speculative decoding (--spec-type ngram-mod)
+  # verified supported in live llama-server --help (b12503+ / b13409).
+  llamaHasNgramMod = lib.versionAtLeast pkgs.llama-cpp.version "12503";
+  # Top 10 #7 / FE-9 (SARIA): persistent NVMe KV slot-save (--slot-save-path PATH)
+  # verified supported in live llama-server --help (b12503+ / b13409).
+  llamaHasSlotSavePath = lib.versionAtLeast pkgs.llama-cpp.version "12503";
   mutableOptimizerDir = cfg.deployment.mutableSpaces.aiStackOptimizerDir;
   mutableLogDir = cfg.deployment.mutableSpaces.aiStackLogDir;
   mutableRsiDir = cfg.deployment.mutableSpaces.aiStackRsiDir;
@@ -387,18 +393,7 @@ let
       (pkgs.writeShellScriptBin "aq-agent-send" ''
         exec ${pkgs.python3}/bin/python3 "${cfg.mcpServers.repoPath}/scripts/ai/aq-agent-send" "$@"
       '')
-      (pkgs.writeShellScriptBin "agrep" ''
-        exec "${cfg.mcpServers.repoPath}/scripts/ai/agrep" "$@"
-      '')
-      (pkgs.writeShellScriptBin "als" ''
-        exec "${cfg.mcpServers.repoPath}/scripts/ai/als" "$@"
-      '')
-      (pkgs.writeShellScriptBin "acat" ''
-        exec "${cfg.mcpServers.repoPath}/scripts/ai/acat" "$@"
-      '')
-      (pkgs.writeShellScriptBin "asum" ''
-        exec "${cfg.mcpServers.repoPath}/scripts/ai/asum" "$@"
-      '')
+      # agrep/als/acat/asum provided by pkgs/agentic-tools.nix (no duplicate buildEnv collision)
       (pkgs.writeShellScriptBin "aq-report-agent" ''
         exec "${cfg.mcpServers.repoPath}/scripts/ai/aq-report-agent" "$@"
       '')
@@ -543,9 +538,7 @@ let
         exec "${cfg.mcpServers.repoPath}/scripts/ai/aq-rag-prewarm" "$@"
       '')
       # --- Autonomous & self-improvement ---
-      (pkgs.writeShellScriptBin "aq-autonomous-improve" ''
-        exec "${cfg.mcpServers.repoPath}/scripts/ai/aq-autonomous-improve" "$@"
-      '')
+      # aq-autonomous-improve provided by nix/modules/services/autonomous-improvement.nix
       (pkgs.writeShellScriptBin "aq-meta-optimize" ''
         exec "${cfg.mcpServers.repoPath}/scripts/ai/aq-meta-optimize" "$@"
       '')
@@ -1357,6 +1350,8 @@ in {
       systemd.tmpfiles.rules = [
         "d /var/lib/llama-cpp 0750 root llama -"
         "d /var/lib/llama-cpp/models 0750 root llama -"
+        # Top 10 #7 / FE-9 (SARIA): persistent NVMe KV slot-save cache
+        "d /var/lib/llama-cpp/kv-cache 0750 llama llama -"
         # Log directory writable by llama service
         "d /var/log/llama-cpp 0750 llama llama -"
         # Phase B: Persistent worktrees for multi-agent isolation
@@ -1399,11 +1394,18 @@ in {
               ${pkgs.coreutils}/bin/sleep 2
             done
           '';
-          StateDirectory = "llama-cpp/runtime";
+          StateDirectory = ["llama-cpp/runtime" "llama-cpp/kv-cache"];
           RuntimeDirectory = "llama-cpp";
           # Phase 5.2.2: allow model weights to be locked in RAM (mlockall).
           # Prevents OS from paging out model pages during inference under pressure.
           LimitMEMLOCK = "infinity";
+          # Q-06: Protect llama-server model weights from swap-out on 27GB UMA host
+          # while keeping --load-mode mmap (required by RADV Renoir iGPU to avoid
+          # Vulkan_Host GTT exhaustion). MemoryLow soft-protects 14G of resident
+          # model pages from background reclaim; MemorySwapMax=0 stops 3+ GiB swap.
+          MemoryAccounting = true;
+          MemoryLow = "14G";
+          MemorySwapMax = 0;
           # Gemini finding (2026-05-23): soft fd limit defaults to 1024.
           # 35B model + mmap + concurrent connections can exhaust this under load.
           LimitNOFILE = "65535";
@@ -1445,14 +1447,28 @@ in {
               "--log-verbosity"
               "2"
             ]
-            ++ (lib.optionals (llama.specType != "") [
-              "--spec-type"
-              llama.specType
-              "--spec-draft-n-max"
-              (toString llama.specDraftNMax)
-            ])
-            # Phase 66.1: KV cache quantization — halves KV RAM on Renoir APU
-            # --flash-attn on is required by llama.cpp when KV cache quantization is enabled
+            ++ (
+              if llama.specType != ""
+              then
+                [
+                  "--spec-type"
+                  llama.specType
+                ]
+                ++ (lib.optionals (llama.specType != "none" && llama.specType != "ngram-mod") [
+                  "--spec-draft-n-max"
+                  (toString llama.specDraftNMax)
+                ])
+              else
+                # Wave 4D: zero-VRAM speculative decoding fallback when no draft/MTP
+                # specType is configured (verified in live llama-server --help).
+                lib.optionals llamaHasNgramMod [
+                  "--spec-type"
+                  "ngram-mod"
+                ]
+            )
+            # Phase 66.1 / Wave 4D: KV cache quantization — halves KV RAM on Renoir APU
+            # (--cache-type-k q8_0 --cache-type-v q8_0 by default via options.nix kvCacheType).
+            # --flash-attn on is required by llama.cpp when KV cache quantization is enabled.
             ++ (lib.optionals (llama.kvCacheType != "") [
               "--flash-attn"
               "on"
@@ -1464,6 +1480,12 @@ in {
             ++ (lib.optionals (llamaHasCacheReuse && llama.cacheReuse > 0) [
               "--cache-reuse"
               (toString llama.cacheReuse)
+            ])
+            # Top 10 #7 / FE-9 (SARIA): persistent NVMe KV slot-save across restarts/idle
+            # (verified supported in live llama-server --help: --slot-save-path PATH).
+            ++ (lib.optionals llamaHasSlotSavePath [
+              "--slot-save-path"
+              "/var/lib/llama-cpp/kv-cache"
             ])
             # b12503+ replaced --mmap/--mlock with --load-mode, and its "auto" mode drops
             # mmap when a device reports no mmap support (RADV Renoir iGPU does). The CPU

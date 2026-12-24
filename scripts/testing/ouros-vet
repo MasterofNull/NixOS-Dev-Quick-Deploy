@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+"""ouros-vet — Fail-closed live system vetting CLI for Ouros OS.
+
+Performs non-canned live checks against the running stack:
+  1) Playwright Chromium browser sweep across all 11 dashboard tabs, failing
+     closed on any console.error, pageerror, or HTTP 5xx, with optional full-page
+     PNG screenshots.
+  2) Live API & LLM round-trip probes:
+     - Dashboard /api/health
+     - Dashboard /api/security/active-defense
+     - Dashboard /api/program/tracker (or /api/pm/progress + /assets/aqos-progress-tracker.html > 0 plans)
+     - Coordinator /api/memory/facts POST + GET chronological round-trip
+     - llama-server /health + /proc/<pid>/status VmSwap guard
+
+Exits 0 only when every executed probe passes.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+DASHBOARD_TABS: tuple[str, ...] = (
+    "overview",
+    "intelligence",
+    "security",
+    "operations",
+    "fleet",
+    "spider",
+    "map",
+    "logic",
+    "observe",
+    "logs",
+    "program",
+)
+
+DEFAULT_DASHBOARD_URL = "http://127.0.0.1:8889"
+DEFAULT_COORDINATOR_URL = "http://127.0.0.1:8003"
+DEFAULT_LLAMA_URL = "http://127.0.0.1:8080"
+DEFAULT_MAX_VMSWAP_KB = 4 * 1024 * 1024  # 4 GiB (aligned with ouros-doctor)
+HTTP_TIMEOUT_S = 10.0
+
+
+@dataclass
+class ProbeResult:
+    name: str
+    ok: bool
+    detail: str
+    ms: int
+    extra: dict[str, Any] | None = None
+
+
+def _http_request(
+    url: str,
+    *,
+    method: str = "GET",
+    json_body: dict[str, Any] | None = None,
+    timeout: float = HTTP_TIMEOUT_S,
+) -> tuple[int, str]:
+    if not url.startswith(("http://", "https://")):
+        return 0, f"invalid url scheme: {url}"
+    headers = {"Accept": "application/json"}
+    data: bytes | None = None
+    if json_body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(json_body).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)  # noqa: S310
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            return resp.status, resp.read(2 * 1024 * 1024).decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read(262144).decode("utf-8", "replace")
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return 0, f"{type(exc).__name__}: {exc}"
+
+
+def _parse_json(body: str) -> Any | None:
+    try:
+        return json.loads(body)
+    except ValueError:
+        return None
+
+
+def probe_dashboard_health(dashboard_url: str) -> tuple[bool, str, dict[str, Any] | None]:
+    url = f"{dashboard_url.rstrip('/')}/api/health"
+    status, body = _http_request(url)
+    if status != 200:
+        return False, f"GET {url} -> HTTP {status}: {body[:160]}", None
+    data = _parse_json(body)
+    if not isinstance(data, dict):
+        return False, f"GET {url} returned non-JSON object", None
+    state = str(data.get("status", "")).lower()
+    if state not in {"ok", "healthy"}:
+        return False, f"unhealthy status={data.get('status')!r}", data
+    return True, f"status={state}", data
+
+
+def probe_active_defense(dashboard_url: str) -> tuple[bool, str, dict[str, Any] | None]:
+    url = f"{dashboard_url.rstrip('/')}/api/security/active-defense"
+    status, body = _http_request(url)
+    if status != 200:
+        return False, f"GET {url} -> HTTP {status}: {body[:160]}", None
+    data = _parse_json(body)
+    if not isinstance(data, dict):
+        return False, f"GET {url} returned non-JSON object", None
+    required = {"ssh_tarpit", "canary_vault", "crowdsec"}
+    missing = sorted(required - set(data.keys()))
+    if missing:
+        return False, f"missing live telemetry keys: {', '.join(missing)}", data
+    source = data.get("source") or "unknown"
+    tarpit_total = (data.get("ssh_tarpit") or {}).get("total_connections")
+    return True, f"source={source}, ssh_tarpit_total={tarpit_total}", data
+
+
+def probe_program_tracker(dashboard_url: str) -> tuple[bool, str, dict[str, Any] | None]:
+    base = dashboard_url.rstrip("/")
+    tracker_url = f"{base}/api/program/tracker"
+    t_status, t_body = _http_request(tracker_url)
+    if t_status == 200:
+        t_data = _parse_json(t_body)
+        if isinstance(t_data, dict):
+            plans = t_data.get("plans") or []
+            if isinstance(plans, list) and len(plans) > 0:
+                return True, f"/api/program/tracker plans={len(plans)}", {"plans": len(plans)}
+
+    pm_url = f"{base}/api/pm/progress"
+    p_status, p_body = _http_request(pm_url, timeout=20.0)
+    asset_url = f"{base}/assets/aqos-progress-tracker.html"
+    a_status, a_body = _http_request(asset_url)
+
+    p_data = _parse_json(p_body) if p_status == 200 else None
+    plans_count = 0
+    portfolio_err = None
+    if isinstance(p_data, dict):
+        plans = p_data.get("plans")
+        if isinstance(plans, list) and len(plans) > 0:
+            plans_count = len(plans)
+        else:
+            portfolio = p_data.get("portfolio")
+            if isinstance(portfolio, dict):
+                p_plans = portfolio.get("plans")
+                if isinstance(p_plans, list):
+                    plans_count = len(p_plans)
+                portfolio_err = portfolio.get("error")
+
+    if a_status == 200 and plans_count > 0:
+        return True, f"/api/pm/progress plans={plans_count}, tracker html=200", {"plans": plans_count}
+
+    detail_parts = [f"/api/program/tracker={t_status}"]
+    if p_status != 200:
+        detail_parts.append(f"/api/pm/progress={p_status}")
+    else:
+        detail_parts.append(f"/api/pm/progress plans={plans_count}")
+        if portfolio_err:
+            detail_parts.append(f"portfolio_error={portfolio_err!r}")
+    detail_parts.append(f"tracker_html={a_status} ({len(a_body)}B)")
+    return False, "; ".join(detail_parts), {"plans": plans_count}
+
+
+def probe_memory_facts_roundtrip(coordinator_url: str) -> tuple[bool, str, dict[str, Any] | None]:
+    base = coordinator_url.rstrip("/")
+    facts_url = f"{base}/api/memory/facts"
+    marker = f"ouros-vet roundtrip probe {uuid.uuid4().hex[:12]}"
+    payload = {
+        "facts": [
+            {
+                "fact": marker,
+                "scope": "ouros-vet",
+                "confidence": 0.9,
+                "source": "ouros-vet",
+            }
+        ]
+    }
+    post_status, post_body = _http_request(facts_url, method="POST", json_body=payload)
+    if post_status != 200:
+        return False, f"POST {facts_url} -> HTTP {post_status}: {post_body[:160]}", None
+    post_data = _parse_json(post_body)
+    if not isinstance(post_data, dict) or int(post_data.get("stored", 0)) < 1:
+        return False, f"POST {facts_url} did not store fact: {post_body[:160]}", None
+
+    # Store persists via background embed+upsert task; poll GET without ?query= up to 12s.
+    get_url = f"{facts_url}?limit=10"
+    deadline = time.monotonic() + 12.0
+    last_status = 0
+    last_facts: list[Any] = []
+    while time.monotonic() < deadline:
+        last_status, get_body = _http_request(get_url)
+        if last_status == 200:
+            get_data = _parse_json(get_body)
+            if isinstance(get_data, dict) and isinstance(get_data.get("facts"), list):
+                last_facts = get_data["facts"]
+                if any(marker in str(item.get("fact", "")) for item in last_facts if isinstance(item, dict)):
+                    return (
+                        True,
+                        f"stored & retrieved newest-first (facts_returned={len(last_facts)})",
+                        {"marker": marker, "facts_returned": len(last_facts)},
+                    )
+        time.sleep(0.5)
+
+    return (
+        False,
+        f"posted marker missing from GET {get_url} (last_status={last_status}, count={len(last_facts)})",
+        {"marker": marker, "facts_returned": len(last_facts)},
+    )
+
+
+def _read_llama_processes() -> list[dict[str, Any]]:
+    procs: list[dict[str, Any]] = []
+    proc_root = Path("/proc")
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        status_path = entry / "status"
+        try:
+            text = status_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        name = ""
+        rss_kb = 0
+        swap_kb = 0
+        for line in text.splitlines():
+            if line.startswith("Name:"):
+                name = line.split(":", 1)[1].strip()
+            elif line.startswith("VmRSS:"):
+                parts = line.split(":", 1)[1].strip().split()
+                rss_kb = int(parts[0]) if parts else 0
+            elif line.startswith("VmSwap:"):
+                parts = line.split(":", 1)[1].strip().split()
+                swap_kb = int(parts[0]) if parts else 0
+        if name == "llama-server":
+            procs.append({"pid": int(entry.name), "vm_rss_kb": rss_kb, "vm_swap_kb": swap_kb})
+    return procs
+
+
+def probe_llama_health_and_swap(
+    llama_url: str, *, max_vmswap_kb: int
+) -> tuple[bool, str, dict[str, Any] | None]:
+    url = f"{llama_url.rstrip('/')}/health"
+    status, body = _http_request(url)
+    if status != 200:
+        return False, f"GET {url} -> HTTP {status}: {body[:160]}", None
+    data = _parse_json(body)
+    if not isinstance(data, dict) or str(data.get("status", "")).lower() not in {"ok", "healthy"}:
+        return False, f"unexpected llama /health payload: {body[:160]}", None
+
+    procs = _read_llama_processes()
+    if not procs:
+        return False, "llama-server /health ok, but no llama-server PID found in /proc", None
+
+    max_swap_kb = max(p["vm_swap_kb"] for p in procs)
+    total_rss_kb = sum(p["vm_rss_kb"] for p in procs)
+    rss_gib = total_rss_kb / 1048576.0
+    swap_gib = max_swap_kb / 1048576.0
+    extra = {"pids": procs, "max_vm_swap_kb": max_swap_kb, "total_vm_rss_kb": total_rss_kb}
+    if max_swap_kb >= max_vmswap_kb:
+        return (
+            False,
+            f"health ok, VmSwap={swap_gib:.2f} GiB ({max_swap_kb} kB >= {max_vmswap_kb} kB limit)",
+            extra,
+        )
+    return (
+        True,
+        f"health ok, pids={len(procs)}, RSS={rss_gib:.2f} GiB, max VmSwap={swap_gib:.2f} GiB",
+        extra,
+    )
+
+
+def probe_browser_sweep(
+    dashboard_url: str, *, screenshots_dir: Path | None
+) -> tuple[bool, str, dict[str, Any] | None]:
+    chromium_path = shutil.which("chromium")
+    if not chromium_path:
+        return False, "chromium executable not found in PATH", None
+
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:
+        return False, f"playwright not importable: {exc}", None
+
+    if screenshots_dir is not None:
+        screenshots_dir.mkdir(parents=True, exist_ok=True)
+
+    console_errors: list[dict[str, str]] = []
+    page_errors: list[dict[str, str]] = []
+    http_5xx: list[dict[str, Any]] = []
+    tab_failures: list[str] = []
+    visited_tabs: list[str] = []
+    current_phase = "initial_load"
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(
+            executable_path=chromium_path,
+            headless=True,
+            args=["--no-sandbox"],
+        )
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.on(
+                "console",
+                lambda msg: console_errors.append({"phase": current_phase, "text": msg.text})
+                if msg.type == "error"
+                else None,
+            )
+            page.on(
+                "pageerror",
+                lambda exc: page_errors.append({"phase": current_phase, "text": str(exc)}),
+            )
+            page.on(
+                "response",
+                lambda resp: http_5xx.append(
+                    {"phase": current_phase, "status": resp.status, "url": resp.url}
+                )
+                if resp.status >= 500
+                else None,
+            )
+
+            page.goto(dashboard_url, wait_until="networkidle", timeout=20000)
+
+            for idx, tab in enumerate(DASHBOARD_TABS, start=1):
+                current_phase = f"tab:{tab}"
+                try:
+                    locator = page.locator(f"#tab-{tab}")
+                    locator.click(timeout=5000)
+                    page.wait_for_selector(f"#panel-{tab}.on", timeout=5000)
+                    if tab in ("map", "logic"):
+                        try:
+                            page.wait_for_selector(f"#panel-{tab} svg", timeout=6000)
+                        except Exception:
+                            pass
+                        page.wait_for_timeout(1200)
+                    elif tab == "spider":
+                        page.wait_for_timeout(2000)
+                    elif tab == "program":
+                        page.wait_for_timeout(3500)
+                    else:
+                        page.wait_for_timeout(500)
+                    visited_tabs.append(tab)
+                    if screenshots_dir is not None:
+                        shot_path = screenshots_dir / f"{idx:02d}-{tab}.png"
+                        page.screenshot(path=str(shot_path), full_page=True)
+                except Exception as exc:
+                    tab_failures.append(f"{tab}: {exc}")
+        finally:
+            browser.close()
+
+    total_errors = len(console_errors) + len(page_errors) + len(http_5xx) + len(tab_failures)
+    extra: dict[str, Any] = {
+        "chromium": chromium_path,
+        "tabs_visited": visited_tabs,
+        "console_errors": console_errors,
+        "page_errors": page_errors,
+        "http_5xx": http_5xx,
+        "tab_failures": tab_failures,
+    }
+    if screenshots_dir is not None:
+        extra["screenshots_dir"] = str(screenshots_dir)
+
+    if total_errors > 0:
+        parts = []
+        if console_errors:
+            parts.append(f"console.error={len(console_errors)} ({console_errors[0]['text'][:100]})")
+        if page_errors:
+            parts.append(f"pageerror={len(page_errors)} ({page_errors[0]['text'][:100]})")
+        if http_5xx:
+            parts.append(f"http_5xx={len(http_5xx)} ({http_5xx[0]['status']} {http_5xx[0]['url']})")
+        if tab_failures:
+            parts.append(f"tab_failures={len(tab_failures)} ({tab_failures[0][:100]})")
+        return False, "; ".join(parts), extra
+
+    shot_note = f", screenshots={screenshots_dir}" if screenshots_dir is not None else ""
+    return (
+        True,
+        f"{len(visited_tabs)}/{len(DASHBOARD_TABS)} tabs clean (0 console.error, 0 pageerror, 0 5xx{shot_note})",
+        extra,
+    )
+
+
+def _run_probe(name: str, fn: Callable[[], tuple[bool, str, dict[str, Any] | None]]) -> ProbeResult:
+    t0 = time.monotonic()
+    try:
+        ok, detail, extra = fn()
+    except Exception as exc:
+        ok, detail, extra = False, f"probe crashed: {type(exc).__name__}: {exc}", None
+    return ProbeResult(
+        name=name,
+        ok=bool(ok),
+        detail=detail,
+        ms=round((time.monotonic() - t0) * 1000),
+        extra=extra,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="ouros-vet",
+        description="Fail-closed live system vetting for Ouros OS dashboard, memory, and LLM stack.",
+    )
+    ap.add_argument(
+        "--dashboard-url",
+        default=os.environ.get("OUROS_DASHBOARD_URL", DEFAULT_DASHBOARD_URL),
+        help=f"Dashboard base URL (default: {DEFAULT_DASHBOARD_URL})",
+    )
+    ap.add_argument(
+        "--coordinator-url",
+        default=os.environ.get("OUROS_COORDINATOR_URL", DEFAULT_COORDINATOR_URL),
+        help=f"Hybrid coordinator base URL (default: {DEFAULT_COORDINATOR_URL})",
+    )
+    ap.add_argument(
+        "--llama-url",
+        default=os.environ.get("OUROS_LLAMA_URL", DEFAULT_LLAMA_URL),
+        help=f"llama-server base URL (default: {DEFAULT_LLAMA_URL})",
+    )
+    ap.add_argument(
+        "--screenshots-dir",
+        type=Path,
+        default=None,
+        help="Optional directory to save full-page PNG screenshots for each dashboard tab.",
+    )
+    ap.add_argument(
+        "--skip-browser",
+        action="store_true",
+        help="Skip the Playwright Chromium 11-tab browser sweep.",
+    )
+    ap.add_argument(
+        "--max-llama-vmswap-kb",
+        type=int,
+        default=DEFAULT_MAX_VMSWAP_KB,
+        help=f"Maximum allowed llama-server VmSwap in kB (default: {DEFAULT_MAX_VMSWAP_KB})",
+    )
+    ap.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON summary instead of the table.",
+    )
+    args = ap.parse_args(argv)
+
+    probes: list[tuple[str, Callable[[], tuple[bool, str, dict[str, Any] | None]]]] = [
+        ("dashboard-health", lambda: probe_dashboard_health(args.dashboard_url)),
+        ("security-active-defense", lambda: probe_active_defense(args.dashboard_url)),
+        ("program-tracker", lambda: probe_program_tracker(args.dashboard_url)),
+        ("memory-facts-roundtrip", lambda: probe_memory_facts_roundtrip(args.coordinator_url)),
+        (
+            "llama-health-and-vmswap",
+            lambda: probe_llama_health_and_swap(args.llama_url, max_vmswap_kb=args.max_llama_vmswap_kb),
+        ),
+    ]
+    if not args.skip_browser:
+        probes.append(
+            (
+                "browser-11-tab-sweep",
+                lambda: probe_browser_sweep(args.dashboard_url, screenshots_dir=args.screenshots_dir),
+            )
+        )
+
+    results = [_run_probe(name, fn) for name, fn in probes]
+    passed = sum(1 for r in results if r.ok)
+    failed = len(results) - passed
+    all_ok = failed == 0
+
+    if args.json:
+        payload = {
+            "ok": all_ok,
+            "passed": passed,
+            "failed": failed,
+            "total": len(results),
+            "checks": [
+                {
+                    "name": r.name,
+                    "status": "PASS" if r.ok else "FAIL",
+                    "ok": r.ok,
+                    "ms": r.ms,
+                    "detail": r.detail,
+                    **({"extra": r.extra} if r.extra is not None else {}),
+                }
+                for r in results
+            ],
+        }
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"{'STATUS':<6}  {'CHECK':<26}  {'TIME':>7}  DETAIL")
+        print("-" * 88)
+        for r in results:
+            status = "PASS" if r.ok else "FAIL"
+            print(f"{status:<6}  {r.name:<26}  {r.ms:>5}ms  {r.detail}")
+        print("-" * 88)
+        verdict = "PASS" if all_ok else "FAIL"
+        print(f"RESULT: {verdict} ({passed}/{len(results)} passed, {failed} failed)")
+
+    try:
+        lib_dir = str(Path(__file__).resolve().parents[2] / "scripts" / "ai" / "lib")
+        if lib_dir not in sys.path:
+            sys.path.insert(0, lib_dir)
+        import nats_events  # type: ignore
+
+        nats_events.publish(
+            "ouros.vet.result",
+            {
+                "ok": all_ok,
+                "passed": passed,
+                "failed": failed,
+                "total": len(results),
+                "checks": [
+                    {"name": r.name, "ok": r.ok, "ms": r.ms}
+                    for r in results
+                ],
+            },
+            source="ouros-vet",
+        )
+    except Exception:
+        pass
+
+    return 0 if all_ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

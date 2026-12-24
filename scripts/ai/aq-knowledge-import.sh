@@ -14,6 +14,23 @@
 #
 set -euo pipefail
 
+usage() {
+  cat <<'EOF'
+Usage: aq-knowledge-import.sh '<topic>' [--project <project>] [--clear-gaps]
+Import knowledge for a query gap topic into AIDB.
+
+Options:
+  --project <project>   Target AIDB project (default: knowledge)
+  --clear-gaps          Clear matching entries from query_gaps after import
+  -h, --help            Show this help message
+EOF
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  usage
+  exit 0
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 source "${SCRIPT_DIR}/../../config/service-endpoints.sh"
@@ -29,6 +46,7 @@ GEMINI_TIMEOUT_SECONDS="${GEMINI_TIMEOUT_SECONDS:-90}"
 shift
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    -h|--help) usage; exit 0 ;;
     --project) PROJECT="$2"; shift 2 ;;
     --clear-gaps) CLEAR_GAPS=true; shift ;;
     *) printf 'Unknown arg: %s\n' "$1" >&2; exit 1 ;;

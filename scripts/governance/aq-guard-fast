@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+"""aq-guard-fast — <500ms per-file write-time shift-left guard for agents.
+
+Usage:
+  aq-guard-fast <file1> [file2 ...]
+  aq-guard-fast --staged
+  aq-guard-fast --json <file1> [file2 ...]
+
+Emits crisp LLM-actionable diagnostics:
+  FAIL | <file>:<line> | <rule> | <why> | Fix: <hint>
+  WARN | <file>:<line> | <rule> | <why> | Fix: <hint>
+
+Exit codes:
+  0  all checked files clean (warnings do not fail)
+  1  one or more FAIL violations detected
+  2  usage or unreadable input error
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+GOD_FILE_BYTES = 250 * 1024
+
+_SUBPROCESS_FUNCS = frozenset({
+    "run", "Popen", "call", "check_call", "check_output",
+})
+_HANDLER_DECORATORS = frozenset({
+    "get", "post", "put", "patch", "delete", "head", "options", "route", "api_route",
+})
+_CONTAINMENT_NAMES = frozenset({
+    "resolve", "is_relative_to", "commonpath", "realpath", "abspath",
+    "validate_path", "safe_path", "ensure_within", "check_path",
+})
+_SECRET_PATH_PREFIX = "/run/" + "secrets/"
+
+_SH_NO_VERIFY_RE = re.compile(r"(?:^|\s)--no-verify(?:\s|$|[\"';&|])")
+_SH_RM_RF_RE = re.compile(r"(?:^|[;&|]\s*|\s)rm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|-r\s+-f|-f\s+-r)\b")
+_JS_INNERHTML_RE = re.compile(r"\.innerHTML\s*(?:\+?=)\s*(.+)")
+
+
+@dataclass(frozen=True)
+class Finding:
+    level: str  # "FAIL" | "WARN"
+    file: str
+    line: int
+    rule: str
+    why: str
+    fix: str
+
+    def format(self) -> str:
+        return f"{self.level} | {self.file}:{self.line} | {self.rule} | {self.why} | Fix: {self.fix}"
+
+
+def _is_docstring_node(parent: ast.AST, node: ast.AST) -> bool:
+    if not isinstance(parent, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    body = getattr(parent, "body", None)
+    return bool(body and isinstance(body[0], ast.Expr) and body[0].value is node)
+
+
+def _is_http_handler(fn: ast.FunctionDef | ast.AsyncFunctionDef, file_str: str) -> bool:
+    for dec in fn.decorator_list:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        if isinstance(target, ast.Attribute) and target.attr.lower() in _HANDLER_DECORATORS:
+            return True
+        if isinstance(target, ast.Name) and target.id.lower() in _HANDLER_DECORATORS:
+            return True
+    arg_names = {a.arg.lower() for a in fn.args.args + fn.args.kwonlyargs}
+    if "request" in arg_names or "req" in arg_names:
+        return True
+    lower_name = fn.name.lower()
+    lower_path = file_str.lower()
+    if (lower_name.startswith(("handle_", "serve_", "api_")) or "handler" in lower_name) and (
+        any(tok in lower_path for tok in ("route", "handler", "server", "api", "http", "web"))
+        or "request" in arg_names
+    ):
+        return True
+    return False
+
+
+def _function_has_containment(fn: ast.AST) -> bool:
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute) and node.func.attr in _CONTAINMENT_NAMES:
+                return True
+            if isinstance(node.func, ast.Name) and node.func.id in _CONTAINMENT_NAMES:
+                return True
+    return False
+
+
+def check_python(path: Path, text: str) -> list[Finding]:
+    findings: list[Finding] = []
+    fstr = str(path)
+
+    if len(text.encode("utf-8", errors="replace")) > GOD_FILE_BYTES:
+        size_kb = len(text.encode("utf-8", errors="replace")) // 1024
+        findings.append(Finding(
+            "WARN", fstr, 1, "py/god-file",
+            f"File size ({size_kb} KB) exceeds 250 KB god-file threshold",
+            "Split cohesive responsibilities into smaller modules",
+        ))
+
+    try:
+        compile(text, fstr, "exec")
+        tree = ast.parse(text, filename=fstr)
+    except SyntaxError as exc:
+        findings.append(Finding(
+            "FAIL", fstr, exc.lineno or 1, "py/syntax-error",
+            f"Python syntax error: {exc.msg}",
+            "Fix syntax error before continuing",
+        ))
+        return findings
+
+    # Build parent map for docstring exclusion
+    parent_map: dict[int, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parent_map[id(child)] = parent
+
+    for node in ast.walk(tree):
+        # 1. subprocess.*(..., shell=True)
+        if isinstance(node, ast.Call):
+            is_subprocess_call = (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr in _SUBPROCESS_FUNCS
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "subprocess"
+            )
+            if is_subprocess_call:
+                for kw in node.keywords:
+                    if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                        findings.append(Finding(
+                            "FAIL", fstr, getattr(node, "lineno", 1), "py/subprocess-shell-true",
+                            f"subprocess.{node.func.attr}(..., shell=True) risks shell injection",
+                            "Pass an argument list with shell=False (default)",
+                        ))
+
+            # 2. eval(...) / exec(...)
+            if isinstance(node.func, ast.Name) and node.func.id in ("eval", "exec"):
+                findings.append(Finding(
+                    "FAIL", fstr, getattr(node, "lineno", 1), "py/eval-exec",
+                    f"Dynamic code execution via {node.func.id}()",
+                    "Use ast.literal_eval(), explicit dispatch, or structured parsing instead",
+                ))
+
+        # 3. Hardcoded /run/secrets/ string literals (skip docstrings)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if _SECRET_PATH_PREFIX in node.value:
+                parent = parent_map.get(id(node))
+                if not (parent is not None and _is_docstring_node(parent, node)):
+                    # Also handle Expr(Constant) where parent of Constant is Expr
+                    grandparent = parent_map.get(id(parent)) if parent is not None else None
+                    if not (
+                        isinstance(parent, ast.Expr)
+                        and grandparent is not None
+                        and getattr(grandparent, "body", None)
+                        and grandparent.body[0] is parent
+                    ):
+                        findings.append(Finding(
+                            "FAIL", fstr, getattr(node, "lineno", 1), "py/hardcoded-secret-path",
+                            f"Hardcoded {_SECRET_PATH_PREFIX} path literal in source code",
+                            "Read secret path from environment variable (os.environ.get) or config",
+                        ))
+
+        # 4. Unguarded open() in HTTP handlers
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _is_http_handler(node, fstr):
+            if not _function_has_containment(node):
+                for sub in ast.walk(node):
+                    if (
+                        isinstance(sub, ast.Call)
+                        and isinstance(sub.func, ast.Name)
+                        and sub.func.id == "open"
+                        and sub.args
+                        and not isinstance(sub.args[0], ast.Constant)
+                    ):
+                        findings.append(Finding(
+                            "FAIL", fstr, getattr(sub, "lineno", node.lineno), "py/unguarded-open-in-handler",
+                            f"Unguarded open() with dynamic path in HTTP handler '{node.name}'",
+                            "Resolve path via Path(base, p).resolve() and verify .is_relative_to(base_dir)",
+                        ))
+
+    return findings
+
+
+def check_shell(path: Path, text: str) -> list[Finding]:
+    findings: list[Finding] = []
+    fstr = str(path)
+
+    bash = shutil.which("bash")
+    if bash:
+        proc = subprocess.run([bash, "-n", fstr], capture_output=True, text=True, timeout=5)
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout).strip().splitlines()[0] if (proc.stderr or proc.stdout).strip() else "syntax error"
+            m = re.search(r"line\s+(\d+)", err)
+            lineno = int(m.group(1)) if m else 1
+            findings.append(Finding(
+                "FAIL", fstr, lineno, "sh/syntax-error",
+                f"bash -n failed: {err}",
+                "Fix shell syntax error",
+            ))
+
+    for idx, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        code = stripped.split("#", 1)[0]
+        if _SH_NO_VERIFY_RE.search(code):
+            findings.append(Finding(
+                "FAIL", fstr, idx, "sh/git-no-verify",
+                "Use of --no-verify bypasses pre-commit/governance hooks",
+                "Remove --no-verify and resolve the underlying check",
+            ))
+        if _SH_RM_RF_RE.search(code) and "archive" not in code.lower():
+            findings.append(Finding(
+                "FAIL", fstr, idx, "sh/rm-rf-no-archive",
+                "Destructive rm -rf without archive path violates Rule 12",
+                "Move files to .agent/archive/<YYYYMMDD>-<name> instead of rm -rf",
+            ))
+
+    return findings
+
+
+def check_js_ts(path: Path, text: str) -> list[Finding]:
+    findings: list[Finding] = []
+    fstr = str(path)
+
+    if path.suffix.lower() in (".js", ".mjs", ".cjs"):
+        node = shutil.which("node")
+        if node:
+            proc = subprocess.run([node, "--check", fstr], capture_output=True, text=True, timeout=5)
+            if proc.returncode != 0:
+                lines = [ln for ln in (proc.stderr or proc.stdout).splitlines() if ln.strip()]
+                err = lines[-1] if lines else "syntax error"
+                m = re.search(r":(\d+)\b", lines[0] if lines else "")
+                lineno = int(m.group(1)) if m else 1
+                findings.append(Finding(
+                    "FAIL", fstr, lineno, "js/syntax-error",
+                    f"node --check failed: {err}",
+                    "Fix JavaScript syntax error",
+                ))
+
+    for idx, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith(("//", "/*", "*")):
+            continue
+        m = _JS_INNERHTML_RE.search(stripped)
+        if m:
+            rhs = m.group(1).strip().rstrip(";")
+            # Allow safe static clearing like el.innerHTML = "" or ''
+            if rhs in ('""', "''", "``"):
+                continue
+            if "${" in rhs or "+" in rhs or not (
+                (rhs.startswith('"') and rhs.endswith('"'))
+                or (rhs.startswith("'") and rhs.endswith("'"))
+            ):
+                findings.append(Finding(
+                    "FAIL", fstr, idx, "js/unsafe-innerhtml",
+                    "Unsafe .innerHTML assignment with dynamic interpolation/expression",
+                    "Use textContent or construct DOM nodes via document.createElement()",
+                ))
+
+    return findings
+
+
+def check_nix(path: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    fstr = str(path)
+    nix_inst = shutil.which("nix-instantiate")
+    if not nix_inst:
+        return findings
+    proc = subprocess.run([nix_inst, "--parse", fstr], capture_output=True, text=True, timeout=10)
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout).strip().splitlines()[0] if (proc.stderr or proc.stdout).strip() else "parse error"
+        m = re.search(r":(\d+):\d+", err)
+        lineno = int(m.group(1)) if m else 1
+        findings.append(Finding(
+            "FAIL", fstr, lineno, "nix/parse-error",
+            f"nix-instantiate --parse failed: {err}",
+            "Fix Nix expression syntax error",
+        ))
+    return findings
+
+
+def check_rego(path: Path) -> list[Finding]:
+    findings: list[Finding] = []
+    fstr = str(path)
+    opa = shutil.which("opa")
+    if not opa:
+        return findings
+    targets = [fstr]
+    if path.name.endswith("_test.rego"):
+        companion = path.with_name(path.name.replace("_test.rego", ".rego"))
+        if companion.exists():
+            targets.insert(0, str(companion))
+    proc = subprocess.run([opa, "test", *targets], capture_output=True, text=True, timeout=10)
+    if proc.returncode != 0:
+        out = (proc.stderr or proc.stdout).strip()
+        first = out.splitlines()[0] if out else "opa test failed"
+        m = re.search(r":(\d+):", out)
+        lineno = int(m.group(1)) if m else 1
+        findings.append(Finding(
+            "FAIL", fstr, lineno, "rego/opa-test-failed",
+            f"opa test failed: {first}",
+            "Fix Rego syntax or failing policy test",
+        ))
+    return findings
+
+
+def _detect_kind(path: Path, text: str) -> str | None:
+    ext = path.suffix.lower()
+    if ext == ".py":
+        return "py"
+    if ext in (".sh", ".bash"):
+        return "sh"
+    if ext in (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"):
+        return "js"
+    if ext == ".nix":
+        return "nix"
+    if ext == ".rego":
+        return "rego"
+    first_line = text.splitlines()[0] if text else ""
+    if first_line.startswith("#!"):
+        if "python" in first_line:
+            return "py"
+        if "bash" in first_line or first_line.rstrip().endswith("/sh") or " sh" in first_line:
+            return "sh"
+        if "node" in first_line:
+            return "js"
+    return None
+
+
+def check_file(path: Path) -> list[Finding]:
+    if not path.exists():
+        return [Finding("FAIL", str(path), 1, "guard/missing-file", "File does not exist", "Pass an existing file path")]
+    if path.is_dir():
+        return []
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return [Finding("FAIL", str(path), 1, "guard/unreadable-file", str(exc), "Verify file permissions")]
+
+    kind = _detect_kind(path, text)
+    if kind == "py":
+        return check_python(path, text)
+    if kind == "sh":
+        return check_shell(path, text)
+    if kind == "js":
+        return check_js_ts(path, text)
+    if kind == "nix":
+        return check_nix(path)
+    if kind == "rego":
+        return check_rego(path)
+    return []
+
+
+def _staged_files() -> list[Path]:
+    proc = subprocess.run(
+        ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+        capture_output=True, text=True, timeout=5,
+    )
+    if proc.returncode != 0:
+        return []
+    return [Path(line.strip()) for line in proc.stdout.splitlines() if line.strip()]
+
+
+def main(argv: list[str] | None = None) -> int:
+    t0 = time.monotonic()
+    ap = argparse.ArgumentParser(description="Fast (<500ms/file) write-time shift-left guard.")
+    ap.add_argument("files", nargs="*", help="Files to check")
+    ap.add_argument("--staged", action="store_true", help="Check git-staged files")
+    ap.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON summary")
+    args = ap.parse_args(argv)
+
+    targets = [Path(f) for f in args.files]
+    if args.staged:
+        targets.extend(_staged_files())
+    # Deduplicate preserving order
+    seen: set[str] = set()
+    unique_targets: list[Path] = []
+    for p in targets:
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            unique_targets.append(p)
+
+    if not unique_targets:
+        if args.staged:
+            if args.as_json:
+                print(json.dumps({"ok": True, "files": 0, "findings": [], "elapsed_ms": 0}))
+            else:
+                print("PASS | 0 staged files to check (0ms)")
+            return 0
+        ap.print_help(sys.stderr)
+        return 2
+
+    all_findings: list[Finding] = []
+    for target in unique_targets:
+        all_findings.extend(check_file(target))
+
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
+    has_fail = any(f.level == "FAIL" for f in all_findings)
+
+    if args.as_json:
+        print(json.dumps({
+            "ok": not has_fail,
+            "files": len(unique_targets),
+            "elapsed_ms": elapsed_ms,
+            "findings": [asdict(f) for f in all_findings],
+        }, indent=2))
+    else:
+        for f in all_findings:
+            print(f.format())
+        if not has_fail:
+            print(f"PASS | {len(unique_targets)} file(s) checked ({elapsed_ms}ms)")
+
+    return 1 if has_fail else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

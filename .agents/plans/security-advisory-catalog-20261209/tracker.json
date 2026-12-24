@@ -31,6 +31,15 @@
       "detection": {
         "commit_match": [
           "advisory-catalog.*SAC-S1"
+        ],
+        "wired_caller": {
+          "file": "scripts/security/aq-advisory-sync",
+          "pattern": "def build_cyclonedx_vex"
+        },
+        "command": "scripts/security/aq-advisory-sync",
+        "tests": [
+          "scripts/testing/test-advisory-records.py",
+          "scripts/testing/test-security-advisory-catalog.py"
         ]
       }
     },
@@ -47,6 +56,14 @@
       "detection": {
         "commit_match": [
           "advisory-catalog.*SAC-S2"
+        ],
+        "wired_caller": {
+          "file": "scripts/security/aq-advisory-sync",
+          "pattern": "def parse_osv_scanner_json"
+        },
+        "command": "scripts/security/aq-advisory-sync",
+        "tests": [
+          "scripts/testing/test-security-advisory-catalog.py"
         ]
       }
     },
@@ -63,6 +80,13 @@
       "detection": {
         "commit_match": [
           "advisory-catalog.*SAC-S3"
+        ],
+        "wired_caller": {
+          "file": ".github/workflows/flake-cve-autofix.yml",
+          "pattern": "scripts/security/aq-advisory-sync"
+        },
+        "tests": [
+          "scripts/testing/test-security-advisory-catalog.py"
         ]
       }
     },
@@ -79,6 +103,14 @@
       "detection": {
         "commit_match": [
           "advisory-catalog.*SAC-S4"
+        ],
+        "wired_caller": {
+          "file": "scripts/security/aq-advisory-sync",
+          "pattern": "def apply_triage_and_revocations"
+        },
+        "command": "scripts/security/aq-advisory-sync",
+        "tests": [
+          "scripts/testing/test-security-advisory-catalog.py"
         ]
       }
     }

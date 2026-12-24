@@ -21,6 +21,23 @@
 
 set -euo pipefail
 
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  cat <<'EOF'
+Usage: aq-gap-import [-h|--help]
+Auto-import knowledge for recurring query gaps into AIDB.
+
+Environment:
+  GAPS_JSONL           Path to query-gaps.jsonl (default: /var/log/nixos-ai-stack/query-gaps.jsonl)
+  MIN_OCCURRENCES      Minimum gap occurrences to warrant import (default: 3)
+  MAX_GAPS             Maximum gaps to import per run (default: 5)
+  GAP_IMPORT_LANE      Research delegate routing (auto, local, or gemini)
+  AIDB_URL             Override AIDB base URL (default: http://127.0.0.1:8002)
+  AIDB_API_KEY_FILE    Path to AIDB API key file
+  SKIP_QDRANT_REBUILD  Set to 1 to skip rebuild-qdrant-collections.sh
+EOF
+  exit 0
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 GAPS_JSONL="${GAPS_JSONL:-/var/log/nixos-ai-stack/query-gaps.jsonl}"

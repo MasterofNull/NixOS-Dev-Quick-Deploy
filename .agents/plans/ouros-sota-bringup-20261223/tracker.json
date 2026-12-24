@@ -1,0 +1,238 @@
+{
+  "plan": {
+    "id": "ouros-sota-bringup-20261223",
+    "title": "Ouros SOTA Bringup, Consolidation, Frontier v2 & Closed-Loop RSI",
+    "prd_ref": ".agents/plans/ouros-sota-bringup-20261223/PRD.md",
+    "owner": "hyperd",
+    "goal": "Bring Ouros to peak live performance with COSMIC-synced Quickshell HUD, unified LiteLLM/OTel/Tempo/Temporal/NATS architecture, 100% first-party production CodeQL remediation, unified frontier research v2, and closed-loop alert-to-drop RSI.",
+    "success_criteria": [
+      "ouros-vet passes 6/6 live (dashboard health, active defense, program tracker, chronological memory facts, llama VmSwap <0.5 GiB, 11/11 browser tabs)",
+      "All new services and CLIs pass active-wiring, OPA convergence, consumer-sync, and anti-gaming tier0 gates",
+      "COSMIC-synced Quickshell HUD passes 100% vet-hud-buttons checks with atomic telemetryBin, Settings GUI, Notifications History, Tides/Moon, and Hourly Weather",
+      "Open PR queue drained cleanly with genuine independent cross-model review receipts"
+    ]
+  },
+  "phases": [
+    {
+      "id": "wave-0-2",
+      "name": "Waves 0-2 — Runtime Stability, Memory, Live Visual Maps & Vetting",
+      "goal": "Fix VmSwap, idle-priority timers, chronological MemoryBroker, live WS/SSE visual maps, and fail-closed ouros-vet",
+      "order": 1
+    },
+    {
+      "id": "wave-3",
+      "name": "Wave 3 — Ouros Branding, COSMIC-Synced Quickshell HUD & DX CLIs",
+      "goal": "Gold/Obsidian/Emerald Ouros brand, COSMIC-synced Quickshell HUD with Settings GUI, Tides/Moon, Hourly Weather, Notifications History, and lazygit/lazydocker",
+      "order": 2
+    },
+    {
+      "id": "consolidation",
+      "name": "Consolidation Slices 1-3 — LiteLLM, OTel/Tempo/Temporal UI & CodeQL",
+      "goal": "Route via LiteLLM :4000, propagate W3C traceparent, build Live Workflow Trace Canvas + inline Tempo span waterfall, close 100% first-party High/Critical CodeQL, split aistack.py",
+      "order": 3
+    },
+    {
+      "id": "wave-4",
+      "name": "Wave 4 — Frontier v2, lib.fileset, Security Containment & Top 10 High-ROI",
+      "goal": "aq-research v2 (157 sources), lib.fileset 5-10x faster rebuilds, MCP schema pinning, CaMeL, bwrap sandbox, bi-temporal memory, KV slot-save, durable step journal, A2A agent card",
+      "order": 4
+    },
+    {
+      "id": "rsi-closed-loop",
+      "name": "Closed-Loop RSI, Anti-Pattern Guards & PR Queue Drain",
+      "goal": "check-consumer-sync, check-anti-gaming, aq-guard-fast, aq-rsi auto-archive + synthesize-guard, aq-alert-to-drop, rebuild grace window, oncalld TTL, PR queue drain",
+      "order": 5
+    }
+  ],
+  "items": [
+    {
+      "id": "w1-llama-vmswap-timers",
+      "name": "llama-cpp cgroup v2 MemoryLow/MemorySwapMax + idle-priority timers",
+      "phase": "wave-0-2",
+      "kind": "slice",
+      "goal": "Eliminate llama-server swap thrashing (3.21 GiB -> 0.17 GiB) and run background timers at SCHED_IDLE",
+      "validation_goal": "ouros-vet llama-health-and-vmswap PASS; llama-cpp.service active",
+      "deps": [],
+      "detection": {
+        "systemd_unit": "llama-cpp.service",
+        "tests": [
+          "scripts/testing/ouros-vet"
+        ]
+      }
+    },
+    {
+      "id": "w2-live-maps-and-vet",
+      "name": "Live WS/SSE topology, subsystems traffic matrix & fail-closed ouros-vet",
+      "phase": "wave-0-2",
+      "kind": "slice",
+      "goal": "Wire real-time WS/SSE pulses, honest ACTIVE_TRAFFIC vs IDLE_HEARTBEAT states, and 11-tab Playwright ouros-vet",
+      "validation_goal": "ouros-vet 6/6 PASS; check-active-wiring.sh PASS; check-opa-policy.sh 22/22 PASS",
+      "deps": ["w1-llama-vmswap-timers"],
+      "detection": {
+        "command": "scripts/testing/ouros-vet",
+        "tests": [
+          "scripts/testing/test-active-wiring-contract.py",
+          "scripts/testing/ouros-vet"
+        ]
+      }
+    },
+    {
+      "id": "w3-quickshell-hud-branding",
+      "name": "COSMIC-synced Quickshell HUD, Settings GUI, Tides/Moon, Hourly Weather & Ouros Branding",
+      "phase": "wave-3",
+      "kind": "slice",
+      "goal": "Ship GPU-accelerated Quickshell HUD synced to live COSMIC theme with atomic telemetryBin, Settings GUI, Notifications History, Tides/Moon, Hourly Weather, and lazygit/lazydocker",
+      "validation_goal": "vet-hud-buttons.py 112/112 PASS; home-manager build PASS; desktop.nix zero duplicate portals",
+      "deps": ["w2-live-maps-and-vet"],
+      "detection": {
+        "command": "scripts/system/ouros-quickshell-telemetry",
+        "tests": [
+          "scripts/testing/vet-hud-buttons.py"
+        ]
+      }
+    },
+    {
+      "id": "c1-litellm-routing-otel",
+      "name": "Consolidation Slice 1: Unified LiteLLM (:4000) Routing + OTel Export",
+      "phase": "consolidation",
+      "kind": "slice",
+      "goal": "Route LLM calls through LiteLLM with W3C traceparent headers and OTLP trace export to :4318",
+      "validation_goal": "test-litellm-routing.py PASS; ai-litellm.service active",
+      "deps": ["w2-live-maps-and-vet"],
+      "detection": {
+        "systemd_unit": "ai-litellm.service",
+        "tests": [
+          "scripts/testing/test-litellm-routing.py"
+        ]
+      }
+    },
+    {
+      "id": "c2-live-workflow-trace-waterfall",
+      "name": "Consolidation Slice 2: Live Workflow Trace Canvas, Inline Tempo Waterfall & Dashboard XSS",
+      "phase": "consolidation",
+      "kind": "slice",
+      "goal": "Add /api/observability/stack, /traces/{id}, /workflows/live, inline Tempo span waterfall in Logic & Observe tabs, and fix CodeQL #3143-#3145",
+      "validation_goal": "TestClient live probes 200 against Tempo :3200 & NATS :8222; command-center-dashboard-api active",
+      "deps": ["c1-litellm-routing-otel"],
+      "detection": {
+        "systemd_unit": "command-center-dashboard-api.service",
+        "tests": [
+          "scripts/testing/ouros-vet"
+        ]
+      }
+    },
+    {
+      "id": "c3-codeql-and-aistack-split",
+      "name": "Consolidation Slice 3: 100% First-Party Production CodeQL Fixes + aistack_actions.py Split",
+      "phase": "consolidation",
+      "kind": "slice",
+      "goal": "Fix all 2/2 Critical and 40/40 High first-party production CodeQL alerts, add flake-cve-autofix.yml, and extract 8 audited mutation routes from aistack.py",
+      "validation_goal": "hybrid-coordinator pytest 383/383 PASS; actionlint flake-cve-autofix.yml PASS",
+      "deps": ["c2-live-workflow-trace-waterfall"],
+      "detection": {
+        "command": "dashboard/backend/api/routes/aistack_actions.py",
+        "tests": [
+          "scripts/testing/test-dashboard-compat-routes.py"
+        ]
+      }
+    },
+    {
+      "id": "w4a-frontier-research-v2",
+      "name": "Wave 4A: Unified aq-research v2 (157 sources + 4 live APIs) & OPA Convergence Guard",
+      "phase": "wave-4",
+      "kind": "slice",
+      "goal": "Index .agent/research/papers/ + all 3 registries (157 sources), add GitHub/arXiv/HF/OpenAlex live connectors + query expansion, and enforce OPA Convergence Guard",
+      "validation_goal": "test-aq-research-v2.py 7/7 PASS; check-opa-policy.sh 22/22 PASS",
+      "deps": ["c1-litellm-routing-otel"],
+      "detection": {
+        "command": "scripts/ai/aq-research",
+        "tests": [
+          "scripts/testing/test-aq-research-v2.py",
+          "scripts/testing/test-top10-inference-research.py"
+        ]
+      }
+    },
+    {
+      "id": "w4b-nix-fileset-scoping",
+      "name": "Wave 4B: Nix lib.fileset.toSource Scoping (5-10x Faster Rebuilds)",
+      "phase": "wave-4",
+      "kind": "slice",
+      "goal": "Decouple aq-dashboard-src from ai-mcp-base/ai-aidb source store paths so UI edits stop rebuilding 36 derivations",
+      "validation_goal": "Distinct /nix/store source paths verified via nix eval + full hyperd-ai-dev build PASS",
+      "deps": ["c2-live-workflow-trace-waterfall"],
+      "detection": {
+        "command": "scripts/governance/tier0.d/check-consumer-sync.sh",
+        "tests": [
+          "scripts/governance/tier0.d/check-consumer-sync.sh"
+        ]
+      }
+    },
+    {
+      "id": "w4c-security-containment",
+      "name": "Wave 4C + Top 10 #1: MCP Schema Pinning Gate (54 tools), CaMeL Taint & aq-bwrap-sandbox",
+      "phase": "wave-4",
+      "kind": "slice",
+      "goal": "Wire fail-closed MCP tool-schema SHA-256 pinning into hybrid-coordinator, CaMeL TaintedChunk in context_sanitizer, and per-worktree bwrap sandbox",
+      "validation_goal": "test-mcp-pin-gate.py 6/6 PASS; test-wave4c-security.py PASS",
+      "deps": ["c3-codeql-and-aistack-split"],
+      "detection": {
+        "command": "scripts/security/aq-bwrap-sandbox",
+        "tests": [
+          "scripts/testing/test-mcp-pin-gate.py",
+          "scripts/testing/test-wave4c-security.py"
+        ]
+      }
+    },
+    {
+      "id": "w4d-inference-memory-evals",
+      "name": "Wave 4D + Top 10 #2/#3/#6/#7/#8: KV Slot-Save, Bi-Temporal Memory, OTel GenAI, Promptfoo & Step Journal",
+      "phase": "wave-4",
+      "kind": "slice",
+      "goal": "Wire llama-cpp KV slot-save + ngram-mod, bi-temporal MemoryBroker write-gate, live OTLP gen_ai.* emitter, Promptfoo suite, aq-skill-audit, and durable step journal",
+      "validation_goal": "test-bitemporal-memory.py, test-wave4d-frontier.py, test-durable-journal.py, run-eval-baseline.py ALL PASS",
+      "deps": ["w4a-frontier-research-v2"],
+      "detection": {
+        "command": "scripts/ai/aq-skill-audit",
+        "tests": [
+          "scripts/testing/test-bitemporal-memory.py",
+          "scripts/testing/test-wave4d-frontier.py",
+          "scripts/testing/test-durable-journal.py",
+          "scripts/testing/run-eval-baseline.py"
+        ]
+      }
+    },
+    {
+      "id": "rsi-guards-and-alert-bridge",
+      "name": "Closed-Loop Alert-to-Drop RSI, Anti-Pattern Guards & Rebuild Grace",
+      "phase": "rsi-closed-loop",
+      "kind": "slice",
+      "goal": "Wire check-consumer-sync, check-anti-gaming, aq-guard-fast, aq-rsi auto-archive + synthesize-guard, aq-alert-to-drop, rebuild grace window, and oncalld dedup TTL",
+      "validation_goal": "check-consumer-sync.sh 0 warnings; test-anti-pattern-guards.py 19/19; test-alert-to-drop.py 5/5; test-oncall-rebuild-guard.py 7/7",
+      "deps": ["w4c-security-containment"],
+      "detection": {
+        "command": "scripts/ai/aq-alert-to-drop",
+        "tests": [
+          "scripts/testing/test-anti-pattern-guards.py",
+          "scripts/testing/test-rsi-guard-synthesis.py",
+          "scripts/testing/test-alert-to-drop.py",
+          "scripts/testing/test-oncall-rebuild-guard.py"
+        ]
+      }
+    },
+    {
+      "id": "a2a-litellm-and-prd-hygiene",
+      "name": "A2A Agent Card, Legacy :8085 Migration, PRD Re-Evaluation & PR Queue Drain",
+      "phase": "rsi-closed-loop",
+      "kind": "slice",
+      "goal": "Expose /.well-known/agent-card.json, migrate dispatch/preflight off :8085, archive retired PRDs, and drain open PR queue (#1002/#1007/#1003/#1016/#1006/#1011/#1018 merged -> remaining)",
+      "validation_goal": "test-a2a-and-litellm-migration.py PASS; prd-plan-reevaluation-20261224.md complete",
+      "deps": ["rsi-guards-and-alert-bridge"],
+      "detection": {
+        "command": "scripts/ai/aq-workspace",
+        "tests": [
+          "scripts/testing/test-a2a-and-litellm-migration.py"
+        ]
+      }
+    }
+  ]
+}

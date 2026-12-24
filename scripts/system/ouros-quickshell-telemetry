@@ -1,0 +1,2310 @@
+#!/usr/bin/env python3
+"""ouros-quickshell-telemetry — Fast (<400ms) JSON telemetry provider for Quickshell QML HUD."""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import copy
+import datetime
+import hashlib
+import json
+import math
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+DEFAULT_REPO = Path(
+    os.environ.get(
+        "OUROS_REPO_DIR",
+        os.path.expanduser("~/Documents/NixOS-Dev-Quick-Deploy"),
+    )
+)
+WEATHER_CACHE = Path("/tmp/ouros-weather-waybar.json")
+CPU_STATE_FILE = Path("/tmp/ouros-qs-cpu-prev.json")
+DEFENSE_STATUS_FILE = Path("/var/lib/aq-active-defense/status.json")
+ATTENTION_MIRROR_FILE = Path("/var/lib/ai-stack/hybrid/telemetry/attention-snapshot.json")
+COSMIC_CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))) / "cosmic"
+HUD_CONFIG_FILE = Path(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))) / "ouros" / "hud.json"
+NOTIFICATIONS_STATE_FILE = (
+    Path(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")))
+    / "ouros"
+    / "notifications-history.json"
+)
+NOTIFICATIONS_MAX_ITEMS = 50
+
+DEFAULT_HUD_CONFIG: dict[str, Any] = {
+    "theme_mode": "cosmic",
+    "opacity": None,
+    "bar_height": 38,
+    "font_size": 14,
+    "pill_radius": 8,
+    "position": "top",
+    "floating": False,
+    "icon_style": "nerd",
+    "tide_station": "9414290",
+    "custom_colors": {
+        "bg": "#120004",
+        "card": "#22080f",
+        "accent": "#63d0df",
+        "text": "#f2e9ec",
+    },
+    "modules": {
+        "brand": True,
+        "workspaces": True,
+        "apps": True,
+        "clock": True,
+        "weather": True,
+        "tides_moon": True,
+        "update": True,
+        "ai": True,
+        "dev": True,
+        "defense": True,
+        "notifications": True,
+        "hardware": True,
+        "network": True,
+        "bluetooth": True,
+        "audio": True,
+        "battery": True,
+        "power": True,
+        "settings": True,
+    },
+    "custom_buttons": [],
+}
+
+THEME_PRESETS: dict[str, dict[str, Any]] = {
+    "ouros-gold": {
+        "is_dark": True,
+        "bg_hex": "#0d1012",
+        "card": "#161b1f",
+        "card_hover": "#222930",
+        "card_border": "#2a333c",
+        "accent": "#f6c967",
+        "text": "#f0efe8",
+        "subtext": "#d2d0c6",
+        "muted": "#8a8d91",
+        "green": "#34d399",
+        "red": "#f7768e",
+        "orange": "#fb923c",
+        "gold": "#f6c967",
+    },
+    "cyber-cyan": {
+        "is_dark": True,
+        "bg_hex": "#0b1016",
+        "card": "#111822",
+        "card_hover": "#1a2533",
+        "card_border": "#1e293b",
+        "accent": "#22d3ee",
+        "text": "#e6f4f8",
+        "subtext": "#cce9f5",
+        "muted": "#8b95a5",
+        "green": "#34d399",
+        "red": "#f7768e",
+        "orange": "#fb923c",
+        "gold": "#f6c967",
+    },
+    "midnight-purple": {
+        "is_dark": True,
+        "bg_hex": "#130a24",
+        "card": "#1f1238",
+        "card_hover": "#2e1c52",
+        "card_border": "#3b2566",
+        "accent": "#c084fc",
+        "text": "#f3ecff",
+        "subtext": "#d8c7f7",
+        "muted": "#9583b5",
+        "green": "#34d399",
+        "red": "#fb7185",
+        "orange": "#fb923c",
+        "gold": "#f6c967",
+    },
+    "emerald-terminal": {
+        "is_dark": True,
+        "bg_hex": "#071410",
+        "card": "#0d221b",
+        "card_hover": "#153329",
+        "card_border": "#1d4638",
+        "accent": "#34d399",
+        "text": "#e6faf2",
+        "subtext": "#b7e8d6",
+        "muted": "#6ea391",
+        "green": "#34d399",
+        "red": "#f7768e",
+        "orange": "#fb923c",
+        "gold": "#f6c967",
+    },
+}
+
+
+def _clamp(val: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, val))
+
+
+def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
+    h = hex_color.strip().lstrip("#")
+    if len(h) == 8:
+        h = h[2:]
+    if len(h) != 6:
+        return (18, 0, 4)
+    try:
+        return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+    except ValueError:
+        return (18, 0, 4)
+
+
+def _rgb_to_hex(r: int, g: int, b: int) -> str:
+    return f"#{max(0, min(255, r)):02x}{max(0, min(255, g)):02x}{max(0, min(255, b)):02x}"
+
+
+def _with_alpha(hex_color: str, alpha: float) -> str:
+    r, g, b = _hex_to_rgb(hex_color)
+    a = int(round(_clamp(alpha, 0.0, 1.0) * 255.0))
+    return f"#{a:02x}{r:02x}{g:02x}{b:02x}"
+
+
+def _blend_hex(c1: str, c2: str, weight2: float) -> str:
+    r1, g1, b1 = _hex_to_rgb(c1)
+    r2, g2, b2 = _hex_to_rgb(c2)
+    w = _clamp(weight2, 0.0, 1.0)
+    return _rgb_to_hex(
+        int(round(r1 * (1.0 - w) + r2 * w)),
+        int(round(g1 * (1.0 - w) + g2 * w)),
+        int(round(b1 * (1.0 - w) + b2 * w)),
+    )
+
+
+def _parse_ron_top_blocks(text: str) -> dict[str, str]:
+    """Parse top-level `key: (...)` blocks from a RON struct without external deps."""
+    s = text.strip()
+    if s.startswith("(") and s.endswith(")"):
+        s = s[1:-1]
+    blocks: dict[str, str] = {}
+    i = 0
+    n = len(s)
+    depth = 0
+    in_str = False
+    while i < n:
+        ch = s[i]
+        if ch == '"' and (i == 0 or s[i - 1] != "\\"):
+            in_str = not in_str
+            i += 1
+            continue
+        if in_str:
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            depth = max(0, depth - 1)
+            i += 1
+            continue
+        if depth == 0 and (ch.isalpha() or ch == "_"):
+            m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*\(", s[i:])
+            if m:
+                key = m.group(1)
+                start = i + m.end() - 1  # points at '('
+                j = start + 1
+                sub_depth = 1
+                sub_str = False
+                while j < n and sub_depth > 0:
+                    c = s[j]
+                    if c == '"' and (j == 0 or s[j - 1] != "\\"):
+                        sub_str = not sub_str
+                    elif not sub_str:
+                        if c == "(":
+                            sub_depth += 1
+                        elif c == ")":
+                            sub_depth -= 1
+                    j += 1
+                blocks[key] = s[start:j]
+                i = j
+                continue
+        i += 1
+    return blocks
+
+
+def _parse_ron_color(block: str | None) -> str | None:
+    if not block:
+        return None
+    vals: dict[str, float] = {}
+    for m in re.finditer(r"\b(red|green|blue|alpha)\s*:\s*([0-9eE.+-]+)", block):
+        try:
+            vals[m.group(1)] = float(m.group(2))
+        except ValueError:
+            continue
+    if "red" in vals and "green" in vals and "blue" in vals:
+        r = int(round(_clamp(vals["red"], 0.0, 1.0) * 255.0))
+        g = int(round(_clamp(vals["green"], 0.0, 1.0) * 255.0))
+        b = int(round(_clamp(vals["blue"], 0.0, 1.0) * 255.0))
+        return _rgb_to_hex(r, g, b)
+    return None
+
+
+def _read_ron_file(path: Path) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    try:
+        return _parse_ron_top_blocks(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def read_cosmic_theme() -> dict[str, Any]:
+    """Read live COSMIC desktop theme colors & dock opacity from ~/.config/cosmic."""
+    is_dark = True
+    mode_file = COSMIC_CONFIG_DIR / "com.system76.CosmicTheme.Mode" / "v1" / "is_dark"
+    if mode_file.is_file():
+        try:
+            is_dark = mode_file.read_text(encoding="utf-8").strip().lower() != "false"
+        except Exception:
+            is_dark = True
+
+    dock_opacity = 0.78
+    opacity_file = COSMIC_CONFIG_DIR / "com.system76.CosmicPanel.Dock" / "v1" / "opacity"
+    if opacity_file.is_file():
+        try:
+            dock_opacity = round(_clamp(float(opacity_file.read_text(encoding="utf-8").strip()), 0.3, 1.0), 2)
+        except Exception:
+            dock_opacity = 0.78
+
+    theme_dir = COSMIC_CONFIG_DIR / (
+        "com.system76.CosmicTheme.Dark" if is_dark else "com.system76.CosmicTheme.Light"
+    ) / "v1"
+
+    primary_blocks = _read_ron_file(theme_dir / "primary")
+    bg_blocks = _read_ron_file(theme_dir / "background")
+    accent_blocks = _read_ron_file(theme_dir / "accent_button")
+    palette_blocks = _read_ron_file(theme_dir / "palette")
+
+    primary_comp = _parse_ron_top_blocks(primary_blocks.get("component", ""))
+    bg_comp = _parse_ron_top_blocks(bg_blocks.get("component", ""))
+
+    found = bool(primary_blocks or accent_blocks)
+
+    primary_base = _parse_ron_color(primary_blocks.get("base")) or ("#120004" if is_dark else "#f5f5f7")
+    card = _parse_ron_color(primary_comp.get("base")) or ("#22080f" if is_dark else "#ffffff")
+    card_hover = _parse_ron_color(primary_comp.get("hover")) or ("#382127" if is_dark else "#e8e8ee")
+    card_border = _parse_ron_color(bg_comp.get("base")) or ("#431522" if is_dark else "#d0d0da")
+    bg_base = _parse_ron_color(bg_blocks.get("base")) or primary_base
+    accent = _parse_ron_color(accent_blocks.get("base")) or "#63d0df"
+    green = _parse_ron_color(palette_blocks.get("bright_green")) or "#5edb8c"
+    red = _parse_ron_color(palette_blocks.get("bright_red")) or "#ffa090"
+    orange = _parse_ron_color(palette_blocks.get("bright_orange")) or "#ffa37d"
+
+    return {
+        "found": found,
+        "is_dark": is_dark,
+        "dock_opacity": dock_opacity,
+        "primary_base": primary_base,
+        "bg_base": bg_base,
+        "card": card,
+        "card_hover": card_hover,
+        "card_border": card_border,
+        "accent": accent,
+        "green": green,
+        "red": red,
+        "orange": orange,
+    }
+
+
+def _sanitize_hex(val: Any, fallback: str) -> str:
+    if isinstance(val, str):
+        s = val.strip()
+        if re.fullmatch(r"#[0-9a-fA-F]{6}", s):
+            return s.lower()
+    return fallback
+
+
+def save_hud_config(cfg: dict[str, Any]) -> None:
+    HUD_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".hud-", suffix=".json", dir=str(HUD_CONFIG_FILE.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp_path, HUD_CONFIG_FILE)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def load_hud_config() -> dict[str, Any]:
+    cfg = copy.deepcopy(DEFAULT_HUD_CONFIG)
+    if not HUD_CONFIG_FILE.is_file():
+        try:
+            save_hud_config(cfg)
+        except Exception:
+            pass
+        return cfg
+
+    try:
+        raw = json.loads(HUD_CONFIG_FILE.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return cfg
+    except Exception:
+        return cfg
+
+    if raw.get("theme_mode") in ("cosmic", "custom", *THEME_PRESETS.keys()):
+        cfg["theme_mode"] = str(raw["theme_mode"])
+    if raw.get("opacity") is None:
+        cfg["opacity"] = None
+    else:
+        try:
+            cfg["opacity"] = round(_clamp(float(raw["opacity"]), 0.30, 1.00), 2)
+        except (TypeError, ValueError):
+            cfg["opacity"] = None
+    for key, lo, hi in (("bar_height", 28, 56), ("font_size", 10, 20), ("pill_radius", 0, 18)):
+        if key in raw:
+            try:
+                cfg[key] = int(_clamp(float(raw[key]), lo, hi))
+            except (TypeError, ValueError):
+                pass
+    if raw.get("position") in ("top", "bottom"):
+        cfg["position"] = str(raw["position"])
+    if isinstance(raw.get("floating"), bool):
+        cfg["floating"] = raw["floating"]
+    if raw.get("icon_style") in ("nerd", "minimal", "emoji"):
+        cfg["icon_style"] = str(raw["icon_style"])
+    if isinstance(raw.get("tide_station"), str):
+        st = re.sub(r"[^0-9A-Za-z]", "", raw["tide_station"].strip())
+        if 4 <= len(st) <= 12:
+            cfg["tide_station"] = st
+
+    if isinstance(raw.get("custom_colors"), dict):
+        for ck, default_val in DEFAULT_HUD_CONFIG["custom_colors"].items():
+            cfg["custom_colors"][ck] = _sanitize_hex(raw["custom_colors"].get(ck), default_val)
+
+    if isinstance(raw.get("modules"), dict):
+        for mk, default_val in DEFAULT_HUD_CONFIG["modules"].items():
+            if isinstance(raw["modules"].get(mk), bool):
+                cfg["modules"][mk] = raw["modules"][mk]
+
+    if isinstance(raw.get("custom_buttons"), list):
+        clean_btns: list[dict[str, Any]] = []
+        for item in raw["custom_buttons"]:
+            if not isinstance(item, dict):
+                continue
+            bid = str(item.get("id", "")).strip()
+            label = str(item.get("label", "")).strip()
+            icon = str(item.get("icon", "")).strip()
+            cmd = item.get("cmd")
+            if isinstance(cmd, str):
+                cmd = shlex.split(cmd)
+            if bid and label and isinstance(cmd, list) and all(isinstance(x, str) for x in cmd) and cmd:
+                clean_btns.append({"id": bid, "icon": icon, "label": label, "cmd": cmd})
+        cfg["custom_buttons"] = clean_btns
+
+    return cfg
+
+
+def resolve_theme(cosmic: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    mode = str(cfg.get("theme_mode", "cosmic"))
+    raw_opacity = cfg.get("opacity")
+    opacity = (
+        round(_clamp(float(raw_opacity), 0.30, 1.00), 2)
+        if raw_opacity is not None
+        else float(cosmic.get("dock_opacity", 0.78))
+    )
+    popup_opacity = round(min(0.95, opacity + 0.20), 2)
+
+    if mode == "cosmic":
+        is_dark = bool(cosmic.get("is_dark", True))
+        bg_hex = str(cosmic.get("primary_base", "#120004"))
+        card = str(cosmic.get("card", "#22080f"))
+        card_hover = str(cosmic.get("card_hover", "#382127"))
+        card_border = str(cosmic.get("card_border", "#431522"))
+        accent = str(cosmic.get("accent", "#63d0df"))
+        text = "#f2e9ec" if is_dark else "#181416"
+        subtext = "#d6c6cc" if is_dark else "#3b3236"
+        muted = "#9d8a91" if is_dark else "#6e5f65"
+        green = str(cosmic.get("green", "#5edb8c"))
+        red = str(cosmic.get("red", "#ffa090"))
+        orange = str(cosmic.get("orange", "#ffa37d"))
+        gold = "#f6c967"
+        source = "cosmic-auto" if cosmic.get("found") else "cosmic-fallback"
+    elif mode in THEME_PRESETS:
+        p = THEME_PRESETS[mode]
+        is_dark = bool(p["is_dark"])
+        bg_hex = p["bg_hex"]
+        card = p["card"]
+        card_hover = p["card_hover"]
+        card_border = p["card_border"]
+        accent = p["accent"]
+        text = p["text"]
+        subtext = p["subtext"]
+        muted = p["muted"]
+        green = p["green"]
+        red = p["red"]
+        orange = p["orange"]
+        gold = p["gold"]
+        source = mode
+    else:
+        cc = cfg.get("custom_colors") or DEFAULT_HUD_CONFIG["custom_colors"]
+        bg_hex = _sanitize_hex(cc.get("bg"), "#120004")
+        card = _sanitize_hex(cc.get("card"), "#22080f")
+        accent = _sanitize_hex(cc.get("accent"), "#63d0df")
+        text = _sanitize_hex(cc.get("text"), "#f2e9ec")
+        r, g, b = _hex_to_rgb(bg_hex)
+        is_dark = (0.299 * r + 0.587 * g + 0.114 * b) < 128
+        card_hover = _blend_hex(card, text, 0.12)
+        card_border = _blend_hex(card, accent, 0.20)
+        subtext = _blend_hex(text, bg_hex, 0.16)
+        muted = _blend_hex(text, bg_hex, 0.42)
+        green = str(cosmic.get("green", "#5edb8c"))
+        red = str(cosmic.get("red", "#ffa090"))
+        orange = str(cosmic.get("orange", "#ffa37d"))
+        gold = "#f6c967"
+        source = "custom"
+
+    accent_active = _blend_hex(card, accent, 0.22)
+    return {
+        "source": source,
+        "is_dark": is_dark,
+        "opacity": opacity,
+        "dock_opacity": float(cosmic.get("dock_opacity", 0.78)),
+        "bg_hex": bg_hex,
+        "bg": _with_alpha(bg_hex, opacity),
+        "popup_bg": _with_alpha(bg_hex, popup_opacity),
+        "card": _with_alpha(card, 1.0),
+        "card_hover": _with_alpha(card_hover, 1.0),
+        "card_border": _with_alpha(card_border, 1.0),
+        "accent": accent,
+        "accent_dim": _with_alpha(accent, 0.35),
+        "accent_hover": _with_alpha(accent, 0.16),
+        "accent_active": _with_alpha(accent_active, 1.0),
+        "text": text,
+        "subtext": subtext,
+        "muted": muted,
+        "green": green,
+        "red": red,
+        "orange": orange,
+        "gold": gold,
+    }
+
+
+def _coerce_kv_value(key: str, raw_val: str) -> Any:
+    s = raw_val.strip()
+    low = s.lower()
+    if low in ("null", "none"):
+        return None
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if key in ("bar_height", "font_size", "pill_radius"):
+        return int(round(float(s)))
+    if key == "opacity":
+        return round(_clamp(float(s), 0.30, 1.00), 2)
+    return s
+
+
+def apply_set_kv(cfg: dict[str, Any], kv_pairs: list[str]) -> dict[str, Any]:
+    for pair in kv_pairs:
+        if "=" not in pair:
+            raise ValueError(f"Expected KEY=VALUE, got: {pair!r}")
+        key, raw_val = pair.split("=", 1)
+        key = key.strip()
+        val = _coerce_kv_value(key, raw_val)
+        parts = key.split(".")
+        if len(parts) == 1:
+            if key not in DEFAULT_HUD_CONFIG:
+                raise ValueError(f"Unknown config key: {key}")
+            cfg[key] = val
+        elif len(parts) == 2 and parts[0] in ("modules", "custom_colors"):
+            section, subkey = parts
+            if subkey not in DEFAULT_HUD_CONFIG[section]:
+                raise ValueError(f"Unknown key: {key}")
+            if section == "custom_colors":
+                cfg[section][subkey] = _sanitize_hex(val, DEFAULT_HUD_CONFIG[section][subkey])
+            else:
+                cfg[section][subkey] = bool(val)
+        else:
+            raise ValueError(f"Unsupported dotted key: {key}")
+    save_hud_config(cfg)
+    return load_hud_config()
+
+
+def apply_add_button(cfg: dict[str, Any], icon: str, label: str, cmd_str: str) -> dict[str, Any]:
+    slug = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or f"btn-{int(time.time())}"
+    cmd = shlex.split(cmd_str)
+    if not cmd:
+        raise ValueError("Button command cannot be empty")
+    btns = [b for b in cfg.get("custom_buttons", []) if b.get("id") != slug]
+    btns.append({"id": slug, "icon": icon.strip(), "label": label.strip(), "cmd": cmd})
+    cfg["custom_buttons"] = btns
+    save_hud_config(cfg)
+    return load_hud_config()
+
+
+def apply_remove_button(cfg: dict[str, Any], btn_id: str) -> dict[str, Any]:
+    target = btn_id.strip()
+    cfg["custom_buttons"] = [
+        b for b in cfg.get("custom_buttons", []) if b.get("id") != target and b.get("label") != target
+    ]
+    save_hud_config(cfg)
+    return load_hud_config()
+
+
+def _run(cmd: list[str], timeout: float = 0.35) -> tuple[int, str]:
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return res.returncode, res.stdout.strip()
+    except Exception:
+        return 1, ""
+
+
+def _weather_hourly_cache_file() -> Path:
+    cache_home = Path(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")))
+    return cache_home / "ouros" / "weather-hourly.json"
+
+
+def _weather_desc_icon(desc: str, code: str = "") -> str:
+    d = desc.lower()
+    if any(k in d for k in ("thunder", "storm")):
+        return "⛈️"
+    if any(k in d for k in ("snow", "sleet", "blizzard", "ice")):
+        return "❄️"
+    if any(k in d for k in ("rain", "drizzle", "shower")):
+        return "🌧️"
+    if any(k in d for k in ("fog", "mist", "haze")):
+        return "🌫️"
+    if any(k in d for k in ("overcast", "cloudy")) and "partly" not in d:
+        return "☁️"
+    if "partly" in d or "cloud" in d:
+        return "⛅"
+    if any(k in d for k in ("clear", "sunny")):
+        return "☀️"
+    if code in ("113",):
+        return "☀️"
+    return "⛅"
+
+
+def refresh_weather_hourly_cache() -> dict[str, Any]:
+    today_str = datetime.datetime.now().strftime("%Y-%m-%d")
+    hourly: list[dict[str, Any]] = []
+    try:
+        req = urllib.request.Request(
+            "https://wttr.in/?format=j1",
+            headers={"User-Agent": "curl/8.0"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=3.5) as resp:
+            raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+        days = raw.get("weather") or []
+        if days and isinstance(days[0], dict):
+            for slot in days[0].get("hourly") or []:
+                if not isinstance(slot, dict):
+                    continue
+                t_raw = str(slot.get("time", "0")).strip()
+                t_int = int(t_raw) if t_raw.isdigit() else 0
+                hh = t_int // 100
+                mm = t_int % 100
+                time_fmt = f"{hh:02d}:{mm:02d}"
+                temp_f = str(slot.get("tempF", "--")).strip()
+                desc_list = slot.get("weatherDesc") or []
+                desc = (
+                    str(desc_list[0].get("value", "")).strip()
+                    if desc_list and isinstance(desc_list[0], dict)
+                    else ""
+                )
+                code = str(slot.get("weatherCode", "")).strip()
+                try:
+                    precip = int(float(slot.get("chanceofrain", 0) or 0))
+                except (TypeError, ValueError):
+                    precip = 0
+                hourly.append(
+                    {
+                        "time": time_fmt,
+                        "temp": f"{temp_f}°F",
+                        "icon": _weather_desc_icon(desc, code),
+                        "desc": (desc or "Clear")[:28],
+                        "precip_pct": max(0, min(100, precip)),
+                    }
+                )
+    except Exception:
+        return {"date": today_str, "fetched_at": int(time.time()), "hourly": [], "ok": False}
+
+    payload = {
+        "date": today_str,
+        "fetched_at": int(time.time()),
+        "hourly": hourly,
+        "ok": len(hourly) > 0,
+    }
+    if payload["ok"]:
+        cache_path = _weather_hourly_cache_file()
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".wxh-", suffix=".json", dir=str(cache_path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2)
+                fh.write("\n")
+            os.replace(tmp_path, cache_path)
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    return payload
+
+
+def _read_weather_hourly() -> list[dict[str, Any]]:
+    cache_path = _weather_hourly_cache_file()
+    today_str = datetime.datetime.now().strftime("%Y-%m-%d")
+    hourly: list[dict[str, Any]] = []
+    stale = True
+    if cache_path.is_file() and cache_path.stat().st_size > 0:
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(cached, dict) and isinstance(cached.get("hourly"), list):
+                hourly = cached["hourly"]
+                age = time.time() - float(cached.get("fetched_at", 0) or cache_path.stat().st_mtime)
+                if age < 1800 and cached.get("date") == today_str and cached.get("ok"):
+                    stale = False
+        except Exception:
+            hourly = []
+
+    if stale:
+        try:
+            subprocess.Popen(
+                [sys.executable, os.path.abspath(__file__), "--refresh-weather-hourly"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except Exception:
+            pass
+    return hourly
+
+
+def _read_weather() -> dict[str, Any]:
+    hourly = _read_weather_hourly()
+    fallback = {"text": "", "tooltip": "Weather unavailable", "class": "unavailable", "hourly": hourly}
+    now = time.time()
+    stale = True
+    data: dict[str, Any] | None = None
+
+    if WEATHER_CACHE.is_file() and WEATHER_CACHE.stat().st_size > 0:
+        try:
+            data = json.loads(WEATHER_CACHE.read_text(encoding="utf-8"))
+            if now - WEATHER_CACHE.stat().st_mtime < 900:
+                stale = False
+        except Exception:
+            data = None
+
+    if stale and shutil.which("ouros-waybar-weather"):
+        # Refresh asynchronously so telemetry always stays <400ms.
+        try:
+            subprocess.Popen(
+                ["ouros-waybar-weather"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except Exception:
+            pass
+
+    if isinstance(data, dict) and "text" in data:
+        return {
+            "text": str(data.get("text", "")),
+            "tooltip": str(data.get("tooltip", "")),
+            "class": str(data.get("class", "unavailable")),
+            "hourly": hourly,
+        }
+    return fallback
+
+
+def _read_update() -> dict[str, Any]:
+    cache_home = Path(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")))
+    status_file = cache_home / "ouros" / "update-status.json"
+    if status_file.is_file():
+        try:
+            d = json.loads(status_file.read_text(encoding="utf-8"))
+            behind = int(d.get("behind", 0) or 0)
+            return {
+                "available": bool(d.get("available", behind > 0)),
+                "behind": behind,
+                "head": str(d.get("head", "")),
+                "origin": str(d.get("origin", "")),
+                "checked_at": str(d.get("checked_at", "")),
+            }
+        except Exception:
+            pass
+
+    # Fallback: fast local git ref check (no network fetch)
+    if (DEFAULT_REPO / ".git").exists():
+        rc, out = _run(["git", "-C", str(DEFAULT_REPO), "rev-list", "--count", "HEAD..origin/main"], timeout=0.25)
+        if rc == 0 and out.isdigit():
+            behind = int(out)
+            _, head = _run(["git", "-C", str(DEFAULT_REPO), "rev-parse", "--short", "HEAD"], timeout=0.2)
+            _, origin = _run(["git", "-C", str(DEFAULT_REPO), "rev-parse", "--short", "origin/main"], timeout=0.2)
+            return {
+                "available": behind > 0,
+                "behind": behind,
+                "head": head,
+                "origin": origin,
+                "checked_at": "",
+            }
+    return {"available": False, "behind": 0, "head": "", "origin": "", "checked_at": ""}
+
+
+def _read_ai() -> dict[str, Any]:
+    llama_port = int(os.environ.get("LLAMA_CPP_PORT", "8080"))
+    health_status = "down"
+    healthy = False
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{llama_port}/health", method="GET")
+        with urllib.request.urlopen(req, timeout=0.25) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+            health_status = str(payload.get("status", "ok"))
+            healthy = resp.status == 200 and health_status == "ok"
+    except Exception:
+        pass
+
+    instances: list[dict[str, Any]] = []
+    proc_dir = Path("/proc")
+    for entry in proc_dir.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="ignore").strip()
+            if comm != "llama-server":
+                continue
+            cmdline_raw = (entry / "cmdline").read_bytes()
+            args = [a.decode("utf-8", errors="ignore") for a in cmdline_raw.split(b"\x00") if a]
+            status_txt = (entry / "status").read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+
+        rss_m = re.search(r"^VmRSS:\s+(\d+)\s+kB", status_txt, re.MULTILINE)
+        swap_m = re.search(r"^VmSwap:\s+(\d+)\s+kB", status_txt, re.MULTILINE)
+        rss_gib = round(int(rss_m.group(1)) / 1048576.0, 2) if rss_m else 0.0
+        swap_gib = round(int(swap_m.group(1)) / 1048576.0, 2) if swap_m else 0.0
+
+        port = 0
+        model_path = ""
+        for idx, arg in enumerate(args):
+            if arg == "--port" and idx + 1 < len(args) and args[idx + 1].isdigit():
+                port = int(args[idx + 1])
+            elif arg == "--model" and idx + 1 < len(args):
+                model_path = args[idx + 1]
+
+        resolved_model = os.path.realpath(model_path) if model_path else ""
+        model_name = os.path.basename(resolved_model) if resolved_model else "unknown"
+        if model_name.endswith(".gguf"):
+            model_name = model_name[:-5]
+
+        instances.append(
+            {
+                "pid": int(entry.name),
+                "port": port,
+                "model": model_name,
+                "model_path": resolved_model or model_path,
+                "rss_gib": rss_gib,
+                "swap_gib": swap_gib,
+            }
+        )
+
+    instances.sort(key=lambda x: (x["port"] != llama_port, x["port"]))
+    primary = instances[0] if instances else None
+    total_rss = round(sum(i["rss_gib"] for i in instances), 2)
+    total_swap = round(sum(i["swap_gib"] for i in instances), 2)
+
+    return {
+        "healthy": healthy,
+        "status": health_status,
+        "model": primary["model"] if primary else "offline",
+        "rss_gib": primary["rss_gib"] if primary else 0.0,
+        "swap_gib": primary["swap_gib"] if primary else 0.0,
+        "total_rss_gib": total_rss,
+        "total_swap_gib": total_swap,
+        "instances": instances,
+    }
+
+
+def _read_pending_alerts() -> tuple[int, list[dict[str, str]]]:
+    attn_dir = Path(os.environ.get("ATTENTION_QUEUE_DIR", str(DEFAULT_REPO / ".agents" / "attention")))
+    attn_file = attn_dir / "ATTENTION.json"
+    if attn_file.is_file():
+        try:
+            data = json.loads(attn_file.read_text(encoding="utf-8"))
+            pending = [a for a in data.get("alerts", []) if a.get("status") == "pending"]
+            top = [
+                {
+                    "id": str(a.get("id", "")),
+                    "severity": str(a.get("severity", "medium")),
+                    "source": str(a.get("source", "")),
+                    "title": str(a.get("title", "")),
+                }
+                for a in pending[:5]
+            ]
+            return len(pending), top
+        except Exception:
+            pass
+
+    if ATTENTION_MIRROR_FILE.is_file():
+        try:
+            m = json.loads(ATTENTION_MIRROR_FILE.read_text(encoding="utf-8"))
+            cnt = int(m.get("pending_human_gate", 0) or 0)
+            items = [
+                {"id": "", "severity": "high", "source": "mirror", "title": str(t)}
+                for t in (m.get("pending_items") or [])[:5]
+            ]
+            return cnt, items
+        except Exception:
+            pass
+
+    return 0, []
+
+
+def _read_defense() -> dict[str, Any]:
+    tarpit_total = 0
+    tarpit_open = 0
+    trapped_seconds = 0.0
+    canary_trips = 0
+    crowdsec_bans = 0
+    crowdsec_active = False
+    recent_events: list[dict[str, Any]] = []
+
+    if DEFENSE_STATUS_FILE.is_file():
+        try:
+            d = json.loads(DEFENSE_STATUS_FILE.read_text(encoding="utf-8"))
+            tarpit = d.get("ssh_tarpit") or {}
+            canary = d.get("canary_vault") or {}
+            crowd = d.get("crowdsec") or {}
+            tarpit_total = int(tarpit.get("total_connections", 0) or 0)
+            tarpit_open = int(tarpit.get("open_clients", 0) or 0)
+            trapped_seconds = round(float(tarpit.get("trapped_seconds_total", 0.0) or 0.0), 1)
+            canary_trips = int(canary.get("trips_total", 0) or 0)
+            crowdsec_bans = int(crowd.get("active_bans", 0) or 0)
+            crowdsec_active = bool(crowd.get("crowdsec_active", False))
+            for ev in (d.get("recent_events") or [])[:3]:
+                recent_events.append(
+                    {
+                        "kind": str(ev.get("kind", "")),
+                        "severity": str(ev.get("severity", "")),
+                        "summary": str(ev.get("summary", "")),
+                    }
+                )
+        except Exception:
+            pass
+
+    alerts_pending, pending_alerts = _read_pending_alerts()
+    return {
+        "tarpit_total": tarpit_total,
+        "tarpit_open": tarpit_open,
+        "trapped_seconds": trapped_seconds,
+        "canary_trips": canary_trips,
+        "crowdsec_bans": crowdsec_bans,
+        "crowdsec_active": crowdsec_active,
+        "alerts_pending": alerts_pending,
+        "alerts_top": pending_alerts[:4],
+        "pending_alerts": pending_alerts,
+        "recent_events": recent_events,
+    }
+
+
+def _read_dev() -> dict[str, Any]:
+    rc, ss_out = _run(["ss", "-tln"], timeout=0.2)
+
+    known_procs = {
+        3000: "dev-ui",
+        4222: "nats",
+        4317: "otel-grpc",
+        4318: "otel-http",
+        5173: "vite",
+        5432: "postgres",
+        6333: "qdrant",
+        6379: "redis",
+        7233: "temporal",
+        8002: "aidb",
+        8003: "hybrid",
+        8004: "ralph",
+        8080: "llama-cpp",
+        8081: "llama-embed",
+        8083: "llama-draft",
+        8085: "switchboard",
+        8088: "open-webui",
+        8090: "aider",
+        8889: "dashboard",
+        9228: "tarpit-metrics",
+    }
+    priority_ports = set(known_procs.keys())
+    by_port: dict[int, dict[str, Any]] = {}
+    if rc == 0 and ss_out:
+        for ln in ss_out.splitlines()[1:]:
+            parts = ln.split()
+            if len(parts) < 4:
+                continue
+            local = parts[3]
+            if ":" not in local:
+                continue
+            addr, port_s = local.rsplit(":", 1)
+            if not port_s.isdigit():
+                continue
+            port = int(port_s)
+            if port not in by_port:
+                by_port[port] = {
+                    "port": port,
+                    "addr": addr,
+                    "proc": known_procs.get(port, "tcp"),
+                }
+
+    all_ports = sorted(by_port.values(), key=lambda p: (p["port"] not in priority_ports, p["port"]))
+
+    containers = 0
+    container_cache = Path("/tmp/ouros-qs-containers.json")
+    used_cache = False
+    if container_cache.is_file():
+        try:
+            cd = json.loads(container_cache.read_text(encoding="utf-8"))
+            if (time.time() - float(cd.get("ts", 0))) < 10.0:
+                containers = int(cd.get("count", 0))
+                used_cache = True
+        except Exception:
+            pass
+    if not used_cache:
+        seen_ids: set[str] = set()
+        for tool in ("podman", "docker"):
+            if shutil.which(tool):
+                c_rc, c_out = _run([tool, "ps", "-q"], timeout=0.20)
+                if c_rc == 0 and c_out:
+                    for cid in c_out.splitlines():
+                        cid = cid.strip()
+                        if cid:
+                            seen_ids.add(cid)
+                    break
+        containers = len(seen_ids)
+        try:
+            container_cache.write_text(
+                json.dumps({"ts": time.time(), "count": containers}), encoding="utf-8"
+            )
+        except Exception:
+            pass
+
+    return {
+        "port_count": len(all_ports),
+        "ports": all_ports[:8],
+        "containers": containers,
+    }
+
+
+def _read_cpu_pct() -> float:
+    def _sample() -> tuple[int, int]:
+        fields = Path("/proc/stat").read_text(encoding="utf-8").splitlines()[0].split()[1:]
+        nums = [int(x) for x in fields[:8]]
+        idle = nums[3] + (nums[4] if len(nums) > 4 else 0)
+        total = sum(nums)
+        return total, idle
+
+    try:
+        t2, i2 = _sample()
+        prev = None
+        if CPU_STATE_FILE.is_file():
+            try:
+                prev = json.loads(CPU_STATE_FILE.read_text(encoding="utf-8"))
+            except Exception:
+                prev = None
+
+        if prev and (time.time() - float(prev.get("ts", 0))) < 30.0 and t2 > int(prev.get("total", 0)):
+            dt = t2 - int(prev["total"])
+            di = i2 - int(prev["idle"])
+            pct = max(0.0, min(100.0, 100.0 * (dt - di) / max(1, dt)))
+        else:
+            time.sleep(0.04)
+            t2, i2 = _sample()
+            t1, i1 = (int(prev["total"]), int(prev["idle"])) if prev else (t2, i2)
+            if t2 == t1:
+                time.sleep(0.04)
+                t3, i3 = _sample()
+                dt = t3 - t2
+                di = i3 - i2
+                t2, i2 = t3, i3
+            else:
+                dt = t2 - t1
+                di = i2 - i1
+            pct = max(0.0, min(100.0, 100.0 * (dt - di) / max(1, dt)))
+
+        CPU_STATE_FILE.write_text(json.dumps({"ts": time.time(), "total": t2, "idle": i2}), encoding="utf-8")
+        return round(pct, 1)
+    except Exception:
+        return 0.0
+
+
+def _read_temp_c() -> float | None:
+    hwmon_root = Path("/sys/class/hwmon")
+    if hwmon_root.is_dir():
+        preferred: list[float] = []
+        fallback: list[float] = []
+        for hw in sorted(hwmon_root.iterdir()):
+            name_f = hw / "name"
+            name = name_f.read_text(encoding="utf-8").strip() if name_f.is_file() else ""
+            for t_in in sorted(hw.glob("temp*_input")):
+                try:
+                    raw = int(t_in.read_text(encoding="utf-8").strip())
+                    if raw <= 0:
+                        continue
+                    c = round(raw / 1000.0, 1)
+                    if name in ("k10temp", "coretemp", "zenpower", "acpitz"):
+                        preferred.append(c)
+                    else:
+                        fallback.append(c)
+                except Exception:
+                    continue
+        if preferred:
+            return preferred[0]
+        if fallback:
+            return fallback[0]
+
+    therm_root = Path("/sys/class/thermal")
+    if therm_root.is_dir():
+        for z in sorted(therm_root.glob("thermal_zone*")):
+            tf = z / "temp"
+            if tf.is_file():
+                try:
+                    raw = int(tf.read_text(encoding="utf-8").strip())
+                    if raw > 0:
+                        return round(raw / 1000.0, 1)
+                except Exception:
+                    continue
+    return None
+
+
+def _read_brightness() -> dict[str, Any]:
+    """Read screen backlight and keyboard backlight directly from sysfs (<1ms)."""
+    has_screen = False
+    screen_pct = 0
+    bl_root = Path("/sys/class/backlight")
+    if bl_root.is_dir():
+        for dev in sorted(bl_root.iterdir()):
+            b_file = dev / "brightness"
+            m_file = dev / "max_brightness"
+            if b_file.is_file() and m_file.is_file():
+                try:
+                    cur = int(b_file.read_text(encoding="utf-8").strip())
+                    mx = int(m_file.read_text(encoding="utf-8").strip())
+                    if mx > 0:
+                        has_screen = True
+                        screen_pct = max(0, min(100, int(round(100.0 * cur / mx))))
+                        break
+                except Exception:
+                    continue
+
+    has_kbd = False
+    kbd_level = 0
+    kbd_max = 0
+    leds_root = Path("/sys/class/leds")
+    if leds_root.is_dir():
+        for dev in sorted(leds_root.glob("*kbd_backlight")):
+            b_file = dev / "brightness"
+            m_file = dev / "max_brightness"
+            if b_file.is_file() and m_file.is_file():
+                try:
+                    cur = int(b_file.read_text(encoding="utf-8").strip())
+                    mx = int(m_file.read_text(encoding="utf-8").strip())
+                    if mx > 0:
+                        has_kbd = True
+                        kbd_level = cur
+                        kbd_max = mx
+                        break
+                except Exception:
+                    continue
+
+    return {
+        "has_screen": has_screen,
+        "screen_pct": screen_pct,
+        "has_kbd": has_kbd,
+        "kbd_level": kbd_level,
+        "kbd_max": kbd_max,
+    }
+
+
+def _read_hardware() -> dict[str, Any]:
+    cpu_pct = _read_cpu_pct()
+    temp_c = _read_temp_c()
+
+    ram_total_gib = 0.0
+    ram_used_gib = 0.0
+    ram_pct = 0.0
+    try:
+        meminfo: dict[str, int] = {}
+        for ln in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            parts = ln.split(":")
+            if len(parts) == 2:
+                val = parts[1].strip().split()[0]
+                if val.isdigit():
+                    meminfo[parts[0]] = int(val)
+        total_kb = meminfo.get("MemTotal", 0)
+        avail_kb = meminfo.get("MemAvailable", meminfo.get("MemFree", 0))
+        used_kb = max(0, total_kb - avail_kb)
+        ram_total_gib = round(total_kb / 1048576.0, 1)
+        ram_used_gib = round(used_kb / 1048576.0, 1)
+        ram_pct = round(100.0 * used_kb / max(1, total_kb), 1)
+    except Exception:
+        pass
+
+    profile = "unavailable"
+    acpi_profile = Path("/sys/firmware/acpi/platform_profile")
+    if acpi_profile.is_file():
+        try:
+            p = acpi_profile.read_text(encoding="utf-8").strip()
+            if p:
+                profile = p
+        except Exception:
+            pass
+    if profile == "unavailable" and shutil.which("busctl"):
+        rc, out = _run(
+            [
+                "busctl",
+                "get-property",
+                "org.freedesktop.UPower.PowerProfiles",
+                "/org/freedesktop/UPower/PowerProfiles",
+                "org.freedesktop.UPower.PowerProfiles",
+                "ActiveProfile",
+            ],
+            timeout=0.15,
+        )
+        m_p = re.search(r'"([^"]+)"', out)
+        if rc == 0 and m_p:
+            profile = m_p.group(1)
+    if profile == "unavailable" and shutil.which("powerprofilesctl"):
+        rc, out = _run(["powerprofilesctl", "get"], timeout=0.25)
+        if rc == 0 and out:
+            profile = out
+
+    ac_online: bool | None = None
+    battery_pct: int | None = None
+    battery_status = ""
+    has_battery = False
+    ps_dir = Path("/sys/class/power_supply")
+    if ps_dir.is_dir():
+        for ps in sorted(ps_dir.iterdir()):
+            if not ps.is_dir():
+                continue
+            name = ps.name
+            if name.startswith(("AC", "ADP")) and (ps / "online").is_file():
+                try:
+                    ac_online = (ps / "online").read_text(encoding="utf-8").strip() == "1"
+                except Exception:
+                    pass
+            elif name.startswith("BAT") and (ps / "capacity").is_file():
+                has_battery = True
+                try:
+                    battery_pct = int((ps / "capacity").read_text(encoding="utf-8").strip())
+                    if (ps / "status").is_file():
+                        battery_status = (ps / "status").read_text(encoding="utf-8").strip()
+                except Exception:
+                    pass
+
+    return {
+        "cpu_pct": cpu_pct,
+        "temp_c": temp_c,
+        "ram_used_gib": ram_used_gib,
+        "ram_total_gib": ram_total_gib,
+        "ram_pct": ram_pct,
+        "power_profile": profile,
+        "ac_online": ac_online,
+        "has_battery": has_battery,
+        "battery_pct": battery_pct,
+        "battery_status": battery_status,
+        "brightness": _read_brightness(),
+    }
+
+
+def _read_network() -> dict[str, Any]:
+    iface = ""
+    net_type = "offline"
+    ssid = ""
+    rc, nm_out = _run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev"], timeout=0.25)
+    if rc == 0 and nm_out:
+        for ln in nm_out.splitlines():
+            parts = ln.split(":")
+            if len(parts) >= 4 and parts[2] == "connected" and parts[1] in ("wifi", "ethernet"):
+                iface, net_type, ssid = parts[0], parts[1], parts[3]
+                break
+
+    if not iface:
+        r_rc, rt = _run(["ip", "route", "show", "default"], timeout=0.2)
+        if r_rc == 0 and rt:
+            m = re.search(r"\bdev\s+(\S+)", rt)
+            if m:
+                iface = m.group(1)
+                net_type = "ethernet"
+
+    ip_addr = "--"
+    gateway = "--"
+    if iface:
+        _, ip_out = _run(["ip", "-4", "-o", "addr", "show", "dev", iface], timeout=0.2)
+        m_ip = re.search(r"inet\s+([0-9.]+)", ip_out)
+        if m_ip:
+            ip_addr = m_ip.group(1)
+        _, gw_out = _run(["ip", "route", "show", "default", "dev", iface], timeout=0.2)
+        m_gw = re.search(r"via\s+([0-9.]+)", gw_out)
+        if m_gw:
+            gateway = m_gw.group(1)
+
+    dns_servers: list[str] = []
+    current_dns = "--"
+    dot_status = "unknown"
+    res_cmd = ["resolvectl", "status", iface] if iface else ["resolvectl", "status"]
+    r_rc, r_out = _run(res_cmd, timeout=0.25)
+    if r_rc == 0 and r_out:
+        m_cur = re.search(r"Current DNS Server:\s*(\S+)", r_out)
+        if m_cur:
+            current_dns = m_cur.group(1)
+        m_srv = re.search(r"DNS Servers:\s*(.+)", r_out)
+        if m_srv:
+            dns_servers = [s.split("#", 1)[0] for s in m_srv.group(1).split() if s.strip()]
+        if "DNSOverTLS=yes" in r_out:
+            dot_status = "strict"
+        elif "DNSOverTLS=opportunistic" in r_out or "+DNSOverTLS" in r_out:
+            dot_status = "opportunistic"
+        elif "DNSOverTLS=no" in r_out or "-DNSOverTLS" in r_out:
+            dot_status = "off"
+
+    if not dns_servers:
+        try:
+            for ln in Path("/etc/resolv.conf").read_text(encoding="utf-8").splitlines():
+                if ln.startswith("nameserver"):
+                    dns_servers.append(ln.split()[1])
+        except Exception:
+            pass
+    if current_dns == "--" and dns_servers:
+        current_dns = dns_servers[0]
+
+    dns_preset = "DHCP"
+    joined = " ".join(dns_servers)
+    if "1.1.1.1" in joined:
+        dns_preset = "Cloudflare"
+    elif "9.9.9.9" in joined:
+        dns_preset = "Quad9"
+    elif "8.8.8.8" in joined:
+        dns_preset = "Google"
+    elif dns_servers:
+        dns_preset = "Custom"
+
+    ts_up = Path("/sys/class/net/tailscale0").exists()
+    ts_ip = ""
+    if ts_up:
+        _, ts_out = _run(["ip", "-4", "-o", "addr", "show", "dev", "tailscale0"], timeout=0.2)
+        m_ts = re.search(r"inet\s+([0-9.]+)", ts_out)
+        if m_ts:
+            ts_ip = m_ts.group(1)
+
+    return {
+        "iface": iface or "none",
+        "type": net_type,
+        "ssid": ssid or (iface or "Disconnected"),
+        "ip": ip_addr,
+        "gateway": gateway,
+        "dns_servers": dns_servers[:4],
+        "current_dns": current_dns,
+        "dns_preset": dns_preset,
+        "dot_status": dot_status,
+        "tailscale": "connected" if ts_up else "off",
+        "tailscale_ip": ts_ip,
+    }
+
+
+def _read_bluetooth() -> dict[str, Any]:
+    rc, show_out = _run(["bluetoothctl", "show"], timeout=0.25)
+    if rc != 0 and not show_out:
+        return {"has_adapter": False, "powered": False, "connected_count": 0, "paired": []}
+
+    powered = bool(re.search(r"^\s*Powered:\s+yes\b", show_out, re.MULTILINE))
+    _, paired_out = _run(["bluetoothctl", "devices", "Paired"], timeout=0.25)
+    connected_macs: set[str] = set()
+    if powered:
+        _, conn_out = _run(["bluetoothctl", "devices", "Connected"], timeout=0.25)
+        for ln in conn_out.splitlines():
+            m = re.match(r"^Device\s+([0-9A-Fa-f:]{17})\s+", ln.strip())
+            if m:
+                connected_macs.add(m.group(1).upper())
+
+    paired: list[dict[str, Any]] = []
+    for ln in paired_out.splitlines():
+        m = re.match(r"^Device\s+([0-9A-Fa-f:]{17})\s+(.+)$", ln.strip())
+        if m:
+            mac, name = m.group(1), m.group(2).strip()
+            paired.append(
+                {
+                    "mac": mac,
+                    "name": name,
+                    "connected": mac.upper() in connected_macs,
+                }
+            )
+    paired.sort(key=lambda d: (not d["connected"], d["name"].lower()))
+    connected_count = sum(1 for d in paired if d["connected"])
+    return {
+        "has_adapter": True,
+        "powered": powered,
+        "connected_count": connected_count,
+        "paired": paired,
+    }
+
+
+def _read_audio() -> dict[str, Any]:
+    def _parse_vol(target: str) -> tuple[int, bool]:
+        rc, out = _run(["wpctl", "get-volume", target], timeout=0.25)
+        if rc != 0 or not out:
+            return 0, False
+        m = re.search(r"Volume:\s*([0-9]+(?:\.[0-9]+)?)", out)
+        pct = int(round(float(m.group(1)) * 100)) if m else 0
+        return max(0, min(150, pct)), "[MUTED]" in out
+
+    vol_pct, muted = _parse_vol("@DEFAULT_AUDIO_SINK@")
+    mic_pct, mic_muted = _parse_vol("@DEFAULT_AUDIO_SOURCE@")
+
+    default_sink = "Unknown"
+    sinks: list[dict[str, Any]] = []
+    rc, st_out = _run(["wpctl", "status"], timeout=0.25)
+    if rc == 0 and st_out:
+        in_audio = False
+        in_sinks = False
+        for raw in st_out.splitlines():
+            stripped = raw.strip()
+            if stripped in ("Audio", "Video", "Settings"):
+                in_audio = stripped == "Audio"
+                in_sinks = False
+                continue
+            if not in_audio:
+                continue
+            if re.search(r"\bSinks:\s*$", stripped):
+                in_sinks = True
+                continue
+            if in_sinks and re.search(r"\b(Sources|Filters|Streams|Devices):\s*$", stripped):
+                break
+            if in_sinks:
+                cleaned = re.sub(r"^[│├└─\s]+", "", raw)
+                m = re.match(r"^(\*)?\s*(\d+)\.\s+(.+?)(?:\s+\[vol:.*\])?$", cleaned)
+                if m:
+                    is_def = bool(m.group(1))
+                    sname = m.group(3).strip()
+                    sinks.append({"id": m.group(2), "name": sname, "default": is_def})
+                    if is_def:
+                        default_sink = sname
+
+    return {
+        "volume_pct": vol_pct,
+        "muted": muted,
+        "mic_volume_pct": mic_pct,
+        "mic_muted": mic_muted,
+        "default_sink": default_sink,
+        "sinks": sinks[:6],
+    }
+
+
+def _normalize_severity(raw: str) -> str:
+    s = str(raw or "").strip().lower()
+    if s in ("0", "1", "2", "emerg", "emergency", "alert", "crit", "critical"):
+        return "critical"
+    if s in ("3", "err", "error", "high"):
+        return "error"
+    if s in ("4", "warn", "warning", "medium"):
+        return "warning"
+    return "info"
+
+
+def _parse_ts(val: Any) -> int:
+    if isinstance(val, (int, float)):
+        num = float(val)
+        if num > 1e12:
+            num /= 1_000_000.0
+        return int(num) if num > 0 else int(time.time())
+    if isinstance(val, str):
+        s = val.strip()
+        if s.isdigit():
+            num = float(s)
+            if num > 1e12:
+                num /= 1_000_000.0
+            return int(num) if num > 0 else int(time.time())
+        if s:
+            try:
+                dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+                return int(dt.timestamp())
+            except ValueError:
+                pass
+    return int(time.time())
+
+
+def _load_notifications_state() -> dict[str, Any]:
+    default_state: dict[str, Any] = {
+        "cleared_before_ts": 0,
+        "dismissed_ids": [],
+        "items": [],
+    }
+    if not NOTIFICATIONS_STATE_FILE.is_file():
+        return default_state
+    try:
+        raw = json.loads(NOTIFICATIONS_STATE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return default_state
+        items = raw.get("items")
+        if not isinstance(items, list):
+            items = []
+        clean_items: list[dict[str, Any]] = []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            nid = str(it.get("id", "")).strip()
+            if not nid:
+                continue
+            clean_items.append(
+                {
+                    "id": nid,
+                    "ts": _parse_ts(it.get("ts")),
+                    "source": str(it.get("source", "system"))[:60],
+                    "severity": _normalize_severity(str(it.get("severity", "info"))),
+                    "title": str(it.get("title", ""))[:120],
+                    "body": str(it.get("body", ""))[:260],
+                    "read": bool(it.get("read", False)),
+                }
+            )
+        dismissed = [str(x) for x in (raw.get("dismissed_ids") or []) if isinstance(x, str)]
+        return {
+            "cleared_before_ts": int(raw.get("cleared_before_ts", 0) or 0),
+            "dismissed_ids": dismissed[-200:],
+            "items": clean_items[:NOTIFICATIONS_MAX_ITEMS],
+        }
+    except Exception:
+        return default_state
+
+
+def _save_notifications_state(state: dict[str, Any]) -> None:
+    NOTIFICATIONS_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    items = sorted(state.get("items") or [], key=lambda x: int(x.get("ts", 0)), reverse=True)
+    payload = {
+        "cleared_before_ts": int(state.get("cleared_before_ts", 0) or 0),
+        "dismissed_ids": list(state.get("dismissed_ids") or [])[-200:],
+        "items": items[:NOTIFICATIONS_MAX_ITEMS],
+    }
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=".notif-", suffix=".json", dir=str(NOTIFICATIONS_STATE_FILE.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp_path, NOTIFICATIONS_STATE_FILE)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _collect_attention_notifications() -> list[dict[str, Any]]:
+    attn_dir = Path(os.environ.get("ATTENTION_QUEUE_DIR", str(DEFAULT_REPO / ".agents" / "attention")))
+    candidates = [
+        attn_dir / "ATTENTION.json",
+        attn_dir / "attention_queue.json",
+        Path("/var/lib/ai-stack/attention/ATTENTION.json"),
+        Path("/var/lib/ai-stack/attention/attention_queue.json"),
+    ]
+    collected: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        alerts = data.get("alerts") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        if not isinstance(alerts, list):
+            continue
+        for a in alerts[:30]:
+            if not isinstance(a, dict):
+                continue
+            raw_id = str(a.get("id", "")).strip()
+            title = str(a.get("title", "")).strip()
+            if not raw_id and not title:
+                continue
+            nid = f"attn:{raw_id}" if raw_id else f"attn:{hashlib.sha1(title.encode()).hexdigest()[:10]}"
+            if nid in seen_ids:
+                continue
+            seen_ids.add(nid)
+            status = str(a.get("status", "pending")).strip().lower()
+            ts = _parse_ts(a.get("updated_at") or a.get("resolved_at") or a.get("created_at") or a.get("ts"))
+            detail = str(a.get("detail") or a.get("body") or a.get("proposed_action") or "").strip()
+            if status and status != "pending":
+                detail = f"[{status}] {detail}".strip()
+            collected.append(
+                {
+                    "id": nid,
+                    "ts": ts,
+                    "source": str(a.get("source") or "attention-queue")[:60],
+                    "severity": _normalize_severity(str(a.get("severity") or "warning")),
+                    "title": (title or "Attention alert")[:120],
+                    "body": detail[:260],
+                    "read": status != "pending",
+                }
+            )
+
+    if not collected and ATTENTION_MIRROR_FILE.is_file():
+        try:
+            m = json.loads(ATTENTION_MIRROR_FILE.read_text(encoding="utf-8"))
+            ts = int(ATTENTION_MIRROR_FILE.stat().st_mtime)
+            for item in (m.get("pending_items") or [])[:10]:
+                title = str(item).strip()
+                if not title:
+                    continue
+                nid = f"attn-mirror:{hashlib.sha1(title.encode()).hexdigest()[:10]}"
+                if nid in seen_ids:
+                    continue
+                seen_ids.add(nid)
+                collected.append(
+                    {
+                        "id": nid,
+                        "ts": ts,
+                        "source": "attention-mirror",
+                        "severity": "warning",
+                        "title": title[:120],
+                        "body": "Pending human gate alert",
+                        "read": False,
+                    }
+                )
+        except Exception:
+            pass
+
+    return collected
+
+
+def _collect_journal_notifications() -> list[dict[str, Any]]:
+    rc, out = _run(
+        ["journalctl", "--user", "-n", "20", "--priority=warning..emerg", "--output=json"],
+        timeout=0.08,
+    )
+    if rc != 0 or not out:
+        return []
+
+    collected: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for line in out.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        raw_msg = entry.get("MESSAGE", "")
+        if isinstance(raw_msg, list):
+            try:
+                msg = bytes(int(b) & 0xFF for b in raw_msg).decode("utf-8", errors="replace").strip()
+            except Exception:
+                msg = ""
+        else:
+            msg = str(raw_msg).strip()
+        if not msg:
+            continue
+
+        source = str(entry.get("SYSLOG_IDENTIFIER") or entry.get("_SYSTEMD_USER_UNIT") or "systemd-user")[:60]
+        # Skip noisy desktop compositor / portal plumbing warnings so HUD notifications stay signal-only.
+        if source in {"cosmic-comp", "cosmic-notifications", "xdg-desktop-portal", "xdg-desktop-portal-cosmic", "pipewire", "wireplumber"}:
+            continue
+        ts = _parse_ts(entry.get("__REALTIME_TIMESTAMP"))
+        severity = _normalize_severity(str(entry.get("PRIORITY") or "4"))
+        cursor = str(entry.get("__CURSOR") or "")
+        if cursor:
+            nid = f"jnl:{hashlib.sha1(cursor.encode()).hexdigest()[:12]}"
+        else:
+            nid = f"jnl:{ts}:{hashlib.sha1((source + msg).encode()).hexdigest()[:10]}"
+        if nid in seen_ids:
+            continue
+        seen_ids.add(nid)
+
+        first_line = msg.splitlines()[0].strip()
+        title = first_line[:90]
+        body = msg[:260] if len(msg) > 90 or "\n" in msg else ""
+        collected.append(
+            {
+                "id": nid,
+                "ts": ts,
+                "source": source,
+                "severity": severity,
+                "title": title,
+                "body": body,
+                "read": False,
+            }
+        )
+    return collected
+
+
+def _format_notifications_output(items: list[dict[str, Any]]) -> dict[str, Any]:
+    ordered = sorted(items, key=lambda x: int(x.get("ts", 0)), reverse=True)[:NOTIFICATIONS_MAX_ITEMS]
+    unread = sum(1 for it in ordered if not it.get("read", False))
+    return {
+        "unread": unread,
+        "total": len(ordered),
+        "items": ordered,
+    }
+
+
+def _read_notifications() -> dict[str, Any]:
+    state = _load_notifications_state()
+    cleared_before = int(state.get("cleared_before_ts", 0) or 0)
+    dismissed = set(state.get("dismissed_ids") or [])
+    by_id: dict[str, dict[str, Any]] = {it["id"]: it for it in state.get("items") or []}
+    dirty = False
+
+    incoming = _collect_attention_notifications() + _collect_journal_notifications()
+    for item in incoming:
+        nid = item["id"]
+        if nid in by_id:
+            continue
+        if nid in dismissed or int(item.get("ts", 0)) <= cleared_before:
+            continue
+        by_id[nid] = item
+        dirty = True
+
+    merged = sorted(by_id.values(), key=lambda x: int(x.get("ts", 0)), reverse=True)[:NOTIFICATIONS_MAX_ITEMS]
+    if dirty or not NOTIFICATIONS_STATE_FILE.is_file():
+        state["items"] = merged
+        try:
+            _save_notifications_state(state)
+        except Exception:
+            pass
+
+    return _format_notifications_output(merged)
+
+
+def add_notification(severity: str, source: str, title: str, body: str) -> dict[str, Any]:
+    state = _load_notifications_state()
+    now_ms = int(time.time() * 1000)
+    digest = hashlib.sha1(f"{now_ms}:{source}:{title}:{body}".encode()).hexdigest()[:8]
+    item = {
+        "id": f"manual:{now_ms}:{digest}",
+        "ts": int(now_ms // 1000),
+        "source": str(source or "ouros")[:60],
+        "severity": _normalize_severity(severity),
+        "title": str(title or "Notification")[:120],
+        "body": str(body or "")[:260],
+        "read": False,
+    }
+    items = [item] + [it for it in (state.get("items") or []) if it.get("id") != item["id"]]
+    state["items"] = items[:NOTIFICATIONS_MAX_ITEMS]
+    _save_notifications_state(state)
+    return _format_notifications_output(state["items"])
+
+
+def mark_notifications_read() -> dict[str, Any]:
+    state = _load_notifications_state()
+    for it in state.get("items") or []:
+        it["read"] = True
+    _save_notifications_state(state)
+    return _format_notifications_output(state.get("items") or [])
+
+
+def clear_notifications() -> dict[str, Any]:
+    state = _load_notifications_state()
+    dismissed = list(state.get("dismissed_ids") or [])
+    for it in state.get("items") or []:
+        nid = str(it.get("id", ""))
+        if nid and nid not in dismissed:
+            dismissed.append(nid)
+    state["cleared_before_ts"] = int(time.time())
+    state["dismissed_ids"] = dismissed[-200:]
+    state["items"] = []
+    _save_notifications_state(state)
+    return _format_notifications_output([])
+
+
+def test_notification() -> dict[str, Any]:
+    title = "Ouros HUD Test"
+    body = "Notifications history is active and verified."
+    if shutil.which("notify-send"):
+        try:
+            subprocess.run(
+                ["notify-send", "-u", "normal", "-a", "Ouros", title, body],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=0.5,
+                check=False,
+            )
+        except Exception:
+            pass
+    return add_notification("info", "ouros-hud", title, body)
+
+
+def _compute_moon_phase() -> dict[str, Any]:
+    """Pure-Python offline moon phase from synodic month math (<1ms)."""
+    synodic_days = 29.53058867
+    ref_new_moon_epoch = 947182440.0  # 2000-01-06 18:14:00 UTC
+    age_days = ((time.time() - ref_new_moon_epoch) / 86400.0) % synodic_days
+    phase = age_days / synodic_days
+    illumination_pct = int(round((1.0 - math.cos(2.0 * math.pi * phase)) / 2.0 * 100.0))
+
+    if phase < 0.0625 or phase >= 0.9375:
+        icon, name = "🌑", "New Moon"
+    elif phase < 0.1875:
+        icon, name = "🌒", "Waxing Crescent"
+    elif phase < 0.3125:
+        icon, name = "🌓", "First Quarter"
+    elif phase < 0.4375:
+        icon, name = "🌔", "Waxing Gibbous"
+    elif phase < 0.5625:
+        icon, name = "🌕", "Full Moon"
+    elif phase < 0.6875:
+        icon, name = "🌖", "Waning Gibbous"
+    elif phase < 0.8125:
+        icon, name = "🌗", "Last Quarter"
+    else:
+        icon, name = "🌘", "Waning Crescent"
+
+    return {
+        "icon": icon,
+        "name": name,
+        "illumination_pct": illumination_pct,
+        "age_days": round(age_days, 1),
+    }
+
+
+def _tides_cache_file(station: str) -> Path:
+    cache_home = Path(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")))
+    safe_station = re.sub(r"[^0-9A-Za-z]", "", station) or "9414290"
+    return cache_home / "ouros" / f"tides-{safe_station}.json"
+
+
+def refresh_tides_cache(station: str) -> dict[str, Any]:
+    safe_station = re.sub(r"[^0-9A-Za-z]", "", station) or "9414290"
+    url = (
+        "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter"
+        f"?date=today&station={safe_station}&product=predictions"
+        "&datum=MLLW&time_zone=lst_ldt&interval=hilo&units=english&format=json"
+    )
+    today_str = datetime.datetime.now().strftime("%Y-%m-%d")
+    predictions: list[dict[str, Any]] = []
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "ouros-quickshell-telemetry/1.0"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=3.0) as resp:
+            raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+        for p in raw.get("predictions") or []:
+            if not isinstance(p, dict):
+                continue
+            t_full = str(p.get("t", "")).strip()
+            v_raw = p.get("v")
+            kind_raw = str(p.get("type", "")).strip().upper()
+            if not t_full or v_raw is None:
+                continue
+            try:
+                height_ft = round(float(v_raw), 1)
+            except (TypeError, ValueError):
+                continue
+            time_hhmm = t_full.split(" ")[-1][:5]
+            predictions.append(
+                {
+                    "t": t_full,
+                    "type": "High" if kind_raw == "H" else "Low",
+                    "time": time_hhmm,
+                    "height_ft": height_ft,
+                }
+            )
+    except Exception:
+        return {"station": safe_station, "date": today_str, "fetched_at": int(time.time()), "today": [], "ok": False}
+
+    payload = {
+        "station": safe_station,
+        "date": today_str,
+        "fetched_at": int(time.time()),
+        "today": predictions,
+        "ok": len(predictions) > 0,
+    }
+    if payload["ok"]:
+        cache_path = _tides_cache_file(safe_station)
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".tides-", suffix=".json", dir=str(cache_path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2)
+                fh.write("\n")
+            os.replace(tmp_path, cache_path)
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    return payload
+
+
+def _read_tides_moon(station: str) -> dict[str, Any]:
+    moon = _compute_moon_phase()
+    safe_station = re.sub(r"[^0-9A-Za-z]", "", station) or "9414290"
+    cache_path = _tides_cache_file(safe_station)
+    today_str = datetime.datetime.now().strftime("%Y-%m-%d")
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    data: dict[str, Any] | None = None
+    stale = True
+    if cache_path.is_file() and cache_path.stat().st_size > 0:
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(cached, dict):
+                data = cached
+                age = time.time() - float(cached.get("fetched_at", 0) or cache_path.stat().st_mtime)
+                if age < 21600 and cached.get("date") == today_str and cached.get("ok"):
+                    stale = False
+        except Exception:
+            data = None
+
+    if stale:
+        try:
+            subprocess.Popen(
+                [sys.executable, os.path.abspath(__file__), "--refresh-tides", safe_station],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except Exception:
+            pass
+
+    today_list: list[dict[str, Any]] = []
+    if isinstance(data, dict) and isinstance(data.get("today"), list):
+        today_list = data["today"]
+
+    next_tide: dict[str, Any] | None = None
+    for item in today_list:
+        t_full = str(item.get("t", ""))
+        if t_full >= now_str:
+            next_tide = {
+                "type": item.get("type", "High"),
+                "time": item.get("time", ""),
+                "height_ft": item.get("height_ft", 0.0),
+            }
+            break
+    if next_tide is None and today_list:
+        last = today_list[-1]
+        next_tide = {
+            "type": last.get("type", "High"),
+            "time": last.get("time", ""),
+            "height_ft": last.get("height_ft", 0.0),
+        }
+
+    return {
+        "moon": moon,
+        "tides": {
+            "station": safe_station,
+            "next": next_tide,
+            "today": [
+                {
+                    "type": it.get("type", "High"),
+                    "time": it.get("time", ""),
+                    "height_ft": it.get("height_ft", 0.0),
+                }
+                for it in today_list
+            ],
+            "ok": len(today_list) > 0,
+        },
+    }
+
+
+def _frontier_sources_cache_file() -> Path:
+    cache_home = Path(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")))
+    return cache_home / "ouros" / "frontier-sources-count.json"
+
+
+def _read_frontier_sources_count(repo_root: Path) -> int:
+    """Count frontier sources in sources.yaml with a 60s cache (<1ms on cache hit)."""
+    sources_path = repo_root / ".agents" / "plans" / "frontier-evidence-intake" / "sources.yaml"
+    if not sources_path.is_file():
+        return 0
+    try:
+        src_mtime = sources_path.stat().st_mtime
+    except OSError:
+        return 0
+
+    now = time.time()
+    cache_path = _frontier_sources_cache_file()
+    if cache_path.is_file():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(cached, dict)
+                and cached.get("path") == str(sources_path)
+                and cached.get("mtime") == src_mtime
+                and (now - float(cached.get("ts", 0))) < 60.0
+                and isinstance(cached.get("count"), int)
+            ):
+                return cached["count"]
+        except Exception:
+            pass
+
+    count = 0
+    try:
+        with sources_path.open("r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if re.match(r"^\s*-\s+\{?\s*id:", line):
+                    count += 1
+    except OSError:
+        return 0
+
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(
+            json.dumps({"path": str(sources_path), "mtime": src_mtime, "ts": now, "count": count}),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+    return count
+
+
+def _read_latest_research_brief(repo_root: Path) -> tuple[str, str]:
+    """Return (title, filename) for the newest research-*.md or subsystem-frontier-sweep-*.md."""
+    mem_dir = repo_root / ".agent" / "memory"
+    if not mem_dir.is_dir():
+        return "", ""
+    newest_mtime = -1.0
+    newest_path: Path | None = None
+    try:
+        for entry in mem_dir.iterdir():
+            name = entry.name
+            if not name.endswith(".md"):
+                continue
+            if not (name.startswith("research-") or name.startswith("subsystem-frontier-sweep-")):
+                continue
+            try:
+                st = entry.stat()
+            except OSError:
+                continue
+            if st.st_mtime > newest_mtime:
+                newest_mtime = st.st_mtime
+                newest_path = entry
+    except OSError:
+        return "", ""
+
+    if newest_path is None:
+        return "", ""
+
+    title = newest_path.stem
+    try:
+        with newest_path.open("r", encoding="utf-8", errors="ignore") as fh:
+            head = fh.read(512)
+        for line in head.splitlines():
+            s = line.strip()
+            if s.startswith("# "):
+                title = s[2:].strip()
+                break
+    except OSError:
+        pass
+    return title[:120], newest_path.name
+
+
+def _read_latest_durable_journal() -> dict[str, Any] | None:
+    """Read summary of the most recently updated durable step journal (<2ms)."""
+    state_home = Path(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")))
+    jdir = state_home / "ouros" / "step-journal"
+    if not jdir.is_dir():
+        return None
+    newest_mtime = -1.0
+    newest_path: Path | None = None
+    try:
+        for entry in jdir.iterdir():
+            if entry.suffix == ".jsonl" and entry.is_file():
+                try:
+                    mt = entry.stat().st_mtime
+                except OSError:
+                    continue
+                if mt > newest_mtime:
+                    newest_mtime = mt
+                    newest_path = entry
+    except OSError:
+        return None
+    if newest_path is None:
+        return None
+
+    completed: set[str] = set()
+    failed: set[str] = set()
+    workflow_id = newest_path.stem
+    last_step: str | None = None
+    updated_at: str | None = None
+    try:
+        with newest_path.open("r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                wf = rec.get("workflow_id")
+                if isinstance(wf, str) and wf:
+                    workflow_id = wf
+                step_id = rec.get("step_id")
+                status = rec.get("status")
+                if isinstance(step_id, str) and step_id:
+                    if status in ("ok", "completed"):
+                        completed.add(step_id)
+                        failed.discard(step_id)
+                    elif status == "failed" and step_id not in completed:
+                        failed.add(step_id)
+                    last_step = step_id
+                ts = rec.get("ts")
+                if isinstance(ts, str) and ts:
+                    updated_at = ts
+    except OSError:
+        return None
+
+    return {
+        "workflow_id": workflow_id,
+        "completed_steps": len(completed),
+        "failed_steps": len(failed),
+        "last_step": last_step,
+        "updated_at": updated_at,
+    }
+
+
+def _read_harness() -> dict[str, Any]:
+    """Fast (<15ms) live harness & frontier research activity snapshot."""
+    objective = ""
+    phase = ""
+    resume_path = DEFAULT_REPO / ".agent" / "collaboration" / "RESUME.json"
+    if resume_path.is_file():
+        try:
+            resume = json.loads(resume_path.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(resume, dict):
+                objective = str(resume.get("current_objective", "") or "").strip()[:140]
+                phase = str(resume.get("phase", "") or "").strip()[:120]
+        except Exception:
+            pass
+
+    brief_title, brief_file = _read_latest_research_brief(DEFAULT_REPO)
+    sources_count = _read_frontier_sources_count(DEFAULT_REPO)
+    latest_journal = _read_latest_durable_journal()
+
+    return {
+        "objective": objective,
+        "phase": phase,
+        "latest_research_title": brief_title,
+        "latest_research_file": brief_file,
+        "frontier_sources_count": sources_count,
+        "latest_journal": latest_journal,
+    }
+
+
+def collect_snapshot() -> dict[str, Any]:
+    cosmic = read_cosmic_theme()
+    hud_cfg = load_hud_config()
+    theme = resolve_theme(cosmic, hud_cfg)
+    tide_station = str(hud_cfg.get("tide_station", "9414290"))
+
+    probes = {
+        "weather": _read_weather,
+        "tides_moon": lambda: _read_tides_moon(tide_station),
+        "update": _read_update,
+        "ai": _read_ai,
+        "harness": _read_harness,
+        "defense": _read_defense,
+        "notifications": _read_notifications,
+        "dev": _read_dev,
+        "hardware": _read_hardware,
+        "network": _read_network,
+        "bluetooth": _read_bluetooth,
+        "audio": _read_audio,
+    }
+    results: dict[str, Any] = {
+        "theme": theme,
+        "hud_config": hud_cfg,
+    }
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(probes)) as pool:
+        future_map = {name: pool.submit(fn) for name, fn in probes.items()}
+        for name, fut in future_map.items():
+            try:
+                results[name] = fut.result(timeout=0.35)
+            except Exception:
+                results[name] = {}
+    return results
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="ouros-quickshell-telemetry",
+        description="Fast JSON telemetry snapshot provider for the Ouros Quickshell QML HUD.",
+    )
+    parser.add_argument("--pretty", action="store_true", help="Pretty-print JSON output")
+    parser.add_argument(
+        "--set-kv",
+        action="append",
+        metavar="KEY=VALUE",
+        help="Update a HUD config key (supports dotted keys like modules.weather=false)",
+    )
+    parser.add_argument(
+        "--add-button",
+        nargs=3,
+        metavar=("ICON", "LABEL", "CMD"),
+        help="Add or update a custom quick-launch button in hud.json",
+    )
+    parser.add_argument(
+        "--remove-button",
+        metavar="ID",
+        help="Remove a custom quick-launch button by ID or label",
+    )
+    parser.add_argument(
+        "--reset-config",
+        action="store_true",
+        help="Reset ~/.config/ouros/hud.json to COSMIC auto defaults",
+    )
+    parser.add_argument(
+        "--add-notification",
+        nargs=4,
+        metavar=("SEVERITY", "SOURCE", "TITLE", "BODY"),
+        help="Append a notification to the persistent Ouros notifications history",
+    )
+    parser.add_argument(
+        "--mark-notifications-read",
+        action="store_true",
+        help="Mark all stored notifications as read",
+    )
+    parser.add_argument(
+        "--clear-notifications",
+        action="store_true",
+        help="Clear stored notification history",
+    )
+    parser.add_argument(
+        "--test-notification",
+        action="store_true",
+        help="Fire a test desktop notification via notify-send and record it in history",
+    )
+    parser.add_argument(
+        "--refresh-tides",
+        nargs="?",
+        const="",
+        metavar="STATION",
+        help="Fetch NOAA CO-OPS tide predictions for STATION (or configured tide_station) into cache",
+    )
+    parser.add_argument(
+        "--refresh-weather-hourly",
+        action="store_true",
+        help="Fetch today's hourly weather forecast into cache",
+    )
+    args = parser.parse_args(argv)
+
+    if args.refresh_weather_hourly:
+        res = refresh_weather_hourly_cache()
+        print(
+            json.dumps(
+                {"weather_hourly": res},
+                indent=2 if args.pretty else None,
+                separators=None if args.pretty else (",", ":"),
+            )
+        )
+        return 0
+    if args.refresh_tides is not None:
+        cfg = load_hud_config()
+        station = args.refresh_tides or str(cfg.get("tide_station", "9414290"))
+        res = refresh_tides_cache(station)
+        print(
+            json.dumps(
+                {"tides": res},
+                indent=2 if args.pretty else None,
+                separators=None if args.pretty else (",", ":"),
+            )
+        )
+        return 0
+
+    if args.add_notification:
+        notif_out = add_notification(
+            args.add_notification[0],
+            args.add_notification[1],
+            args.add_notification[2],
+            args.add_notification[3],
+        )
+        print(
+            json.dumps(
+                {"notifications": notif_out},
+                indent=2 if args.pretty else None,
+                separators=None if args.pretty else (",", ":"),
+            )
+        )
+        return 0
+    if args.mark_notifications_read:
+        notif_out = mark_notifications_read()
+        print(
+            json.dumps(
+                {"notifications": notif_out},
+                indent=2 if args.pretty else None,
+                separators=None if args.pretty else (",", ":"),
+            )
+        )
+        return 0
+    if args.clear_notifications:
+        notif_out = clear_notifications()
+        print(
+            json.dumps(
+                {"notifications": notif_out},
+                indent=2 if args.pretty else None,
+                separators=None if args.pretty else (",", ":"),
+            )
+        )
+        return 0
+    if args.test_notification:
+        notif_out = test_notification()
+        print(
+            json.dumps(
+                {"notifications": notif_out},
+                indent=2 if args.pretty else None,
+                separators=None if args.pretty else (",", ":"),
+            )
+        )
+        return 0
+
+    mutated = False
+    cfg = load_hud_config()
+    if args.reset_config:
+        cfg = copy.deepcopy(DEFAULT_HUD_CONFIG)
+        save_hud_config(cfg)
+        mutated = True
+    if args.set_kv:
+        cfg = apply_set_kv(cfg, args.set_kv)
+        mutated = True
+    if args.add_button:
+        cfg = apply_add_button(cfg, args.add_button[0], args.add_button[1], args.add_button[2])
+        mutated = True
+    if args.remove_button:
+        cfg = apply_remove_button(cfg, args.remove_button)
+        mutated = True
+
+    if mutated:
+        cosmic = read_cosmic_theme()
+        out = {"hud_config": cfg, "theme": resolve_theme(cosmic, cfg)}
+        print(json.dumps(out, indent=2 if args.pretty else None, separators=None if args.pretty else (",", ":")))
+        return 0
+
+    snap = collect_snapshot()
+    if args.pretty:
+        print(json.dumps(snap, indent=2))
+    else:
+        print(json.dumps(snap, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

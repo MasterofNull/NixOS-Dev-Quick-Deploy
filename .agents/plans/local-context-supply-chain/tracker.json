@@ -1,7 +1,7 @@
 {
   "plan": {
     "id": "local-context-supply-chain",
-    "title": "Local Context Supply Chain \u2014 front-loaded retrieval-gated context",
+    "title": "Local Context Supply Chain — front-loaded retrieval-gated context",
     "prd_ref": ".agents/plans/local-context-supply-chain/DESIGN.md",
     "owner": "hyperd",
     "goal": "Assemble a local task's context ONCE at dispatch (embed-directed: code span + prior fixes + skill + best-practice + docs + memory, token-budgeted) so Qwen reasons over a small complete prompt. In-loop retrieval = bounded fallback. Optimizes for fewest prefills/steps on the re-prefill-every-call APU.",
@@ -33,6 +33,13 @@
       "detection": {
         "commit_match": [
           "feat(local-agent): fix tool-call reliability"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/lib/local_preflight.py",
+          "pattern": "_apply_context_assembler"
+        },
+        "tests": [
+          "scripts/testing/test-context-assembler.py"
         ]
       },
       "acceptance": {
@@ -55,6 +62,13 @@
       "detection": {
         "commit_match": [
           "feat(local-agent): fix tool-call reliability"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/core/llm_client.py",
+          "pattern": "\"name\":\\s*\"read_file\""
+        },
+        "tests": [
+          "scripts/testing/test-read-file-gate.py"
         ]
       },
       "acceptance": {
@@ -77,6 +91,13 @@
       "detection": {
         "commit_match": [
           "feat(local-agent): fix tool-call reliability"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/lib/local_preflight.py",
+          "pattern": "context_assembler|local_preflight"
+        },
+        "tests": [
+          "scripts/testing/test-delegate-local-context-packet.py"
         ]
       },
       "acceptance": {

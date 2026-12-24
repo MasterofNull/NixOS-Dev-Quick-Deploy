@@ -1,0 +1,1347 @@
+#!/usr/bin/env python3
+"""aq-research v2 — Unified On-Demand Prior-Art + Frontier Research Engine.
+
+On-demand CLI ONLY (never scheduled as a timer).
+Searches ALL local paper & research stores first (<300ms):
+  1. `.agent/research/papers/*.json` & `*.md` (arXiv papers & manifests)
+  2. `research_notes/`
+  3. `.agents/plans/frontier-evidence-intake/BACKLOG.jsonl` & `sources.yaml`
+  4. `config/frontier-radar-registry.json` & `config/curated-web-research-sources.json`
+  5. Hybrid Coordinator RAG (`/query`) + MemoryBroker (`/api/memory/facts`) + `docs/` + `.agent/memory/` + git log
+
+Optional flags:
+  - `--live`: On-demand live API queries (GitHub Search API in `prior-art` mode;
+    arXiv Atom API in `frontier` mode; plus HuggingFace Daily Papers and OpenAlex
+    in both modes; 4s timeout with graceful fallback).
+  - `--score-sources`: Unified source summary across `sources.yaml`,
+    `frontier-radar-registry.json`, and `curated-web-research-sources.json` with
+    pillar/trust_tier counts and adopt-rate metrics from `BACKLOG.jsonl`.
+  - `--save-memory`: Writes `.agent/memory/research-<slug>.md` and POSTs a fact
+    to MemoryBroker (`POST /api/memory/facts`) using the verified schema.
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import importlib.util as _aqu, os as _aqo
+    _aqs = _aqu.spec_from_file_location("aq_usage", _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"))
+    _aqm = _aqu.module_from_spec(_aqs); _aqs.loader.exec_module(_aqm); _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+AQ_RESEARCH_VERSION = "2.0"
+
+_STOP_WORDS = {
+    "the", "and", "for", "with", "from", "into", "that", "this", "what",
+    "how", "are", "was", "not", "can", "all", "in", "on", "of", "to",
+    "is", "it", "be", "by", "as", "at", "or", "an", "we", "do", "if",
+}
+
+
+def _ansi(code: str, text: str, enabled: bool) -> str:
+    return f"\033[{code}m{text}\033[0m" if enabled else text
+
+
+def _gold(text: str, c: bool) -> str:
+    return _ansi("38;2;246;201;103", text, c)
+
+
+def _emerald(text: str, c: bool) -> str:
+    return _ansi("38;2;52;211;153", text, c)
+
+
+def _slate(text: str, c: bool) -> str:
+    return _ansi("38;2;130;140;165", text, c)
+
+
+def _bold(text: str, c: bool) -> str:
+    return _ansi("1", text, c)
+
+
+def _find_repo_root() -> Path:
+    here = Path(__file__).resolve()
+    for parent in [here.parent.parent.parent, Path.cwd()]:
+        if (parent / "config" / "service-endpoints.sh").exists() or (parent / ".git").exists():
+            return parent
+    return here.parent.parent.parent
+
+
+def _resolve_coordinator_url(repo_root: Path) -> str:
+    env_url = (os.getenv("HYBRID_COORDINATOR_URL") or os.getenv("HYBRID_URL") or "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+
+    ep_path = repo_root / "dashboard" / "backend" / "api" / "config" / "service_endpoints.py"
+    if ep_path.exists():
+        os.environ.setdefault("SERVICE_HOST", "127.0.0.1")
+        spec = importlib.util.spec_from_file_location("aq_research_service_endpoints", ep_path)
+        if spec and spec.loader:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            url = getattr(mod, "HYBRID_COORDINATOR_URL", "")
+            if url:
+                return str(url).rstrip("/")
+    return ""
+
+
+def _load_api_key() -> str:
+    key = os.getenv("HYBRID_API_KEY", "").strip()
+    if key:
+        return key
+    key_file = os.getenv("HYBRID_API_KEY_FILE", "/run/secrets/hybrid_coordinator_api_key")
+    try:
+        return Path(key_file).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    api_key: str = "",
+    extra_headers: dict[str, str] | None = None,
+    timeout: float = 4.0,
+) -> tuple[bool, Any]:
+    headers = {"Accept": "application/json", "User-Agent": "aq-research/2.0"}
+    data_bytes = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        data_bytes = json.dumps(payload).encode("utf-8")
+    if api_key:
+        headers["X-API-Key"] = api_key
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return True, json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, urllib.error.HTTPError, json.JSONDecodeError, TimeoutError, OSError) as exc:
+        return False, {"error": str(exc)}
+
+
+def _http_text(
+    url: str,
+    *,
+    extra_headers: dict[str, str] | None = None,
+    timeout: float = 4.0,
+) -> tuple[bool, str]:
+    headers = {"User-Agent": "aq-research/2.0"}
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return True, resp.read().decode("utf-8", errors="replace")
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
+        return False, str(exc)
+
+
+def _slugify(topic: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", topic.lower()).strip("-")
+    return slug[:60] or "topic"
+
+
+def _stem_token(word: str) -> str:
+    if len(word) > 5 and word.endswith("ing"):
+        return word[:-3]
+    if len(word) > 4 and word.endswith("ed"):
+        return word[:-2]
+    if len(word) > 4 and word.endswith("es"):
+        return word[:-2]
+    if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        return word[:-1]
+    return word
+
+
+def _keywords(topic: str) -> list[str]:
+    raw_words = [w for w in re.findall(r"[a-zA-Z0-9_.-]{2,}", topic.lower()) if w not in _STOP_WORDS]
+    seen: set[str] = set()
+    out: list[str] = []
+    for w in raw_words:
+        if w not in seen:
+            seen.add(w)
+            out.append(w)
+        stem = _stem_token(w)
+        if stem and len(stem) >= 3 and stem not in seen:
+            seen.add(stem)
+            out.append(stem)
+    return out[:10] or [topic.strip().lower()[:40]]
+
+
+def _token_score(text: str, kws: list[str], phrase: str = "") -> int:
+    if not text:
+        return 0
+    low = text.lower()
+    score = 0
+    if phrase and phrase in low:
+        score += 4
+    for kw in kws:
+        if kw in low:
+            score += 1
+    return score
+
+
+def _load_frontier_sources_module(repo_root: Path) -> Any | None:
+    lib_dir = str(repo_root / "scripts" / "ai" / "lib")
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
+    try:
+        import frontier_sources  # type: ignore
+        return frontier_sources
+    except Exception:
+        return None
+
+
+def _load_sources_yaml(repo_root: Path) -> dict[str, Any]:
+    path = repo_root / ".agents" / "plans" / "frontier-evidence-intake" / "sources.yaml"
+    if not path.exists():
+        return {"pillars": [], "sources": []}
+    fs_mod = _load_frontier_sources_module(repo_root)
+    if fs_mod is not None:
+        try:
+            return fs_mod.load_catalog(path)
+        except Exception:
+            pass
+    try:
+        import yaml  # type: ignore
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {"pillars": [], "sources": []}
+    except Exception:
+        return {"pillars": [], "sources": []}
+
+
+def _load_backlog(repo_root: Path) -> list[dict[str, Any]]:
+    backlog = repo_root / ".agents" / "plans" / "frontier-evidence-intake" / "BACKLOG.jsonl"
+    if not backlog.exists():
+        return []
+    items: list[dict[str, Any]] = []
+    try:
+        for raw in backlog.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not raw.strip():
+                continue
+            try:
+                entry = json.loads(raw)
+                if isinstance(entry, dict):
+                    items.append(entry)
+            except json.JSONDecodeError:
+                continue
+    except OSError:
+        pass
+    return items
+
+
+def _load_unified_source_entries(repo_root: Path) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Load sources.yaml, frontier-radar-registry.json, and curated-web-research-sources.json
+    into a normalized unified list."""
+    unified: list[dict[str, Any]] = []
+    counts = {
+        "sources_yaml": 0,
+        "frontier_radar_registry": 0,
+        "curated_web_research_sources": 0,
+    }
+
+    # 1. sources.yaml
+    catalog = _load_sources_yaml(repo_root)
+    for s in catalog.get("sources") or []:
+        if not isinstance(s, dict):
+            continue
+        counts["sources_yaml"] += 1
+        unified.append({
+            "registry": "sources.yaml",
+            "id": str(s.get("id", "")),
+            "name": str(s.get("name", "")),
+            "url": str(s.get("url", "")),
+            "pillar": str(s.get("pillar", "unknown")),
+            "trust_tier": str(s.get("trust_tier", "unknown")),
+            "kind": str(s.get("kind", "")),
+            "why": str(s.get("why", "")),
+        })
+
+    # 2. config/frontier-radar-registry.json
+    radar_path = repo_root / "config" / "frontier-radar-registry.json"
+    if radar_path.exists():
+        try:
+            radar = json.loads(radar_path.read_text(encoding="utf-8"))
+            for s in radar.get("sources") or []:
+                if not isinstance(s, dict):
+                    continue
+                counts["frontier_radar_registry"] += 1
+                unified.append({
+                    "registry": "frontier-radar-registry.json",
+                    "id": str(s.get("id", "")),
+                    "name": str(s.get("name", "")),
+                    "url": str(s.get("url", "")),
+                    "pillar": str(s.get("category", "unknown")),
+                    "trust_tier": str(s.get("trust_tier", "unknown")),
+                    "kind": str(s.get("type", "")),
+                    "why": str(s.get("category", "")),
+                })
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    # 3. config/curated-web-research-sources.json
+    curated_path = repo_root / "config" / "curated-web-research-sources.json"
+    if curated_path.exists():
+        try:
+            curated = json.loads(curated_path.read_text(encoding="utf-8"))
+            for wf in curated.get("workflows") or []:
+                if not isinstance(wf, dict):
+                    continue
+                slug = str(wf.get("slug", "curated"))
+                for s in wf.get("sources") or []:
+                    if not isinstance(s, dict):
+                        continue
+                    counts["curated_web_research_sources"] += 1
+                    unified.append({
+                        "registry": "curated-web-research-sources.json",
+                        "id": f"{slug}:{s.get('name', '')}",
+                        "name": str(s.get("name", "")),
+                        "url": str(s.get("url", "")),
+                        "pillar": slug,
+                        "trust_tier": "curated_web",
+                        "kind": str(s.get("fetch_mode", "http")),
+                        "why": str(s.get("purpose", "")),
+                    })
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    return unified, counts
+
+
+def score_sources(repo_root: Path) -> dict[str, Any]:
+    """Compute unified source counts by pillar/trust_tier and adopt-rate from BACKLOG.jsonl."""
+    unified, per_registry = _load_unified_source_entries(repo_root)
+    backlog_items = _load_backlog(repo_root)
+    catalog = _load_sources_yaml(repo_root)
+
+    by_pillar: dict[str, int] = {}
+    by_trust_tier: dict[str, int] = {}
+    for s in unified:
+        p = s["pillar"] or "unknown"
+        t = s["trust_tier"] or "unknown"
+        by_pillar[p] = by_pillar.get(p, 0) + 1
+        by_trust_tier[t] = by_trust_tier.get(t, 0) + 1
+
+    verdicts: dict[str, int] = {}
+    for item in backlog_items:
+        v = str(item.get("verdict", "unknown"))
+        verdicts[v] = verdicts.get(v, 0) + 1
+    adopted_total = verdicts.get("adopt", 0)
+    backlog_total = len(backlog_items)
+    overall_adopt_rate = round(adopted_total / backlog_total, 3) if backlog_total else None
+
+    per_source_signal: list[dict[str, Any]] = []
+    catalog_coverage: dict[str, Any] = {}
+    fs_mod = _load_frontier_sources_module(repo_root)
+    if fs_mod is not None and catalog.get("sources"):
+        try:
+            catalog_coverage = fs_mod.coverage(catalog)
+            per_source_signal = fs_mod.source_signal(catalog, backlog_items)
+        except Exception:
+            pass
+    elif catalog.get("sources"):
+        # Fallback if frontier_sources cannot be imported
+        stats: dict[str, dict[str, Any]] = {}
+        for s in catalog.get("sources") or []:
+            sid = s.get("id")
+            if sid:
+                stats[sid] = {
+                    "source_id": sid,
+                    "pillar": s.get("pillar"),
+                    "trust_tier": s.get("trust_tier"),
+                    "surfaced": 0,
+                    "adopted": 0,
+                }
+        for item in backlog_items:
+            for sid in item.get("source_ids") or []:
+                if sid in stats:
+                    stats[sid]["surfaced"] += 1
+                    if item.get("verdict") == "adopt":
+                        stats[sid]["adopted"] += 1
+        for row in stats.values():
+            row["adopt_rate"] = round(row["adopted"] / row["surfaced"], 3) if row["surfaced"] else None
+            per_source_signal.append(row)
+        per_source_signal.sort(
+            key=lambda r: (r["surfaced"] == 0, -(r["adopt_rate"] or 0), -r["surfaced"], r["source_id"])
+        )
+
+    return {
+        "version": AQ_RESEARCH_VERSION,
+        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "total_sources": len(unified),
+        "per_registry": per_registry,
+        "by_pillar": dict(sorted(by_pillar.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "by_trust_tier": dict(sorted(by_trust_tier.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "backlog": {
+            "total_items": backlog_total,
+            "adopted": adopted_total,
+            "adopt_rate": overall_adopt_rate,
+            "by_verdict": verdicts,
+        },
+        "catalog_coverage": catalog_coverage,
+        "source_signal": per_source_signal[:20],
+    }
+
+
+def _search_local_papers(repo_root: Path, topic: str, kws: list[str]) -> list[dict[str, Any]]:
+    papers_dir = repo_root / ".agent" / "research" / "papers"
+    if not papers_dir.exists():
+        return []
+    phrase = topic.strip().lower()
+    scored: list[tuple[int, dict[str, Any]]] = []
+
+    for path in sorted(papers_dir.iterdir()):
+        if not path.is_file():
+            continue
+        rel = str(path.relative_to(repo_root))
+        if path.suffix == ".json":
+            try:
+                data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(data, dict):
+                # Standard arXiv paper or research note JSON
+                title = str(data.get("title") or data.get("topic") or path.stem)
+                arxiv_id = str(data.get("arxiv_id") or data.get("id") or "")
+                summary = str(data.get("summary") or "")
+                implications = str(data.get("harness_implications") or "")
+                matched_kw_str = " ".join(str(x) for x in (data.get("matched_keywords") or data.get("relevance") or []))
+                url = str(data.get("url") or data.get("source") or "")
+                published = str(data.get("published") or data.get("timestamp") or "")
+
+                # Weight title, id, and keywords higher than summary/manifest body
+                score = (
+                    _token_score(title, kws, phrase) * 3
+                    + _token_score(arxiv_id, kws, phrase) * 4
+                    + _token_score(matched_kw_str, kws, phrase) * 3
+                    + _token_score(implications, kws, phrase) * 2
+                    + _token_score(summary, kws, phrase)
+                )
+                # For manifest JSONs without top-level title/summary
+                if score == 0 and not summary:
+                    raw_blob = json.dumps(data)[:8000]
+                    score = _token_score(raw_blob, kws, phrase)
+                if score > 0:
+                    scored.append((
+                        score,
+                        {
+                            "arxiv_id": arxiv_id or path.stem,
+                            "title": title[:160],
+                            "url": url,
+                            "published": published,
+                            "summary": " ".join(summary.split())[:220],
+                            "harness_implications": " ".join(implications.split())[:180],
+                            "path": rel,
+                            "score": score,
+                        },
+                    ))
+        elif path.suffix == ".md":
+            try:
+                text = path.read_text(encoding="utf-8", errors="ignore")[:12000]
+            except OSError:
+                continue
+            score = _token_score(path.stem, kws, phrase) * 2 + _token_score(text, kws, phrase)
+            if score > 0:
+                snippet = ""
+                for ln in text.splitlines():
+                    if any(k in ln.lower() for k in kws[:5]):
+                        snippet = ln.strip()[:180]
+                        break
+                scored.append((
+                    score,
+                    {
+                        "arxiv_id": path.stem,
+                        "title": path.stem,
+                        "url": "",
+                        "published": "",
+                        "summary": snippet,
+                        "harness_implications": "",
+                        "path": rel,
+                        "score": score,
+                    },
+                ))
+
+    scored.sort(key=lambda pair: (-pair[0], pair[1]["arxiv_id"]))
+    return [item for _, item in scored[:10]]
+
+
+def _search_research_notes(repo_root: Path, topic: str, kws: list[str]) -> list[dict[str, Any]]:
+    notes_dir = repo_root / "research_notes"
+    if not notes_dir.exists():
+        return []
+    phrase = topic.strip().lower()
+    scored: list[tuple[int, dict[str, Any]]] = []
+    for path in sorted(notes_dir.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in {".md", ".json", ".txt"}:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")[:12000]
+        except OSError:
+            continue
+        score = _token_score(path.name, kws, phrase) * 2 + _token_score(text, kws, phrase)
+        if score > 0:
+            snippet = ""
+            for ln in text.splitlines():
+                if any(k in ln.lower() for k in kws[:5]):
+                    snippet = ln.strip()[:160]
+                    break
+            scored.append((
+                score,
+                {
+                    "path": str(path.relative_to(repo_root)),
+                    "snippet": snippet,
+                    "score": score,
+                },
+            ))
+    scored.sort(key=lambda pair: (-pair[0], pair[1]["path"]))
+    return [item for _, item in scored[:8]]
+
+
+def _search_unified_sources(repo_root: Path, topic: str, kws: list[str]) -> list[dict[str, Any]]:
+    unified, _ = _load_unified_source_entries(repo_root)
+    phrase = topic.strip().lower()
+    scored: list[tuple[int, dict[str, Any]]] = []
+    for entry in unified:
+        hay = f"{entry['id']} {entry['name']} {entry['pillar']} {entry['why']} {entry['url']}"
+        score = _token_score(hay, kws, phrase)
+        if score > 0:
+            scored.append((score, {**entry, "score": score}))
+    scored.sort(key=lambda pair: (-pair[0], pair[1]["id"]))
+    return [item for _, item in scored[:8]]
+
+
+def _search_local_docs(repo_root: Path, topic: str, kws: list[str]) -> dict[str, Any]:
+    doc_hits: list[dict[str, str]] = []
+    search_dirs = [repo_root / "docs", repo_root / ".agents" / "plans", repo_root / ".agent" / "memory"]
+    existing_dirs = [str(d) for d in search_dirs if d.exists()]
+
+    if existing_dirs and kws:
+        pattern = "|".join(re.escape(k) for k in kws[:4])
+        try:
+            proc = subprocess.run(
+                ["rg", "-i", "-l", "--max-count", "1", "-g", "*.md", pattern, *existing_dirs],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+            for ln in proc.stdout.splitlines()[:8]:
+                p = Path(ln)
+                rel = str(p.relative_to(repo_root)) if p.is_relative_to(repo_root) else ln
+                snippet = ""
+                try:
+                    for txt_ln in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        if any(k in txt_ln.lower() for k in kws[:4]):
+                            snippet = txt_ln.strip()[:140]
+                            break
+                except OSError:
+                    pass
+                doc_hits.append({"path": rel, "snippet": snippet})
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    frontier_hits: list[dict[str, str]] = []
+    for entry in _load_backlog(repo_root):
+        hay = json.dumps(entry).lower()
+        if any(k in hay for k in kws):
+            frontier_hits.append({
+                "id": str(entry.get("id", "")),
+                "technique": str(entry.get("technique", ""))[:100],
+                "verdict": str(entry.get("verdict", "")),
+                "status": str(entry.get("status", "")),
+            })
+
+    git_hits: list[str] = []
+    if (repo_root / ".git").exists() or (repo_root / ".git").is_file():
+        for kw in kws[:2]:
+            try:
+                proc = subprocess.run(
+                    ["git", "-C", str(repo_root), "log", "--oneline", "-n", "5", "--grep", kw, "-i"],
+                    capture_output=True,
+                    text=True,
+                    timeout=2.0,
+                    check=False,
+                )
+                for ln in proc.stdout.splitlines():
+                    if ln and ln not in git_hits:
+                        git_hits.append(ln)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    return {
+        "docs": doc_hits[:8],
+        "frontier_backlog": frontier_hits[:6],
+        "git_commits": git_hits[:8],
+    }
+
+
+def _parse_github_search_response(data: Any) -> list[dict[str, Any]]:
+    if not isinstance(data, dict):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in (data.get("items") or [])[:5]:
+        if not isinstance(item, dict):
+            continue
+        out.append({
+            "name": str(item.get("full_name") or item.get("name") or ""),
+            "stars": int(item.get("stargazers_count") or 0),
+            "updated_at": str(item.get("updated_at") or ""),
+            "description": " ".join(str(item.get("description") or "").split())[:200],
+            "url": str(item.get("html_url") or ""),
+        })
+    return out
+
+
+_GITHUB_HIGH_SIGNAL_TERMS = {
+    "mcp", "tetragon", "opentelemetry", "otel", "quickshell", "cosmic",
+    "temporal", "nixos", "wayland", "ebpf", "bpf", "qdrant", "llamacpp",
+    "llama.cpp", "vllm", "litellm", "nats", "redis", "postgres", "postgresql",
+    "hyprland", "nix", "rust", "fastapi", "apparmor", "systemd", "prometheus",
+    "grafana", "jaeger", "langgraph", "autogen", "crewai", "aider",
+    "playwright", "semgrep", "sops", "vulkan", "rocm", "cuda", "gguf",
+    "rag", "llm", "saria", "a2a", "lmcache", "k8s", "kubernetes", "cilium",
+    "wasm", "sqlite", "duckdb", "pytorch", "triton", "onnx", "nix-darwin",
+}
+
+_GITHUB_GENERIC_TERMS = {
+    "developer", "desktop", "system", "systems", "platform", "framework",
+    "architecture", "workflow", "workflows", "pipeline", "pipelines",
+    "modern", "local", "open", "source", "using", "based", "management",
+    "integration", "native", "best", "practices", "tool", "tools", "tooling",
+    "engine", "service", "services", "server", "client", "agent", "agents",
+    "guide", "overview", "design", "runtime", "stack", "harness", "layer",
+}
+
+
+def _distill_github_query(topic: str, max_terms: int = 3) -> str:
+    """Distill a multi-word topic into the highest-signal technical keywords for GitHub Search."""
+    raw_tokens = re.findall(r"[A-Za-z0-9][A-Za-z0-9_.+#-]*", topic)
+    scored: list[tuple[int, int, str]] = []
+    seen: set[str] = set()
+    for idx, tok in enumerate(raw_tokens):
+        low = tok.lower()
+        if low in _STOP_WORDS or len(low) < 2 or low in seen:
+            continue
+        seen.add(low)
+        score = 0
+        if low in _GITHUB_HIGH_SIGNAL_TERMS:
+            score += 6
+        if tok.isupper() and len(tok) >= 2:
+            score += 5
+        elif any(c.isupper() for c in tok[1:]):
+            # CamelCase / technical casing such as NixOS, OpenTelemetry, eBPF, FastAPI
+            score += 5
+        elif tok[0].isupper():
+            score += 3
+        if any(ch in tok for ch in (".", "-", "+", "#")):
+            score += 3
+        if low in _GITHUB_GENERIC_TERMS:
+            score -= 2
+        elif len(low) >= 6:
+            score += 1
+        scored.append((score, idx, tok))
+
+    if not scored:
+        return topic.strip()
+    scored.sort(key=lambda row: (-row[0], row[1]))
+    chosen = scored[:max_terms]
+    # Preserve original phrase ordering among selected high-signal terms
+    chosen.sort(key=lambda row: row[1])
+    return " ".join(tok for _, _, tok in chosen)
+
+
+def _github_search_once(query: str, headers: dict[str, str], timeout: float) -> tuple[bool, list[dict[str, Any]], str]:
+    q = urllib.parse.quote(query)
+    url = f"https://api.github.com/search/repositories?q={q}&sort=stars&per_page=5"
+    ok, raw = _http_json(url, extra_headers=headers, timeout=timeout)
+    if not ok:
+        err = raw.get("error", "github request failed") if isinstance(raw, dict) else str(raw)
+        return False, [], err
+    return True, _parse_github_search_response(raw), ""
+
+
+def _fetch_github_prior_art(topic: str, timeout: float = 4.0) -> tuple[bool, list[dict[str, Any]], str]:
+    headers: dict[str, str] = {"Accept": "application/vnd.github+json"}
+    token = (os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN") or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    ok, repos, err = _github_search_once(topic, headers, timeout)
+    if not ok or repos:
+        return ok, repos, err
+
+    # Query-expansion fallback: long 5-8 word queries often return 0 repos under GitHub's
+    # implicit AND semantics. Fall back to 3, then 2, then 1 highest-signal keywords.
+    tried = {topic.strip().lower()}
+    for max_terms in (3, 2, 1):
+        distilled = _distill_github_query(topic, max_terms=max_terms)
+        key = distilled.strip().lower()
+        if not key or key in tried:
+            continue
+        tried.add(key)
+        fb_ok, fb_repos, fb_err = _github_search_once(distilled, headers, timeout)
+        if not fb_ok:
+            return False, [], fb_err
+        if fb_repos:
+            return True, fb_repos, ""
+
+    return True, [], ""
+
+
+def _parse_arxiv_atom(xml_text: str) -> list[dict[str, Any]]:
+    if not xml_text or not xml_text.strip():
+        return []
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+    ns = {"atom": "http://www.w3.org/2005/Atom"}
+    out: list[dict[str, Any]] = []
+    for entry in root.findall("atom:entry", ns)[:5]:
+        raw_id = (entry.findtext("atom:id", default="", namespaces=ns) or "").strip()
+        arxiv_id = raw_id.rsplit("/", 1)[-1] if "/" in raw_id else raw_id
+        title = " ".join((entry.findtext("atom:title", default="", namespaces=ns) or "").split())
+        published = (entry.findtext("atom:published", default="", namespaces=ns) or "").strip()
+        summary = " ".join((entry.findtext("atom:summary", default="", namespaces=ns) or "").split())[:240]
+        pdf_url = ""
+        for link in entry.findall("atom:link", ns):
+            href = link.attrib.get("href", "")
+            if link.attrib.get("title") == "pdf" or link.attrib.get("type") == "application/pdf":
+                pdf_url = href
+                break
+        if not pdf_url and arxiv_id:
+            pdf_url = f"https://arxiv.org/pdf/{arxiv_id}"
+        out.append({
+            "id": arxiv_id,
+            "title": title,
+            "published": published,
+            "summary": summary,
+            "pdf_url": pdf_url,
+        })
+    return out
+
+
+def _fetch_arxiv_frontier(topic: str, timeout: float = 4.0) -> tuple[bool, list[dict[str, Any]], str]:
+    q = urllib.parse.quote(topic)
+    url = f"https://export.arxiv.org/api/query?search_query=all:{q}&max_results=5&sortBy=submittedDate"
+    ok, body = _http_text(url, timeout=timeout)
+    if not ok:
+        return False, [], body
+    return True, _parse_arxiv_atom(body), ""
+
+
+def _parse_hf_daily_papers(data: Any, topic: str) -> list[dict[str, Any]]:
+    if not isinstance(data, list):
+        return []
+    kws = _keywords(topic)
+    phrase = topic.strip().lower()
+    scored: list[tuple[int, int, dict[str, Any]]] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        paper = item.get("paper") if isinstance(item.get("paper"), dict) else {}
+        arxiv_id = str(paper.get("id") or item.get("id") or "").strip()
+        title = " ".join(str(paper.get("title") or item.get("title") or "").split())
+        summary = " ".join(str(paper.get("summary") or item.get("summary") or "").split())
+        published = str(paper.get("publishedAt") or item.get("publishedAt") or "").strip()
+        upvotes = int(paper.get("upvotes") or 0)
+        score = _token_score(title, kws, phrase) * 3 + _token_score(summary, kws, phrase)
+        if score <= 0:
+            continue
+        scored.append((
+            score,
+            upvotes,
+            {
+                "id": arxiv_id,
+                "title": title[:180],
+                "published": published,
+                "upvotes": upvotes,
+                "summary": summary[:220],
+                "url": f"https://huggingface.co/papers/{arxiv_id}" if arxiv_id else "",
+                "github_repo": str(paper.get("githubRepo") or ""),
+                "github_stars": int(paper.get("githubStars") or 0),
+                "score": score,
+            },
+        ))
+    scored.sort(key=lambda row: (-row[0], -row[1], row[2]["id"]))
+    return [entry for _, _, entry in scored[:5]]
+
+
+def _fetch_hf_daily_papers(topic: str, timeout: float = 4.0) -> tuple[bool, list[dict[str, Any]], str]:
+    url = "https://huggingface.co/api/daily_papers"
+    ok, raw = _http_json(url, timeout=timeout)
+    if not ok:
+        err = raw.get("error", "hf daily_papers request failed") if isinstance(raw, dict) else str(raw)
+        return False, [], err
+    return True, _parse_hf_daily_papers(raw, topic), ""
+
+
+def _parse_openalex_works(data: Any) -> list[dict[str, Any]]:
+    if not isinstance(data, dict):
+        return []
+    out: list[dict[str, Any]] = []
+    for work in (data.get("results") or [])[:5]:
+        if not isinstance(work, dict):
+            continue
+        title = " ".join(str(work.get("title") or work.get("display_name") or "").split())
+        primary_loc = work.get("primary_location") if isinstance(work.get("primary_location"), dict) else {}
+        landing = str(primary_loc.get("landing_page_url") or primary_loc.get("pdf_url") or "")
+        doi = str(work.get("doi") or "")
+        work_id = str(work.get("id") or "")
+        out.append({
+            "id": work_id,
+            "title": title[:180],
+            "year": work.get("publication_year"),
+            "cited_by_count": int(work.get("cited_by_count") or 0),
+            "doi": doi,
+            "url": landing or doi or work_id,
+        })
+    return out
+
+
+def _fetch_openalex(topic: str, timeout: float = 4.0) -> tuple[bool, list[dict[str, Any]], str]:
+    q = urllib.parse.quote(topic)
+    url = f"https://api.openalex.org/works?search={q}&per-page=5&sort=cited_by_count:desc"
+    ok, raw = _http_json(url, timeout=timeout)
+    if not ok:
+        err = raw.get("error", "openalex request failed") if isinstance(raw, dict) else str(raw)
+        return False, [], err
+    return True, _parse_openalex_works(raw), ""
+
+
+def _extract_rag_hits(query_data: Any) -> list[dict[str, Any]]:
+    if not isinstance(query_data, dict):
+        return []
+    hits: list[dict[str, Any]] = []
+    results = query_data.get("results")
+    if isinstance(results, dict):
+        for bucket in ("semantic_results", "keyword_results", "sql_results"):
+            for item in results.get(bucket) or []:
+                if not isinstance(item, dict):
+                    continue
+                payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+                text = (
+                    payload.get("content")
+                    or payload.get("response")
+                    or payload.get("title")
+                    or item.get("content")
+                    or ""
+                )
+                hits.append({
+                    "source": bucket,
+                    "collection": item.get("collection", ""),
+                    "score": item.get("score"),
+                    "excerpt": " ".join(str(text).split())[:180],
+                })
+    elif isinstance(results, list):
+        for item in results[:5]:
+            if isinstance(item, dict):
+                hits.append({
+                    "source": "results",
+                    "collection": item.get("collection", ""),
+                    "score": item.get("score"),
+                    "excerpt": " ".join(str(item.get("content") or item.get("text") or "").split())[:180],
+                })
+    return hits[:6]
+
+
+def _build_markdown_brief(brief: dict[str, Any]) -> str:
+    lines = [
+        f"# Research Brief: {brief['topic']}",
+        "",
+        f"- **Version**: `aq-research v{brief['version']}`",
+        f"- **Mode**: `{brief['mode']}` (live=`{brief['live']['enabled']}`)",
+        f"- **Generated**: `{brief['timestamp']}`",
+        f"- **Local Search**: `{brief['local_search_ms']} ms`",
+        f"- **Coordinator**: `{brief['coordinator_url'] or 'unavailable'}`",
+        "",
+        "## Synthesis",
+        brief["synthesis"],
+        "",
+        "## Local Research Papers (.agent/research/papers/)",
+    ]
+    if brief["papers"]:
+        for p in brief["papers"]:
+            lines.append(f"- `{p['arxiv_id']}` — **{p['title']}** ({p.get('published') or 'n/a'})")
+            if p.get("harness_implications"):
+                lines.append(f"  - Implications: {p['harness_implications']}")
+            elif p.get("summary"):
+                lines.append(f"  - Summary: {p['summary']}")
+    else:
+        lines.append("- None")
+
+    lines.append("")
+    lines.append("## Research Notes (research_notes/)")
+    if brief["research_notes"]:
+        for n in brief["research_notes"]:
+            lines.append(f"- `{n['path']}` — {n['snippet']}")
+    else:
+        lines.append("- None")
+
+    lines.append("")
+    lines.append("## Unified Source Matches")
+    if brief["unified_sources"]:
+        for s in brief["unified_sources"]:
+            lines.append(f"- `{s['id']}` [{s['registry']} · {s['pillar']}/{s['trust_tier']}] {s['name']} ({s['url']})")
+    else:
+        lines.append("- None")
+
+    if brief["live"]["enabled"]:
+        lines.append("")
+        lines.append(f"## Live Connector ({brief['live']['provider']})")
+        if brief["live"]["results"]:
+            for item in brief["live"]["results"]:
+                if brief["live"]["provider"] == "github":
+                    lines.append(f"- `{item['name']}` ({item['stars']}★, updated {item['updated_at']}) — {item['description']} ({item['url']})")
+                else:
+                    lines.append(f"- `{item['id']}` — **{item['title']}** ({item['published']}) [{item['pdf_url']}]")
+        else:
+            lines.append(f"- None (error: {brief['live']['error'] or 'no results'})")
+
+        hf_live = brief["live"].get("hf_daily_papers") or {}
+        lines.append("")
+        lines.append("## Live Connector (hf_daily_papers)")
+        if hf_live.get("results"):
+            for item in hf_live["results"]:
+                lines.append(f"- `{item['id']}` ({item['upvotes']}▲) — **{item['title']}** ({item['published']}) [{item['url']}]")
+        else:
+            lines.append(f"- None ({hf_live.get('error') or 'no keyword matches today'})")
+
+        oa_live = brief["live"].get("openalex") or {}
+        lines.append("")
+        lines.append("## Live Connector (openalex)")
+        if oa_live.get("results"):
+            for item in oa_live["results"]:
+                lines.append(f"- **{item['title']}** ({item.get('year') or 'n/a'}, {item['cited_by_count']} citations) [{item['url']}]")
+        else:
+            lines.append(f"- None (error: {oa_live.get('error') or 'no results'})")
+
+    lines.append("")
+    lines.append("## Coordinator RAG Hits")
+    if brief["rag_hits"]:
+        for h in brief["rag_hits"]:
+            lines.append(f"- [{h.get('collection') or h.get('source')}] (score={h.get('score')}) {h.get('excerpt')}")
+    else:
+        lines.append("- None")
+
+    lines.append("")
+    lines.append("## MemoryBroker Prior Facts")
+    if brief["memory_facts"]:
+        for f in brief["memory_facts"]:
+            lines.append(f"- ({f.get('type') or f.get('scope') or 'general'}) {f.get('fact')}")
+    else:
+        lines.append("- None")
+
+    lines.append("")
+    lines.append("## Local Docs & Plans")
+    if brief["local"]["docs"]:
+        for d in brief["local"]["docs"]:
+            lines.append(f"- `{d['path']}` — {d['snippet']}")
+    else:
+        lines.append("- None")
+
+    lines.append("")
+    lines.append("## Frontier Backlog Matches")
+    if brief["local"]["frontier_backlog"]:
+        for fb in brief["local"]["frontier_backlog"]:
+            lines.append(f"- `{fb['id']}` [{fb['verdict']}/{fb['status']}] {fb['technique']}")
+    else:
+        lines.append("- None")
+
+    lines.append("")
+    lines.append("## Git History Prior Art")
+    if brief["local"]["git_commits"]:
+        for c in brief["local"]["git_commits"]:
+            lines.append(f"- `{c}`")
+    else:
+        lines.append("- None")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def run_research(args: argparse.Namespace) -> dict[str, Any]:
+    repo_root = _find_repo_root()
+    topic = (args.topic or args.topic_pos or "").strip()
+    kws = _keywords(topic)
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # 1. Search ALL local paper & research stores FIRST (<300ms target)
+    t0 = time.perf_counter()
+    papers = _search_local_papers(repo_root, topic, kws)
+    research_notes = _search_research_notes(repo_root, topic, kws)
+    unified_sources = _search_unified_sources(repo_root, topic, kws)
+    local = _search_local_docs(repo_root, topic, kws)
+    local_search_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+    # 2. Hybrid Coordinator RAG + MemoryBroker
+    coord_url = _resolve_coordinator_url(repo_root)
+    api_key = _load_api_key()
+    rag_ok, rag_raw = (False, {"error": "coordinator URL unresolved"})
+    facts_ok, facts_raw = (False, {"error": "coordinator URL unresolved"})
+
+    if coord_url:
+        rag_ok, rag_raw = _http_json(
+            f"{coord_url}/query",
+            method="POST",
+            payload={
+                "query": topic,
+                "mode": "retrieval",
+                "prefer_local": True,
+                "limit": 5,
+                "generate_response": False,
+            },
+            api_key=api_key,
+            timeout=3.0,
+        )
+        encoded_q = urllib.parse.quote(topic)
+        facts_ok, facts_raw = _http_json(
+            f"{coord_url}/api/memory/facts?query={encoded_q}&limit=6",
+            method="GET",
+            api_key=api_key,
+            timeout=3.0,
+        )
+
+    rag_hits = _extract_rag_hits(rag_raw) if rag_ok else []
+    mem_facts = facts_raw.get("facts", []) if (facts_ok and isinstance(facts_raw, dict)) else []
+
+    # 3. Optional on-demand live connector (--live)
+    live_info: dict[str, Any] = {
+        "enabled": bool(args.live),
+        "provider": "github" if args.mode == "prior-art" else "arxiv",
+        "ok": False,
+        "results": [],
+        "error": "",
+        "hf_daily_papers": {"ok": False, "results": [], "error": ""},
+        "openalex": {"ok": False, "results": [], "error": ""},
+    }
+    if args.live:
+        primary_fn = _fetch_github_prior_art if args.mode == "prior-art" else _fetch_arxiv_frontier
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_primary = pool.submit(primary_fn, topic, 4.0)
+            f_hf = pool.submit(_fetch_hf_daily_papers, topic, 4.0)
+            f_oa = pool.submit(_fetch_openalex, topic, 4.0)
+            live_ok, live_results, live_err = f_primary.result()
+            hf_ok, hf_results, hf_err = f_hf.result()
+            oa_ok, oa_results, oa_err = f_oa.result()
+        live_info["ok"] = live_ok
+        live_info["results"] = live_results
+        live_info["error"] = live_err
+        live_info["hf_daily_papers"] = {"ok": hf_ok, "results": hf_results, "error": hf_err}
+        live_info["openalex"] = {"ok": oa_ok, "results": oa_results, "error": oa_err}
+
+    synthesis = (
+        f"Mode={args.mode} for '{topic}': "
+        f"found {len(papers)} paper(s), {len(research_notes)} research note(s), "
+        f"{len(unified_sources)} registry source(s), {len(local['frontier_backlog'])} backlog item(s), "
+        f"{len(rag_hits)} RAG hit(s), {len(mem_facts)} MemoryBroker fact(s), "
+        f"{len(local['docs'])} local doc(s), and {len(local['git_commits'])} prior commit(s) "
+        f"(local search {local_search_ms}ms)."
+    )
+    if args.live:
+        synthesis += (
+            f" Live ({live_info['provider']}={len(live_info['results'])}, "
+            f"hf_daily={len(live_info['hf_daily_papers']['results'])}, "
+            f"openalex={len(live_info['openalex']['results'])})."
+        )
+
+    brief: dict[str, Any] = {
+        "version": AQ_RESEARCH_VERSION,
+        "topic": topic,
+        "mode": args.mode,
+        "timestamp": ts,
+        "local_search_ms": local_search_ms,
+        "coordinator_url": coord_url,
+        "coordinator_status": {
+            "query_ok": rag_ok,
+            "facts_ok": facts_ok,
+        },
+        "synthesis": synthesis,
+        "papers": papers,
+        "research_notes": research_notes,
+        "unified_sources": unified_sources,
+        "rag_hits": rag_hits,
+        "memory_facts": mem_facts,
+        "local": local,
+        "live": live_info,
+        "saved": None,
+    }
+
+    if args.save_memory:
+        slug = _slugify(topic)
+        mem_dir = repo_root / ".agent" / "memory"
+        mem_dir.mkdir(parents=True, exist_ok=True)
+        mem_file = mem_dir / f"research-{slug}.md"
+        mem_file.write_text(_build_markdown_brief(brief), encoding="utf-8")
+
+        fact_text = f"Research ({args.mode}) on '{topic}': {synthesis}"[:500]
+        post_ok, post_resp = (False, {"error": "coordinator URL unresolved"})
+        if coord_url:
+            post_ok, post_resp = _http_json(
+                f"{coord_url}/api/memory/facts",
+                method="POST",
+                payload={
+                    "facts": [{
+                        "fact": fact_text,
+                        "type": "research",
+                        "source": "aq-research",
+                        "agent_id": "aq-research",
+                    }]
+                },
+                api_key=api_key,
+                timeout=4.0,
+            )
+        brief["saved"] = {
+            "markdown_path": str(mem_file),
+            "memory_broker_posted": post_ok,
+            "memory_broker_response": post_resp,
+        }
+
+    try:
+        lib_dir = str(repo_root / "scripts" / "ai" / "lib")
+        if lib_dir not in sys.path:
+            sys.path.insert(0, lib_dir)
+        import nats_events  # type: ignore
+
+        nats_events.publish(
+            "ouros.research.finding",
+            {
+                "mode": args.mode,
+                "topic": topic,
+                "papers": len(papers),
+                "research_notes": len(research_notes),
+                "unified_sources": len(unified_sources),
+                "rag_hits": len(rag_hits),
+                "memory_facts": len(mem_facts),
+                "local_docs": len(local["docs"]),
+                "git_commits": len(local["git_commits"]),
+                "live": bool(args.live),
+                "saved": bool(args.save_memory),
+            },
+            source="aq-research",
+        )
+    except Exception:
+        pass
+
+    return brief
+
+
+def _print_score_sources(summary: dict[str, Any]) -> None:
+    use_color = sys.stdout.isatty() and not os.getenv("NO_COLOR")
+    print(f"{_bold(_gold('◆ AQ-RESEARCH SOURCE REGISTRY SUMMARY', use_color), use_color)}")
+    print(_emerald(
+        f"Total unified sources: {summary['total_sources']} "
+        f"(sources.yaml={summary['per_registry']['sources_yaml']}, "
+        f"frontier-radar={summary['per_registry']['frontier_radar_registry']}, "
+        f"curated-web={summary['per_registry']['curated_web_research_sources']})",
+        use_color,
+    ))
+    bl = summary["backlog"]
+    print(_emerald(
+        f"Backlog adopt-rate: {bl['adopted']}/{bl['total_items']} ({bl['adopt_rate']}) "
+        f"verdicts={bl['by_verdict']}",
+        use_color,
+    ))
+    print()
+    print(_gold("By Trust Tier:", use_color))
+    for k, v in summary["by_trust_tier"].items():
+        print(f"  • {k}: {v}")
+    print(_gold("By Pillar / Category:", use_color))
+    for k, v in summary["by_pillar"].items():
+        print(f"  • {k}: {v}")
+    if summary["source_signal"]:
+        print(_gold("Top Source Signal (BACKLOG.jsonl adopt-rate):", use_color))
+        for row in summary["source_signal"][:10]:
+            print(
+                f"  • {row['source_id']} [{row.get('pillar')}/{row.get('trust_tier')}] "
+                f"surfaced={row['surfaced']} adopted={row['adopted']} rate={row['adopt_rate']}"
+            )
+
+
+def _print_brief(brief: dict[str, Any]) -> None:
+    use_color = sys.stdout.isatty() and not os.getenv("NO_COLOR")
+    subtitle = f"v{brief['version']} ({brief['mode']}) · {brief['topic']}"
+    print(f"{_bold(_gold('◆ AQ-RESEARCH', use_color), use_color)} {_slate(subtitle, use_color)}")
+    print(_emerald(brief["synthesis"], use_color))
+    print()
+
+    print(_gold("Local Research Papers:", use_color))
+    if brief["papers"]:
+        for p in brief["papers"]:
+            print(f"  • {p['arxiv_id']} — {p['title']}")
+    else:
+        print(_slate("  (none)", use_color))
+
+    print(_gold("Research Notes:", use_color))
+    if brief["research_notes"]:
+        for n in brief["research_notes"]:
+            print(f"  • {n['path']}: {n['snippet']}")
+    else:
+        print(_slate("  (none)", use_color))
+
+    print(_gold("Unified Sources:", use_color))
+    if brief["unified_sources"]:
+        for s in brief["unified_sources"]:
+            print(f"  • {s['id']} [{s['registry']}] {s['name']}")
+    else:
+        print(_slate("  (none)", use_color))
+
+    if brief["live"]["enabled"]:
+        print(_gold(f"Live ({brief['live']['provider']}):", use_color))
+        if brief["live"]["results"]:
+            for item in brief["live"]["results"]:
+                if brief["live"]["provider"] == "github":
+                    print(f"  • {item['name']} ({item['stars']}★) — {item['description']}")
+                else:
+                    print(f"  • {item['id']} — {item['title']} ({item['published']})")
+        else:
+            print(_slate(f"  (none; {brief['live']['error'] or 'empty'})", use_color))
+
+        hf_live = brief["live"].get("hf_daily_papers") or {}
+        print(_gold("Live (hf_daily_papers):", use_color))
+        if hf_live.get("results"):
+            for item in hf_live["results"]:
+                print(f"  • {item['id']} ({item['upvotes']}▲) — {item['title']}")
+        else:
+            print(_slate(f"  (none; {hf_live.get('error') or 'no keyword matches'})", use_color))
+
+        oa_live = brief["live"].get("openalex") or {}
+        print(_gold("Live (openalex):", use_color))
+        if oa_live.get("results"):
+            for item in oa_live["results"]:
+                print(f"  • {item['title']} ({item.get('year') or 'n/a'}, {item['cited_by_count']} cites)")
+        else:
+            print(_slate(f"  (none; {oa_live.get('error') or 'empty'})", use_color))
+
+    print(_gold("Coordinator RAG Hits:", use_color))
+    if brief["rag_hits"]:
+        for h in brief["rag_hits"]:
+            print(f"  • [{h.get('collection') or h.get('source')}] {h.get('excerpt')}")
+    else:
+        print(_slate("  (none)", use_color))
+
+    print(_gold("MemoryBroker Facts:", use_color))
+    if brief["memory_facts"]:
+        for f in brief["memory_facts"]:
+            print(f"  • ({f.get('type') or f.get('scope') or 'general'}) {f.get('fact')}")
+    else:
+        print(_slate("  (none)", use_color))
+
+    print(_gold("Local Docs & Plans:", use_color))
+    if brief["local"]["docs"]:
+        for d in brief["local"]["docs"]:
+            print(f"  • {d['path']}: {d['snippet']}")
+    else:
+        print(_slate("  (none)", use_color))
+
+    print(_gold("Frontier Backlog:", use_color))
+    if brief["local"]["frontier_backlog"]:
+        for fb in brief["local"]["frontier_backlog"]:
+            print(f"  • {fb['id']} [{fb['verdict']}/{fb['status']}] {fb['technique']}")
+    else:
+        print(_slate("  (none)", use_color))
+
+    print(_gold("Git Prior Art:", use_color))
+    if brief["local"]["git_commits"]:
+        for c in brief["local"]["git_commits"]:
+            print(f"  • {c}")
+    else:
+        print(_slate("  (none)", use_color))
+
+    if brief["saved"]:
+        print()
+        print(_emerald(f"Saved brief: {brief['saved']['markdown_path']}", use_color))
+        posted = brief["saved"]["memory_broker_posted"]
+        status_lbl = (
+            "stored in MemoryBroker"
+            if posted
+            else f"MemoryBroker post skipped ({brief['saved']['memory_broker_response']})"
+        )
+        print(_emerald(f"MemoryBroker: {status_lbl}", use_color))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="aq-research",
+        description="Unified on-demand prior-art and frontier research engine v2 (never scheduled as a timer).",
+    )
+    parser.add_argument(
+        "topic_pos",
+        nargs="?",
+        default="",
+        help="Research topic or question (positional)",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("prior-art", "frontier"),
+        default="prior-art",
+        help="Research mode: prior-art (default) or frontier",
+    )
+    parser.add_argument(
+        "--topic",
+        default="",
+        help="Research topic or question (optional flag alias for positional topic)",
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Enable live external API query (GitHub Search in prior-art mode; arXiv Atom in frontier mode)",
+    )
+    parser.add_argument(
+        "--score-sources",
+        action="store_true",
+        help="Show unified source summary across sources.yaml, frontier-radar-registry.json, and curated-web-research-sources.json",
+    )
+    parser.add_argument(
+        "--save-memory",
+        action="store_true",
+        help="Write .agent/memory/research-<slug>.md and POST summary fact to MemoryBroker",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON output",
+    )
+    args = parser.parse_args(argv)
+    topic = (args.topic or args.topic_pos or "").strip()
+
+    if args.score_sources and not topic:
+        summary = score_sources(_find_repo_root())
+        if args.json:
+            print(json.dumps(summary, indent=2))
+        else:
+            _print_score_sources(summary)
+        return 0
+
+    if not topic:
+        parser.error("a topic (positional or --topic) is required unless --score-sources is passed")
+
+    brief = run_research(args)
+    if args.score_sources:
+        brief["source_scores"] = score_sources(_find_repo_root())
+    if args.json:
+        print(json.dumps(brief, indent=2))
+    else:
+        _print_brief(brief)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

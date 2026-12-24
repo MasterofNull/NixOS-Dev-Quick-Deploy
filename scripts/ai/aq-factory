@@ -657,7 +657,7 @@ def main(argv: list[str] | None = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
     # Finding 5: support legacy positional CLI `aq-factory <name> "<purpose>" [--root <dir>] [--dry-run]`
     # If argv[0] is not a known subcommand and not an option, treat as `skill`
-    known_subcommands = {"skill", "init", "doctor", "retrofit", "update", "learn", "worktree", "-h", "--help"}
+    known_subcommands = {"skill", "init", "doctor", "retrofit", "update", "learn", "worktree", "validate-pack", "-h", "--help"}
     if args_list and not args_list[0].startswith("-") and args_list[0] not in known_subcommands:
         args_list.insert(0, "skill")
 
@@ -731,8 +731,53 @@ def main(argv: list[str] | None = None) -> int:
     p_doctor.add_argument("--json", action="store_true")
     p_doctor.set_defaults(func=cmd_doctor)
 
+    # Subcommand: validate-pack
+    p_pack = sub.add_parser("validate-pack", help="Validate Open Factory Spec domain pack catalog and manifests.")
+    p_pack.add_argument("--repo", default=str(REPO_ROOT), help="repository root containing factory/packs")
+    p_pack.add_argument("--json", action="store_true")
+    p_pack.set_defaults(func=cmd_validate_pack)
+
     args = parser.parse_args(args_list)
     return int(args.func(args))
+
+
+def cmd_validate_pack(args: argparse.Namespace) -> int:
+    """Validate factory/packs/packs-catalog.json and active pack manifests against contracts/factory-domain-pack-v1.json."""
+    root = Path(args.repo).resolve()
+    schema_path = root / "contracts" / "factory-domain-pack-v1.json"
+    catalog_path = root / "factory" / "packs" / "packs-catalog.json"
+    if not schema_path.exists() or not catalog_path.exists():
+        print(f"FAIL: missing schema or catalog under {root}", file=sys.stderr)
+        return 1
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    required = set(schema.get("required", []))
+    errors: list[str] = []
+    validated: list[str] = []
+    for entry in catalog.get("packs", []):
+        if entry.get("status") != "active":
+            continue
+        mpath = root / str(entry.get("manifest") or "")
+        if not mpath.exists():
+            errors.append(f"{entry.get('pack_id')}: missing manifest {mpath}")
+            continue
+        pack = json.loads(mpath.read_text(encoding="utf-8"))
+        missing_keys = sorted(required - set(pack.keys()))
+        if missing_keys:
+            errors.append(f"{entry.get('pack_id')}: missing keys {missing_keys}")
+        for rel in [pack.get("entry_manifest"), pack.get("parity_test"), *pack.get("layers", [])]:
+            if rel and not (root / rel).exists():
+                errors.append(f"{entry.get('pack_id')}: missing path {rel}")
+        validated.append(str(entry.get("pack_id")))
+    report = {"ok": not errors, "validated_active_packs": validated, "errors": errors}
+    if args.json:
+        print(json.dumps(report))
+    elif errors:
+        for e in errors:
+            print(f"FAIL: {e}", file=sys.stderr)
+    else:
+        print(f"PASS: validated {len(validated)} active domain pack(s): {', '.join(validated)}")
+    return 0 if not errors else 1
 
 
 if __name__ == "__main__":

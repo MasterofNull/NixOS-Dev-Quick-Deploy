@@ -68,43 +68,63 @@ def validate_path_within_base(
         raise SafePathError(f"Base directory does not exist: {base_dir}")
 
     # Resolve symlinks on the raw joined path BEFORE any lexical normalization so
-    # `symlink/..` follows POSIX filesystem semantics, then enforce a strict
-    # separator-delimited prefix barrier (recognized by runtime and CodeQL py/path-injection).
+    # `symlink/..` follows POSIX filesystem semantics, then enforce the canonical
+    # os.path.realpath + os.path.commonpath containment barrier (CodeQL py/path-injection).
     base_real = os.path.realpath(str(base))
     user_str = os.fspath(user_path)
     raw_joined = user_str if os.path.isabs(user_str) else os.path.join(base_real, user_str)
 
     cand_real = os.path.realpath(raw_joined)
-    base_prefix = base_real if base_real.endswith(os.sep) else base_real + os.sep
-    if not cand_real.startswith(base_prefix):
-        if cand_real != base_real:
-            raise SafePathError(
-                f"Path escapes base directory: {user_path} resolves to {cand_real}, "
-                f"which is not within {base_real}"
-            )
-        safe_path_str = base_real
-    else:
-        safe_path_str = cand_real
+    if os.path.commonpath([base_real, cand_real]) != base_real:
+        raise SafePathError(
+            f"Path escapes base directory: {user_path} resolves to {cand_real}, "
+            f"which is not within {base_real}"
+        )
 
-    safe_candidate = Path(safe_path_str)
+    safe_candidate = Path(cand_real)
 
-    # Check symlinks if not allowed: walk raw_joined components directly without
-    # calling relpath/normpath so `symlink/..` components are never collapsed first.
+    # Check symlinks if not allowed without passing uncontained user path segments
+    # to filesystem stat/islink sinks: verify lexical containment, equality with
+    # cand_real, and inspect existing directory entries via scandir(cur) on
+    # already-verified real directories inside base_real.
     if not allow_symlinks:
-        if os.path.normpath(raw_joined) != safe_path_str:
+        norm_joined = os.path.normpath(raw_joined)
+        if os.path.commonpath([base_real, norm_joined]) != base_real or norm_joined != cand_real:
             raise SafePathError(f"Symlink in path not allowed: {user_path}")
-        cur = ""
-        for part in Path(raw_joined).parts:
+        if os.path.isabs(user_str):
+            user_path_obj = Path(user_str)
+            if not user_path_obj.is_relative_to(base_real):
+                raise SafePathError(f"Symlink in path not allowed: {user_path}")
+            rel_parts = user_path_obj.relative_to(base_real).parts
+        else:
+            rel_parts = Path(user_str).parts
+        cur = base_real
+        for part in rel_parts:
             if not part or part == ".":
                 continue
-            cur = part if not cur else os.path.join(cur, part)
-            if part != ".." and os.path.islink(cur):
-                raise SafePathError(f"Symlink in path not allowed: {cur}")
-        if os.path.islink(safe_path_str):
+            if part == "..":
+                cur = os.path.realpath(os.path.join(cur, ".."))
+                if os.path.commonpath([base_real, cur]) != base_real:
+                    raise SafePathError(f"Path escapes base directory: {user_path}")
+                continue
+            if os.path.commonpath([base_real, cur]) != base_real:
+                raise SafePathError(f"Path escapes base directory: {user_path}")
+            if not os.path.isdir(cur):
+                break
+            with os.scandir(cur) as entries:
+                matched = next((entry for entry in entries if entry.name == part), None)
+            if matched is None:
+                break
+            if matched.is_symlink():
+                raise SafePathError(f"Symlink in path not allowed: {part}")
+            cur = os.path.realpath(os.path.join(cur, matched.name))
+            if os.path.commonpath([base_real, cur]) != base_real:
+                raise SafePathError(f"Path escapes base directory: {user_path}")
+        if os.path.islink(cand_real):
             raise SafePathError(f"Symlink target not allowed: {safe_candidate}")
 
     # Check existence if required
-    if must_exist and not os.path.exists(safe_path_str):
+    if must_exist and not os.path.exists(cand_real):
         raise FileNotFoundError(f"Path does not exist: {safe_candidate}")
 
     return safe_candidate

@@ -793,6 +793,11 @@ class SearchRouter:
             score_threshold=score_threshold,
         )
         query_embedding = await self._embed(expanded_query)
+        try:
+            from knowledge.topic_drift import offer_query_vector
+            offer_query_vector(query_embedding)
+        except Exception:
+            pass
         expanded_tokens = normalize_tokens(expanded_query)
 
         semantic_results: List[Dict[str, Any]] = []

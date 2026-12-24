@@ -91,3 +91,12 @@ Deliver a single-command entrypoint (`aq-workspace`) that transforms any directo
 5. **Step 5**: Create master launcher `scripts/ai/aq-workspace` with auto-detection, session management, and fallback.
 6. **Step 6**: Add test suite `scripts/testing/test-aq-workspace.py` to validate CLI arguments, layout syntax, and non-interactive runs.
 7. **Step 7**: Test live in terminal and verify all 53 tier-0 validation gates.
+
+---
+
+## 2026-12-24 Re-Evaluation & Current State
+
+- **Status: delivered; PRD now a historical contract.** Steps 1-7 shipped (cockpit/fleet monitors, coordinator REPL, Zellij layout, `aq-workspace` launcher, tests). The Quickshell HUD (Wave 3-4) is the desktop-side companion surface.
+- **Superseded lane assumption:** the Antigravity IDE lane is retired; Gemini runs as a headless CLI via the recorded wrapper. Native-CLI launcher PRD archived in `.agent/archive/20261224-retired-prds/`.
+- **Platform changes since approval (Waves 0-4):** LiteLLM gateway `:4000`; Temporal `:7233` (durable workflows); Tempo `:3200` (traces); `aq-research` v2; MCP schema pinning; `aq-alert-to-drop`; `aq-guard-fast`. Ports remain SSOT in `nix/modules/core/options.nix`.
+- **Open:** Rule 15 activation attestation per surface (observable + intervenable) tracked via `tracker.json` projection, not here.

@@ -101,7 +101,7 @@ class T(unittest.TestCase):
         (self.d / "led.json").write_text(json.dumps({"incidents": {}}))
         self.assertEqual(self.run_cli("--summary").stdout.strip(), "Approval inbox: empty")
         r = self.run_cli("--help")
-        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.returncode, 0)
         self.assertIn("Usage: aq-approve [--actor LABEL] <alert-id>", r.stdout)
         r = self.run_cli("attn-nonexist")
         self.assertEqual(r.returncode, 1)

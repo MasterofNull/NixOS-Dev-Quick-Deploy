@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""aq-live-oracle — behavioral live-probe runner for the running hyperd stack.
+
+Static checks miss ABI mismatches, cold-start empty metrics and re-exec bugs;
+these probes exercise the real services. Probes are read-only except for one
+TCP connect to the SSH tarpit. Exit 0 only when every invariant holds.
+
+Ports come from env (AQ_ORACLE_<NAME>_PORT) with the options.nix defaults.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from pathlib import Path
+
+HOST = os.environ.get("AQ_ORACLE_HOST", "127.0.0.1")
+HTTP_TIMEOUT = float(os.environ.get("AQ_ORACLE_HTTP_TIMEOUT", "5"))
+TARPIT_COUNTER = "endlessh_client_open_count_total"
+
+
+def _port(name: str, default: int) -> int:
+    return int(os.environ.get(f"AQ_ORACLE_{name}_PORT", default))
+
+
+def http_get(url: str, timeout: float = HTTP_TIMEOUT) -> tuple[int, str]:
+    """Return (status, body); (0, error) on transport failure. Never raises."""
+    if not url.startswith("http://"):
+        return 0, "refusing non-http url"
+    try:
+        req = urllib.request.Request(url, headers={"Accept": "application/json"})  # noqa: S310 - scheme guarded to http:// above
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - loopback only
+            return resp.status, resp.read(65536).decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read(65536).decode("utf-8", "replace")
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return 0, f"{type(exc).__name__}: {exc}"
+
+
+def parse_json(body: str) -> object | None:
+    try:
+        return json.loads(body)
+    except ValueError:
+        return None
+
+
+def metric_value(text: str, name: str, label: str | None = None) -> float:
+    """Sum of samples named `name` (optionally containing `label`); 0.0 if absent (cold start)."""
+    total = 0.0
+    pat = re.compile(rf"^{re.escape(name)}(\{{[^}}]*\}})?\s+([-+0-9.eE]+|NaN|\+Inf)\s*$", re.M)
+    for m in pat.finditer(text):
+        if label and label not in (m.group(1) or ""):
+            continue
+        try:
+            total += float(m.group(2))
+        except ValueError:
+            continue
+    return total
+
+
+Result = tuple[bool, str]
+
+
+def probe_tarpit() -> Result:
+    ssh, met = _port("TARPIT", 2222), _port("TARPIT_METRICS", 9228)
+    murl = f"http://{HOST}:{met}/metrics"
+    status, before_txt = http_get(murl)
+    if status != 200:
+        return False, f"metrics endpoint {murl} returned {status}"
+    label = f'local_port="{ssh}"'
+    before = metric_value(before_txt, TARPIT_COUNTER, label)
+    try:
+        with socket.create_connection((HOST, ssh), timeout=5):
+            time.sleep(0.5)
+    except OSError as exc:
+        return False, f"tcp connect {HOST}:{ssh} failed: {exc}"
+    after = before
+    for _ in range(10):  # counter update is asynchronous
+        status, txt = http_get(murl)
+        if status == 200:
+            after = metric_value(txt, TARPIT_COUNTER, label)
+            if after > before:
+                break
+        time.sleep(0.5)
+    return after > before, f"{TARPIT_COUNTER} {before:g} -> {after:g}"
+
+
+def probe_health(name: str, port: int, check: Callable[[object], str | None]) -> Result:
+    status, body = http_get(f"http://{HOST}:{port}/health")
+    if status != 200:
+        return False, f"/health returned {status}: {body[:120]}"
+    data = parse_json(body)
+    if not isinstance(data, dict):
+        return False, "/health body is not a JSON object"
+    err = check(data)
+    return (err is None), (err or f"{name} healthy")
+
+
+def _aidb_check(d: dict) -> str | None:
+    if d.get("pgvector") != "ok":
+        return f"pgvector={d.get('pgvector')!r} (expected 'ok')"
+    return None
+
+
+def _status_ok(d: dict) -> str | None:
+    if str(d.get("status", "")).lower() not in {"ok", "healthy"}:
+        return f"status={d.get('status')!r}"
+    return None
+
+
+def probe_unauthorized(port: int, path: str) -> Result:
+    status, body = http_get(f"http://{HOST}:{port}{path}")
+    if status == 0:
+        return False, f"unreachable: {body}"
+    return status == 401, f"{path} -> {status} (expected 401, fail-closed)"
+
+
+def probe_dashboard_traversal() -> Result:
+    port = _port("DASHBOARD", 8889)
+    status, body = http_get(f"http://{HOST}:{port}/api/aistack/agent-runs/..%2F..%2Fetc%2Fpasswd/guidance")
+    leaked = "root:" in body
+    return (status == 404 and not leaked), f"traversal -> {status}{' LEAKED /etc/passwd' if leaked else ''}"
+
+
+def probe_dashboard_missing_run() -> Result:
+    port = _port("DASHBOARD", 8889)
+    status, body = http_get(f"http://{HOST}:{port}/api/aistack/agent-runs/aq-oracle-nonexistent-run/guidance")
+    if status not in (200, 404):
+        return False, f"nonexistent run -> {status}"
+    if "Traceback" in body or '.py"' in body:
+        return False, "stack trace leaked in response"
+    if parse_json(body) is None:
+        return False, "response is not clean JSON"
+    return True, f"nonexistent run -> {status}, clean JSON"
+
+
+def probe_hook_fail_closed() -> Result:
+    hook = Path(__file__).resolve().parents[1] / "ai" / "aq-hook-session-start"
+    if not hook.is_file():
+        return False, f"hook not found: {hook}"
+    with tempfile.TemporaryDirectory(prefix="aq-oracle-") as foreign:
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": foreign}
+        # --print-brief is the read-only path: no markers, no spawned session-start.
+        proc = subprocess.run(
+            [sys.executable, str(hook), "--print-brief", "--format", "gemini"],
+            cwd=foreign, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=False,
+        )
+    out = proc.stdout.strip()
+    return (proc.returncode == 0 and not out), f"foreign project dir -> rc={proc.returncode}, {len(out)} bytes (expected 0)"
+
+
+def build_probes() -> list[tuple[str, Callable[[], Result]]]:
+    return [
+        ("ssh-tarpit-metrics-delta", probe_tarpit),
+        ("aidb-health-pgvector", lambda: probe_health("aidb", _port("AIDB", 8002), _aidb_check)),
+        ("coordinator-health", lambda: probe_health("coordinator", _port("COORDINATOR", 8003), _status_ok)),
+        ("switchboard-health", lambda: probe_health("switchboard", _port("SWITCHBOARD", 8085), _status_ok)),
+        ("litellm-fail-closed", lambda: probe_unauthorized(_port("LITELLM", 4000), "/v1/models")),
+        ("artex-fail-closed", lambda: probe_unauthorized(_port("ARTEX", 8097), "/api/tasks")),
+        ("dashboard-path-traversal", probe_dashboard_traversal),
+        ("dashboard-missing-run-clean", probe_dashboard_missing_run),
+        ("hook-fail-closed-foreign-dir", probe_hook_fail_closed),
+    ]
+
+
+def run(probes: list[tuple[str, Callable[[], Result]]], only: set[str] | None = None) -> dict:
+    results = []
+    for name, fn in probes:
+        if only and name not in only:
+            continue
+        t0 = time.monotonic()
+        try:
+            ok, detail = fn()
+        except Exception as exc:  # a crashing probe is a failed invariant, never a pass
+            ok, detail = False, f"probe crashed: {type(exc).__name__}: {exc}"
+        results.append({"name": name, "ok": bool(ok), "detail": detail, "ms": round((time.monotonic() - t0) * 1000)})
+    return {"ok": bool(results) and all(r["ok"] for r in results), "probes": results}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Live behavioral oracle for the hyperd stack")
+    ap.add_argument("--json", action="store_true", help="machine-readable output")
+    ap.add_argument("--only", action="append", default=[], metavar="PROBE", help="run only this probe (repeatable)")
+    ap.add_argument("--list", action="store_true", help="list probe names")
+    args = ap.parse_args(argv)
+    probes = build_probes()
+    if args.list:
+        print("\n".join(n for n, _ in probes))
+        return 0
+    unknown = set(args.only) - {n for n, _ in probes}
+    if unknown:
+        print(f"unknown probe(s): {', '.join(sorted(unknown))}", file=sys.stderr)
+        return 2
+    report = run(probes, set(args.only) or None)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        for r in report["probes"]:
+            print(f"[{'PASS' if r['ok'] else 'FAIL'}] {r['name']:<32} {r['detail']} ({r['ms']}ms)")
+        failed = sum(not r["ok"] for r in report["probes"])
+        print(f"\n{'ALL INVARIANTS HOLD' if report['ok'] else f'{failed} INVARIANT(S) VIOLATED'}")
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

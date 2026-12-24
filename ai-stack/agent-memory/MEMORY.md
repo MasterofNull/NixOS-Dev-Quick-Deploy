@@ -153,7 +153,6 @@ ralph-wiggum TaskRequest field: `prompt` (not `task`). AIDB vector search: POST 
 - 2026-10-02 RSI takeover evidence: Ralph R1 tests/syntax pass and service `REPO_ROOT` is active, but authenticated sync reaches the handler and reports missing `python3`; runtime fix/verification remains open. R2 aggregate and dedicated checks both pass. Working-memory save returned HTTP 500 (separate MemoryBroker fact-store status unknown); shared parent is `0711 root:root`, intended child owner `ai-hybrid` (no `childagent` account intended). Retirement/querygaps have separate DAC symptoms under investigation. `/readyz` currently 200. Outside-sandbox tier0: 52 pass / 2 fail (L2B source hash drift; readiness during owner switch); write-region and loop-bounds passed. QA phase 0 timed out externally at 120s (124) with empty log; no pass claim. No failed systemd units observed; token usage unknown.
 - `scripts/ai/aq-report` — system report (now includes editor_rescue_windows telemetry)
 - `scripts/ai/aq-editor-rescue` — bounded rescue workflow (now writes JSONL telemetry history)
-
 ## API Corrections
 - AIDB ingest: `POST /documents` — fields: content, project, relative_path, title
 - Hybrid query: `POST /query` — fields: query, mode, prefer_local, limit (no `force_remote`)
@@ -163,7 +162,6 @@ ralph-wiggum TaskRequest field: `prompt` (not `task`). AIDB vector search: POST 
 - AIDB document count: `GET /documents?limit=5000&project=NAME` then len(documents)
 - `/run/secrets/aidb_api_key` has LEADING NEWLINES — strip: `${KEY//[$'\t\r\n ']/}`
 - `/world/forecast` is GET-only (405 on POST)
-
 ## Hardware
 - ThinkPad P14s Gen 2a, AMD Ryzen, 27 GB RAM, AMD iGPU (Renoir)
 - Qwen3.6-35B: `--n-gpu-layers 12` (full 41-layer → ErrorDeviceLost)
@@ -186,7 +184,6 @@ ralph-wiggum TaskRequest field: `prompt` (not `task`). AIDB vector search: POST 
 ## Tool Usage Patterns
 - `TaskOutput` is for polling **in-progress** tasks only — evicted after notification; read output file path directly
 - Codex background task output: tool calls write to disk silently; output file only gets final summary at exit; use `git diff` to track progress
-
 ## User Preferences
 - Prefers symbols and shorthand for memory savings (e.g. `§13`, `§8.3`, `×3`) — do NOT expand to spelled-out forms without asking
 - Ask before converting shorthand or symbols to verbose equivalents
@@ -198,3 +195,5 @@ ralph-wiggum TaskRequest field: `prompt` (not `task`). AIDB vector search: POST 
 - Sandbox tool configuration (2026-10-09): `.agent/PROJECT-SANDBOX-TOOL-ACCESS-PRD.md`; next rebuild activation deferred; current managed restrictions remain authoritative. See WR-SANDBOX-TOOLS-20261009. 2026-11-15: restricted filesystems can force the write-region security fixture's outside target into allowlisted `/tmp`, producing false failures; host-access `test-write-region.py` passed. Tracked as `wr-sandbox-outside-target-20261115` in `.agent/memory/issues-backlog.md`.
 - 2026-10-11 Antigravity independent audit: `.agent/PROJECT-ANTIGRAVITY-AUDIT-20261011-PRD.md` and `docs/harness-first/evidence/2026-10-11-antigravity-independent-audit.md`; PR #480/#481 scoped code review reports no new reproducible defect. Runtime review found a HIGH missing N2 policy executable installation at `9af93d86`; focused PR #476/#469 tests passed. No system activation or overall acceptance. Usage-measurement CLI friction and N2 finding are recorded in issues backlog. Gemini/Codex clearance 2026-10-14: `.agent/memory/gemini-codex-clearance-20261014.md` (repairs, unresolved DP3 acceptance, branch dispositions). 2026-10-16 AIDB catalog fetch resilience: `docs/harness-first/evidence/2026-10-16-aidb-catalog-rebuild.md`; bounded producer repair awaits PR integration and owner rerun. MemoryBroker initially timed out; retry queued id `d2d0cf63-d808-4a58-8959-46d677d5eda9`, without confirmed persistence or a claimed seed.
 - 2026-10-31 verified acceptance follow-up: `docs/harness-first/evidence/2026-10-31-verified-acceptance-items-shape-fix.md`; non-list acceptance record `items` now fails closed without crashing projection; focused suites passed. 2026-11-09 relative-time fixture recovery: `.agent/memory/lesson-tests-relative-time.md`; `docs/harness-first/evidence/2026-11-09-lesson-tests-relative-time-recovery.md`. 2026-11-18 stdio EOF/exit race: `docs/harness-first/evidence/2026-11-18-sweep-lanes-exit.md`; repaired suite and independent Codex review PASS, integration pending; Gemini CLI blocked. PR877/878 recovery (2026-11-26): `.agent/memory/pr-recovery-20261126.md`; local CI contract gap, authentic review publication and verification evidence.
+- 2026-12-23 Ouros OS UX, HUD, Update & Engineering Best Practices + Show-Me Antipattern: `.agent/memory/ouros-ux-and-os-polish-lessons.md` and `.agent/memory/antipatterns-show-me-proof.md`; 6 distilled facts stored in MemoryBroker (`:8003/api/memory/facts`, `stored=6`). Live-proven on `hyperd` (`NAME=Ouros`, `aq-live-oracle` 9/9 PASS, Active Defense `source=monitor-snapshot`, `ouros-screensaver` VHS screenshot).
+- 2026-12-23 Per-task Prior-Art Research & Architecture Findings: `.agent/memory/prior-art-and-architecture-findings-20261223.md` (AMD UMA `--no-mmap` + cgroup v2 `MemoryLow`/`MemorySwapMax=0`, Kiali/React-Flow WS/SSE SVG pulse maps, `pop-os/cosmic-applet-template` + `zbus`, Zep/Graphiti+Mem0 bitemporal API split, Envoy backoff + watcher cooldown, Playwright+VHS fail-closed vetting; prior-art is per-task/per-completion, not a blind weekly timer).

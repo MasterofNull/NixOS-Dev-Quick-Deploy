@@ -15,7 +15,7 @@
   "rules": {
     "core": {
       "tag": "core-piece",
-      "patterns": ["^\\.githooks/", "^scripts/governance/tier0", "^scripts/governance/tier0\\.d/", "rsi_lifecycle", "rsi_gate", "integration_guard", "^scripts/automation/prsi-orchestrator", "^templates/factory-gate-bundle/gate-runner$", "^config/factory/", "risk_tier\\.py$", "^scripts/ai/aq-risk-tier$", "trunk-protection", "^scripts/ai/lib/worktree-isolation\\.sh$"]
+      "patterns": ["^\\.githooks/", "^scripts/governance/tier0", "^scripts/governance/tier0\\.d/", "rsi_lifecycle", "rsi_gate", "integration_guard", "^scripts/automation/prsi-orchestrator", "^templates/factory-gate-bundle/gate-runner$", "^config/factory/", "risk_tier\\.py$", "^scripts/ai/aq-risk-tier$", "trunk-protection", "^scripts/ai/lib/worktree-isolation\\.sh$", "^CLAUDE\\.md$", "^AGENTS\\.md$", "^\\.agent/(GEMINI|CODEX|LOCAL-AGENT|WORKFLOW-CANON)\\.md$", "^canon/blocks/", "^scripts/ai/aq-review-receipt$", "^scripts/ai/aq-land$"]
     },
     "high": {
       "security": ["secret", "sops", "apparmor", "(^|/)auth", "credential", "token", "firewall", "(^|/)keys?/", "\\.pem$"],

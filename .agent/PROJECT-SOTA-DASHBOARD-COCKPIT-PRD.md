@@ -114,3 +114,12 @@ No slice under this plan is marked done until attested against:
 4. **Observable**: Cockpit displays live Thought Stream, Intervention Dock, and System 1 P95 latency.
 5. **Intervenable**: Operator can pause, steer, or resume active agent sessions directly from the UI.
 6. **PM-Tracked**: Plan tracking accurately projected from git commits and live test output.
+
+---
+
+## 2026-12-24 Re-Evaluation & Current State
+
+- **Status: RATIFIED plan largely delivered; remaining work is activation attestation, not design.** Dashboard API coverage and QA gates in section 5 were met at ratification; re-verify live after the next rebuild rather than trusting the 97/97 and 207/207 counts above.
+- **New data sources available to the cockpit (Waves 0-4):** Tempo `:3200` traces, Temporal `:7233` workflow state, LiteLLM `:4000` spend/latency, `aq-guard-fast` and `aq-alert-to-drop` alert flow. Quickshell HUD is the native desktop companion; the web cockpit stays the full-detail surface.
+- **Revised priority:** surface the new sources as live panels (Service Coverage Contract: aq-qa check + dashboard panel + service code together); blank `--` values are bugs.
+- **Deferred:** GUI rework stays behind core MVP (owner 2026-11-27).

@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ouros.local/contracts/active-wiring-contract-v1.json",
+  "title": "Ouros Active Wiring Contract v1",
+  "description": "Machine-validated Rule 23 contract ensuring every new service, module, package, route, or CLI is wired into at least one live active caller and proves real non-/health traffic.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "producer",
+    "kind",
+    "active_callers",
+    "integrates_with",
+    "live_traffic_proof",
+    "traffic_state"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "ouros.active_wiring.v1"
+    },
+    "producer": {
+      "type": "string",
+      "minLength": 2,
+      "description": "Repo-relative path or Nix package/service name being added or updated."
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "systemd_service",
+        "nix_module",
+        "cli_script",
+        "api_route",
+        "mcp_server",
+        "dashboard_panel",
+        "system_package",
+        "event_bus_publisher"
+      ]
+    },
+    "active_callers": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 2
+      },
+      "description": "Non-test files, daemons, hotkeys, or workflows that invoke or consume this producer in the hot path."
+    },
+    "integrates_with": {
+      "type": "string",
+      "minLength": 2,
+      "description": "Existing active stream, event bus subject, or workflow step this producer integrates with or replaces."
+    },
+    "live_traffic_proof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["signal_type", "command_or_endpoint", "expected_non_zero_evidence"],
+      "properties": {
+        "signal_type": {
+          "type": "string",
+          "enum": [
+            "nats_counter_delta",
+            "api_live_payload",
+            "playwright_screenshot",
+            "cli_live_output",
+            "systemd_cpu_or_journal_event",
+            "vm_boot_proof"
+          ]
+        },
+        "command_or_endpoint": {
+          "type": "string",
+          "minLength": 2
+        },
+        "expected_non_zero_evidence": {
+          "type": "string",
+          "minLength": 2
+        }
+      }
+    },
+    "traffic_state": {
+      "type": "string",
+      "enum": ["ACTIVE_TRAFFIC", "IDLE_HEARTBEAT", "DOWN"]
+    },
+    "replaces": {
+      "type": "string",
+      "description": "Optional legacy path superseded by this producer."
+    }
+  },
+  "examples": [
+    {
+      "schema_version": "ouros.active_wiring.v1",
+      "producer": "ai-litellm",
+      "kind": "systemd_service",
+      "active_callers": [
+        "ai-stack/mcp-servers/shared/llm_config.py",
+        "ai-stack/mcp-servers/hybrid-coordinator/config.py"
+      ],
+      "integrates_with": "local LLM inference routing (llama-cpp / switchboard) and OTel trace export (ai-otel-collector)",
+      "live_traffic_proof": {
+        "signal_type": "api_live_payload",
+        "command_or_endpoint": "GET http://127.0.0.1:4000/v1/models and POST http://127.0.0.1:4000/v1/chat/completions",
+        "expected_non_zero_evidence": "HTTP 200 model list including local-default/qwen (or HTTP 401 auth challenge when master key omitted) and non-empty chat completion JSON with W3C traceparent propagation"
+      },
+      "traffic_state": "ACTIVE_TRAFFIC"
+    }
+  ]
+}

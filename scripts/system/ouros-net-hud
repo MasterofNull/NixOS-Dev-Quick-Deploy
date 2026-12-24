@@ -1,0 +1,610 @@
+#!/usr/bin/env python3
+"""ouros-net-hud — Ouros Gold/Obsidian/Emerald Developer Network, DNS & IT Control Popup.
+
+Provides real-time Network telemetry (Ping, Packet Loss, RX/TX, Downloaded/Uploaded,
+IP, Gateway, Active DNS, VPN/Tailscale), 1-click DNS provider switching
+(DHCP | Cloudflare | Quad9 | Google | Custom), SpeedTest, Flush DNS,
+and a Dev/IT/Game/AI quick-tools tab (listening ports, GPU/RAM, GameMode, launchers).
+"""
+from __future__ import annotations
+
+import os
+import re
+import socket
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+try:
+    gi.require_version("GtkLayerShell", "0.1")
+    from gi.repository import GtkLayerShell  # type: ignore  # noqa: E402
+except Exception:
+    GtkLayerShell = None
+
+CSS = b"""
+window {
+  background-color: #0d1012;
+  color: #e8dfc8;
+  border: 1px solid #e0af68;
+  border-radius: 10px;
+}
+.title-lbl {
+  font-size: 16px;
+  font-weight: 700;
+  color: #f6c967;
+}
+.sub-lbl {
+  font-size: 11px;
+  color: #34d399;
+  letter-spacing: 1px;
+}
+.sec-hdr {
+  font-size: 10px;
+  font-weight: 700;
+  color: #8c7a5b;
+  letter-spacing: 1.5px;
+  margin-top: 8px;
+  margin-bottom: 4px;
+}
+.metric-key {
+  font-size: 11px;
+  color: #8b95a5;
+}
+.metric-val {
+  font-size: 12px;
+  font-weight: 600;
+  color: #e8dfc8;
+}
+.metric-ok {
+  font-size: 12px;
+  font-weight: 700;
+  color: #34d399;
+}
+.metric-warn {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f6c967;
+}
+.metric-bad {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f7768e;
+}
+.card-box {
+  background-color: #13181c;
+  border: 1px solid #242c33;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+button.dns-btn {
+  background-image: none;
+  background-color: #161c21;
+  color: #c8c0ad;
+  border: 1px solid #2b343c;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+button.dns-btn:hover {
+  border-color: #e0af68;
+  color: #f6c967;
+}
+button.dns-active {
+  background-image: none;
+  background-color: #152b23;
+  color: #34d399;
+  border: 1px solid #34d399;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 700;
+}
+button.action-btn {
+  background-image: none;
+  background-color: #161c21;
+  color: #e8dfc8;
+  border: 1px solid #2e3740;
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 11px;
+}
+button.action-btn:hover {
+  border-color: #f6c967;
+  color: #f6c967;
+}
+notebook > header {
+  background-color: #0d1012;
+  border-bottom: 1px solid #242c33;
+}
+notebook > header tab {
+  background-color: #0d1012;
+  color: #8b95a5;
+  padding: 6px 14px;
+  font-weight: 600;
+}
+notebook > header tab:checked {
+  color: #f6c967;
+  border-bottom: 2px solid #34d399;
+}
+entry {
+  background-color: #13181c;
+  color: #e8dfc8;
+  border: 1px solid #e0af68;
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+"""
+
+DNS_PRESETS = {
+    "DHCP": "",
+    "Cloudflare": "1.1.1.1 1.0.0.1",
+    "Quad9": "9.9.9.9 149.112.112.112",
+    "Google": "8.8.8.8 8.8.4.4",
+}
+
+
+def _run(cmd: list[str], timeout: float = 3.0) -> str:
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        return r.stdout.strip()
+    except Exception:
+        return ""
+
+
+def _fmt_bytes(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(n) < 1024.0:
+            return f"{n:.1f} {unit}" if unit != "B" else f"{int(n)} B"
+        n /= 1024.0
+    return f"{n:.1f} PB"
+
+
+def _active_iface_and_con() -> tuple[str, str, str]:
+    out = _run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev"])
+    for ln in out.splitlines():
+        parts = ln.split(":")
+        if len(parts) >= 4 and parts[2] == "connected" and parts[1] in ("ethernet", "wifi"):
+            return parts[0], parts[1], parts[3]
+    return ("lo", "loopback", "")
+
+
+def _net_bytes(iface: str) -> tuple[int, int]:
+    try:
+        rx = int(Path(f"/sys/class/net/{iface}/statistics/rx_bytes").read_text().strip())
+        tx = int(Path(f"/sys/class/net/{iface}/statistics/tx_bytes").read_text().strip())
+        return rx, tx
+    except Exception:
+        return 0, 0
+
+
+def _ip_gateway_dns(iface: str) -> tuple[str, str, list[str]]:
+    ip_out = _run(["ip", "-4", "-o", "addr", "show", "dev", iface])
+    m_ip = re.search(r"inet\s+([0-9.]+)", ip_out)
+    ip_addr = m_ip.group(1) if m_ip else "--"
+
+    rt_out = _run(["ip", "route", "show", "default", "dev", iface])
+    m_gw = re.search(r"via\s+([0-9.]+)", rt_out)
+    gw = m_gw.group(1) if m_gw else "--"
+
+    dns_out = _run(["nmcli", "-t", "-f", "IP4.DNS", "dev", "show", iface])
+    dns_list = [ln.split(":", 1)[1].strip() for ln in dns_out.splitlines() if ":" in ln and ln.split(":", 1)[1].strip()]
+    if not dns_list:
+        try:
+            for ln in Path("/etc/resolv.conf").read_text().splitlines():
+                if ln.startswith("nameserver"):
+                    dns_list.append(ln.split()[1])
+        except Exception:
+            pass
+    return ip_addr, gw, dns_list
+
+
+def _ping_probe() -> tuple[str, str]:
+    out = _run(["ping", "-c", "2", "-W", "1", "-q", "1.1.1.1"], timeout=3.5)
+    loss = "--"
+    rtt = "--"
+    m_loss = re.search(r"(\d+(?:\.\d+)?)% packet loss", out)
+    if m_loss:
+        loss = f"{m_loss.group(1)}%"
+    m_rtt = re.search(r"=\s*[0-9.]+/([0-9.]+)/", out)
+    if m_rtt:
+        rtt = f"{float(m_rtt.group(1)):.0f} ms"
+    return rtt, loss
+
+
+def _detect_dns_preset(con_name: str, active_dns: list[str]) -> str:
+    if con_name:
+        ign = _run(["nmcli", "-g", "ipv4.ignore-auto-dns", "con", "show", con_name]).strip()
+        cfg_dns = _run(["nmcli", "-g", "ipv4.dns", "con", "show", con_name]).strip()
+        if ign != "yes" and not cfg_dns:
+            return "DHCP"
+        joined = cfg_dns.replace(",", " ")
+        if "1.1.1.1" in joined:
+            return "Cloudflare"
+        if "9.9.9.9" in joined:
+            return "Quad9"
+        if "8.8.8.8" in joined:
+            return "Google"
+        if cfg_dns:
+            return "Custom"
+    if active_dns:
+        if active_dns[0] in ("1.1.1.1", "1.0.0.1"):
+            return "Cloudflare"
+        if active_dns[0] in ("9.9.9.9", "149.112.112.112"):
+            return "Quad9"
+        if active_dns[0] in ("8.8.8.8", "8.8.4.4"):
+            return "Google"
+    return "DHCP"
+
+
+def _listening_dev_ports() -> list[str]:
+    out = _run(["ss", "-tlnp"], timeout=2.0)
+    rows: list[str] = []
+    for ln in out.splitlines()[1:]:
+        parts = ln.split()
+        if len(parts) < 4:
+            continue
+        local = parts[3]
+        port_s = local.rsplit(":", 1)[-1]
+        proc = ""
+        m_p = re.search(r'users:\(\("([^"]+)"', ln)
+        if m_p:
+            proc = m_p.group(1)
+        if port_s.isdigit():
+            rows.append(f":{port_s:<6} {proc or 'service'}")
+    seen: list[str] = []
+    for r in rows:
+        if r not in seen:
+            seen.append(r)
+    return seen[:10]
+
+
+class OurosNetHud(Gtk.Window):
+    def __init__(self) -> None:
+        super().__init__(title="Ouros Network & Dev Hub")
+        self.set_default_size(430, 490)
+        self.set_resizable(False)
+        self.set_decorated(False)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_keep_above(True)
+
+        prov = Gtk.CssProvider()
+        prov.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
+        self.connect("key-press-event", self._on_key)
+        self.connect("focus-out-event", lambda *_: Gtk.main_quit())
+        self.connect("destroy", Gtk.main_quit)
+
+        # Anchor directly below the top bar as a Wayland layer-shell dropdown
+        if GtkLayerShell is not None and GtkLayerShell.is_supported():
+            GtkLayerShell.init_for_window(self)
+            GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
+            GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.TOP, True)
+            GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.RIGHT, True)
+            GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, 40)
+            GtkLayerShell.set_margin(self, GtkLayerShell.Edge.RIGHT, 12)
+            GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.ON_DEMAND)
+
+        self.iface, self.itype, self.con_name = _active_iface_and_con()
+        self.prev_rx, self.prev_tx = _net_bytes(self.iface)
+        self.prev_t = time.monotonic()
+        self.ping_rtt = "..."
+        self.ping_loss = "..."
+        self.status_msg = ""
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        root.set_margin_top(14)
+        root.set_margin_bottom(14)
+        root.set_margin_start(16)
+        root.set_margin_end(16)
+        self.add(root)
+
+        # Header bar
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        self.hdr_title = Gtk.Label(label="Ouros Network")
+        self.hdr_title.set_xalign(0)
+        self.hdr_title.get_style_context().add_class("title-lbl")
+        self.hdr_sub = Gtk.Label(label="PROBING LINK...")
+        self.hdr_sub.set_xalign(0)
+        self.hdr_sub.get_style_context().add_class("sub-lbl")
+        title_box.pack_start(self.hdr_title, False, False, 0)
+        title_box.pack_start(self.hdr_sub, False, False, 0)
+        hdr.pack_start(title_box, True, True, 0)
+
+        btn_speed = Gtk.Button(label="⚡ Speed")
+        btn_speed.get_style_context().add_class("action-btn")
+        btn_speed.connect("clicked", self._on_speedtest)
+        hdr.pack_start(btn_speed, False, False, 0)
+
+        btn_close = Gtk.Button(label="✕")
+        btn_close.get_style_context().add_class("action-btn")
+        btn_close.connect("clicked", lambda *_: self.close())
+        hdr.pack_start(btn_close, False, False, 0)
+        root.pack_start(hdr, False, False, 0)
+
+        # Notebook (2 tabs: Network & DNS | Dev / IT / AI)
+        nb = Gtk.Notebook()
+        root.pack_start(nb, True, True, 0)
+
+        # --- Tab 1: Network & DNS ---
+        net_tab = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        net_tab.set_margin_top(10)
+
+        card = Gtk.Grid(column_spacing=18, row_spacing=6)
+        card.get_style_context().add_class("card-box")
+        self.vals: dict[str, Gtk.Label] = {}
+        fields = [
+            ("ping", "Ping", 0, 0), ("loss", "Packet Loss", 2, 0),
+            ("rx_rate", "Receiving", 0, 1), ("tx_rate", "Sending", 2, 1),
+            ("rx_tot", "Downloaded", 0, 2), ("tx_tot", "Uploaded", 2, 2),
+            ("ip", "IP Address", 0, 3), ("gw", "Gateway", 2, 3),
+            ("dns", "Active DNS", 0, 4), ("vpn", "VPN / Mesh", 2, 4),
+        ]
+        for key, label, col, row in fields:
+            kl = Gtk.Label(label=f"{label}:")
+            kl.set_xalign(0)
+            kl.get_style_context().add_class("metric-key")
+            vl = Gtk.Label(label="--")
+            vl.set_xalign(0)
+            vl.get_style_context().add_class("metric-val")
+            card.attach(kl, col, row, 1, 1)
+            card.attach(vl, col + 1, row, 1, 1)
+            self.vals[key] = vl
+        net_tab.pack_start(card, False, False, 0)
+
+        # DNS Provider switcher
+        dns_hdr = Gtk.Label(label="DNS PROVIDER")
+        dns_hdr.set_xalign(0)
+        dns_hdr.get_style_context().add_class("sec-hdr")
+        net_tab.pack_start(dns_hdr, False, False, 0)
+
+        dns_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        dns_row.set_homogeneous(True)
+        self.dns_buttons: dict[str, Gtk.Button] = {}
+        for name in ("DHCP", "Cloudflare", "Quad9", "Google", "Custom"):
+            b = Gtk.Button(label=name)
+            b.get_style_context().add_class("dns-btn")
+            b.connect("clicked", self._on_dns_click, name)
+            dns_row.pack_start(b, True, True, 0)
+            self.dns_buttons[name] = b
+        net_tab.pack_start(dns_row, False, False, 0)
+
+        # Custom DNS input (hidden unless Custom clicked)
+        self.custom_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.custom_entry = Gtk.Entry()
+        self.custom_entry.set_placeholder_text("e.g. 1.1.1.1 9.9.9.9")
+        apply_btn = Gtk.Button(label="Apply")
+        apply_btn.get_style_context().add_class("action-btn")
+        apply_btn.connect("clicked", self._on_custom_dns_apply)
+        self.custom_box.pack_start(self.custom_entry, True, True, 0)
+        self.custom_box.pack_start(apply_btn, False, False, 0)
+        net_tab.pack_start(self.custom_box, False, False, 0)
+
+        # Quick IT & System tools row
+        tools_hdr = Gtk.Label(label="NETWORK & HARDWARE TOOLS")
+        tools_hdr.set_xalign(0)
+        tools_hdr.get_style_context().add_class("sec-hdr")
+        net_tab.pack_start(tools_hdr, False, False, 0)
+
+        trow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        trow.set_homogeneous(True)
+        for lbl, cmd in (
+            ("Wi-Fi (nmtui)", ["cosmic-term", "-e", "nmtui"]),
+            ("Bluetooth", ["cosmic-term", "-e", "bluetui"]),
+            ("Flush DNS", ["resolvectl", "flush-caches"]),
+            ("Audio", ["cosmic-term", "-e", "wiremix"]),
+        ):
+            b = Gtk.Button(label=lbl)
+            b.get_style_context().add_class("action-btn")
+            b.connect("clicked", self._on_tool, cmd, lbl)
+            trow.pack_start(b, True, True, 0)
+        net_tab.pack_start(trow, False, False, 0)
+
+        # DoT / Captive Portal & Power/Thermal quick controls (wired to ouros-dns / ouros-power / ouros-doctor)
+        prow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        prow.set_homogeneous(True)
+        for lbl, cmd in (
+            ("DoT ON", ["ouros-dns", "captive-off"]),
+            ("Captive Portal", ["ouros-dns", "captive-on"]),
+            ("Perf Mode", ["ouros-power", "performance"]),
+            ("Balanced", ["ouros-power", "balanced"]),
+            ("Doctor", ["cosmic-term", "-e", "bash", "-c", "ouros-doctor; read -n1 -r -p 'Press any key...'"]),
+        ):
+            b = Gtk.Button(label=lbl)
+            b.get_style_context().add_class("action-btn")
+            b.connect("clicked", self._on_tool, cmd, lbl)
+            prow.pack_start(b, True, True, 0)
+        net_tab.pack_start(prow, False, False, 0)
+
+        self.status_lbl = Gtk.Label(label="")
+        self.status_lbl.set_xalign(0)
+        self.status_lbl.get_style_context().add_class("sub-lbl")
+        net_tab.pack_start(self.status_lbl, False, False, 0)
+
+        nb.append_page(net_tab, Gtk.Label(label="Network & DNS"))
+
+        # --- Tab 2: Dev / IT / Game / AI ---
+        dev_tab = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        dev_tab.set_margin_top(10)
+
+        p_hdr = Gtk.Label(label="ACTIVE LISTENING DEV / AI PORTS")
+        p_hdr.set_xalign(0)
+        p_hdr.get_style_context().add_class("sec-hdr")
+        dev_tab.pack_start(p_hdr, False, False, 0)
+
+        self.ports_lbl = Gtk.Label(label="Scanning...")
+        self.ports_lbl.set_xalign(0)
+        self.ports_lbl.set_selectable(True)
+        self.ports_lbl.get_style_context().add_class("card-box")
+        dev_tab.pack_start(self.ports_lbl, False, False, 0)
+
+        l_hdr = Gtk.Label(label="PRO / DEV / ADMIN / AI LAUNCHERS")
+        l_hdr.set_xalign(0)
+        l_hdr.get_style_context().add_class("sec-hdr")
+        dev_tab.pack_start(l_hdr, False, False, 0)
+
+        grid = Gtk.Grid(column_spacing=6, row_spacing=6)
+        grid.set_column_homogeneous(True)
+        launchers = [
+            ("AI Dashboard :8889", ["xdg-open", "http://127.0.0.1:8889"], 0, 0),
+            ("Update Ouros", ["cosmic-term", "-e", "ouros-update"], 1, 0),
+            ("System (btop)", ["cosmic-term", "-e", "btop"], 0, 1),
+            ("Lazygit", ["cosmic-term", "-e", "lazygit"], 1, 1),
+            ("Lazydocker", ["cosmic-term", "-e", "lazydocker"], 0, 2),
+            ("Ouros Menu", ["cosmic-term", "-e", "ouros-menu"], 1, 2),
+        ]
+        for lbl, cmd, c, r in launchers:
+            b = Gtk.Button(label=lbl)
+            b.get_style_context().add_class("action-btn")
+            b.connect("clicked", self._on_tool, cmd, lbl)
+            grid.attach(b, c, r, 1, 1)
+        dev_tab.pack_start(grid, False, False, 0)
+
+        nb.append_page(dev_tab, Gtk.Label(label="Dev / IT / AI"))
+
+        self.show_all()
+        self.custom_box.hide()
+
+        self._refresh_fast()
+        self._start_ping_thread()
+        GLib.timeout_add_seconds(2, self._refresh_fast)
+        GLib.timeout_add_seconds(6, self._start_ping_thread)
+
+    def _on_key(self, _w: Gtk.Widget, ev: Gdk.EventKey) -> bool:
+        if ev.keyval == Gdk.KEY_Escape:
+            self.close()
+            return True
+        return False
+
+    def _set_status(self, msg: str) -> None:
+        self.status_lbl.set_text(msg)
+
+    def _start_ping_thread(self) -> bool:
+        def _worker() -> None:
+            rtt, loss = _ping_probe()
+            ports = _listening_dev_ports()
+            GLib.idle_add(self._apply_async, rtt, loss, ports)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return True
+
+    def _apply_async(self, rtt: str, loss: str, ports: list[str]) -> bool:
+        self.ping_rtt = rtt
+        self.ping_loss = loss
+        self.vals["ping"].set_text(rtt)
+        self.vals["loss"].set_text(loss)
+        self.ports_lbl.set_text("\n".join(ports) if ports else "No listening TCP ports found")
+        return False
+
+    def _refresh_fast(self) -> bool:
+        self.iface, self.itype, self.con_name = _active_iface_and_con()
+        title = "Ethernet" if self.itype == "ethernet" else ("Wi-Fi" if self.itype == "wifi" else "Offline")
+        self.hdr_title.set_text(f"{title}  ({self.iface})")
+        self.hdr_sub.set_text(f"CONNECTED · {self.con_name.upper()}" if self.con_name else "NO ACTIVE CONNECTION")
+
+        now = time.monotonic()
+        dt = max(0.1, now - self.prev_t)
+        rx, tx = _net_bytes(self.iface)
+        rx_rate = max(0.0, (rx - self.prev_rx) / dt)
+        tx_rate = max(0.0, (tx - self.prev_tx) / dt)
+        self.prev_rx, self.prev_tx, self.prev_t = rx, tx, now
+
+        ip_addr, gw, dns_list = _ip_gateway_dns(self.iface)
+        self.vals["rx_rate"].set_text(f"{_fmt_bytes(rx_rate)}/s")
+        self.vals["tx_rate"].set_text(f"{_fmt_bytes(tx_rate)}/s")
+        self.vals["rx_tot"].set_text(_fmt_bytes(rx))
+        self.vals["tx_tot"].set_text(_fmt_bytes(tx))
+        self.vals["ip"].set_text(ip_addr)
+        self.vals["gw"].set_text(gw)
+        self.vals["dns"].set_text(dns_list[0] if dns_list else "--")
+
+        ts_state = "Tailscale ON" if _run(["ip", "link", "show", "tailscale0"]) else "Direct"
+        self.vals["vpn"].set_text(ts_state)
+
+        active_preset = _detect_dns_preset(self.con_name, dns_list)
+        for name, btn in self.dns_buttons.items():
+            ctx = btn.get_style_context()
+            ctx.remove_class("dns-active")
+            ctx.remove_class("dns-btn")
+            ctx.add_class("dns-active" if name == active_preset else "dns-btn")
+        return True
+
+    def _apply_dns(self, label: str, servers: str) -> None:
+        if not self.con_name:
+            self._set_status("No active NetworkManager connection.")
+            return
+        self._set_status(f"Applying {label} DNS...")
+
+        def _worker() -> None:
+            if not servers:
+                _run(["nmcli", "con", "mod", self.con_name, "ipv4.ignore-auto-dns", "no", "ipv4.dns", ""])
+            else:
+                _run(["nmcli", "con", "mod", self.con_name, "ipv4.ignore-auto-dns", "yes", "ipv4.dns", servers])
+            _run(["nmcli", "con", "up", self.con_name], timeout=8.0)
+            GLib.idle_add(self._set_status, f"✓ DNS switched to {label} ({servers or 'DHCP'})")
+            GLib.idle_add(self._refresh_fast)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_dns_click(self, _btn: Gtk.Button, name: str) -> None:
+        if name == "Custom":
+            self.custom_box.show_all()
+            self.custom_entry.grab_focus()
+            return
+        self.custom_box.hide()
+        self._apply_dns(name, DNS_PRESETS[name])
+
+    def _on_custom_dns_apply(self, _btn: Gtk.Button) -> None:
+        val = self.custom_entry.get_text().strip()
+        if not val:
+            return
+        self.custom_box.hide()
+        self._apply_dns("Custom", val)
+
+    def _on_speedtest(self, _btn: Gtk.Button) -> None:
+        self._set_status("Running download speed probe...")
+
+        def _worker() -> None:
+            out = _run(
+                ["curl", "-sS", "-o", "/dev/null", "-w", "%{speed_download}", "https://speed.cloudflare.com/__down?bytes=5000000"],
+                timeout=12.0,
+            )
+            try:
+                mbps = (float(out) * 8.0) / 1_000_000.0
+                msg = f"⚡ SpeedTest: {mbps:.1f} Mbps down (Cloudflare edge)"
+            except Exception:
+                msg = "SpeedTest failed (offline or blocked)"
+            GLib.idle_add(self._set_status, msg)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_tool(self, _btn: Gtk.Button, cmd: list[str], lbl: str) -> None:
+        if cmd[0] == "resolvectl":
+            _run(cmd)
+            self._set_status("✓ DNS cache flushed")
+            return
+        try:
+            subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self._set_status(f"Launched {lbl}")
+        except Exception as exc:
+            self._set_status(f"Failed to launch {lbl}: {exc}")
+
+
+def main() -> int:
+    OurosNetHud()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

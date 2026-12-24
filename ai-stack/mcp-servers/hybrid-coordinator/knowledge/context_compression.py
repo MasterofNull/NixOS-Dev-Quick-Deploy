@@ -254,6 +254,29 @@ class ContextCompressor:
 
         return text.strip()
 
+    @staticmethod
+    def _split_sentences(text: str) -> List[str]:
+        """Split text on terminal punctuation followed by whitespace in O(N) time."""
+        sentences: List[str] = []
+        n = len(text)
+        start = 0
+        i = 0
+        while i < n:
+            if text[i] in ".!?":
+                punct_start = i
+                while i < n and text[i] in ".!?":
+                    i += 1
+                ws_start = i
+                while i < n and text[i].isspace():
+                    i += 1
+                if i > ws_start:
+                    sentences.append(text[start:punct_start])
+                    start = i
+            else:
+                i += 1
+        sentences.append(text[start:])
+        return sentences
+
     def _extract_key_sentences(self, text: str, max_sentences: int = 3) -> List[str]:
         """
         Extract key sentences using simple heuristics
@@ -264,8 +287,8 @@ class ContextCompressor:
         3. Starts with capital letter
         4. Ends with proper punctuation
         """
-        # Split into sentences
-        sentences = re.split(r'[.!?]+\s+', text)
+        # Split into sentences in linear time (avoids polynomial ReDoS on repeated punctuation)
+        sentences = self._split_sentences(text)
 
         # Filter and score sentences
         scored_sentences = []

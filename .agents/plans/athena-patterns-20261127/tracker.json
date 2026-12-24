@@ -26,7 +26,7 @@
       "deps": [],
       "detection": {
         "commit_match": ["A1-SOURCE-TRUST "],
-        "tests": ["scripts/testing/test-source-trust.py"],
+        "tests": ["scripts/testing/test-source-trust.py", "scripts/testing/test-athena-patterns.py"],
         "wired_caller": {"file": "ai-stack/mcp-servers/hybrid-coordinator/core/route_handler.py", "pattern": "source_trust"}
       }
     },
@@ -40,7 +40,7 @@
       "deps": ["A1"],
       "detection": {
         "commit_match": ["A2-TOPIC-DRIFT-NUDGE "],
-        "tests": ["scripts/testing/test-topic-drift.py"],
+        "tests": ["scripts/testing/test-topic-drift.py", "scripts/testing/test-athena-patterns.py"],
         "wired_caller": {"file": "ai-stack/mcp-servers/hybrid-coordinator/http_server_impl.py", "pattern": "topic_drift"}
       }
     },
@@ -54,7 +54,7 @@
       "deps": [],
       "detection": {
         "commit_match": ["A3-DUAL-BUDGET "],
-        "tests": ["scripts/testing/test-agent-budget-phase.py"],
+        "tests": ["scripts/testing/test-agent-budget-phase.py", "scripts/testing/test-athena-patterns.py"],
         "wired_caller": {"file": "ai-stack/local-agents/agent_executor.py", "pattern": "budget_phase"}
       }
     },
@@ -66,7 +66,10 @@
       "goal": "Validate J1-J3 live after deployment; add aq-qa probes and dashboard surfacing; decide A1 enforce and A2 hint defaults from promotion_gate evidence",
       "validation_goal": "Live journeys recorded with evidence",
       "deps": ["A1", "A2", "A3"],
-      "detection": {"commit_match": ["A4-ATHENA-ACTIVATION "]}
+      "detection": {
+        "commit_match": ["A4-ATHENA-ACTIVATION "],
+        "tests": ["scripts/testing/test-athena-patterns.py"]
+      }
     }
   ],
   "issues": []

@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -363,29 +364,121 @@ class HarnessEvalPayload(BaseModel):
     max_latency_ms: Optional[int] = Field(default=None, ge=1)
 
 
-class HarnessMaintenancePayload(BaseModel):
-    action: str = Field(
-        ...,
-        pattern="^(phase_plan|research_sync|catalog_sync|acceptance_checks|improvement_pass)$",
-    )
-
-
-class PRSIApprovalPayload(BaseModel):
-    action_id: str = Field(..., min_length=4)
-    decision: str = Field(..., pattern="^(approve|reject)$")
-    by: str = Field(default="dashboard")
-    note: Optional[str] = None
-
-
-class PRSIExecutePayload(BaseModel):
-    limit: int = Field(default=5, ge=1, le=50)
-    dry_run: bool = False
-    auto_sync: bool = True
+# HarnessMaintenancePayload, PRSIApprovalPayload, PRSIExecutePayload moved to
+# aistack_actions.py and re-exported at module bottom for compatibility.
 
 
 def _repo_root() -> Path:
     # dashboard/backend/api/routes -> repo root
     return Path(__file__).resolve().parents[4]
+
+
+def _live_repo_root() -> Path:
+    """Resolve the writable live repo root even when backend code runs from Nix store."""
+    repo = _repo_root()
+    if (repo / ".agents").is_dir() or (repo / ".agent").is_dir():
+        return repo
+    env_root = os.environ.get("REPO_ROOT", "").strip()
+    if env_root:
+        candidate = Path(env_root)
+        if candidate.is_dir():
+            return candidate
+    prsi_policy = os.environ.get("PRSI_POLICY_FILE", "").strip()
+    if prsi_policy:
+        try:
+            candidate = Path(prsi_policy).resolve().parents[1]
+            if (candidate / ".agents").is_dir() or (candidate / ".agent").is_dir():
+                return candidate
+        except Exception:
+            pass
+    return repo
+
+
+def _resolve_attention_dir() -> Path:
+    env_dir = os.environ.get("ATTENTION_QUEUE_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    candidates: List[Path] = [_repo_root()]
+    env_root = os.environ.get("REPO_ROOT", "").strip()
+    if env_root:
+        candidates.append(Path(env_root))
+    prsi_policy = os.environ.get("PRSI_POLICY_FILE", "").strip()
+    if prsi_policy:
+        try:
+            candidates.append(Path(prsi_policy).resolve().parents[1])
+        except Exception:
+            pass
+    for base in candidates:
+        cand = base / ".agents" / "attention"
+        if (cand / "ATTENTION.json").exists():
+            return cand
+    return _live_repo_root() / ".agents" / "attention"
+
+
+def _attention_mirror_path() -> Path:
+    return Path(
+        os.environ.get(
+            "ATTENTION_MIRROR_PATH",
+            "/var/lib/ai-stack/hybrid/telemetry/attention-snapshot.json",
+        )
+    )
+
+
+def read_pending_attention_alerts(source_filter: Optional[str] = None) -> tuple[List[Dict[str, Any]], bool]:
+    """Read pending alerts from .agents/attention/ATTENTION.json with mirror fallback."""
+    attn_dir = _resolve_attention_dir()
+    queue_file = attn_dir / "ATTENTION.json"
+    if queue_file.exists():
+        try:
+            data = json.loads(queue_file.read_text(encoding="utf-8"))
+            alerts = [
+                a for a in (data.get("alerts") or [])
+                if isinstance(a, dict) and a.get("status") == "pending"
+            ]
+            if source_filter:
+                alerts = [a for a in alerts if a.get("source") == source_filter]
+            alerts.sort(key=lambda a: a.get("created_at", ""))
+            return alerts, True
+        except Exception:
+            pass
+
+    # Fallback to attention_queue library if pointed elsewhere
+    _lib = _repo_root() / "scripts" / "ai" / "lib"
+    if str(_lib) not in sys.path:
+        sys.path.insert(0, str(_lib))
+    try:
+        from attention_queue import get_pending, _QUEUE_FILE  # type: ignore
+        if _QUEUE_FILE.exists():
+            return get_pending(source_filter=source_filter), True
+    except Exception:
+        pass
+
+    # Fallback to /var/lib mirror snapshot when repo path is unreachable
+    mirror = _attention_mirror_path()
+    if mirror.exists() and not source_filter:
+        try:
+            snap = json.loads(mirror.read_text(encoding="utf-8"))
+            count = int(snap.get("pending_human_gate") or 0)
+            items = snap.get("pending_items") or []
+            updated_at = snap.get("updated_at") or ""
+            synthetic = [
+                {
+                    "id": f"mirror-{idx}",
+                    "source": "attention-mirror",
+                    "severity": "medium",
+                    "autonomy_boundary": "human_gate",
+                    "title": str(title),
+                    "created_at": updated_at,
+                    "status": "pending",
+                    "proposed_action": "Run: aq-alerts",
+                }
+                for idx, title in enumerate(items[:max(count, len(items))])
+            ]
+            return synthetic, True
+        except Exception:
+            pass
+
+    return [], False
 
 
 @lru_cache(maxsize=64)
@@ -437,11 +530,12 @@ def _weekly_research_state() -> Dict[str, Any]:
             "sources_scanned": payload.get("sources_scanned", 0),
             "report_path": payload.get("report_path"),
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
+        logger.exception("weekly research state read failed")
         return {
             "available": False,
             "path": str(scorecard),
-            "error": str(exc),
+            "error": "research scorecard unreadable",
         }
 
 
@@ -795,8 +889,9 @@ async def _fetch_improvement_pass_stats(hours: int = 24) -> Dict[str, Any]:
             "last_report": last_metadata.get("report", {}),
             "last_probe_status": last_metadata.get("probes", {}),
         }
-    except Exception as exc:  # noqa: BLE001
-        return {"available": False, "reason": str(exc)}
+    except Exception:  # noqa: BLE001
+        logger.exception("improvement pass stats query failed")
+        return {"available": False, "reason": "improvement pass stats unavailable"}
     finally:
         if conn is not None:
             try:
@@ -877,10 +972,9 @@ async def _redis_ping_probe() -> Dict[str, Any]:
         }
     except asyncio.TimeoutError:
         result = {"redis_ping_ok": False, "redis_latency_ms": None, "redis_error": "timeout"}
-    except OSError as exc:
-        result = {"redis_ping_ok": False, "redis_latency_ms": None, "redis_error": str(exc)}
-    except Exception as exc:  # noqa: BLE001
-        result = {"redis_ping_ok": False, "redis_latency_ms": None, "redis_error": str(exc)}
+    except Exception:  # noqa: BLE001
+        logger.exception("redis ping probe failed")
+        result = {"redis_ping_ok": False, "redis_latency_ms": None, "redis_error": "connection_error"}
     _REDIS_PROBE_CACHE["ts"] = time.monotonic()
     _REDIS_PROBE_CACHE["result"] = result
     return result
@@ -951,8 +1045,9 @@ async def _postgres_select1_probe() -> Dict[str, Any]:
             result = {"postgres_query_ok": True, "postgres_latency_ms": latency_ms, "postgres_error": None}
         except asyncio.TimeoutError:
             result = {"postgres_query_ok": False, "postgres_latency_ms": None, "postgres_error": "timeout"}
-        except Exception as exc:  # noqa: BLE001
-            result = {"postgres_query_ok": False, "postgres_latency_ms": None, "postgres_error": str(exc)}
+        except Exception:  # noqa: BLE001
+            logger.exception("postgres probe failed")
+            result = {"postgres_query_ok": False, "postgres_latency_ms": None, "postgres_error": "query_error"}
         finally:
             if conn is not None:
                 try:
@@ -966,7 +1061,8 @@ async def _postgres_select1_probe() -> Dict[str, Any]:
                     await conn.fetchval("SELECT 1")
             latency_ms = round((time.monotonic() - t0) * 1000, 2)
             result = {"postgres_query_ok": True, "postgres_latency_ms": latency_ms, "postgres_error": None}
-        except Exception as exc:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
+            logger.exception("postgres pool probe failed")
             # Pool may have stale connections after a PG restart — close and retry once.
             global _PG_POOL
             try:
@@ -974,7 +1070,7 @@ async def _postgres_select1_probe() -> Dict[str, Any]:
             except Exception:  # noqa: BLE001
                 pass
             _PG_POOL = None
-            result = {"postgres_query_ok": False, "postgres_latency_ms": None, "postgres_error": str(exc)}
+            result = {"postgres_query_ok": False, "postgres_latency_ms": None, "postgres_error": "query_error"}
 
     _POSTGRES_PROBE_CACHE["ts"] = time.monotonic()
     _POSTGRES_PROBE_CACHE["result"] = result
@@ -1044,13 +1140,14 @@ async def _redis_runtime_probe() -> Dict[str, Any]:
             "connected_clients": connected_clients,
             "error": None,
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
+        logger.exception("redis runtime probe failed")
         return {
             "keys": 0,
             "memory_bytes": None,
             "memory_human": None,
             "connected_clients": None,
-            "error": str(exc),
+            "error": "redis runtime probe failed",
         }
     finally:
         if writer is not None:
@@ -1110,13 +1207,14 @@ async def _postgres_runtime_probe() -> Dict[str, Any]:
             "database_name": pg_name,
             "error": None,
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
+        logger.exception("postgres runtime probe failed")
         return {
             "database_size_bytes": None,
             "active_connections": None,
             "idle_connections": None,
             "database_name": pg_name,
-            "error": str(exc),
+            "error": "postgres runtime probe failed",
         }
 
 
@@ -1319,7 +1417,7 @@ def _list_model_inventory() -> Dict[str, Any]:
             return inventory
     except OSError as exc:
         _log_model_inventory_degraded_once("exists_check", model_dir, exc)
-        inventory["error"] = f"{type(exc).__name__}: {exc}"
+        inventory["error"] = "model directory unreadable"
         return inventory
 
     try:
@@ -1334,7 +1432,7 @@ def _list_model_inventory() -> Dict[str, Any]:
         inventory["available"] = True
     except OSError as exc:
         _log_model_inventory_degraded_once("scan", model_dir, exc)
-        inventory["error"] = f"{type(exc).__name__}: {exc}"
+        inventory["error"] = "model directory unreadable"
 
     return inventory
 
@@ -2384,89 +2482,7 @@ def get_capability_enforcement() -> Dict[str, Any]:
 # button, because a forged/duplicated grant press is a privilege escalation
 # in a way a forged/duplicated revoke press is not (revoke-only is safe to
 # fail open toward "did nothing"; grant is not).
-_REVOCATION_FIRE_LOCK = threading.Lock()
-_REVOCATION_FIRE_ATTEMPT_TIMESTAMPS: List[float] = []
-_REVOCATION_FIRE_MAX_PER_WINDOW = 5
-_REVOCATION_FIRE_WINDOW_SECONDS = 60.0
-
-
-def _revocation_fire_check_rate_limit() -> Optional[int]:
-    """Dedicated, tight in-process cap for the kill-switch fire button —
-    stricter than the dashboard's generic `operator_write` budget
-    (`runtime_controls.DashboardRateLimiter`, ~240 rpm shared across every
-    POST route) because every press here is a (currently dormant) attempt to
-    revoke ALL agent capability leases. Returns None when the press is
-    allowed, else the retry-after seconds once the cap is exceeded."""
-    now = time.monotonic()
-    with _REVOCATION_FIRE_LOCK:
-        cutoff = now - _REVOCATION_FIRE_WINDOW_SECONDS
-        while _REVOCATION_FIRE_ATTEMPT_TIMESTAMPS and _REVOCATION_FIRE_ATTEMPT_TIMESTAMPS[0] <= cutoff:
-            _REVOCATION_FIRE_ATTEMPT_TIMESTAMPS.pop(0)
-        if len(_REVOCATION_FIRE_ATTEMPT_TIMESTAMPS) >= _REVOCATION_FIRE_MAX_PER_WINDOW:
-            return max(1, int(_REVOCATION_FIRE_WINDOW_SECONDS - (now - _REVOCATION_FIRE_ATTEMPT_TIMESTAMPS[0])))
-        _REVOCATION_FIRE_ATTEMPT_TIMESTAMPS.append(now)
-        return None
-
-
-@router.post("/revocation/fire")
-def fire_revocation_kill_switch() -> Dict[str, Any]:
-    """Owner-facing front door for the C6c revocation-epoch kill switch —
-    firing it bumps the revocation epoch, which revokes ALL agent capability
-    leases until re-approved. This slice adds ONLY the human press button;
-    the mechanism it fronts (the epoch authority + signed
-    `aq-epoch-bump submit --signed --socket`) already exists and is
-    unmodified by this endpoint.
-
-    FAIL-CLOSED: armed-state is read from the SAME decision the
-    `/stats/capability-enforcement` `owner_epoch_bump_lever` section already
-    computes (`_owner_epoch_bump_lever_state` above) — active_owner_keys > 0
-    AND authority_reachable. With the current allowlist (0 active signers)
-    this always refuses with HTTP 409. Any doubt (missing lever data,
-    unreachable authority, signing not provisioned) refuses; it never fires.
-
-    AUDITED: every press — allowed or refused — is already appended to the
-    dashboard's tamper-evident operator-audit JSONL chain
-    (`runtime_controls.OperatorAuditLog`), which `main.py`'s
-    `runtime_controls_middleware` applies to every POST under /api/
-    regardless of status code. No separate audit call is needed here.
-    """
-    retry_after = _revocation_fire_check_rate_limit()
-    if retry_after is not None:
-        raise HTTPException(
-            status_code=429,
-            detail={
-                "fired": False,
-                "reason": "too many presses — slow down",
-                "retry_after_seconds": retry_after,
-            },
-        )
-
-    enforcement = get_capability_enforcement()
-    lever = enforcement.get("owner_epoch_bump_lever") if isinstance(enforcement, dict) else None
-    lever = lever if isinstance(lever, dict) else {}
-    active_owner_keys = lever.get("active_owner_keys")
-    authority_reachable = bool(lever.get("authority_reachable"))
-    armed = bool(active_owner_keys) and authority_reachable
-
-    if not armed:
-        reason = (
-            "lever not armed (authority unreachable)"
-            if active_owner_keys and not authority_reachable
-            else f"lever not armed ({active_owner_keys or 0} active signers)"
-        )
-        raise HTTPException(status_code=409, detail={"fired": False, "reason": reason})
-
-    # ARMED BRANCH — currently unreachable: the live allowlist has 0 active
-    # signers, so `armed` above can never be True on this host today. This
-    # is a guarded call site for the FUTURE signed-bump submission over the
-    # control socket (`aq-epoch-bump submit --signed <file> --socket <sock>`)
-    # once a later slice provisions a TPM signing service + an active owner
-    # key. It deliberately does nothing else — it MUST NEVER submit an
-    # unsigned or fabricated epoch bump.
-    raise HTTPException(
-        status_code=409,
-        detail={"fired": False, "reason": "signing not provisioned (deferred slice)"},
-    )
+# /revocation/fire and rate-limiter extracted to aistack_actions.py
 
 
 @router.get("/agent-tasks/active")
@@ -2508,7 +2524,7 @@ async def get_active_agent_tasks() -> Dict[str, Any]:
 @router.get("/agent/collab-state")
 async def get_agent_collab_state() -> Dict[str, Any]:
     """Read local agent cooperation state from RESUME.json and recent PULSE.log entries (Phase 171-C)."""
-    repo = _repo_root()
+    repo = _live_repo_root()
     resume_path = repo / ".agent" / "collaboration" / "RESUME.json"
     pulse_path = repo / ".agent" / "collaboration" / "PULSE.log"
 
@@ -3230,8 +3246,9 @@ async def get_trace(trace_id: str) -> Dict[str, Any]:
             node["children"].sort(key=lambda n: n["start_ts"])
         roots.sort(key=lambda n: n["start_ts"])
         return {"available": True, "trace_id": trace_id, "spans": roots, "found": bool(roots)}
-    except Exception as exc:
-        return {"available": False, "trace_id": trace_id, "error": f"{type(exc).__name__}: {exc}"}
+    except Exception:
+        logger.exception("trace lookup failed")
+        return {"available": False, "trace_id": trace_id, "error": "trace lookup failed"}
 
 
 @router.get("/scheduler/queue")
@@ -3500,14 +3517,15 @@ async def post_loop_control(body: LoopControlRequest) -> Dict[str, Any]:
             "stderr": "systemctl command timed out",
             "status": status,
         }
-    except OSError as exc:
+    except OSError:
+        logger.exception("loop control command failed")
         status = await get_loop_status()
         return {
             "ok": False,
             "action": action,
             "returncode": None,
             "stdout": "",
-            "stderr": str(exc),
+            "stderr": "systemctl command failed",
             "status": status,
         }
 
@@ -3603,10 +3621,11 @@ def _local_tool_registry_security_summary() -> Dict[str, Any]:
             "sandbox_profiles": sandbox_profiles,
             "network_policies": network_policies,
         }
-    except Exception as exc:
+    except Exception:
+        logger.exception("tool registry security summary failed")
         return {
             "available": False,
-            "reason": str(exc)[:200],
+            "reason": "tool registry summary unavailable",
             "complete": False,
             "missing_count": None,
         }
@@ -3747,7 +3766,7 @@ async def get_capabilities_overview() -> Dict[str, Any]:
         }
     except Exception as e:
         logger.error(f"Error getting capabilities overview: {e}", exc_info=True)
-        return {"status": "error", "error": str(e)}
+        return {"status": "error", "error": "capabilities overview unavailable"}
 
 
 @router.get("/aistack/candidate-pipeline")
@@ -4196,43 +4215,7 @@ async def proxy_lesson_registry() -> Dict[str, Any]:
     )
 
 
-@router.post("/harness/maintenance/run")
-async def run_harness_maintenance(payload: HarnessMaintenancePayload) -> Dict[str, Any]:
-    """Run allowlisted harness maintenance actions from dashboard."""
-    action_map: Dict[str, tuple[str, List[str], int]] = {
-        "phase_plan": ("run-ai-harness-phase-plan.sh", [], 180),
-        "research_sync": ("sync-ai-research-knowledge.sh", [], 180),
-        "catalog_sync": ("sync-aidb-library-catalog.sh", [], 180),
-        "acceptance_checks": ("run-acceptance-checks.sh", [], 240),
-        "improvement_pass": ("run-harness-improvement-pass.sh", [], 420),
-    }
-    script_name, args, timeout_seconds = action_map[payload.action]
-    result = await _run_harness_script(script_name, args=args, timeout_seconds=timeout_seconds)
-    improvement_summary = _extract_improvement_summary(result.get("stdout", ""))
-    metadata = {
-        "action": payload.action,
-        "script": script_name,
-        "success": bool(result.get("success", False)),
-        "exit_code": int(result.get("exit_code", -1)),
-        "duration_ms": int(result.get("duration_ms", 0) or 0),
-    }
-    if improvement_summary:
-        metadata.update(improvement_summary)
-    await _record_telemetry_event(
-        event_type="harness_improvement_pass" if payload.action == "improvement_pass" else "harness_maintenance_action",
-        event_category="usage",
-        severity="info" if result.get("success") else "warning",
-        source="command-center-dashboard",
-        message=f"Dashboard maintenance action {payload.action} completed (exit={result.get('exit_code')})",
-        metadata=metadata,
-        duration_ms=int(result.get("duration_ms", 0) or 0),
-    )
-    return {
-        "action": payload.action,
-        "improvement_summary": improvement_summary or None,
-        **result,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
+# /harness/maintenance/run extracted to aistack_actions.py
 
 
 @router.get("/ai/metrics/hybrid")
@@ -4612,29 +4595,7 @@ async def get_latest_remediation() -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Error reading remediation: {exc}")
 
 
-@router.post("/system/action")
-async def run_system_action(action: str = Query(...)) -> Dict[str, Any]:
-    """Execute a system-level action (rebuild, switch, rollback)."""
-    # Map actions to scripts
-    commands = {
-        "rebuild": ["./nixos-quick-deploy.sh", "--build-only"],
-        "switch": ["./nixos-quick-deploy.sh"],
-        "rollback": ["sudo", "nixos-rebuild", "rollback"]
-    }
-
-    if action not in commands:
-        raise HTTPException(status_code=400, detail=f"Invalid action: {action}")
-
-    try:
-        # Start command in background to avoid timeout
-        subprocess.Popen(commands[action], cwd=str(REPO_ROOT))
-        return {
-            "status": "triggered",
-            "action": action,
-            "timestamp": datetime.now(timezone.utc).isoformat()
-        }
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+# /system/action extracted to aistack_actions.py
 
 
 @router.get("/ai/consensus/history")
@@ -4787,67 +4748,7 @@ async def get_prsi_actions(status: Optional[str] = None, risk: Optional[str] = N
     }
 
 
-@router.post("/prsi/sync")
-async def sync_prsi_actions(since: str = "1d") -> Dict[str, Any]:
-    """Sync PRSI queue from aq-report structured actions."""
-    result = await _run_prsi_orchestrator(["sync", "--since", since], timeout_seconds=60)
-    if not result["ok"]:
-        raise HTTPException(status_code=503, detail=result["stderr"] or "prsi_sync_failed")
-    return {
-        "status": "ok",
-        "result": result.get("payload", {}),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
-
-
-@router.post("/prsi/approve")
-async def approve_prsi_action(payload: PRSIApprovalPayload) -> Dict[str, Any]:
-    """Approve or reject a PRSI queued action."""
-    args = [payload.decision, "--id", payload.action_id, "--by", payload.by]
-    if payload.note:
-        args.extend(["--note", payload.note])
-    result = await _run_prsi_orchestrator(args, timeout_seconds=30)
-    if not result["ok"]:
-        raise HTTPException(status_code=503, detail=result["stderr"] or "prsi_approval_failed")
-    return {
-        "status": "ok",
-        "result": result.get("payload", {}),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
-
-
-@router.post("/prsi/execute")
-async def execute_prsi_actions(payload: PRSIExecutePayload) -> Dict[str, Any]:
-    """Execute approved PRSI actions (optionally auto-sync first)."""
-    sync_result = None
-    if payload.auto_sync:
-        sync_result = await _run_prsi_orchestrator(["sync", "--since", "1d"], timeout_seconds=60)
-        if not sync_result["ok"]:
-            raise HTTPException(status_code=503, detail=sync_result["stderr"] or "prsi_sync_before_execute_failed")
-    args = ["execute", "--limit", str(payload.limit)]
-    if payload.dry_run:
-        args.append("--dry-run")
-    exec_result = await _run_prsi_orchestrator(args, timeout_seconds=240)
-    if not exec_result["ok"]:
-        raise HTTPException(status_code=503, detail=exec_result["stderr"] or "prsi_execute_failed")
-    await _record_telemetry_event(
-        event_type="prsi_execute",
-        event_category="usage",
-        severity="info",
-        source="command-center-dashboard",
-        message=f"PRSI execute invoked (limit={payload.limit}, dry_run={payload.dry_run})",
-        metadata={
-            "auto_sync": payload.auto_sync,
-            "sync_result": sync_result.get("payload", {}) if isinstance(sync_result, dict) else None,
-            "execute_result": exec_result.get("payload", {}),
-        },
-    )
-    return {
-        "status": "ok",
-        "sync_result": sync_result.get("payload", {}) if isinstance(sync_result, dict) else None,
-        "execute_result": exec_result.get("payload", {}),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
+# /prsi/sync, /prsi/approve, /prsi/execute extracted to aistack_actions.py
 
 
 @router.get("/health/aggregate")
@@ -4967,7 +4868,8 @@ async def _fetch_prsi_stats() -> Dict[str, Any]:
             "last_gap_at": last_gap_at,
             "sync_loop_active": True,
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
+        logger.exception("prsi stats query failed")
         return {
             "available": False,
             "gap_count": 0,
@@ -4977,7 +4879,7 @@ async def _fetch_prsi_stats() -> Dict[str, Any]:
             "synced_gaps": 0,
             "last_gap_at": None,
             "sync_loop_active": False,
-            "error": str(exc),
+            "error": "prsi stats unavailable",
         }
     finally:
         if conn is not None:
@@ -5637,6 +5539,61 @@ async def get_aistack_metrics() -> Dict[str, Any]:
     }
 
 
+@router.get("/security/active-defense")
+async def get_active_defense_status() -> Dict[str, Any]:
+    """Return live Active Defense & Cyber Deception telemetry (SSH tarpit, canary vault, CrowdSec)."""
+    status_file = Path(os.getenv("AQ_ACTIVE_DEFENSE_STATUS_FILE", "/var/lib/aq-active-defense/status.json"))
+    if status_file.is_file():
+        try:
+            data = json.loads(status_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data["source"] = "monitor-snapshot"
+                return data
+        except Exception:
+            pass
+    # Live fallback if timer has not written status.json yet
+    def _fallback() -> Dict[str, Any]:
+        tarpit: Dict[str, Any] = {"reachable": False, "open_clients": 0, "total_connections": 0, "trapped_seconds_total": 0.0}
+        try:
+            import urllib.request as _ur
+            murl = os.getenv("AQ_TARPIT_METRICS_URL", "http://127.0.0.1:9228/metrics")
+            with _ur.urlopen(murl, timeout=2.0) as r:  # noqa: S310
+                body = r.read(65536).decode("utf-8", errors="replace")
+            tarpit["reachable"] = True
+            opens = closed = trapped = 0.0
+            for ln in body.splitlines():
+                if not ln or ln.startswith("#"):
+                    continue
+                parts = ln.split()
+                if len(parts) < 2:
+                    continue
+                try:
+                    val = float(parts[1])
+                except ValueError:
+                    continue
+                if parts[0].startswith("endlessh_client_open_count_total"):
+                    opens += val
+                elif parts[0].startswith("endlessh_client_closed_count_total"):
+                    closed += val
+                elif parts[0].startswith("endlessh_trapped_time_seconds_total"):
+                    trapped += val
+            tarpit["total_connections"] = int(opens)
+            tarpit["open_clients"] = max(0, int(opens - closed))
+            tarpit["trapped_seconds_total"] = round(trapped, 2)
+        except Exception:
+            pass
+        return {
+            "schema_version": "aq.active_defense.v2",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "source": "live-fallback",
+            "ssh_tarpit": tarpit,
+            "canary_vault": {"canary_dir": "/var/lib/aq-canary", "vault_present": Path("/var/lib/aq-canary").is_dir(), "trips_total": 0},
+            "crowdsec": {"crowdsec_active": False, "active_bans": 0},
+            "recent_events": [],
+        }
+    return await asyncio.to_thread(_fallback)
+
+
 @router.get("/security/audit")
 async def get_security_audit() -> Dict[str, Any]:
     """Security audit results from Phase 11.5 weekly pip-audit + npm audit.
@@ -5685,14 +5642,14 @@ async def get_security_audit() -> Dict[str, Any]:
         try:
             with open(latest_report) as f:
                 report_data = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
-            logger.error(f"Failed to read security audit report: {e}")
+        except (json.JSONDecodeError, OSError):
+            logger.exception("Failed to read security audit report")
             report_data = {
                 "status": "error",
                 "generated_at": "unknown",
                 "summary": {},
             }
-            message = f"Failed to parse audit report: {str(e)}"
+            message = "Failed to parse audit report"
 
     # Check for high severity alert
     high_severity_alert = None
@@ -5718,9 +5675,10 @@ async def get_security_audit() -> Dict[str, Any]:
             npm_monitor["generated_at"] = npm_report_data.get("generated_at")
             npm_monitor["severity_counts"] = npm_report_data.get("severity_counts", {})
             npm_monitor["summary"] = npm_report_data.get("summary", {})
-        except (json.JSONDecodeError, OSError) as e:
+        except (json.JSONDecodeError, OSError):
+            logger.exception("Failed to parse npm monitor report")
             npm_monitor["status"] = "error"
-            npm_monitor["message"] = f"Failed to parse npm monitor report: {str(e)}"
+            npm_monitor["message"] = "Failed to parse npm monitor report"
 
     if _path_readable(npm_quarantine):
         try:
@@ -5762,11 +5720,12 @@ async def get_security_audit() -> Dict[str, Any]:
         try:
             with open(dashboard_scan) as f:
                 payload["dashboard_operator"] = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
+        except (json.JSONDecodeError, OSError):
+            logger.exception("Failed to parse dashboard scan report")
             payload["dashboard_operator"] = {
                 "status": "error",
                 "report_path": str(dashboard_scan),
-                "message": f"Failed to parse dashboard scan report: {str(e)}",
+                "message": "Failed to parse dashboard scan report",
             }
     else:
         payload["dashboard_operator"] = {
@@ -5777,11 +5736,12 @@ async def get_security_audit() -> Dict[str, Any]:
         try:
             with open(secrets_rotation) as f:
                 payload["secrets_rotation"] = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
+        except (json.JSONDecodeError, OSError):
+            logger.exception("Failed to parse secrets rotation report")
             payload["secrets_rotation"] = {
                 "status": "error",
                 "report_path": str(secrets_rotation),
-                "message": f"Failed to parse secrets rotation report: {str(e)}",
+                "message": "Failed to parse secrets rotation report",
             }
     else:
         payload["secrets_rotation"] = {
@@ -6067,10 +6027,10 @@ async def get_orchestration_events(
             "truncated": False,
             "filters": filters,
             "events": [],
-            "no_data_reason": str(exc),
+            "no_data_reason": "workflow trajectory source unavailable",
         }
-    except Exception as exc:
-        logger.warning("orchestration/events error: %s", exc)
+    except Exception:
+        logger.exception("orchestration/events error")
         return {
             "available": False,
             "source": "workflow-trajectory",
@@ -6078,7 +6038,7 @@ async def get_orchestration_events(
             "truncated": False,
             "filters": filters,
             "events": [],
-            "no_data_reason": str(exc),
+            "no_data_reason": "workflow trajectory query failed",
         }
 
 
@@ -6978,18 +6938,27 @@ async def post_agent_run_guidance(
 
 
 # DP-4 — Query active guidance for a run
+def _read_guidance(run_id: str) -> Any:
+    """Read a run's guidance spool file, refusing paths outside the spool dir."""
+    spool_root = os.path.realpath(_get_guidance_spool_dir())
+    guidance_file = os.path.realpath(os.path.join(spool_root, f"{run_id}.json"))
+    if not guidance_file.startswith(spool_root + os.sep):
+        return None
+    try:
+        with open(guidance_file, encoding="utf-8") as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return None
+    except Exception:
+        logger.exception("guidance spool file unreadable")
+        return None
+
+
 @router.get("/agent-runs/{run_id}/guidance")
 async def get_agent_run_guidance(run_id: str) -> Dict[str, Any]:
     """Return active pending guidance for an agent run."""
-    spool_dir = _get_guidance_spool_dir()
-    guidance_file = spool_dir / f"{run_id}.json"
-    if guidance_file.exists():
-        try:
-            data = json.loads(guidance_file.read_text(encoding="utf-8"))
-            return {"run_id": run_id, "has_guidance": True, "guidance": data}
-        except Exception:
-            pass
-    return {"run_id": run_id, "has_guidance": False, "guidance": None}
+    data = await asyncio.to_thread(_read_guidance, run_id)
+    return {"run_id": run_id, "has_guidance": data is not None, "guidance": data}
 
 
 # 93.13 — Dashboard effectiveness scorecard endpoint
@@ -7025,11 +6994,12 @@ async def get_effectiveness_scorecard() -> Dict[str, Any]:
     try:
         raw = await asyncio.to_thread(aq_report_latest.read_text, encoding="utf-8")
         report = json.loads(raw)
-    except Exception as exc:
+    except Exception:
+        logger.exception("failed to read aq-report artifact")
         return {
             "available": False,
             "status": "no_data",
-            "reason": f"failed to read aq-report artifact: {exc}",
+            "reason": "failed to read aq-report artifact",
             "effectiveness_scorecard": None,
         }
 
@@ -7101,8 +7071,9 @@ async def get_local_agent_monitor() -> Dict[str, Any]:
                 payload = _finalize_monitor_payload(monitor, str(aq_report_latest))
                 payload["fallback_reason"] = reason
                 return payload
-        except Exception as exc:
-            reason = f"{reason}; aq-report fallback failed: {exc}"
+        except Exception:
+            logger.exception("local-agent monitor aq-report fallback failed")
+            reason = f"{reason}; aq-report fallback failed"
         return {
             "available": False,
             "status": "blocked",
@@ -7118,15 +7089,17 @@ async def get_local_agent_monitor() -> Dict[str, Any]:
         sys.path.insert(0, str(lib_dir))
     try:
         from task_registry import TaskRegistry  # type: ignore
-    except Exception as exc:
-        return _report_artifact_fallback(f"TaskRegistry import failed: {exc}")
+    except Exception:
+        logger.exception("TaskRegistry import failed")
+        return _report_artifact_fallback("TaskRegistry import failed")
 
     try:
         registry = TaskRegistry(repo_root / ".agents" / "delegation", repo_root=repo_root)
         payload = registry.monitor_payload(limit=20)
         return _finalize_monitor_payload(payload, str(registry.registry_file))
-    except Exception as exc:
-        return _report_artifact_fallback(str(exc))
+    except Exception:
+        logger.exception("TaskRegistry monitor payload failed")
+        return _report_artifact_fallback("TaskRegistry read failed")
 
 
 def _synthesize_scorecard_from_report(report: dict) -> dict:
@@ -7268,9 +7241,9 @@ async def get_mcp_v2_tools() -> Dict[str, Any]:
     except aiohttp.ClientError as e:
         logger.warning(f"MCP v2 tools unavailable (pending rebuild?): {e}")
         return {"available": False, "reason": "MCP JSON-RPC 2.0 not yet deployed — pending nixos-rebuild"}
-    except Exception as e:
-        logger.warning(f"MCP v2 tools error: {e}")
-        return {"available": False, "reason": str(e)}
+    except Exception:
+        logger.exception("MCP v2 tools error")
+        return {"available": False, "reason": "MCP v2 tools unavailable"}
 
 
 # ---------------------------------------------------------------------------
@@ -7296,9 +7269,9 @@ async def get_fact_chain(
     path = "/knowledge/graph/fact-chain?" + "&".join(params)
     try:
         return await _hybrid_get(path)
-    except Exception as e:
-        logger.warning(f"fact-chain unavailable: {e}")
-        return {"facts": [], "total": 0, "active": 0, "superseded": 0, "error": str(e)}
+    except Exception:
+        logger.exception("fact-chain unavailable")
+        return {"facts": [], "total": 0, "active": 0, "superseded": 0, "error": "fact-chain unavailable"}
 
 
 # ---------------------------------------------------------------------------
@@ -7344,27 +7317,7 @@ async def get_training_data_stats() -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/model-optimization/training-data/flush")
-async def flush_training_data() -> Dict[str, Any]:
-    """Flush pending training examples to disk.
-
-    Returns:
-    - Output file path
-    - Count of flushed examples
-    - Updated stats
-    """
-    try:
-        sess = await get_http_session()
-        url = f"{SERVICES['hybrid']}/control/ai-coordinator/model-optimization/training-data/flush"
-        async with sess.post(url, headers=_hybrid_auth_headers(), timeout=REQUEST_TIMEOUT) as resp:
-            resp.raise_for_status()
-            return await resp.json()
-    except aiohttp.ClientError as e:
-        logger.error(f"Failed to flush training data: {e}")
-        raise HTTPException(status_code=502, detail=f"Hybrid coordinator error: {e}")
-    except Exception as e:
-        logger.error(f"Failed to flush training data: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+# /model-optimization/training-data/flush extracted to aistack_actions.py
 
 
 @router.get("/model-optimization/finetuning/jobs")
@@ -7389,36 +7342,7 @@ async def get_finetuning_jobs(status: Optional[str] = None) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-class CreateFinetuningJobRequest(BaseModel):
-    """Request body for creating a fine-tuning job."""
-    base_model: str = Field(..., description="Base model to fine-tune")
-    task_type: str = Field("general", description="Task type for specialization")
-    training_data_path: Optional[str] = Field(None, description="Path to training data")
-
-
-@router.post("/model-optimization/finetuning/jobs")
-async def create_finetuning_job(request: CreateFinetuningJobRequest) -> Dict[str, Any]:
-    """Create a new fine-tuning job.
-
-    Creates a job record for tracking. Actual training requires system deployment.
-    """
-    try:
-        sess = await get_http_session()
-        url = f"{SERVICES['hybrid']}/control/ai-coordinator/model-optimization/finetuning/jobs"
-        async with sess.post(
-            url,
-            headers=_hybrid_auth_headers(),
-            json=request.dict(),
-            timeout=REQUEST_TIMEOUT,
-        ) as resp:
-            resp.raise_for_status()
-            return await resp.json()
-    except aiohttp.ClientError as e:
-        logger.error(f"Failed to create finetuning job: {e}")
-        raise HTTPException(status_code=502, detail=f"Hybrid coordinator error: {e}")
-    except Exception as e:
-        logger.error(f"Failed to create finetuning job: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+# /model-optimization/finetuning/jobs extracted to aistack_actions.py
 
 
 @router.get("/model-optimization/performance")
@@ -8985,35 +8909,51 @@ async def get_alerts_status() -> Dict[str, Any]:
       oldest_severity str|None — severity of oldest pending alert
       oldest_title   str|None — title of oldest pending alert (≤60 chars)
       oldest_age_s   int|None — seconds since oldest alert was created
-      queue_file_exists bool  — whether ATTENTION.json exists
+      queue_file_exists bool  — whether ATTENTION.json (or mirror) exists
+      alerts         list    — compact summaries of pending alerts (newest/oldest bounded)
       last_machine_recovery dict|None — {source, dedup_key, recovered_at, recovery_reason} from the newest 200
                               archive records (bounded recent observation, not the global latest)
     """
-    repo = _repo_root()
-    _lib = repo / "scripts" / "ai" / "lib"
+    _lib = _repo_root() / "scripts" / "ai" / "lib"
     if str(_lib) not in sys.path:
         sys.path.insert(0, str(_lib))
 
-    def _read_alerts():
-        try:
-            from attention_queue import get_pending  # type: ignore
-            return get_pending()
-        except Exception:
-            return []
-
-    def _queue_exists():
-        return (repo / ".agents" / "attention" / "ATTENTION.json").exists()
-
     def _read_recovery():
+        archive_file = _resolve_attention_dir() / "ATTENTION_ARCHIVE.jsonl"
+        if archive_file.exists():
+            try:
+                recent = deque(maxlen=200)
+                with open(archive_file, encoding="utf-8", errors="replace") as af:
+                    for line in af:
+                        if line.strip():
+                            recent.append(line)
+                for line in reversed(recent):
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if (
+                        isinstance(rec, dict)
+                        and rec.get("source") == "ai-stack-health-monitor"
+                        and rec.get("dedup_key") == "qa-phase-0"
+                        and rec.get("status") == "recovered"
+                    ):
+                        return {
+                            "source": rec.get("source"),
+                            "dedup_key": rec.get("dedup_key"),
+                            "recovered_at": rec.get("resolved_at") or rec.get("recovered_at"),
+                            "recovery_reason": rec.get("recovery_reason"),
+                        }
+            except OSError:
+                pass
         try:
             from attention_queue import last_machine_recovery  # type: ignore
             return last_machine_recovery()
         except Exception:
             return None
 
-    alerts, exists, recovery = await asyncio.gather(
-        asyncio.to_thread(_read_alerts),
-        asyncio.to_thread(_queue_exists),
+    (alerts, exists), recovery = await asyncio.gather(
+        asyncio.to_thread(read_pending_attention_alerts),
         asyncio.to_thread(_read_recovery),
     )
 
@@ -9034,12 +8974,26 @@ async def get_alerts_status() -> Dict[str, Any]:
         except Exception:
             pass
 
+    compact_alerts = [
+        {
+            "id": a.get("id"),
+            "title": (a.get("title") or "")[:100],
+            "severity": a.get("severity") or "medium",
+            "source": a.get("source") or "attention",
+            "autonomy_boundary": a.get("autonomy_boundary") or "human_gate",
+            "created_at": a.get("created_at"),
+            "proposed_action": (a.get("proposed_action") or "")[:140],
+        }
+        for a in alerts[:10]
+    ]
+
     return {
         "pending": len(alerts),
         "oldest_severity": oldest_severity,
         "oldest_title": oldest_title,
         "oldest_age_s": oldest_age_s,
         "queue_file_exists": exists,
+        "alerts": compact_alerts,
         "last_machine_recovery": recovery,
         "generated_at": _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime()),
     }
@@ -9062,7 +9016,20 @@ async def get_alert_view(alert_id: str, request: Request):
         return HTMLResponse("forbidden host", status_code=403)
     if request.headers.get("sec-fetch-site", "none") not in ("none", "same-origin"):
         return HTMLResponse("cross-site request refused", status_code=403)
-    a = await asyncio.to_thread(get_by_id, alert_id)
+
+    def _find_alert() -> Optional[Dict[str, Any]]:
+        queue_file = _resolve_attention_dir() / "ATTENTION.json"
+        if queue_file.exists():
+            try:
+                data = json.loads(queue_file.read_text(encoding="utf-8"))
+                for item in data.get("alerts") or []:
+                    if isinstance(item, dict) and item.get("id") == alert_id:
+                        return item
+            except Exception:
+                pass
+        return get_by_id(alert_id)
+
+    a = await asyncio.to_thread(_find_alert)
     if not a:
         return HTMLResponse("<h1>Alert not found</h1><p>Resolved or expired. Run <code>aq-approve list</code>.</p>", status_code=404)
     e = lambda k: _html.escape(redact(str(a.get(k) or "")))  # noqa: E731
@@ -9125,22 +9092,294 @@ async def get_fleet_status() -> Dict[str, Any]:
     }
 
 
+def _ts_to_iso(raw_ts: Any) -> Optional[str]:
+    """Normalize epoch or ISO timestamp into UTC ISO-8601 string."""
+    if isinstance(raw_ts, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(raw_ts), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (OSError, OverflowError, ValueError):
+            return None
+    if isinstance(raw_ts, str) and raw_ts.strip():
+        try:
+            dt = datetime.fromisoformat(raw_ts.strip().replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            return raw_ts.strip()
+    return None
+
+
+def _read_tail_jsonl(path: Path, max_bytes: int = 262144) -> List[Dict[str, Any]]:
+    """Read parsed JSONL records from the tail of a potentially large telemetry file."""
+    if not path.is_file():
+        return []
+    records: List[Dict[str, Any]] = []
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as fh:
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
+                fh.readline()  # discard partial first line
+            for raw_line in fh:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                    if isinstance(obj, dict):
+                        records.append(obj)
+                except ValueError:
+                    continue
+    except OSError:
+        return []
+    return records
+
+
+def _read_spider_telemetry() -> Dict[str, Any]:
+    """Collect live ai-health-spider cycle metadata, telemetry JSON, and anomalies."""
+    live_root = _live_repo_root()
+    telemetry_dirs = [
+        live_root / ".agents" / "telemetry",
+        Path(os.environ.get("TELEMETRY_DIR", "/var/lib/ai-stack/hybrid/telemetry")),
+        Path("/var/lib/ai-health-spider"),
+    ]
+    seen_dirs: set[Path] = set()
+    unique_dirs: List[Path] = []
+    for d in telemetry_dirs:
+        if d not in seen_dirs:
+            seen_dirs.add(d)
+            unique_dirs.append(d)
+
+    spider_anomalies: List[Dict[str, Any]] = []
+    last_cycle: Optional[Dict[str, Any]] = None
+    last_run_at: Optional[str] = None
+    sources: List[str] = []
+
+    # 1. Inspect explicit health-spider*.json telemetry artifacts if present
+    for d in unique_dirs:
+        if not d.is_dir():
+            continue
+        for json_path in sorted(d.glob("health-spider*.json")):
+            try:
+                payload = json.loads(json_path.read_text(encoding="utf-8"))
+                if not isinstance(payload, dict):
+                    continue
+                sources.append(str(json_path))
+                ts = _ts_to_iso(payload.get("last_run_at") or payload.get("generated_at") or payload.get("timestamp"))
+                if ts and (not last_run_at or ts > last_run_at):
+                    last_run_at = ts
+                for item in payload.get("anomalies") or []:
+                    if isinstance(item, dict):
+                        spider_anomalies.append({
+                            "zone": item.get("zone") or "health-spider",
+                            "issue": item.get("issue") or item.get("detail") or item.get("type") or "anomaly",
+                            "severity": item.get("severity") or "warn",
+                            "source": "health-spider",
+                            "timestamp": _ts_to_iso(item.get("timestamp")) or ts,
+                        })
+            except Exception:
+                continue
+
+    # 2. Inspect hybrid-events.jsonl tail for health_spider_* events
+    meta_events = {"health_spider_started", "health_spider_cycle", "health_spider_rsi_auto_resolved"}
+    cycle_events: List[Dict[str, Any]] = []
+    resolved_checks: set[str] = set()
+    event_anomalies: List[Dict[str, Any]] = []
+
+    for d in unique_dirs:
+        events_path = d / "hybrid-events.jsonl"
+        if not events_path.is_file():
+            continue
+        records = _read_tail_jsonl(events_path, max_bytes=2 * 1024 * 1024)
+        spider_recs = [
+            r for r in records
+            if r.get("source") == "health-spider" or str(r.get("event_type") or r.get("event") or "").startswith("health_spider_")
+        ]
+        if not spider_recs:
+            continue
+        sources.append(str(events_path))
+        for rec in spider_recs:
+            ev_name = str(rec.get("event_type") or rec.get("event") or "")
+            iso_ts = _ts_to_iso(rec.get("timestamp"))
+            if ev_name == "health_spider_cycle":
+                cycle_events.append({
+                    "timestamp": iso_ts,
+                    "zones_checked": rec.get("zones_checked"),
+                    "anomalies": rec.get("anomalies"),
+                    "cycle_seconds": rec.get("cycle_seconds"),
+                    "rsi_auto_resolved": rec.get("rsi_auto_resolved"),
+                })
+                if iso_ts and (not last_run_at or iso_ts > last_run_at):
+                    last_run_at = iso_ts
+            elif ev_name == "health_spider_rsi_auto_resolved":
+                chk = rec.get("check") or rec.get("producer")
+                if chk:
+                    resolved_checks.add(str(chk))
+            elif ev_name not in meta_events:
+                zone = str(rec.get("zone") or rec.get("probe") or "health-spider")
+                issue = str(
+                    rec.get("detail")
+                    or rec.get("reason")
+                    or rec.get("issue")
+                    or ev_name.replace("health_spider_", "").replace("_", " ")
+                )
+                if rec.get("probe"):
+                    issue = f"{rec['probe']}: {issue}"
+                event_anomalies.append({
+                    "zone": zone,
+                    "issue": issue,
+                    "severity": str(rec.get("severity") or "warn"),
+                    "source": "health-spider",
+                    "timestamp": iso_ts,
+                    "event_type": ev_name,
+                })
+
+    if cycle_events:
+        cycle_events.sort(key=lambda c: c.get("timestamp") or "")
+        last_cycle = cycle_events[-1]
+        # Keep only anomalies from the latest cycle window if the latest cycle was clean
+        if last_cycle.get("anomalies") == 0:
+            event_anomalies = []
+        elif last_cycle.get("timestamp"):
+            latest_ts = last_cycle["timestamp"]
+            recent = [a for a in event_anomalies if not a.get("timestamp") or a["timestamp"] >= latest_ts or len(cycle_events) == 1]
+            event_anomalies = recent if recent else event_anomalies[-5:]
+
+    # 3. Pending health-spider alerts from .agents/attention/ATTENTION.json
+    attn_alerts, _ = read_pending_attention_alerts(source_filter="health-spider")
+    for alert in attn_alerts:
+        payload = alert.get("payload") if isinstance(alert.get("payload"), dict) else {}
+        zone = str(payload.get("zone") or alert.get("source") or "health-spider")
+        issue = str(alert.get("title") or alert.get("detail") or "pending alert")
+        sev = str(alert.get("severity") or "warn")
+        spider_anomalies.append({
+            "zone": zone,
+            "issue": issue,
+            "severity": "critical" if sev == "critical" else "warn",
+            "source": "attention-queue",
+            "timestamp": _ts_to_iso(alert.get("created_at")),
+        })
+
+    # Merge + dedupe spider anomalies
+    seen_keys: set[tuple[str, str]] = set()
+    merged: List[Dict[str, Any]] = []
+    for item in spider_anomalies + event_anomalies:
+        key = (str(item.get("zone") or ""), str(item.get("issue") or ""))
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        merged.append(item)
+
+    # 4. Systemd unit state & recent journal cycle summary for ai-health-spider.service
+    spider_status = "unknown"
+    journal_anomalies: List[Dict[str, Any]] = []
+    try:
+        jproc = subprocess.run(
+            ["journalctl", "-u", "ai-health-spider.service", "-n", "30", "-o", "short-iso", "--no-pager"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if jproc.returncode == 0 and jproc.stdout:
+            cycle_re = re.compile(r"^(\S+)\s+.*?Cycle complete:\s+(\d+)\s+anomaly\(ies\)\s+in\s+([0-9.]+)s")
+            warn_re = re.compile(r"^(\S+)\s+.*?\[(?:WARNING|ERROR)\]\s+\[([^\]]+)\]\s+(.+)$")
+            latest_cycle_ts: Optional[str] = None
+            latest_cycle_meta: Optional[Dict[str, Any]] = None
+            recent_warnings: List[Dict[str, Any]] = []
+            for line in jproc.stdout.splitlines():
+                cm = cycle_re.match(line)
+                if cm:
+                    iso = _ts_to_iso(cm.group(1))
+                    latest_cycle_ts = iso or cm.group(1)
+                    latest_cycle_meta = {
+                        "timestamp": latest_cycle_ts,
+                        "anomalies": int(cm.group(2)),
+                        "cycle_seconds": float(cm.group(3)),
+                    }
+                    continue
+                wm = warn_re.match(line)
+                if wm:
+                    iso = _ts_to_iso(wm.group(1)) or latest_cycle_ts
+                    recent_warnings.append({
+                        "zone": wm.group(2).strip(),
+                        "issue": wm.group(3).strip()[:160],
+                        "severity": "warn",
+                        "source": "health-spider-journal",
+                        "timestamp": iso,
+                    })
+            if latest_cycle_ts and (not last_run_at or latest_cycle_ts > last_run_at):
+                last_run_at = latest_cycle_ts
+                last_cycle = latest_cycle_meta
+                sources.append("journal:ai-health-spider.service")
+                if latest_cycle_meta and latest_cycle_meta.get("anomalies", 0) > 0:
+                    journal_anomalies = recent_warnings[-latest_cycle_meta["anomalies"]:]
+    except Exception:
+        pass
+
+    for item in journal_anomalies:
+        key = (str(item.get("zone") or ""), str(item.get("issue") or ""))
+        if key not in seen_keys:
+            seen_keys.add(key)
+            merged.append(item)
+
+    try:
+        proc = subprocess.run(
+            [
+                "systemctl",
+                "show",
+                "ai-health-spider.service",
+                "-p", "ActiveState",
+                "-p", "StateChangeTimestamp",
+                "-p", "ExecMainStartTimestamp",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if proc.returncode == 0:
+            props: Dict[str, str] = {}
+            for line in proc.stdout.splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    props[k.strip()] = v.strip()
+            spider_status = props.get("ActiveState") or "unknown"
+            if not last_run_at:
+                for ts_key in ("StateChangeTimestamp", "ExecMainStartTimestamp"):
+                    raw = props.get(ts_key, "")
+                    if raw and raw.lower() != "n/a":
+                        last_run_at = _ts_to_iso(raw) or raw
+                        break
+    except Exception:
+        pass
+
+    return {
+        "anomalies": merged,
+        "last_run_at": last_run_at,
+        "spider_status": spider_status,
+        "last_cycle": last_cycle,
+        "sources": sources,
+    }
+
+
 @router.get("/telemetry/anomalies")
 async def get_telemetry_anomalies() -> Dict[str, Any]:
     """Health-spider anomaly feed for the Anomaly Radar panel.
 
-    Derives anomalies from the /health/aggregate probe: any service that is
-    not healthy becomes an anomaly entry with zone (service name) + issue
-    (status + optional HTTP status).  Returns empty list when all healthy.
+    Combines live /health/aggregate service state with ai-health-spider cycle
+    telemetry, hybrid-events.jsonl spider anomalies, and pending health-spider
+    attention alerts.
     """
-
-    # Call health/aggregate logic inline to derive anomalies
-    try:
-        health = await get_health_aggregate()
-    except Exception:
-        health = {}
+    health_res, spider_res = await asyncio.gather(
+        get_health_aggregate(),
+        asyncio.to_thread(_read_spider_telemetry),
+        return_exceptions=True,
+    )
+    health = health_res if isinstance(health_res, dict) else {}
+    spider = spider_res if isinstance(spider_res, dict) else {}
 
     anomalies: list[dict] = []
+    seen: set[tuple[str, str]] = set()
     for svc_name, svc in (health.get("services") or {}).items():
         if not isinstance(svc, dict):
             continue
@@ -9148,18 +9387,31 @@ async def get_telemetry_anomalies() -> Dict[str, Any]:
         if status not in ("healthy",):
             details = svc.get("details") or {}
             http_err = details.get("http_error")
+            issue = status + (f" — {http_err}" if http_err else "")
+            seen.add((svc_name, issue))
             anomalies.append(
                 {
                     "zone": svc_name,
-                    "issue": status + (f" — {http_err}" if http_err else ""),
+                    "issue": issue,
                     "severity": "critical" if status == "down" else "warn",
+                    "source": "health-aggregate",
                 }
             )
+
+    for item in spider.get("anomalies") or []:
+        key = (str(item.get("zone") or ""), str(item.get("issue") or ""))
+        if key not in seen:
+            seen.add(key)
+            anomalies.append(item)
 
     return {
         "available": True,
         "anomaly_count": len(anomalies),
         "anomalies": anomalies,
+        "last_run_at": spider.get("last_run_at"),
+        "spider_status": spider.get("spider_status") or "unknown",
+        "last_cycle": spider.get("last_cycle"),
+        "sources": spider.get("sources") or [],
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
 
@@ -9322,8 +9574,9 @@ async def get_candidate_pipeline_counts() -> Dict[str, Any]:
             "states": states,
             "generated_at": data.get("generated_at"),
         }
-    except Exception as exc:
-        return {"available": False, "error": str(exc), "states": {}, "total": 0}
+    except Exception:
+        logger.exception("capability lifecycle stats unavailable")
+        return {"available": False, "error": "capability lifecycle stats unavailable", "states": {}, "total": 0}
 
 
 # ── Phase 184C — Observability panels (12 new panels) ─────────────────────────
@@ -9590,8 +9843,9 @@ async def get_ragas_scores() -> Dict[str, Any]:
         return {"available": False, "reason": "aq-report not found"}
     try:
         report = json.loads(await asyncio.to_thread(_AQ_REPORT_PATH.read_text))
-    except Exception as exc:
-        return {"available": False, "error": str(exc)}
+    except Exception:
+        logger.exception("ragas report unreadable")
+        return {"available": False, "error": "ragas report unreadable"}
     ragas = report.get("ragas_metrics") or {}
     if not ragas:
         return {"available": False, "reason": "ragas_metrics not in aq-report"}
@@ -9631,8 +9885,9 @@ async def get_memory_collections() -> Dict[str, Any]:
                         results[coll] = 0
             except Exception:
                 results[coll] = 0
-    except Exception as exc:
-        return {"available": False, "error": str(exc)}
+    except Exception:
+        logger.exception("qdrant collection stats unavailable")
+        return {"available": False, "error": "qdrant collection stats unavailable"}
     total = sum(results.values())
     return {
         "available": True,
@@ -9670,8 +9925,9 @@ async def get_tool_performance() -> Dict[str, Any]:
             })
         rows.sort(key=lambda x: x["calls"], reverse=True)
         return {"available": True, "tools": rows, "generated_at": result.get("generated_at")}
-    except Exception as exc:
-        return {"available": False, "error": str(exc)}
+    except Exception:
+        logger.exception("tool performance stats unavailable")
+        return {"available": False, "error": "tool performance stats unavailable"}
 
 
 @router.get("/network-policy")
@@ -9738,8 +9994,9 @@ async def post_triage_classify(payload: Dict[str, Any]) -> Dict[str, Any]:
             "summary": res.summary,
             "reproduction_cmd": res.reproduction_cmd,
         }
-    except Exception as exc:
-        return {"error": str(exc), "actionable": False}
+    except Exception:
+        logger.exception("incident triage failed")
+        return {"error": "incident triage failed", "actionable": False}
 
 
 @router.get("/durable/status")
@@ -9881,3 +10138,144 @@ async def get_oncall_claims() -> List[Dict[str, Any]]:
 async def get_durable_sweeper() -> Dict[str, Any]:
     """Return health and taxonomy metrics of Durable Agent Sweeper & Classifier."""
     return await asyncio.to_thread(_durable_sweeper_health_summary)
+
+
+_MONITORED_SUBSYSTEMS = [
+    "llama-cpp",
+    "llama-cpp-embed",
+    "llama-cpp-small-resident",
+    "ai-hybrid-coordinator",
+    "ai-aidb",
+    "ai-switchboard",
+    "ai-ralph-wiggum",
+    "ai-aider-wrapper",
+    "ai-nixos-docs",
+    "ai-health-spider",
+    "ai-drop-daemon",
+    "ai-throttler",
+    "ai-audit-sidecar",
+    "ai-oncalld",
+    "ai-temporal",
+    "ai-nats",
+    "ai-factory-runner",
+    "ai-litellm",
+    "ai-openclaw",
+    "ai-artex",
+    "ai-otel-collector",
+    "ai-tempo",
+    "ai-ssh-tarpit",
+    "crowdsec",
+    "auditd",
+]
+
+
+def _collect_subsystem_traffic() -> Dict[str, Any]:
+    """Classify each daemon honestly as ACTIVE_TRAFFIC, IDLE_HEARTBEAT, or DOWN (Rule 23)."""
+    nats_in_msgs: Optional[int] = None
+    try:
+        import urllib.request
+
+        nats_mon = os.environ.get("OUROS_NATS_MONITOR_URL", "http://127.0.0.1:8222/varz")
+        with urllib.request.urlopen(nats_mon, timeout=0.6) as resp:
+            if resp.status == 200:
+                nats_in_msgs = int(json.loads(resp.read().decode("utf-8")).get("in_msgs", 0))
+    except Exception:
+        nats_in_msgs = None
+
+    rows: List[Dict[str, Any]] = []
+    counts = {"ACTIVE_TRAFFIC": 0, "IDLE_HEARTBEAT": 0, "DOWN": 0}
+
+    for unit in _MONITORED_SUBSYSTEMS:
+        svc = f"{unit}.service"
+        try:
+            proc = subprocess.run(
+                [
+                    "systemctl",
+                    "show",
+                    "-p",
+                    "ActiveState",
+                    "-p",
+                    "MemoryCurrent",
+                    "-p",
+                    "CPUUsageNSec",
+                    "-p",
+                    "NRestarts",
+                    svc,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+            kv: Dict[str, str] = {}
+            for line in proc.stdout.splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    kv[k.strip()] = v.strip()
+            active_state = kv.get("ActiveState", "unknown")
+            mem_raw = kv.get("MemoryCurrent", "0")
+            cpu_raw = kv.get("CPUUsageNSec", "0")
+            mem_mb = int(mem_raw) // (1024 * 1024) if mem_raw.isdigit() else 0
+            cpu_s = int(cpu_raw) // 1_000_000_000 if cpu_raw.isdigit() else 0
+        except Exception:
+            active_state, mem_mb, cpu_s = "unknown", 0, 0
+
+        if active_state != "active":
+            traffic_state = "DOWN"
+        elif unit == "ai-nats" and nats_in_msgs is not None:
+            traffic_state = "ACTIVE_TRAFFIC" if nats_in_msgs > 0 else "IDLE_HEARTBEAT"
+        elif cpu_s >= 60 or (unit in ("ai-ssh-tarpit", "auditd", "ai-audit-sidecar") and active_state == "active"):
+            traffic_state = "ACTIVE_TRAFFIC"
+        else:
+            traffic_state = "IDLE_HEARTBEAT"
+
+        counts[traffic_state] += 1
+        rows.append(
+            {
+                "unit": unit,
+                "active_state": active_state,
+                "traffic_state": traffic_state,
+                "memory_mb": mem_mb,
+                "cpu_seconds": cpu_s,
+            }
+        )
+
+    return {
+        "schema_version": "ouros.subsystems.v1",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "nats_in_msgs": nats_in_msgs,
+        "summary": counts,
+        "subsystems": rows,
+    }
+
+
+@router.get("/telemetry/subsystems")
+async def get_telemetry_subsystems() -> Dict[str, Any]:
+    """Return honest ACTIVE_TRAFFIC vs IDLE_HEARTBEAT vs DOWN matrix for all daemons."""
+    return await asyncio.to_thread(_collect_subsystem_traffic)
+
+
+# Mount extracted privileged mutating/action sub-router so all existing API paths
+# stay 100% identical while keeping read-only telemetry separated from mutations.
+from .aistack_actions import (  # noqa: E402
+    CreateFinetuningJobRequest,
+    HarnessMaintenancePayload,
+    PRSIApprovalPayload,
+    PRSIExecutePayload,
+    _REVOCATION_FIRE_ATTEMPT_TIMESTAMPS,
+    _REVOCATION_FIRE_LOCK,
+    _REVOCATION_FIRE_MAX_PER_WINDOW,
+    _REVOCATION_FIRE_WINDOW_SECONDS,
+    _revocation_fire_check_rate_limit,
+    approve_prsi_action,
+    create_finetuning_job,
+    execute_prsi_actions,
+    fire_revocation_kill_switch,
+    flush_training_data,
+    router as actions_router,
+    run_harness_maintenance,
+    run_system_action,
+    sync_prsi_actions,
+)
+
+router.include_router(actions_router)

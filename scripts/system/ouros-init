@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# ouros-init — Minimal Nix flake devShell project initializer (Q-19).
+set -euo pipefail
+
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+  C_RESET=$'\033[0m'
+  C_BOLD=$'\033[1m'
+  C_GOLD=$'\033[38;2;246;201;103m'
+  C_BORDER=$'\033[38;2;224;175;104m'
+  C_EMERALD=$'\033[38;2;52;211;153m'
+  C_SLATE=$'\033[38;2;130;140;165m'
+  C_OBSIDIAN_BG=$'\033[48;2;13;16;18m'
+  C_ROSE=$'\033[38;2;247;118;142m'
+else
+  C_RESET='' C_BOLD='' C_GOLD='' C_BORDER='' C_EMERALD='' C_SLATE='' C_OBSIDIAN_BG='' C_ROSE=''
+fi
+
+usage() {
+  cat <<'EOF'
+Usage: ouros-init [OPTIONS] <template> [target-dir]
+
+Scaffold a clean Nix flake devShell project (.flake.nix, .envrc, .gitignore, README.md).
+
+Templates:
+  python     Python 3 + pytest + ruff + uv
+  rust       Rust toolchain + clippy + rustfmt + rust-analyzer
+  node       Node.js + pnpm + TypeScript
+  web        Frontend/Web toolchain (Node.js + pnpm + esbuild)
+  gamedev    C/C++ GameDev (SDL2 + cmake + gcc + glslang + pkg-config)
+  ai         Local AI stack client (Python + httpx + pydantic + jq + curl)
+
+Options:
+  --list       List available templates and exit
+  --force      Overwrite existing files in target-dir
+  -h, --help   Show this help and exit
+EOF
+}
+
+list_templates() {
+  printf '%s%s%s ◆ OUROS INIT %s %sAvailable Templates%s\n' \
+    "$C_OBSIDIAN_BG" "$C_GOLD" "$C_BOLD" "$C_RESET" "$C_SLATE" "$C_RESET"
+  printf '  %spython%s   — Python 3, pytest, ruff, uv\n' "$C_GOLD" "$C_RESET"
+  printf '  %srust%s     — rustc, cargo, clippy, rustfmt, rust-analyzer\n' "$C_GOLD" "$C_RESET"
+  printf '  %snode%s     — nodejs, pnpm, typescript\n' "$C_GOLD" "$C_RESET"
+  printf '  %sweb%s      — nodejs, pnpm, esbuild\n' "$C_GOLD" "$C_RESET"
+  printf '  %sgamedev%s  — SDL2, cmake, gcc, glslang, pkg-config\n' "$C_GOLD" "$C_RESET"
+  printf '  %sai%s       — python3, httpx, pydantic, jq, curl\n' "$C_GOLD" "$C_RESET"
+}
+
+FORCE=0
+ARGS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --list)    list_templates; exit 0 ;;
+    --force)   FORCE=1; shift ;;
+    -*)
+      printf '%sUnknown option:%s %s\n' "$C_ROSE" "$C_RESET" "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      ARGS+=("$1"); shift ;;
+  esac
+done
+
+if [[ ${#ARGS[@]} -lt 1 ]]; then
+  usage >&2
+  exit 2
+fi
+
+TEMPLATE="${ARGS[0]}"
+TARGET_DIR="${ARGS[1]:-.}"
+
+case "$TEMPLATE" in
+  python|rust|node|web|gamedev|ai) ;;
+  *)
+    printf '%sUnknown template:%s %s\n\n' "$C_ROSE" "$C_RESET" "$TEMPLATE" >&2
+    list_templates >&2
+    exit 2
+    ;;
+esac
+
+mkdir -p "$TARGET_DIR"
+TARGET_DIR="$(cd "$TARGET_DIR" && pwd)"
+PROJECT_NAME="$(basename "$TARGET_DIR")"
+
+_write_file() {
+  local rel="$1"
+  local content="$2"
+  local dest="${TARGET_DIR}/${rel}"
+  if [[ -e "$dest" && "$FORCE" -ne 1 ]]; then
+    printf '  %s[SKIP]%s %s (already exists; pass --force to overwrite)\n' "$C_GOLD" "$C_RESET" "$rel"
+    return 0
+  fi
+  printf '%s' "$content" > "$dest"
+  printf '  %s[OK]%s   %s\n' "$C_EMERALD" "$C_RESET" "$rel"
+}
+
+_flake_packages() {
+  case "$TEMPLATE" in
+    python)
+      cat <<'PKGS'
+            python3
+            python3Packages.pip
+            python3Packages.pytest
+            ruff
+            uv
+PKGS
+      ;;
+    rust)
+      cat <<'PKGS'
+            rustc
+            cargo
+            rustfmt
+            clippy
+            rust-analyzer
+            pkg-config
+PKGS
+      ;;
+    node)
+      cat <<'PKGS'
+            nodejs
+            pnpm
+            typescript
+PKGS
+      ;;
+    web)
+      cat <<'PKGS'
+            nodejs
+            pnpm
+            esbuild
+PKGS
+      ;;
+    gamedev)
+      cat <<'PKGS'
+            SDL2
+            cmake
+            gcc
+            glslang
+            pkg-config
+PKGS
+      ;;
+    ai)
+      cat <<'PKGS'
+            python3
+            python3Packages.httpx
+            python3Packages.pydantic
+            jq
+            curl
+PKGS
+      ;;
+  esac
+}
+
+_extra_gitignore() {
+  case "$TEMPLATE" in
+    python)  printf '__pycache__/\n*.py[cod]\n.venv/\n.pytest_cache/\n.ruff_cache/\n' ;;
+    rust)    printf 'target/\nCargo.lock\n' ;;
+    node|web) printf 'node_modules/\ndist/\n.next/\n' ;;
+    gamedev) printf 'build/\n*.o\n*.so\n' ;;
+    ai)      printf '__pycache__/\n*.py[cod]\n.venv/\n*.gguf\n' ;;
+  esac
+}
+
+FLAKE_PKGS="$(_flake_packages)"
+FLAKE_CONTENT=$(cat <<EOF
+{
+  description = "${PROJECT_NAME} (${TEMPLATE}) — Ouros devShell";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  };
+
+  outputs = { self, nixpkgs }:
+    let
+      systems = [ "x86_64-linux" "aarch64-linux" ];
+      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.\${system});
+    in
+    {
+      devShells = forAllSystems (pkgs: {
+        default = pkgs.mkShell {
+          packages = with pkgs; [
+${FLAKE_PKGS}
+          ];
+          shellHook = ''
+            echo "Ouros ${TEMPLATE} devShell active (${PROJECT_NAME})"
+          '';
+        };
+      });
+    };
+}
+EOF
+)
+
+ENVRC_CONTENT=$'use flake\n'
+
+GITIGNORE_CONTENT=$(cat <<EOF
+.direnv/
+.env
+result
+result-*
+$(_extra_gitignore)
+EOF
+)
+
+README_CONTENT=$(cat <<EOF
+# ${PROJECT_NAME}
+
+Initialized with \`ouros-init ${TEMPLATE}\`.
+
+## Quick Start
+
+\`\`\`bash
+# Automatic with direnv:
+direnv allow
+
+# Or enter the Nix devShell manually:
+nix develop
+\`\`\`
+EOF
+)
+
+printf '%s%s%s ◆ OUROS INIT %s %sScaffolding %s into %s%s\n' \
+  "$C_OBSIDIAN_BG" "$C_GOLD" "$C_BOLD" "$C_RESET" "$C_SLATE" "$TEMPLATE" "$TARGET_DIR" "$C_RESET"
+
+_write_file "flake.nix" "$FLAKE_CONTENT"
+_write_file ".envrc" "$ENVRC_CONTENT"
+_write_file ".gitignore" "$GITIGNORE_CONTENT"
+_write_file "README.md" "$README_CONTENT"
+
+printf '\n%sNext:%s cd %s && direnv allow  (or: nix develop)\n' "$C_GOLD" "$C_RESET" "$TARGET_DIR"

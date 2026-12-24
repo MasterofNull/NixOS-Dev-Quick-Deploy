@@ -62,11 +62,12 @@ in
         # [Resolve] section keys now live under structured settings.Resolve.
         settings.Resolve = {
           DNSSEC = lib.mkDefault "allow-downgrade";
-          # Many consumer/campus resolvers advertise partial DoT support that causes
-          # repeated downgrade churn; prefer stable plaintext DNS on local links.
-          DNSOverTLS = lib.mkDefault "false";
+          # Q-16: Opportunistic DNS-over-TLS encrypts queries to DoT-capable upstreams
+          # (Cloudflare/Quad9/Google) while still degrading cleanly on captive portals.
+          # Users can toggle strict/captive modes live via `ouros-dns`.
+          DNSOverTLS = lib.mkDefault "opportunistic";
           # Fallback DNS used when DHCP provides none or a broken nameserver.
-          FallbackDNS = lib.mkDefault "1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 9.9.9.9 149.112.112.112";
+          FallbackDNS = lib.mkDefault "1.1.1.1#cloudflare-dns.com 1.0.0.1#cloudflare-dns.com 9.9.9.9#dns.quad9.net 8.8.8.8#dns.google";
           MulticastDNS = lib.mkDefault "no";
           LLMNR = lib.mkDefault "no";
           Cache = lib.mkDefault "yes";

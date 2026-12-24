@@ -1,10 +1,10 @@
 {
   "plan": {
     "id": "aqos-services-inventory",
-    "title": "AQ-OS Services \u2014 honest integration/validation inventory",
+    "title": "AQ-OS Services — honest integration/validation inventory",
     "prd_ref": "nix/modules/services/",
     "owner": "hyperd",
-    "goal": "Every systemd service the AQ-OS refactor ships, marked on the honest tier scale \u2014 DEFINED (unit exists) -> INTEGRATED (enabled + wired + not-failed) -> VALIDATED (actually ran + did its job) -> ACCEPTED (owner signed off). Nothing reads complete until VALIDATED + owner-accepted.",
+    "goal": "Every systemd service the AQ-OS refactor ships, marked on the honest tier scale — DEFINED (unit exists) -> INTEGRATED (enabled + wired + not-failed) -> VALIDATED (actually ran + did its job) -> ACCEPTED (owner signed off). Nothing reads complete until VALIDATED + owner-accepted.",
     "success_criteria": [
       "Every ai-*/lore/nvd service categorized honestly; no 'complete' without a verified successful run",
       "DB-management, health, security, learning, and sync tasks proven functional (not just scheduled)",
@@ -62,7 +62,11 @@
       "editorial_note": "VERIFIED active running; live /health and vector queries responding",
       "detection": {
         "systemd_unit": "ai-aidb.service",
-        "expect": "active"
+        "expect": "active",
+        "tests": [
+          "scripts/testing/test-aidb-vector-sync.py",
+          "scripts/testing/test-ai-service-health-monitoring.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -82,7 +86,11 @@
       "editorial_note": "VERIFIED active running; /health and MCP bridge routes responding",
       "detection": {
         "systemd_unit": "ai-hybrid-coordinator.service",
-        "expect": "active"
+        "expect": "active",
+        "tests": [
+          "scripts/testing/test-ai-coordinator.py",
+          "scripts/testing/test-ai-service-health-monitoring.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -102,7 +110,10 @@
       "editorial_note": "VERIFIED active running; /health and chat profiles active",
       "detection": {
         "systemd_unit": "ai-switchboard.service",
-        "expect": "active"
+        "expect": "active",
+        "tests": [
+          "scripts/testing/test-switchboard-local-runtime-health.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -122,7 +133,10 @@
       "editorial_note": "VERIFIED active running",
       "detection": {
         "systemd_unit": "ai-drop-daemon.service",
-        "expect": "active"
+        "expect": "active",
+        "tests": [
+          "scripts/testing/test-ai-service-health-monitoring.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -142,7 +156,10 @@
       "editorial_note": "VERIFIED active running",
       "detection": {
         "systemd_unit": "ai-otel-collector.service",
-        "expect": "active"
+        "expect": "active",
+        "tests": [
+          "scripts/testing/test-ai-service-health-monitoring.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -164,7 +181,10 @@
       "editorial_note": "VERIFIED successful scheduled run (Result=success)",
       "detection": {
         "systemd_unit": "ai-aidb-reindex.service",
-        "expect": "timer-run-success"
+        "expect": "timer-run-success",
+        "tests": [
+          "scripts/testing/test-aidb-reindex-exit-policy.sh"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -186,7 +206,10 @@
       "editorial_note": "VERIFIED successful run (Result=success)",
       "detection": {
         "systemd_unit": "ai-crystallize-sessions.service",
-        "expect": "timer-run-success"
+        "expect": "timer-run-success",
+        "tests": [
+          "scripts/testing/test-ai-service-health-monitoring.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -206,7 +229,10 @@
       "editorial_note": "VERIFIED exited 0 (Result=success)",
       "detection": {
         "systemd_unit": "ai-pgvector-bootstrap.service",
-        "expect": "exited"
+        "expect": "exited",
+        "tests": [
+          "scripts/testing/test-aidb-vector-sync.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -226,7 +252,10 @@
       "editorial_note": "VERIFIED active running / Result=success",
       "detection": {
         "systemd_unit": "ai-health-spider.service",
-        "expect": "ran-success"
+        "expect": "ran-success",
+        "tests": [
+          "scripts/testing/test-ai-stack-health-monitor.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -246,7 +275,10 @@
       "editorial_note": "VERIFIED successful timer execution (Result=success)",
       "detection": {
         "systemd_unit": "ai-stack-health-monitor.service",
-        "expect": "timer-run-success"
+        "expect": "timer-run-success",
+        "tests": [
+          "scripts/testing/test-ai-stack-health-monitor.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -266,7 +298,10 @@
       "editorial_note": "VERIFIED successful timer execution (Result=success)",
       "detection": {
         "systemd_unit": "ai-mcp-process-watch.service",
-        "expect": "timer-run-success"
+        "expect": "timer-run-success",
+        "tests": [
+          "scripts/testing/test-aq-mcp-conformance.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -286,7 +321,10 @@
       "editorial_note": "VERIFIED successful timer execution (Result=success)",
       "detection": {
         "systemd_unit": "ai-security-audit.service",
-        "expect": "timer-run-success"
+        "expect": "timer-run-success",
+        "tests": [
+          "scripts/testing/test-tool-security-auditor.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -306,7 +344,10 @@
       "editorial_note": "VERIFIED successful timer execution (Result=success)",
       "detection": {
         "systemd_unit": "ai-npm-security-monitor.service",
-        "expect": "timer-run-success"
+        "expect": "timer-run-success",
+        "tests": [
+          "scripts/testing/test-tool-security-auditor.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -326,7 +367,10 @@
       "editorial_note": "VERIFIED successful timer execution (Result=success)",
       "detection": {
         "systemd_unit": "ai-mcp-integrity-check.service",
-        "expect": "timer-run-success"
+        "expect": "timer-run-success",
+        "tests": [
+          "scripts/testing/test-aq-mcp-conformance.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -346,7 +390,10 @@
       "editorial_note": "VERIFIED active running",
       "detection": {
         "systemd_unit": "ai-audit-sidecar.service",
-        "expect": "active"
+        "expect": "active",
+        "tests": [
+          "scripts/testing/test-ai-service-health-monitoring.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -366,7 +413,10 @@
       "editorial_note": "VERIFIED successful timer execution (Result=success)",
       "detection": {
         "systemd_unit": "ai-autonomous-improvement.service",
-        "expect": "timer-run-success"
+        "expect": "timer-run-success",
+        "tests": [
+          "scripts/testing/test-ai-service-health-monitoring.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -386,7 +436,10 @@
       "editorial_note": "VERIFIED successful timer execution (Result=success)",
       "detection": {
         "systemd_unit": "ai-training-ingest.service",
-        "expect": "timer-run-success"
+        "expect": "timer-run-success",
+        "tests": [
+          "scripts/testing/test-training-ingest-failure.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -406,7 +459,10 @@
       "editorial_note": "VERIFIED successful timer execution (Result=success)",
       "detection": {
         "systemd_unit": "ai-local-training-loop.service",
-        "expect": "active-or-run-success"
+        "expect": "active-or-run-success",
+        "tests": [
+          "scripts/testing/test-training-loop-trust-gates.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -426,7 +482,10 @@
       "editorial_note": "VERIFIED successful timer execution (Result=success)",
       "detection": {
         "systemd_unit": "ai-prompt-eval.service",
-        "expect": "timer-run-success"
+        "expect": "timer-run-success",
+        "tests": [
+          "scripts/testing/test-training-pipeline-status-and-monitoring.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -446,7 +505,10 @@
       "editorial_note": "VERIFIED successful timer execution (Result=success)",
       "detection": {
         "systemd_unit": "lore-sync.service",
-        "expect": "timer-run-success"
+        "expect": "timer-run-success",
+        "tests": [
+          "scripts/testing/test-sync-knowledge-sources-dry-run.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -466,7 +528,10 @@
       "editorial_note": "VERIFIED successful timer execution (Result=success)",
       "detection": {
         "systemd_unit": "nvd-sync.service",
-        "expect": "timer-run-success"
+        "expect": "timer-run-success",
+        "tests": [
+          "scripts/testing/test-sync-knowledge-sources-dry-run.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -486,7 +551,10 @@
       "editorial_note": "VERIFIED live run importing knowledge sources into AIDB (Result=success)",
       "detection": {
         "systemd_unit": "ai-sync-knowledge-sources.service",
-        "expect": "timer-run-success"
+        "expect": "timer-run-success",
+        "tests": [
+          "scripts/testing/test-sync-knowledge-sources-dry-run.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -508,7 +576,11 @@
       "editorial_note": "VERIFIED registered and operational via aq-qa",
       "detection": {
         "systemd_unit": "ai-health-spider.service",
-        "expect": "active"
+        "expect": "active",
+        "tests": [
+          "scripts/testing/harness_qa/phases/phase0.py",
+          "scripts/testing/test-ai-stack-health-monitor.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",

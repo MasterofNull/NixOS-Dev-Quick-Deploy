@@ -37,6 +37,11 @@ chat_models:
   qwen3.5-4b:
     name: "Qwen3.5 4B Instruct (UD-Q4_K_XL)"
     file: "Qwen3.5-4B-UD-Q4_K_XL.gguf"
+    hf_repo: "unsloth/Qwen3.5-4B-GGUF"
+    tier: small
+    size: "~2.7 GB"
+    specs: "4B / 262K ctx"
+    desc: "Qwen3.5 4B [SMALL/4GB-VRAM] \u2014 fits fully in 4GB VRAM, 262K context"
     type: chat
     params: "4B"
     context: 262144
@@ -53,6 +58,11 @@ chat_models:
   gpt-oss-20b:
     name: "GPT-OSS 20B (MoE, UD-Q4_K_XL)"
     file: "gpt-oss-20b-UD-Q4_K_XL.gguf"
+    hf_repo: "unsloth/gpt-oss-20b-GGUF"
+    tier: medium
+    size: "~11.1 GB"
+    specs: "21B (3.6B active MoE) / 128K ctx"
+    desc: "GPT-OSS 20B [MEDIUM/MoE] \u2014 16-24GB RAM, fast OpenAI open-weight MoE"
     type: chat
     params: "21B (3.6B active MoE)"
     context: 131072
@@ -69,6 +79,11 @@ chat_models:
   gemma4-26b-a4b:
     name: "Gemma 4 26B A4B Instruct (MoE, UD-Q4_K_XL)"
     file: "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"
+    hf_repo: "unsloth/gemma-4-26B-A4B-it-GGUF"
+    tier: large
+    size: "~15.8 GB"
+    specs: "26B (4B active MoE) / 256K ctx"
+    desc: "Gemma 4 26B A4B [LARGE/MoE] \u2014 32GB+ RAM, fast Google MoE with tool calling"
     type: chat
     params: "26B (4B active MoE)"
     context: 262144
@@ -85,6 +100,11 @@ chat_models:
   qwen3-coder-30b-a3b:
     name: "Qwen3 Coder 30B A3B Instruct (MoE, UD-Q4_K_XL)"
     file: "Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL.gguf"
+    hf_repo: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF"
+    tier: large
+    size: "~16.5 GB"
+    specs: "30B (3B active MoE) / 262K ctx"
+    desc: "Qwen3 Coder 30B A3B [LARGE/MoE/CODING] \u2014 32GB+ RAM, fast agentic coding specialist"
     type: chat
     params: "30B (3B active MoE)"
     context: 262144
@@ -101,6 +121,11 @@ chat_models:
   glm-4.7-flash:
     name: "GLM-4.7-Flash (MoE, UD-Q4_K_XL)"
     file: "GLM-4.7-Flash-UD-Q4_K_XL.gguf"
+    hf_repo: "unsloth/GLM-4.7-Flash-GGUF"
+    tier: large
+    size: "~16.3 GB"
+    specs: "30B (3B active MoE) / 200K ctx"
+    desc: "GLM-4.7-Flash [LARGE/MoE] \u2014 32GB+ RAM, fast agentic coding & tool use"
     type: chat
     params: "30B (3B active MoE)"
     context: 200000
@@ -117,6 +142,11 @@ chat_models:
   nemotron-3-nano-30b:
     name: "Nemotron-3-Nano 30B A3B (MoE, UD-Q4_K_XL)"
     file: "Nemotron-3-Nano-30B-A3B-UD-Q4_K_XL.gguf"
+    hf_repo: "unsloth/Nemotron-3-Nano-30B-A3B-GGUF"
+    tier: large
+    size: "~21.3 GB"
+    specs: "30B (3B active MoE) / 256K ctx"
+    desc: "Nemotron-3-Nano 30B A3B [LARGE/MoE] \u2014 32GB+ RAM, NVIDIA hybrid reasoning MoE"
     type: chat
     params: "30B (3B active MoE)"
     context: 262144
@@ -133,6 +163,11 @@ chat_models:
   qwen3.5-9b:
     name: "Qwen3.5 9B Instruct (Q6_K)"
     file: "Qwen3.5-9B-Q6_K.gguf"
+    hf_repo: "unsloth/Qwen3.5-9B-GGUF"
+    tier: medium
+    size: "~7.0 GB"
+    specs: "9B / 262K ctx"
+    desc: "Qwen3.5 9B Q6_K [MEDIUM] \u2014 16GB RAM, higher-precision dense 9B"
     type: chat
     params: "9B"
     context: 131072
@@ -149,6 +184,11 @@ chat_models:
   qwen3.6-35b:
     name: "Qwen3.6 35B A3B Instruct (MoE)"
     file: "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
+    hf_repo: "unsloth/Qwen3.6-35B-A3B-GGUF"
+    tier: large
+    size: "~22 GB"
+    specs: "35B (3B active MoE) / 262K ctx"
+    desc: "Qwen3.6 35B A3B [LARGE/MoE] \u2014 32GB+ RAM, 262K context reasoning"
     type: chat
     params: "35B (3B active MoE)"
     context: 262144
@@ -168,6 +208,11 @@ chat_models:
   qwen3.6-35b-mtp:
     name: "Qwen3.6 35B A3B MTP (Q4_K_XL)"
     file: "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+    hf_repo: "unsloth/Qwen3.6-35B-A3B-MTP-GGUF"
+    tier: large
+    size: "~22.5 GB"
+    specs: "35B (3B active MoE) + MTP heads / 262K ctx"
+    desc: "Qwen3.6 35B A3B MTP [LARGE/MoE/FAST] \u2014 32GB+ RAM, 1.5-2x faster via speculative decoding"
     type: chat
     params: "35B (3B active MoE) + MTP draft heads"
     context: 262144
@@ -187,6 +232,11 @@ chat_models:
   qwen3.6-35b-mtp-q5:
     name: "Qwen3.6 35B A3B MTP (Q5_K_S)"
     file: "Qwen3.6-35B-A3B-UD-Q5_K_S.gguf"
+    hf_repo: "unsloth/Qwen3.6-35B-A3B-MTP-GGUF"
+    tier: large
+    size: "~25.5 GB"
+    specs: "35B (3B active MoE) + MTP heads / 262K ctx"
+    desc: "Qwen3.6 35B A3B MTP Q5 [LARGE/MoE/FAST] \u2014 32GB+ RAM, higher-precision MTP"
     type: chat
     params: "35B (3B active MoE) + MTP draft heads"
     context: 262144
@@ -206,6 +256,11 @@ chat_models:
   qwen3-8b:
     name: "Qwen3 8B Instruct"
     file: "Qwen3-8B-Instruct-Q4_K_M.gguf"
+    hf_repo: "unsloth/Qwen3-8B-Instruct-GGUF"
+    tier: medium
+    size: "~5 GB"
+    specs: "8B / 40K ctx"
+    desc: "Qwen3 8B [MEDIUM] \u2014 16GB RAM, stronger reasoning"
     type: chat
     params: "8B"
     context: 40960
@@ -252,6 +307,12 @@ chat_models:
   qwen3-4b:
     name: "Qwen3 4B Instruct 2507"
     file: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+    hf_repo: "unsloth/Qwen3-4B-Instruct-2507-GGUF"
+    tier: small
+    size: "~2.5 GB"
+    specs: "4B / 262K ctx"
+    desc: "Qwen3 4B [SMALL] \u2014 8GB RAM, 262K context"
+    sha256: "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"
     type: chat
     params: "4B"
     context: 262144
@@ -270,6 +331,11 @@ chat_models:
   gemma4-e4b:
     name: "Gemma 4 E4B Instruct"
     file: "google_gemma-4-E4B-it-Q4_K_M.gguf"
+    hf_repo: "bartowski/google_gemma-4-E4B-it-GGUF"
+    tier: medium
+    size: "~5.2 GB"
+    specs: "4.5B active / 128K ctx"
+    desc: "Gemma 4 E4B [MEDIUM] \u2014 16GB RAM, balanced performance"
     type: chat
     params: "4.5B active / 8B total"
     context: 131072
@@ -286,6 +352,11 @@ chat_models:
   gemma4-e2b:
     name: "Gemma 4 E2B Instruct"
     file: "google_gemma-4-E2B-it-Q4_K_M.gguf"
+    hf_repo: "bartowski/google_gemma-4-E2B-it-GGUF"
+    tier: small
+    size: "~2.5 GB"
+    specs: "2.3B active / 128K ctx"
+    desc: "Gemma 4 E2B [SMALL] \u2014 8GB RAM, fast general use"
     type: chat
     params: "2.3B active / 5.1B total"
     context: 131072
@@ -302,6 +373,11 @@ chat_models:
   phi4-mini:
     name: "Phi-4 Mini Instruct"
     file: "phi-4-mini-instruct-Q4_K_M.gguf"
+    hf_repo: "unsloth/phi-4-mini-instruct-GGUF"
+    tier: micro
+    size: "~2.5 GB"
+    specs: "3.8B / 128K ctx"
+    desc: "Phi-4 Mini [MICRO] \u2014 4-8GB RAM, reasoning"
     type: chat
     params: "3.8B"
     context: 131072
@@ -318,6 +394,11 @@ chat_models:
   smollm2-360m:
     name: "SmolLM2 360M Instruct"
     file: "SmolLM2-360M-Instruct-Q4_K_M.gguf"
+    hf_repo: "bartowski/SmolLM2-360M-Instruct-GGUF"
+    tier: nano
+    size: "~0.4 GB"
+    specs: "360M / 8K ctx"
+    desc: "SmolLM2 360M [NANO] \u2014 Pi 4, draft model, routing"
     type: chat
     params: "360M"
     context: 8192
@@ -331,11 +412,183 @@ chat_models:
     recommended_gpu_layers: 99
     notes: "Ultra-fast. Smoke tests only. Not suitable for complex tasks."
 
+  qwen2.5-0.5b:
+    name: "Qwen 2.5 0.5B [NANO]"
+    file: "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+    type: chat
+    params: "500M"
+    hf_repo: "Qwen/Qwen2.5-0.5B-Instruct-GGUF"
+    tier: nano
+    size: "~0.5 GB"
+    specs: "500M / 32K ctx"
+    desc: "Qwen 2.5 0.5B [NANO] \u2014 1-2GB RAM, embedded assistant"
+
+  qwen2.5-1.5b:
+    name: "Qwen 2.5 1.5B [MICRO]"
+    file: "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+    type: chat
+    params: "1.5B"
+    hf_repo: "Qwen/Qwen2.5-1.5B-Instruct-GGUF"
+    tier: micro
+    size: "~1.5 GB"
+    specs: "1.5B / 32K ctx"
+    desc: "Qwen 2.5 1.5B [MICRO] \u2014 2-4GB RAM, SBC, light coding"
+
+  llama-3.2-3b:
+    name: "Llama 3.2 3B [SMALL]"
+    file: "Llama-3.2-3B-Instruct-Q4_K_M.gguf"
+    type: chat
+    params: "3B"
+    hf_repo: "bartowski/Llama-3.2-3B-Instruct-GGUF"
+    tier: small
+    size: "~2.5 GB"
+    specs: "3B / 131K ctx"
+    desc: "Llama 3.2 3B [SMALL] \u2014 8GB RAM, fast responses"
+
+  gemma3-4b:
+    name: "Gemma3 4B [SMALL]"
+    file: "gemma-3-4b-it-Q4_K_M.gguf"
+    type: chat
+    params: "4B"
+    hf_repo: "bartowski/gemma-3-4b-it-GGUF"
+    tier: small
+    size: "~3.5 GB"
+    specs: "4B / 128K ctx"
+    desc: "Gemma3 4B [SMALL] \u2014 8GB RAM, 128K context"
+
+  qwen2.5-coder-7b:
+    name: "Qwen 2.5 Coder 7B [SMALL/CODING]"
+    file: "qwen2.5-coder-7b-instruct-q4_k_m.gguf"
+    type: chat
+    params: "7B"
+    hf_repo: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF"
+    tier: small
+    size: "~5 GB"
+    specs: "7B / 131K ctx"
+    desc: "Qwen 2.5 Coder 7B [SMALL/CODING] \u2014 8-16GB RAM, best small coder"
+    sha256: "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c"
+
+  deepseek-r1-distill-7b:
+    name: "DeepSeek R1 7B [SMALL/REASONING]"
+    file: "DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf"
+    type: chat
+    params: "7B"
+    hf_repo: "bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF"
+    tier: small
+    size: "~5 GB"
+    specs: "7B / 32K ctx"
+    desc: "DeepSeek R1 7B [SMALL/REASONING] \u2014 8-16GB RAM, chain-of-thought"
+
+  qwen3.5-9b-q4:
+    name: "Qwen3.5 9B [MEDIUM]"
+    file: "Qwen3.5-9B-UD-Q4_K_XL.gguf"
+    type: chat
+    params: "9B"
+    hf_repo: "unsloth/Qwen3.5-9B-GGUF"
+    tier: medium
+    size: "~5.6 GB"
+    specs: "9B / 262K ctx"
+    desc: "Qwen3.5 9B [MEDIUM] \u2014 16GB RAM, strong dense coding/reasoning"
+
+  qwen3.6-14b:
+    name: "Qwen3.6 14B A2B [MEDIUM/MoE]"
+    file: "Qwen3.6-14B-A2B-UD-Q4_K_M.gguf"
+    type: chat
+    params: "14B (2B active MoE)"
+    hf_repo: "unsloth/Qwen3.6-14B-A2B-GGUF"
+    tier: medium
+    size: "~8 GB"
+    specs: "14B (2B active MoE) / 262K ctx"
+    desc: "Qwen3.6 14B A2B [MEDIUM/MoE] \u2014 16-24GB RAM, 262K context, faster than 35B"
+
+  qwen2.5-coder-14b:
+    name: "Qwen 2.5 Coder 14B [MEDIUM/CODING]"
+    file: "qwen2.5-coder-14b-instruct-q4_k_m.gguf"
+    type: chat
+    params: "14B"
+    hf_repo: "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF"
+    tier: medium
+    size: "~9 GB"
+    specs: "14B / 131K ctx"
+    desc: "Qwen 2.5 Coder 14B [MEDIUM/CODING] \u2014 16-24GB RAM, complex coding"
+    sha256: "c1e659736d89ac1065fb495330fb824d94001974a4bfa78e7270e43476a8d940"
+
+  deepseek-r1-distill-14b:
+    name: "DeepSeek R1 14B [MEDIUM/REASONING]"
+    file: "DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf"
+    type: chat
+    params: "14B"
+    hf_repo: "bartowski/DeepSeek-R1-Distill-Qwen-14B-GGUF"
+    tier: medium
+    size: "~9 GB"
+    specs: "14B / 32K ctx"
+    desc: "DeepSeek R1 14B [MEDIUM/REASONING] \u2014 16-24GB RAM, best medium reasoning"
+
+  phi-4:
+    name: "Phi-4 [MEDIUM/STEM]"
+    file: "phi-4-Q4_K_M.gguf"
+    type: chat
+    params: "14B"
+    hf_repo: "bartowski/phi-4-GGUF"
+    tier: medium
+    size: "~9 GB"
+    specs: "14B / 16K ctx"
+    desc: "Phi-4 [MEDIUM/STEM] \u2014 16-24GB RAM, math & structured output"
+
+  gemma3-12b:
+    name: "Gemma3 12B [MEDIUM]"
+    file: "gemma-3-12b-it-Q4_K_M.gguf"
+    type: chat
+    params: "12B"
+    hf_repo: "bartowski/gemma-3-12b-it-GGUF"
+    tier: medium
+    size: "~8 GB"
+    specs: "12B / 128K ctx"
+    desc: "Gemma3 12B [MEDIUM] \u2014 16-24GB RAM, long context"
+
+  qwen2.5-coder-32b:
+    name: "Qwen 2.5 Coder 32B [LARGE/CODING]"
+    file: "qwen2.5-coder-32b-instruct-q4_k_m.gguf"
+    type: chat
+    params: "32B"
+    hf_repo: "Qwen/Qwen2.5-Coder-32B-Instruct-GGUF"
+    tier: large
+    size: "~20 GB"
+    specs: "32B / 131K ctx"
+    desc: "Qwen 2.5 Coder 32B [LARGE/CODING] \u2014 32GB+ RAM, production coding"
+
+  deepseek-r1-distill-32b:
+    name: "DeepSeek R1 32B [LARGE/REASONING]"
+    file: "DeepSeek-R1-Distill-Qwen-32B-Q4_K_M.gguf"
+    type: chat
+    params: "32B"
+    hf_repo: "bartowski/DeepSeek-R1-Distill-Qwen-32B-GGUF"
+    tier: large
+    size: "~20 GB"
+    specs: "32B / 32K ctx"
+    desc: "DeepSeek R1 32B [LARGE/REASONING] \u2014 32GB+ RAM, best reasoning <34B"
+
+  llama-3.3-70b-iq2:
+    name: "Llama 3.3 70B [LARGE]"
+    file: "Llama-3.3-70B-Instruct-IQ2_M.gguf"
+    type: chat
+    params: "70B"
+    hf_repo: "bartowski/Llama-3.3-70B-Instruct-GGUF"
+    tier: large
+    size: "~24 GB"
+    specs: "70B / 131K ctx"
+    desc: "Llama 3.3 70B [LARGE] \u2014 32GB+ RAM CPU-only, highest quality"
+
 embedding_models:
 
   qwen3-embed-0.6b:
     name: "Qwen3 Embedding 0.6B (Q8_0)"
     file: "Qwen3-Embedding-0.6B-Q8_0.gguf"
+    hf_repo: "Qwen/Qwen3-Embedding-0.6B-GGUF"
+    tier: embed
+    size: "~0.6 GB"
+    specs: "1024-dim / 32K ctx"
+    desc: "Qwen3 Embedding 0.6B [RECOMMENDED/NEW] \u2014 MTEB-leading compact 1024-dim, 32K ctx"
     type: embedding
     params: "600M"
     context: 32768
@@ -352,6 +605,12 @@ embedding_models:
   qwen3-embedding-4b:
     name: "Qwen3 Embedding 4B (Q4_K_M)"
     file: "Qwen3-Embedding-4B-q4_k_m.gguf"
+    hf_repo: "Mungert/Qwen3-Embedding-4B-GGUF"
+    tier: embed
+    size: "~2.3 GB"
+    specs: "2560-dim / 32K ctx"
+    desc: "Qwen3 Embedding 4B [HIGH-ACCURACY] \u2014 Top-tier RAG embeddings, 32GB+ RAM"
+    sha256: "2a91ec30c4c694af60cbedfc2f30d6aa5fd69a5286a8fb5544aa47868243054e"
     type: embedding
     params: "4B"
     context: 32768
@@ -368,6 +627,11 @@ embedding_models:
   bge-m3:
     name: "BGE-M3 Embedding"
     file: "bge-m3-Q8_0.gguf"
+    hf_repo: "gpustack/bge-m3-GGUF"
+    tier: embed
+    size: "~0.6 GB"
+    specs: "1024-dim / 8K ctx"
+    desc: "BGE-M3 [ADVANCED] \u2014 Dense+sparse+colbert, best retrieval quality, 16GB+ RAM"
     type: embedding
     params: "568M"
     context: 8192
@@ -384,6 +648,12 @@ embedding_models:
   nomic-embed-v1.5:
     name: "Nomic Embed Text v1.5"
     file: "nomic-embed-text-v1.5.Q8_0.gguf"
+    hf_repo: "nomic-ai/nomic-embed-text-v1.5-GGUF"
+    tier: embed
+    size: "~0.5 GB"
+    specs: "768-dim / 8K ctx"
+    desc: "Nomic Embed v1.5 [RECOMMENDED] \u2014 Fast, matryoshka embeddings, all tiers"
+    sha256: "3e24342164b3d94991ba9692fdc0dd08e3fd7362e0aacc396a9a5c54a544c3b7"
     type: embedding
     params: "137M"
     context: 8192
@@ -396,3 +666,25 @@ embedding_models:
     chat_template: auto
     recommended_gpu_layers: 99
     notes: "Fast, compact embedding. Lower quality than BGE-M3 on multilingual."
+
+  jina-v3:
+    name: "Jina v3 [LONG-CONTEXT]"
+    file: "jina-embeddings-v3-Q8_0.gguf"
+    type: embedding
+    params: "1024-dim"
+    hf_repo: "jinaai/jina-embeddings-v3-GGUF"
+    tier: embed
+    size: "~0.8 GB"
+    specs: "1024-dim / 8K ctx"
+    desc: "Jina v3 [LONG-CONTEXT] \u2014 Excellent for documents, 16GB+ RAM"
+
+  all-minilm:
+    name: "all-MiniLM-L6-v2 [LEGACY]"
+    file: "all-MiniLM-L6-v2"
+    type: embedding
+    params: "384-dim"
+    hf_repo: "sentence-transformers/all-MiniLM-L6-v2"
+    tier: embed
+    size: "~0.1 GB"
+    specs: "384-dim / 512 ctx"
+    desc: "all-MiniLM-L6-v2 [LEGACY] \u2014 Ultra-minimal, embedded only, 512 token limit"

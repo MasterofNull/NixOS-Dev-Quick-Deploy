@@ -146,3 +146,143 @@ def record_boundary(
         "handoff": handoff,
         "state_path": str(state_path),
     }
+
+
+# ── Athena A3: Dual-threshold loop budget helpers (stdlib-only) ──────────────
+
+_PHASE_ORDER = {"ok": 0, "soft": 1, "hard": 2}
+
+
+def _env_float_opt(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        val = float(raw)
+        if not math.isfinite(val):
+            return default
+        return val
+    except ValueError:
+        return default
+
+
+def _env_int_opt(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def load_budget_config() -> dict:
+    """Load Athena A3 dual-threshold budget config from env with safe fallbacks."""
+    cassette_mode = os.environ.get("AQ_LLM_CASSETTE_MODE", "").strip().lower()
+    signal_raw = os.environ.get("AQ_AGENT_BUDGET_SIGNAL", "1").strip().lower()
+    enabled = signal_raw not in ("0", "false", "off", "no") and cassette_mode in ("", "off", "none")
+
+    soft = _env_float_opt("AQ_AGENT_BUDGET_SOFT_RATIO", 0.80)
+    hard = _env_float_opt("AQ_AGENT_BUDGET_HARD_RATIO", 0.95)
+    if not (0.0 < soft < hard <= 1.0):
+        soft, hard = 0.80, 0.95
+
+    reserve_calls = max(0, _env_int_opt("AQ_AGENT_BUDGET_RESERVE_CALLS", 2))
+    reserve_s = max(0.0, _env_float_opt("AQ_AGENT_BUDGET_RESERVE_S", 300.0))
+    context_budget = max(1, _env_int_opt("AQ_AGENT_CONTEXT_TOKEN_BUDGET", 50_000))
+    return {
+        "enabled": enabled,
+        "soft_ratio": soft,
+        "hard_ratio": hard,
+        "reserve_calls": reserve_calls,
+        "reserve_s": reserve_s,
+        "context_budget": context_budget,
+    }
+
+
+def compute_budget_phase(
+    *,
+    tool_calls: int,
+    max_tool_calls: int,
+    elapsed_s: float = 0.0,
+    wall_budget_s: float = 0.0,
+    prompt_tokens: int = 0,
+    context_token_budget: int = 0,
+    config: dict | None = None,
+) -> dict:
+    """Compute per-dimension and overall budget phase (`ok` | `soft` | `hard`)."""
+    cfg = config if config is not None else load_budget_config()
+    if not cfg.get("enabled", True):
+        return {"phase": "ok", "dimensions": {"calls": "ok", "wall": "ok", "context": "ok"}, "triggered": []}
+
+    soft = float(cfg["soft_ratio"])
+    hard = float(cfg["hard_ratio"])
+    reserve_calls = int(cfg["reserve_calls"])
+    reserve_s = float(cfg["reserve_s"])
+
+    # 1. calls dimension
+    calls_phase = "ok"
+    L = int(max_tool_calls)
+    if L == 2:
+        if tool_calls >= 1:
+            calls_phase = "hard"
+    elif L >= 3:
+        hard_at = max(2, min(math.ceil(hard * L), L - reserve_calls, L - 1))
+        soft_at = max(1, min(math.ceil(soft * L), hard_at - 1))
+        if tool_calls >= hard_at:
+            calls_phase = "hard"
+        elif tool_calls >= soft_at:
+            calls_phase = "soft"
+
+    # 2. wall dimension
+    wall_phase = "ok"
+    W = float(wall_budget_s)
+    if W > 0.0:
+        r = min(reserve_s, W * (1.0 - soft) / 2.0)
+        hard_at_w = min(hard * W, W - r)
+        soft_at_w = soft * W
+        if elapsed_s >= hard_at_w:
+            wall_phase = "hard"
+        elif elapsed_s >= soft_at_w:
+            wall_phase = "soft"
+
+    # 3. context dimension
+    context_phase = "ok"
+    B = int(context_token_budget)
+    if B > 0 and prompt_tokens > 0:
+        ratio = prompt_tokens / float(B)
+        if ratio >= hard:
+            context_phase = "hard"
+        elif ratio >= soft:
+            context_phase = "soft"
+
+    dims = {"calls": calls_phase, "wall": wall_phase, "context": context_phase}
+    overall = max(dims.values(), key=lambda p: _PHASE_ORDER[p])
+    triggered = sorted(k for k, v in dims.items() if v == overall and v != "ok")
+    return {"phase": overall, "dimensions": dims, "triggered": triggered}
+
+
+def apply_budget_notice(messages: list[dict], phase: str, triggered: list[str]) -> list[dict]:
+    """Return a per-call copy of messages with a constant budget notice appended to the last message.
+
+    Persisted history (`messages`) is never mutated. Notice depends only on phase and dimension names.
+    """
+    if phase not in ("soft", "hard") or not messages:
+        return messages
+    dims_label = ",".join(sorted(triggered)) if triggered else "budget"
+    if phase == "hard":
+        notice = (
+            f"\n\n[BUDGET FINALIZE ({dims_label})] Hard budget threshold reached. "
+            "Stop calling tools and return your final concise answer now."
+        )
+    else:
+        notice = (
+            f"\n\n[BUDGET WRAP-UP ({dims_label})] Soft budget threshold reached. "
+            "Begin wrapping up remaining work and prepare a concise final answer."
+        )
+    copied = list(messages)
+    last = copied[-1]
+    content = last.get("content", "")
+    if isinstance(content, str):
+        copied[-1] = {**last, "content": content + notice}
+    return copied

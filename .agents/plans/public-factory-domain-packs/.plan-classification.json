@@ -1,0 +1,5 @@
+{
+  "classification": "durable_plan",
+  "tracking_route": "tracker.json",
+  "evidence": "tracker.json declares plan.id=public-factory-domain-packs with 7 items covering community/reciprocity factory domain packs (DP1-DP7)."
+}

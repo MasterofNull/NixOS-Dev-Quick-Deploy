@@ -565,12 +565,22 @@ def get_distillation_jobs() -> DistillationJobTracker:
 
 
 def _iter_jsonl_records(paths: List[Path]) -> List[Dict[str, Any]]:
+    base_real = os.path.realpath(os.fspath(MODEL_OPTIMIZATION_STATE))
     records: List[Dict[str, Any]] = []
     for path in paths:
-        if not path.exists():
+        raw_path = os.fspath(path)
+        candidate = raw_path if os.path.isabs(raw_path) else os.path.join(base_real, raw_path)
+        target_real = os.path.realpath(candidate)
+        if os.path.commonpath([base_real, target_real]) != base_real:
+            logger.warning(
+                "Skipping jsonl path outside model optimization state dir: %s",
+                os.path.basename(target_real),
+            )
+            continue
+        if not os.path.isfile(target_real):
             continue
         try:
-            with open(path, encoding="utf-8") as handle:
+            with open(target_real, encoding="utf-8") as handle:
                 for line in handle:
                     line = line.strip()
                     if not line:

@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# ouros-waybar-weather — Fast cached JSON weather pill for Waybar custom/weather.
+set -euo pipefail
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  echo "Usage: ouros-waybar-weather (prints Waybar JSON {text, tooltip, class})"
+  exit 0
+fi
+
+CACHE="/tmp/ouros-weather-waybar.json"
+NOW="$(date +%s)"
+
+if [[ -f "$CACHE" ]]; then
+  MTIME="$(stat -c %Y "$CACHE" 2>/dev/null || echo 0)"
+  if (( NOW - MTIME < 900 )) && [[ -s "$CACHE" ]]; then
+    cat "$CACHE"
+    exit 0
+  fi
+fi
+
+python3 - <<'PY' > "${CACHE}.tmp" 2>/dev/null || true
+import json, urllib.request
+try:
+    req = urllib.request.Request("https://wttr.in/?format=j1", headers={"User-Agent": "OurosWaybar/1.0"})
+    with urllib.request.urlopen(req, timeout=3.5) as resp:
+        d = json.loads(resp.read().decode("utf-8", errors="replace"))
+    cur = (d.get("current_condition") or [{}])[0]
+    area = (d.get("nearest_area") or [{}])[0]
+    city = ((area.get("areaName") or [{}])[0]).get("value", "Local")
+    desc = ((cur.get("weatherDesc") or [{}])[0]).get("value", "")
+    tf = cur.get("temp_F", "?")
+    tc = cur.get("temp_C", "?")
+    fl = cur.get("FeelsLikeF", "?")
+    hum = cur.get("humidity", "?")
+    wnd = cur.get("windspeedMiles", "?")
+    dl = desc.lower()
+    if "rain" in dl or "drizzle" in dl or "shower" in dl:
+        icon = "󰖗"
+    elif "snow" in dl or "sleet" in dl:
+        icon = "󰖘"
+    elif "thunder" in dl or "storm" in dl:
+        icon = "󰙾"
+    elif "cloud" in dl or "overcast" in dl:
+        icon = "󰖐"
+    elif "fog" in dl or "mist" in dl:
+        icon = "󰖑"
+    else:
+        icon = "󰖙"
+    out = {
+        "text": f"{icon} {tf}°F",
+        "tooltip": f"{city}: {desc}\nTemp: {tf}°F ({tc}°C) · Feels {fl}°F\nHumidity: {hum}% · Wind: {wnd} mph",
+        "class": "available",
+    }
+except Exception:
+    out = {"text": "", "tooltip": "Weather unavailable", "class": "unavailable"}
+print(json.dumps(out))
+PY
+
+if [[ -s "${CACHE}.tmp" ]]; then
+  mv -f "${CACHE}.tmp" "$CACHE"
+  cat "$CACHE"
+else
+  rm -f "${CACHE}.tmp"
+  echo '{"text":"","tooltip":"Weather unavailable","class":"unavailable"}'
+fi

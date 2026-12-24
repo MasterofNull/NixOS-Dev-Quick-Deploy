@@ -1,0 +1,179 @@
+{
+  "plan": {
+    "id": "public-factory-domain-packs",
+    "title": "Public & Community Factory Domain Packs (Open Reciprocity & Games-as-Security)",
+    "prd_ref": ".agent/PROJECT-PUBLIC-FACTORY-DOMAIN-PACKS-PRD.md",
+    "owner": "hyperd",
+    "goal": "Package our proven 20-layer AQ-OS factory into composable Open Factory Spec domain packs (portable core, exploit-closure reciprocity, kernel hardening, zero-stale upgrades, secure web/network infra, games-as-security arenas, and shared defensive commons) so friends and the public can outpace automated exploitation.",
+    "success_criteria": [
+      "Portable core factory kit runs cleanly on non-NixOS Linux/macOS and NixOS via Open Factory Spec",
+      "Exploit-closure reciprocity loop generates verified PoC regression tests, local Nix overlays, and owner-reviewed upstream PR/disclosure bundles",
+      "Kernel, web/network, and upgrade domain packs pass isolated nixosTest/schemathesis/OPA/Gatus verification",
+      "Red-vs-blue cyber-range arenas run strictly air-gapped and emit reusable Semgrep/OPA/benchmark rules into the shared defensive commons"
+    ]
+  },
+  "phases": [
+    {
+      "id": "foundation-packs",
+      "name": "Phase 1 — Portable Kit & Exploit-Closure Reciprocity",
+      "goal": "Extract portable core kit and wire inward/outward exploit-closure reciprocity",
+      "order": 1
+    },
+    {
+      "id": "infra-kernel-packs",
+      "name": "Phase 2 — Kernel, Upgrades & Web/Network Infra Packs",
+      "goal": "Deliver kernel hardening, zero-stale upgrades, and secure-by-default web/network packs",
+      "order": 2
+    },
+    {
+      "id": "arena-commons",
+      "name": "Phase 3 — Games as Security & Shared Defensive Commons",
+      "goal": "Launch air-gapped red-vs-blue arenas, netcode hardening, and MIT/Apache defensive rule commons",
+      "order": 3
+    }
+  ],
+  "items": [
+    {
+      "id": "dp1-portable-core-kit",
+      "name": "DP1 — Portable Core Factory Kit (factory-pack-core)",
+      "phase": "foundation-packs",
+      "kind": "slice",
+      "goal": "Package factory.yaml, crates/contract-validator, contracts/*.json, pi.dev minimal worker extensions, and Semgrep/OPA rulepacks as a portable kit for macOS/Linux/NixOS.",
+      "validation_goal": "Clean-room smoke test installs and runs deterministic Tier-0 + contract validation on a non-NixOS container and on NixOS.",
+      "deps": [],
+      "detection": {
+        "wired_caller": {"file": "scripts/ai/aq-factory", "pattern": "cmd_validate_pack"},
+        "tests": ["scripts/testing/test-factory-domain-packs.py", "scripts/testing/test-open-factory-spec-layout.py"]
+      },
+      "acceptance": {
+        "status": "pending",
+        "by": null,
+        "date": null,
+        "note": "Declarative pack schema, DP1 manifest, and aq-factory validate-pack wired; awaiting owner acceptance."
+      }
+    },
+    {
+      "id": "dp2-exploit-closure-reciprocity",
+      "name": "DP2 — Exploit-Closure & Upstream Reciprocity Pack",
+      "phase": "foundation-packs",
+      "kind": "slice",
+      "goal": "Combine sbomnix/vulnix, osv-scanner, Semgrep taint, sandboxed ARTEX, and cargo-fuzz into a closed loop producing PoC regression tests, local Nix overlays, and owner-reviewed upstream PR/disclosure bundles.",
+      "validation_goal": "End-to-end local rehearsal on a synthetic vulnerable dependency produces a verified PoC test, working overlay patch, and propose-not-push owner bundle.",
+      "deps": [
+        "dp1-portable-core-kit"
+      ],
+      "detection": {
+        "blocker_note": "Queued behind DP1 acceptance and Core Factory S5b (isolated ARTEX harness)."
+      },
+      "acceptance": {
+        "status": "pending",
+        "by": null,
+        "date": null,
+        "note": "No acceptance claim in this editorial tracker."
+      }
+    },
+    {
+      "id": "dp3-kernel-os-hardening",
+      "name": "DP3 — Kernel, OS & Low-Level Hardening Pack",
+      "phase": "infra-kernel-packs",
+      "kind": "slice",
+      "goal": "Deliver reusable nixosTest QEMU VM suites with KASAN/UBSAN, on-demand syzkaller hooks, Landlock/AppArmor/seccomp profile generation, diffoscope double-builds, and deploy-rs magic rollback.",
+      "validation_goal": "Isolated nixosTest VM verifies confinement violation rejection and rollback recovery.",
+      "deps": [
+        "dp1-portable-core-kit"
+      ],
+      "detection": {
+        "blocker_note": "Queued behind DP1 acceptance and Core Factory S5/S7."
+      },
+      "acceptance": {
+        "status": "pending",
+        "by": null,
+        "date": null,
+        "note": "No acceptance claim in this editorial tracker."
+      }
+    },
+    {
+      "id": "dp4-zero-stale-upgrades",
+      "name": "DP4 — Zero-Stale Language, Runtime & Dependency Upgrade Pack",
+      "phase": "infra-kernel-packs",
+      "kind": "slice",
+      "goal": "Combine Renovate, nvfetcher/nix-update, automated Release-Notes Diffing, and schemathesis/differential v1-vs-v2 testing into repeatable upgrade workflows.",
+      "validation_goal": "Synthetic dependency bump with a breaking flag change is caught by release-notes diff + differential test before merge.",
+      "deps": [
+        "dp1-portable-core-kit"
+      ],
+      "detection": {
+        "blocker_note": "Queued behind DP1 acceptance and Core Factory S0b."
+      },
+      "acceptance": {
+        "status": "pending",
+        "by": null,
+        "date": null,
+        "note": "No acceptance claim in this editorial tracker."
+      }
+    },
+    {
+      "id": "dp5-web-api-network-infra",
+      "name": "DP5 — Secure-by-Default Web, API & Network Infrastructure Pack",
+      "phase": "infra-kernel-packs",
+      "kind": "slice",
+      "goal": "Bundle declarative nftables + WireGuard/Tailscale templates, OPA/Conftest gates, Gatus, Vector, Playwright E2E, schemathesis API fuzzing, and staging-twin ARTEX checks.",
+      "validation_goal": "Sample web+API service passes OPA, Gatus, schemathesis, Playwright, and staging-twin ARTEX checks in an isolated netns.",
+      "deps": [
+        "dp1-portable-core-kit",
+        "dp2-exploit-closure-reciprocity"
+      ],
+      "detection": {
+        "blocker_note": "Queued behind DP1/DP2."
+      },
+      "acceptance": {
+        "status": "pending",
+        "by": null,
+        "date": null,
+        "note": "No acceptance claim in this editorial tracker."
+      }
+    },
+    {
+      "id": "dp6-games-as-security",
+      "name": "DP6 — Games as Security (Red-vs-Blue Arenas & Netcode Hardening)",
+      "phase": "arena-commons",
+      "kind": "slice",
+      "goal": "Build air-gapped nixosTest/systemd-nspawn red-vs-blue security arenas (emitting Semgrep/OPA/benchmark rules) plus multiplayer/game-engine fuzzing and deterministic simulation templates.",
+      "validation_goal": "One end-to-end air-gapped red-vs-blue scenario runs with zero external egress and produces a schema-valid defensive rule + benchmark fixture.",
+      "deps": [
+        "dp2-exploit-closure-reciprocity",
+        "dp5-web-api-network-infra"
+      ],
+      "detection": {
+        "blocker_note": "Queued behind DP2/DP5."
+      },
+      "acceptance": {
+        "status": "pending",
+        "by": null,
+        "date": null,
+        "note": "No acceptance claim in this editorial tracker."
+      }
+    },
+    {
+      "id": "dp7-shared-defensive-commons",
+      "name": "DP7 — Shared Open Defensive Commons (Rulepacks & Auto-Immunization)",
+      "phase": "arena-commons",
+      "kind": "slice",
+      "goal": "Publish MIT/Apache-licensed anonymized Semgrep taint packs, OPA policies, Nix security overlays, and poisoned-PR benchmarks auto-ingested via nvfetcher/aq-update.",
+      "validation_goal": "Fresh consumer factory ingests a newly published rulepack via aq-update and blocks the corresponding synthetic exploit automatically.",
+      "deps": [
+        "dp2-exploit-closure-reciprocity",
+        "dp6-games-as-security"
+      ],
+      "detection": {
+        "blocker_note": "Queued behind DP2/DP6."
+      },
+      "acceptance": {
+        "status": "pending",
+        "by": null,
+        "date": null,
+        "note": "No acceptance claim in this editorial tracker."
+      }
+    }
+  ]
+}

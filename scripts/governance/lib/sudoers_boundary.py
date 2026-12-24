@@ -150,6 +150,25 @@ def nix_eval(attr: str, raw: bool) -> str:
     return result.stdout
 
 
+def _summarize_problem_kind(problem: str) -> str:
+    """Map a sudoers violation message to a safe static category label."""
+    if problem.startswith("timestamp_timeout"):
+        return "timestamp_timeout"
+    if problem.startswith("no NOPASSWD entries"):
+        return "no_entries"
+    if problem.startswith("NOPASSWD for principal"):
+        return "disallowed_principal"
+    if problem.startswith("not an allowlisted store-path"):
+        return "non_store_command"
+    if problem.startswith("NOPASSWD rule not on the allowlist"):
+        return "unlisted_rule"
+    if problem.startswith("missing dashboard rule"):
+        return "missing_dashboard_rule"
+    if problem.startswith("missing wrapper rule"):
+        return "missing_wrapper_rule"
+    return "policy_violation"
+
+
 def declared() -> int:
     try:
         sudoers = nix_eval("security.sudo.configFile", raw=True)
@@ -159,8 +178,12 @@ def declared() -> int:
         return 1
     problems = check_sudoers(sudoers, boundary["units"], boundary["wrappers"])
     if problems:
-        for p in problems:
-            print(f"[sudo-readiness] FAIL: declared: {p}", file=sys.stderr)
+        kinds = sorted({_summarize_problem_kind(p) for p in problems})
+        print(
+            f"[sudo-readiness] FAIL: declared sudoers boundary violated "
+            f"(count={len(problems)}, categories={','.join(kinds)})",
+            file=sys.stderr,
+        )
         return 1
     n = len(parse_nopasswd(sudoers))
     print(f"[sudo-readiness] PASS: declared sudoers: {n} NOPASSWD rules all on the allowlist (hyperd only); timestamp_timeout=0")

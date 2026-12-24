@@ -21,6 +21,22 @@ import dispatch_evidence as de  # noqa: E402
 from task_config import TaskConfig  # noqa: E402
 
 
+def resolve_preflight_assist_url(
+    *,
+    switchboard_url: str | None = None,
+    litellm_url: str | None = None,
+    check_reachable: bool = True,
+    timeout: float = 0.5,
+) -> str:
+    """Resolve embedded-assist gateway URL (prefers LiteLLM, falls back to switchboard)."""
+    return D.resolve_switchboard_or_litellm_url(
+        switchboard_url=switchboard_url,
+        litellm_url=litellm_url,
+        check_reachable=check_reachable,
+        timeout=timeout,
+    )
+
+
 def _agent_payload(a, cfg, prompt):
     """First aq-agent-loop LLM request: executor system prompt + the full tool
     schema set + task, built by the executor's own functions. Returns
@@ -135,7 +151,7 @@ def _run() -> int:
     if mode in ("direct", "agent"):
         prompt = D._apply_context_assembler(prompt, a.task_id, Path(a.output))
     if mode == "direct":
-        ea = D._embedded_assist_prefetch(prompt, os.environ.get("SWITCHBOARD_URL", "http://127.0.0.1:8085"))
+        ea = D._embedded_assist_prefetch(prompt, resolve_preflight_assist_url())
         if ea:
             prompt = ea + prompt
     if mode == "agent":

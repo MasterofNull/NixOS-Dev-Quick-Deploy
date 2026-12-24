@@ -165,7 +165,7 @@ def load_offbranch_receipt(remote, pr_number, rhead, target_head=None):
         listing = subprocess.run(["git", "ls-remote", remote, f"refs/heads/{RECEIPT_BRANCH}"],
                                  capture_output=True, text=True, timeout=120)
         if listing.returncode != 0:
-            return None, f"cannot reach {RECEIPT_BRANCH} on {remote}: {listing.stderr.strip()[:200]}"
+            return None, f"cannot reach {RECEIPT_BRANCH} on {remote} (exit {listing.returncode})"
         if not listing.stdout.strip():
             return None, None
         tmp = f"refs/aq-receipt-tmp/{os.getpid()}-{uuid.uuid4().hex[:12]}"
@@ -258,11 +258,14 @@ def check(event, receipt_loader, *, remote="origin"):
 
 
 def api_get(url, token, timeout=30):
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "check-review-disposition"}
+    req = urllib.request.Request(
+        url,
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "check-review-disposition"},
+    )
     if token:
-        headers["Authorization"] = f"Bearer {token}"
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
-        return json.load(resp)
+        req.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 
 def _read_live(get, url, repo):
@@ -338,6 +341,12 @@ def evaluate(event, get=None, remote="origin", fetch_head=True):
     return []
 
 
+def _sanitize_error_message(message):
+    text = str(message).replace("\r", " ").replace("\n", " ")
+    text = re.sub(r"(?i)(?:gh[pousr]_[A-Za-z0-9]{20,}|bearer\s+\S+|https?://[^/\s@]+@)", "[REDACTED]", text)
+    return text
+
+
 def main():
     path = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("GITHUB_EVENT_PATH", "")
     if not path:
@@ -348,8 +357,8 @@ def main():
     errors = evaluate(event)
     if errors:
         print("review-disposition FAILED:", file=sys.stderr)
-        for e in errors:
-            print(f"  - {e}", file=sys.stderr)
+        for err in errors:
+            sys.stderr.write(f"  - {_sanitize_error_message(err)}\n")
         print("See .github/pull_request_template.md for the required PR body fields.", file=sys.stderr)
         return 1
     print("review-disposition OK")

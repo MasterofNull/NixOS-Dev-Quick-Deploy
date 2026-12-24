@@ -66,6 +66,13 @@
           "DP-0",
           "parity prd",
           "pi streaming ui"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/services/durable-sweeper.nix",
+          "pattern": "aq-durable-sweeper"
+        },
+        "tests": [
+          "scripts/testing/test-durable-journal.py"
         ]
       },
       "status": "SHIPPED",
@@ -91,6 +98,13 @@
           "DP-1",
           "aq-triage",
           "system 1 triage"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-triage",
+          "pattern": "aq-triage"
+        },
+        "tests": [
+          "scripts/testing/test-aq-triage.py"
         ]
       },
       "status": "SHIPPED",
@@ -116,6 +130,13 @@
           "DP-2",
           "aq-durable",
           "effect sandwich"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-durable",
+          "pattern": "Durable Agent Runtime"
+        },
+        "tests": [
+          "scripts/testing/test-aq-durable.py"
         ]
       },
       "status": "SHIPPED",
@@ -142,6 +163,14 @@
           "DP-3",
           "aq-oncalld",
           "on-call daemon"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-oncalld",
+          "pattern": "aq-oncalld"
+        },
+        "tests": [
+          "scripts/testing/test-aq-oncalld.py",
+          "scripts/testing/test-oncalld-nix-module.py"
         ]
       },
       "status": "SHIPPED",
@@ -168,6 +197,13 @@
           "pi streaming ui",
           "streaming canvas",
           "agent mesh ui"
+        ],
+        "wired_caller": {
+          "file": "dashboard/backend/api/main.py",
+          "pattern": "router"
+        },
+        "tests": [
+          "scripts/testing/test-aq-durable.py"
         ]
       },
       "acceptance": {
@@ -194,6 +230,14 @@
           "DP-5",
           "e2e oncall verification",
           "durable mesh activation"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-oncalld",
+          "pattern": "aq-oncalld"
+        },
+        "tests": [
+          "scripts/testing/test-aq-oncalld.py",
+          "scripts/testing/test-aq-triage.py"
         ]
       },
       "acceptance": {

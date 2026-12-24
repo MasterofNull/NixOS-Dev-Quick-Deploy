@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""ouros-weather-hud — Ouros Gold/Obsidian/Emerald Time, Timezones & Live Weather HUD Popup."""
+from __future__ import annotations
+
+import json
+import threading
+import urllib.request
+from datetime import datetime, timezone
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+try:
+    gi.require_version("GtkLayerShell", "0.1")
+    from gi.repository import GtkLayerShell  # type: ignore  # noqa: E402
+except Exception:
+    GtkLayerShell = None
+
+CSS = b"""
+window {
+  background-color: #0d1012;
+  color: #e8dfc8;
+  border: 1px solid #e0af68;
+  border-radius: 10px;
+}
+.title-lbl { font-size: 16px; font-weight: 700; color: #f6c967; }
+.sub-lbl { font-size: 11px; color: #34d399; letter-spacing: 1px; }
+.clock-big { font-size: 28px; font-weight: 700; color: #f6c967; }
+.temp-big { font-size: 26px; font-weight: 700; color: #34d399; }
+.sec-hdr { font-size: 10px; font-weight: 700; color: #8c7a5b; letter-spacing: 1.5px; margin-top: 6px; }
+.metric-key { font-size: 11px; color: #8b95a5; }
+.metric-val { font-size: 12px; font-weight: 600; color: #e8dfc8; }
+.card-box { background-color: #13181c; border: 1px solid #242c33; border-radius: 8px; padding: 10px 12px; }
+button.action-btn {
+  background-image: none; background-color: #161c21; color: #e8dfc8;
+  border: 1px solid #2b343c; border-radius: 6px; padding: 5px 10px; font-size: 11px; font-weight: 600;
+}
+button.action-btn:hover { border-color: #e0af68; color: #f6c967; }
+"""
+
+
+def _fetch_weather() -> dict:
+    try:
+        req = urllib.request.Request(
+            "https://wttr.in/?format=j1",
+            headers={"User-Agent": "OurosWeatherHUD/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        cur = (data.get("current_condition") or [{}])[0]
+        area = (data.get("nearest_area") or [{}])[0]
+        city = ((area.get("areaName") or [{}])[0]).get("value", "Local")
+        region = ((area.get("region") or [{}])[0]).get("value", "")
+        desc = ((cur.get("weatherDesc") or [{}])[0]).get("value", "Unknown")
+        forecast = []
+        for day in (data.get("weather") or [])[:3]:
+            forecast.append(
+                f"{day.get('date', '')}: {day.get('mintempF', '?')}°F – {day.get('maxtempF', '?')}°F"
+            )
+        return {
+            "ok": True,
+            "location": f"{city}, {region}".strip(", "),
+            "temp_f": cur.get("temp_F", "?"),
+            "temp_c": cur.get("temp_C", "?"),
+            "feels_f": cur.get("FeelsLikeF", "?"),
+            "desc": desc,
+            "humidity": cur.get("humidity", "?"),
+            "wind_mph": cur.get("windspeedMiles", "?"),
+            "wind_dir": cur.get("winddir16Point", ""),
+            "forecast": forecast,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:80]}
+
+
+class OurosWeatherHud(Gtk.Window):
+    def __init__(self) -> None:
+        super().__init__(title="Ouros Time & Weather")
+        self.set_default_size(400, 340)
+        self.set_resizable(False)
+        self.set_keep_above(True)
+        self.set_decorated(False)
+        self.set_position(Gtk.WindowPosition.CENTER)
+
+        prov = Gtk.CssProvider()
+        prov.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+        self.connect("key-press-event", self._on_key)
+        self.connect("focus-out-event", lambda *_: Gtk.main_quit())
+
+        # Anchor directly below the top-center clock/weather bar as a Wayland dropdown
+        if GtkLayerShell is not None and GtkLayerShell.is_supported():
+            GtkLayerShell.init_for_window(self)
+            GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
+            GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.TOP, True)
+            GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, 40)
+            GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.ON_DEMAND)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        root.set_margin_top(14)
+        root.set_margin_bottom(14)
+        root.set_margin_start(16)
+        root.set_margin_end(16)
+        self.add(root)
+
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        title = Gtk.Label(label="◆ OUROS TIME & WEATHER")
+        title.set_xalign(0)
+        title.get_style_context().add_class("title-lbl")
+        hdr.pack_start(title, True, True, 0)
+        btn_close = Gtk.Button(label="✕")
+        btn_close.get_style_context().add_class("action-btn")
+        btn_close.connect("clicked", lambda *_: Gtk.main_quit())
+        hdr.pack_start(btn_close, False, False, 0)
+        root.pack_start(hdr, False, False, 0)
+
+        # Clock Card
+        clk_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        clk_card.get_style_context().add_class("card-box")
+        self.clock_lbl = Gtk.Label(label="--:--:--")
+        self.clock_lbl.set_xalign(0)
+        self.clock_lbl.get_style_context().add_class("clock-big")
+        self.date_lbl = Gtk.Label(label="")
+        self.date_lbl.set_xalign(0)
+        self.date_lbl.get_style_context().add_class("sub-lbl")
+        self.utc_lbl = Gtk.Label(label="")
+        self.utc_lbl.set_xalign(0)
+        self.utc_lbl.get_style_context().add_class("metric-key")
+        clk_card.pack_start(self.clock_lbl, False, False, 0)
+        clk_card.pack_start(self.date_lbl, False, False, 0)
+        clk_card.pack_start(self.utc_lbl, False, False, 0)
+        root.pack_start(clk_card, False, False, 0)
+
+        # Weather Card
+        w_hdr = Gtk.Label(label="LIVE WEATHER")
+        w_hdr.set_xalign(0)
+        w_hdr.get_style_context().add_class("sec-hdr")
+        root.pack_start(w_hdr, False, False, 0)
+
+        w_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        w_card.get_style_context().add_class("card-box")
+        self.w_temp = Gtk.Label(label="Loading...")
+        self.w_temp.set_xalign(0)
+        self.w_temp.get_style_context().add_class("temp-big")
+        self.w_loc = Gtk.Label(label="")
+        self.w_loc.set_xalign(0)
+        self.w_loc.get_style_context().add_class("metric-val")
+        self.w_meta = Gtk.Label(label="")
+        self.w_meta.set_xalign(0)
+        self.w_meta.get_style_context().add_class("metric-key")
+        self.w_fc = Gtk.Label(label="")
+        self.w_fc.set_xalign(0)
+        self.w_fc.get_style_context().add_class("metric-val")
+        w_card.pack_start(self.w_temp, False, False, 0)
+        w_card.pack_start(self.w_loc, False, False, 0)
+        w_card.pack_start(self.w_meta, False, False, 0)
+        w_card.pack_start(self.w_fc, False, False, 0)
+        root.pack_start(w_card, False, False, 0)
+
+        self._tick_clock()
+        GLib.timeout_add_seconds(1, self._tick_clock)
+        threading.Thread(target=self._load_weather, daemon=True).start()
+
+    def _on_key(self, _w, event) -> bool:
+        if event.keyval == Gdk.KEY_Escape:
+            Gtk.main_quit()
+            return True
+        return False
+
+    def _tick_clock(self) -> bool:
+        now = datetime.now().astimezone()
+        utc = datetime.now(timezone.utc)
+        self.clock_lbl.set_text(now.strftime("%I:%M:%S %p"))
+        self.date_lbl.set_text(now.strftime("%A, %B %d, %Y (%Z)"))
+        self.utc_lbl.set_text(f"UTC: {utc.strftime('%Y-%m-%d %H:%M:%S UTC')}  ·  Epoch: {int(utc.timestamp())}")
+        return True
+
+    def _load_weather(self) -> None:
+        info = _fetch_weather()
+        GLib.idle_add(self._apply_weather, info)
+
+    def _apply_weather(self, info: dict) -> bool:
+        if not info.get("ok"):
+            self.w_temp.set_text("Offline")
+            self.w_loc.set_text("Weather feed unreachable")
+            self.w_meta.set_text(info.get("error", ""))
+            return False
+        self.w_temp.set_text(f"{info['temp_f']}°F  ({info['temp_c']}°C)")
+        self.w_loc.set_text(f"{info['location']} — {info['desc']}")
+        self.w_meta.set_text(
+            f"Feels {info['feels_f']}°F  ·  Humidity {info['humidity']}%  ·  Wind {info['wind_mph']} mph {info['wind_dir']}"
+        )
+        self.w_fc.set_text("\n".join(info.get("forecast") or []))
+        return False
+
+
+def main() -> int:
+    win = OurosWeatherHud()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

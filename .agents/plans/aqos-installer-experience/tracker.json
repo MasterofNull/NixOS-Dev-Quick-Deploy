@@ -1,7 +1,7 @@
 {
   "plan": {
     "id": "aqos-installer-experience",
-    "title": "AQ-OS Installer & Quick-Deploy Experience \u2014 golden path",
+    "title": "AQ-OS Installer & Quick-Deploy Experience — golden path",
     "prd_ref": ".agent/AQOS-INSTALLER-EXPERIENCE-PRD-CONSOLIDATED.md",
     "prd_frozen_sha256": "93141736b91c47b45baed6c0069c1c4f0148a0c92d3086a9836d8806402f5093",
     "owner": "hyperd",
@@ -17,37 +17,37 @@
   "phases": [
     {
       "id": "p0",
-      "name": "P0 \u2014 Contract + inventory",
+      "name": "P0 — Contract + inventory",
       "goal": "the SSOT config schema + trusted resolver + mySystem field set + module catalog + deterministic hardware detector",
       "order": 1
     },
     {
       "id": "p1",
-      "name": "P1 \u2014 Golden-path guided flow (non-destructive)",
+      "name": "P1 — Golden-path guided flow (non-destructive)",
       "goal": "the AQ-OS Workstation golden profile + guided TUI over the ACTIVE engine, no disk ops, parity tests green",
       "order": 2
     },
     {
       "id": "p2",
-      "name": "P2 \u2014 Local AI-assist (optional)",
+      "name": "P2 — Local AI-assist (optional)",
       "goal": "untrusted proposal adapter -> resolver -> semantic-diff approve; offline; hardware-fit model tuning",
       "order": 3
     },
     {
       "id": "p3",
-      "name": "P3 \u2014 First-run + rollback + living manual",
+      "name": "P3 — First-run + rollback + living manual",
       "goal": "welcome app, rollback-forward, locally-AI-answered manual",
       "order": 4
     },
     {
       "id": "p4",
-      "name": "P4 \u2014 Hardened bare-metal path",
+      "name": "P4 — Hardened bare-metal path",
       "goal": "disko + resumable mutation journal + recovery media",
       "order": 5
     },
     {
       "id": "p5",
-      "name": "P5 \u2014 Aesthetics, ISO, one-command, library",
+      "name": "P5 — Aesthetics, ISO, one-command, library",
       "goal": "theme layer, bootable ISO, --recommended, expanded/shareable templates",
       "order": 6
     }
@@ -67,7 +67,14 @@
           "define closed P0 plan schema"
         ],
         "test_result": "test-aqos-install-plan-schema.py: 12/12 PASS",
-        "status": "IMPLEMENTED"
+        "status": "IMPLEMENTED",
+        "wired_caller": {
+          "file": "nix/iso/aqos-cosmic-iso.nix",
+          "pattern": "aqos-install-flake"
+        },
+        "tests": [
+          "scripts/testing/test-aqos-install-plan-schema.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -95,7 +102,14 @@
           "add trusted P0 resolver compiler"
         ],
         "test_result": "test-aqos-install-resolver.py: 8/8 PASS",
-        "status": "IMPLEMENTED"
+        "status": "IMPLEMENTED",
+        "wired_caller": {
+          "file": "nix/iso/aqos-cosmic-iso.nix",
+          "pattern": "aqos-install-flake"
+        },
+        "tests": [
+          "scripts/testing/test-aqos-install-resolver.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -120,7 +134,14 @@
           "classify trusted mySystem field set"
         ],
         "notes": "commit e4fb2b79; docstring + field classification in resolver",
-        "status": "IMPLEMENTED"
+        "status": "IMPLEMENTED",
+        "wired_caller": {
+          "file": "nix/iso/aqos-cosmic-iso.nix",
+          "pattern": "aqos-install-flake"
+        },
+        "tests": [
+          "scripts/testing/test-aqos-mysystem-fieldset.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -145,7 +166,14 @@
           "driver-independent hardware detector"
         ],
         "notes": "commit 6bb2e2ba; lib/l1-infra/hardware-detect.sh + detector module",
-        "status": "IMPLEMENTED"
+        "status": "IMPLEMENTED",
+        "wired_caller": {
+          "file": "nixos-quick-deploy.sh",
+          "pattern": "nixos"
+        },
+        "tests": [
+          "scripts/testing/test-quick-deploy-fresh-bootstrap.sh"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -167,8 +195,15 @@
         "commit_match": [
           "module catalog + completeness validator"
         ],
-        "test_result": "test-module-catalog.py: 11/11 PASS (catalog_sha256=c6fb37fbce28\u2026)",
-        "status": "IMPLEMENTED"
+        "test_result": "test-module-catalog.py: 11/11 PASS (catalog_sha256=c6fb37fbce28…)",
+        "status": "IMPLEMENTED",
+        "wired_caller": {
+          "file": "nix/iso/aqos-cosmic-iso.nix",
+          "pattern": "aqos-install-flake"
+        },
+        "tests": [
+          "scripts/testing/test-module-catalog.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -194,7 +229,14 @@
           "versioned AI-fit policy catalog + evaluator"
         ],
         "notes": "commit fd867e97; config/aqos-ai-fit-policy-catalog-v1.json + evaluator",
-        "status": "IMPLEMENTED"
+        "status": "IMPLEMENTED",
+        "wired_caller": {
+          "file": "nix/iso/aqos-cosmic-iso.nix",
+          "pattern": "aqos-install-flake"
+        },
+        "tests": [
+          "scripts/testing/test-ai-fit.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -219,7 +261,14 @@
           "inert P0 execution verifier + closed key-ID/MAC authorization"
         ],
         "notes": "commit 37bf6a10; scripts/ai/lib/aqos_install_verifier.py + MAC validation",
-        "status": "IMPLEMENTED"
+        "status": "IMPLEMENTED",
+        "wired_caller": {
+          "file": "nix/iso/aqos-cosmic-iso.nix",
+          "pattern": "aqos-install-flake"
+        },
+        "tests": [
+          "scripts/testing/test-aqos-install-execution.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -245,7 +294,14 @@
           "AQ-OS Workstation golden profile with optional local AI"
         ],
         "notes": "commit e547101c; nix/modules/profiles/golden profile; VM dogfood build tested (e3782cec)",
-        "status": "IMPLEMENTED"
+        "status": "IMPLEMENTED",
+        "wired_caller": {
+          "file": "nix/iso/aqos-cosmic-iso.nix",
+          "pattern": "aqos-install-flake"
+        },
+        "tests": [
+          "scripts/testing/test-aqos-golden-profile.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -268,10 +324,17 @@
       "editorial_note": "thin layer emitting resolved-plan into the ACTIVE nixos-quick-deploy.sh, never a fork",
       "detection": {
         "commit_match": [
-          "P1 guided install flow \u2014 non-destructive, one-engine"
+          "P1 guided install flow — non-destructive, one-engine"
         ],
         "notes": "commit 2e34f519; scripts/ai/lib/aqos_install_guided_flow.py + TUI",
-        "status": "IMPLEMENTED"
+        "status": "IMPLEMENTED",
+        "wired_caller": {
+          "file": "nix/iso/aqos-cosmic-iso.nix",
+          "pattern": "aqos-install-flake"
+        },
+        "tests": [
+          "scripts/testing/test-aqos-guided-install.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -294,10 +357,17 @@
       "editorial_note": "the 'one engine' proof (codex PRD section 6)",
       "detection": {
         "commit_match": [
-          "P1 adapter parity suite \u2014 one engine"
+          "P1 adapter parity suite — one engine"
         ],
         "test_result": "test-aqos-adapter-parity.py: 5/5 PASS (guided==ai==manual==legacy + REAL guided + REAL ai producer, byte-identical)",
-        "status": "IMPLEMENTED"
+        "status": "IMPLEMENTED",
+        "wired_caller": {
+          "file": "nix/iso/aqos-cosmic-iso.nix",
+          "pattern": "aqos-install-flake"
+        },
+        "tests": [
+          "scripts/testing/test-aqos-adapter-parity.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -322,7 +392,14 @@
           "P2a untrusted AI-proposal schema + fail-closed validator"
         ],
         "notes": "commit 0f320b88; P2a through P2d complete (b13107ab merge); test-aqos-adapter-parity.py validates all 4 layers",
-        "status": "IMPLEMENTED"
+        "status": "IMPLEMENTED",
+        "wired_caller": {
+          "file": "nix/iso/aqos-cosmic-iso.nix",
+          "pattern": "aqos-install-flake"
+        },
+        "tests": [
+          "scripts/testing/test-aqos-ai-proposal.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",

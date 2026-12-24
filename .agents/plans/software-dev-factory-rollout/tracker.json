@@ -29,7 +29,9 @@
         "commit_match": [
           "feat(factory): factory-kit-k1 blockers",
           "factory-kit-k1"
-        ]
+        ],
+        "wired_caller": {"file": "scripts/ai/aq-factory", "pattern": "_resolve_identity"},
+        "tests": ["scripts/testing/test-factory-kit-k1.py"]
       },
       "acceptance": {
         "status": "pending",
@@ -52,7 +54,9 @@
         "commit_match": [
           "feat(factory): K2 kit template dir",
           "factory-kit-k2"
-        ]
+        ],
+        "wired_caller": {"file": "scripts/governance/check-factory-kit-clean.py", "pattern": "def main"},
+        "tests": ["scripts/testing/test-factory-kit-k2.py"]
       },
       "acceptance": {
         "status": "pending",
@@ -75,7 +79,9 @@
         "commit_match": [
           "feat(factory): K3 init and doctor",
           "factory-kit-k3"
-        ]
+        ],
+        "wired_caller": {"file": "scripts/ai/aq-factory", "pattern": "def cmd_init"},
+        "tests": ["scripts/testing/test-factory-kit-k3.py"]
       },
       "acceptance": {
         "status": "pending",
@@ -98,7 +104,9 @@
         "commit_match": [
           "K4 Kit CI wiring",
           "factory-kit-k4"
-        ]
+        ],
+        "wired_caller": {"file": "scripts/ai/lib/factory_gate_install.py", "pattern": "install_bundle"},
+        "tests": ["scripts/testing/test-factory-ci-pack.py"]
       },
       "acceptance": {
         "status": "pending",
@@ -121,7 +129,9 @@
         "commit_match": [
           "feat(factory): K6 retrofit",
           "factory-kit-k6"
-        ]
+        ],
+        "wired_caller": {"file": "scripts/ai/aq-factory", "pattern": "def cmd_retrofit"},
+        "tests": ["scripts/testing/test-factory-kit-k6.py"]
       },
       "acceptance": {
         "status": "pending",
@@ -142,8 +152,11 @@
       ],
       "detection": {
         "commit_match": [
+          "feat\\(factory\\): K7",
           "factory-kit-k7"
-        ]
+        ],
+        "wired_caller": {"file": "scripts/ai/aq-factory", "pattern": "def cmd_retrofit"},
+        "tests": ["scripts/testing/test-factory-kit-k7.py"]
       },
       "acceptance": {
         "status": "pending",
@@ -165,8 +178,11 @@
       ],
       "detection": {
         "commit_match": [
+          "feat\\(factory\\): K8",
           "factory-kit-k8"
-        ]
+        ],
+        "wired_caller": {"file": "scripts/ai/aq-factory", "pattern": "def cmd_update"},
+        "tests": ["scripts/testing/test-factory-kit-k8.py"]
       },
       "acceptance": {
         "status": "pending",
@@ -187,8 +203,11 @@
       ],
       "detection": {
         "commit_match": [
+          "feat\\(factory\\): K9",
           "factory-kit-k9"
-        ]
+        ],
+        "wired_caller": {"file": "scripts/ai/aq-factory", "pattern": "DEFAULT_KIT_ROOT"},
+        "tests": ["scripts/testing/test-factory-kit-k9.py"]
       },
       "acceptance": {
         "status": "pending",
@@ -215,8 +234,11 @@
       ],
       "detection": {
         "commit_match": [
+          "feat\\(factory\\): K10",
           "factory-kit-k10"
-        ]
+        ],
+        "wired_caller": {"file": "scripts/ai/aq-factory", "pattern": "def cmd_worktree"},
+        "tests": ["scripts/testing/test-factory-kit-k10.py"]
       }
     },
     {
@@ -260,8 +282,11 @@
       ],
       "detection": {
         "commit_match": [
+          "K12 layers",
           "factory-kit-k12"
-        ]
+        ],
+        "wired_caller": {"file": "scripts/ai/aq-factory", "pattern": "cmd_validate_pack"},
+        "tests": ["scripts/testing/test-factory-kit-k12.py"]
       }
     }
   ]

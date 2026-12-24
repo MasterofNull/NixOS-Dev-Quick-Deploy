@@ -70,6 +70,7 @@ in {
     # Declarative decoy honey-token vault (clearly marked non-functional decoys)
     systemd.tmpfiles.rules = [
       "d ${cfg.canaryDir} 0750 root root -"
+      "d /var/lib/aq-active-defense 0755 root root -"
       "f ${cfg.canaryDir}/aws_prod_credentials.decoy 0640 root root - [default]\\n# CANARY-DECOY-DO-NOT-USE\\naws_access_key_id = DECOY_CANARY_KEY_000000\\n"
       "f ${cfg.canaryDir}/stripe_live_key.decoy 0640 root root - # CANARY-DECOY-DO-NOT-USE\\nSTRIPE_DECOY_TOKEN=decoy_canary_placeholder_0000\\n"
       "f ${cfg.canaryDir}/env_production.decoy 0640 root root - # CANARY-DECOY-DO-NOT-USE\\nDATABASE_URL=postgres://decoy:canary@127.0.0.1:5432/decoy\\n"
@@ -111,6 +112,40 @@ in {
         CapabilityBoundingSet = "";
         AmbientCapabilities = "";
         MemoryMax = "128M";
+      };
+    };
+
+    # Automated Active Defense Monitor: polls SSH tarpit metrics, auditd
+    # aq_canary_trip events, and CrowdSec bans every 30s; publishes Dashboard
+    # status JSON and auto-pushes alerts to the Attention Queue (aq-alerts).
+    systemd.services.ai-active-defense-monitor = let
+      primaryUser = config.mySystem.primaryUser;
+      repoDir = config.mySystem.mcpServers.repoPath or "/home/${primaryUser}/Documents/NixOS-Dev-Quick-Deploy";
+    in {
+      description = "Active Defense sensor monitor (tarpit + auditd canary + CrowdSec -> aq-alerts & Dashboard)";
+      after = ["ai-ssh-tarpit.service" "auditd.service"];
+      path = [pkgs.audit pkgs.crowdsec pkgs.systemd pkgs.python3];
+      environment = {
+        AQ_REPO_ROOT = repoDir;
+        ATTENTION_QUEUE_DIR = "${repoDir}/.agents/attention";
+        AQ_TARPIT_METRICS_URL = "http://127.0.0.1:${toString cfg.tarpitMetricsPort}/metrics";
+        AQ_CANARY_DIR = cfg.canaryDir;
+        AQ_ACTIVE_DEFENSE_STATE_DIR = "/var/lib/aq-active-defense";
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.python3}/bin/python3 ${../../../scripts/security/aq-active-defense-monitor.py}";
+      };
+    };
+
+    systemd.timers.ai-active-defense-monitor = {
+      description = "Periodic Active Defense monitor (every 30s)";
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnActiveSec = "5s";
+        OnUnitActiveSec = "30s";
+        AccuracySec = "5s";
+        RandomizedDelaySec = lib.mkForce "0s";
       };
     };
   };

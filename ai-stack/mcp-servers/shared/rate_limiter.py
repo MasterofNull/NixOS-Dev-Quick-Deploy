@@ -72,6 +72,15 @@ class SlidingWindowRateLimiter:
             return f"ip:{request.remote}"
         return "unknown"
 
+    @staticmethod
+    def _safe_client_label(client_id: str) -> str:
+        """Return a redacted client classification safe for clear-text logging."""
+        if client_id.startswith("key:"):
+            return "key:[REDACTED]"
+        if client_id.startswith("ip:"):
+            return "ip"
+        return "unknown"
+
     def _get_endpoint_limit(self, path: str) -> int:
         """Get rate limit for specific endpoint."""
         for pattern, limit in self.config.endpoint_limits.items():
@@ -110,8 +119,8 @@ class SlidingWindowRateLimiter:
         if len(minute_window) >= burst_limit:
             retry_after = int(60 - (now - minute_window[0])) + 1
             logger.warning(
-                "rate_limit_exceeded client_id=%s path=%s current=%s limit=%s",
-                client_id,
+                "rate_limit_exceeded client_type=%s path=%s current=%s limit=%s",
+                self._safe_client_label(client_id),
                 path,
                 len(minute_window),
                 burst_limit,
@@ -126,8 +135,8 @@ class SlidingWindowRateLimiter:
         if len(hour_window) >= self.config.default_rph:
             retry_after = int(3600 - (now - hour_window[0])) + 1
             logger.warning(
-                "hourly_rate_limit_exceeded client_id=%s path=%s current=%s limit=%s",
-                client_id,
+                "hourly_rate_limit_exceeded client_type=%s path=%s current=%s limit=%s",
+                self._safe_client_label(client_id),
                 path,
                 len(hour_window),
                 self.config.default_rph,

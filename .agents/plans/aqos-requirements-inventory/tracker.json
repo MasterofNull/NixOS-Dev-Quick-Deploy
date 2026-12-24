@@ -1,10 +1,10 @@
 {
   "plan": {
     "id": "aqos-requirements-inventory",
-    "title": "AQ-OS Requirements \u2014 honest program-level completion (owner review required)",
+    "title": "AQ-OS Requirements — honest program-level completion (owner review required)",
     "prd_ref": ".agents/plans/UNIFIED-PROGRAM-PLAN.md",
     "owner": "hyperd",
-    "goal": "The program-level requirement map: every Foundation/Product/Track/cross-cutting requirement the owner wants, on the honest tier scale. FIRST CUT assembled from the unified plan + 43 PRDs \u2014 OWNER MUST REVIEW/CORRECT; the orchestrator does not decide what is 'done'.",
+    "goal": "The program-level requirement map: every Foundation/Product/Track/cross-cutting requirement the owner wants, on the honest tier scale. FIRST CUT assembled from the unified plan + 43 PRDs — OWNER MUST REVIEW/CORRECT; the orchestrator does not decide what is 'done'.",
     "success_criteria": [
       "Every major requirement area accounted for, honestly marked",
       "Nothing reads complete without VALIDATED + owner acceptance",
@@ -53,6 +53,13 @@
         "freeze_record": ".agents/plans/UNIFIED-PROGRAM-PLAN.md",
         "commit_match": [
           "Foundation A"
+        ],
+        "wired_caller": {
+          "file": "scripts/governance/tier0-validation-gate.sh",
+          "pattern": "tier0"
+        },
+        "tests": [
+          "scripts/testing/test-activation-chain.py"
         ]
       },
       "acceptance": {
@@ -78,6 +85,13 @@
           "local-inference L1A",
           "local-inference L2A",
           "Foundation B"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/http_server_impl.py",
+          "pattern": "query"
+        },
+        "tests": [
+          "scripts/testing/test-switchboard-local-runtime-health.py"
         ]
       },
       "acceptance": {
@@ -105,6 +119,13 @@
           "C2-SCI",
           "C6-B",
           "ALA activation"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-confine",
+          "pattern": "aq-confine"
+        },
+        "tests": [
+          "scripts/testing/test-aq-confine.py"
         ]
       },
       "acceptance": {
@@ -130,6 +151,13 @@
           "ACP-P0",
           "ACP-P1 build",
           "ACP-P2 build"
+        ],
+        "wired_caller": {
+          "file": "dashboard/backend/api/main.py",
+          "pattern": "ACP deployment"
+        },
+        "tests": [
+          "scripts/testing/test-approval-request.py"
         ]
       },
       "acceptance": {
@@ -181,7 +209,7 @@
     },
     {
       "id": "req-product-f",
-      "name": "Product F \u2014 one CLI (aq <noun> <verb>) + command center",
+      "name": "Product F — one CLI (aq <noun> <verb>) + command center",
       "phase": "products",
       "kind": "slice",
       "goal": "unified CLI + typed console (Fleet/Runs/Evals/Approvals)",
@@ -192,7 +220,10 @@
       ],
       "editorial_note": "aq CLI switchboard and live PM command center operational",
       "detection": {
-        "command": "scripts/ai/aq"
+        "command": "scripts/ai/aq",
+        "tests": [
+          "scripts/testing/test-aq-capabilities.py"
+        ]
       },
       "priority_lane": "gated-Q6"
     },
@@ -209,13 +240,16 @@
       ],
       "editorial_note": "edgeai CLI and lifecycle management operational",
       "detection": {
-        "command": "scripts/ai/edgeai"
+        "command": "scripts/ai/edgeai",
+        "tests": [
+          "scripts/testing/test-system-capability-catalog.py"
+        ]
       },
       "priority_lane": "queued"
     },
     {
       "id": "req-track-v",
-      "name": "Track V \u2014 Verified Factory (sealed oracles, risk-tiered gates)",
+      "name": "Track V — Verified Factory (sealed oracles, risk-tiered gates)",
       "phase": "tracks",
       "kind": "slice",
       "goal": "report!=record verifier, golden-task bank",
@@ -229,6 +263,13 @@
         "commit_match": [
           "VF-",
           "verified-factory"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aqd",
+          "pattern": "factory-gate"
+        },
+        "tests": [
+          "scripts/testing/test-factory-gate-readiness.py"
         ]
       },
       "acceptance": {
@@ -241,7 +282,7 @@
     },
     {
       "id": "req-track-s",
-      "name": "Track S \u2014 Defensive Security architecture",
+      "name": "Track S — Defensive Security architecture",
       "phase": "tracks",
       "kind": "slice",
       "goal": "S0-A intake truth + defensive security",
@@ -252,6 +293,13 @@
         "freeze_record": "docs/security/SECURITY-REMEDIATION-PROGRAM.md",
         "commit_match": [
           "security"
+        ],
+        "wired_caller": {
+          "file": "scripts/security/aq-bwrap-sandbox",
+          "pattern": "bwrap"
+        },
+        "tests": [
+          "scripts/testing/test-wave4c-security.py"
         ]
       },
       "acceptance": {
@@ -264,7 +312,7 @@
     },
     {
       "id": "req-flat-factory",
-      "name": "Track F \u2014 Flat collaborative factory (F1/F2/F3)",
+      "name": "Track F — Flat collaborative factory (F1/F2/F3)",
       "phase": "tracks",
       "kind": "slice",
       "goal": "intake->fan-out->consensus->A2A->validation",
@@ -278,6 +326,13 @@
         "commit_match": [
           "F2.5",
           "flat collaborative"
+        ],
+        "wired_caller": {
+          "file": "AGENTS.md",
+          "pattern": "COLLABORATIVE STEWARDSHIP"
+        },
+        "tests": [
+          "scripts/testing/test-multi-agent-coordination.py"
         ]
       },
       "acceptance": {
@@ -289,7 +344,7 @@
     },
     {
       "id": "req-herdr",
-      "name": "HERDR \u2014 operator observation surface (H1/H2)",
+      "name": "HERDR — operator observation surface (H1/H2)",
       "phase": "products",
       "kind": "slice",
       "goal": "monitored presentation TUI",
@@ -301,6 +356,13 @@
         "commit_match": [
           "herdr",
           "H2A"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-agent-panel",
+          "pattern": "aq-agent-panel"
+        },
+        "tests": [
+          "scripts/testing/test-herdr-h1-contract.py"
         ]
       },
       "acceptance": {
@@ -325,6 +387,13 @@
         "commit_match": [
           "Rule 1",
           "tier0"
+        ],
+        "wired_caller": {
+          "file": "scripts/governance/tier0-validation-gate.sh",
+          "pattern": "tier0"
+        },
+        "tests": [
+          "scripts/testing/test-tier0-agent-harness-regression-gate.py"
         ]
       },
       "acceptance": {
@@ -349,6 +418,13 @@
         "commit_match": [
           "agent parity",
           "AGENT-PARITY"
+        ],
+        "wired_caller": {
+          "file": "AGENTS.md",
+          "pattern": "AGENT PARITY"
+        },
+        "tests": [
+          "scripts/testing/test-agent-instruction-parity.py"
         ]
       },
       "acceptance": {
@@ -373,6 +449,13 @@
           "live PM dashboard",
           "dashboard parity",
           "aqos-progress-tracker"
+        ],
+        "wired_caller": {
+          "file": "dashboard/backend/api/routes/pm.py",
+          "pattern": "aq-pm-tracker"
+        },
+        "tests": [
+          "scripts/testing/test-dashboard-ai-insights-ui.py"
         ]
       },
       "acceptance": {
@@ -393,7 +476,14 @@
       "deps": [],
       "editorial_note": "Evaluation scope and containment boundaries frozen and accepted",
       "detection": {
-        "freeze_record": "config/refactor-milestones.json"
+        "freeze_record": "config/refactor-milestones.json",
+        "wired_caller": {
+          "file": "nix/iso/aqos-cosmic-iso.nix",
+          "pattern": "aqos-install-flake"
+        },
+        "tests": [
+          "scripts/testing/test-aqos-cosmic-iso-installer.sh"
+        ]
       },
       "acceptance": {
         "status": "accepted",

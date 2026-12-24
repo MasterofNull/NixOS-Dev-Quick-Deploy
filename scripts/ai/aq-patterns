@@ -217,6 +217,11 @@ PYTHON
 }
 
 # Parse arguments
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    usage
+    exit 0
+fi
+
 COMMAND="${1:-extract}"
 shift || true
 

@@ -379,10 +379,11 @@ def audit_adapter(
 
     if result.violations:
         logger.warning(
-            "adapter_audit: REJECTED %s — %d violation(s): %s",
+            "adapter_audit: REJECTED %s — %d violation(s) (hash_verified=%s, format=%s)",
             adapter_path.name,
             len(result.violations),
-            result.violations[:2],
+            result.hash_verified,
+            result.format,
         )
     else:
         logger.info(

@@ -81,17 +81,36 @@ let
       SystemCallErrorNumber = "EPERM";
     };
 
-  # Repo source for pure evaluation: use flakeRepoPath if set, otherwise import
-  # repoPath into Nix store via builtins.path. This allows access to repo files
-  # during pure evaluation without forbidden /home path access.
-  repoSource =
-    if mcp.flakeRepoPath != null
-    then mcp.flakeRepoPath
-    else
-      builtins.path {
-        path = mcp.repoPath;
-        name = "nixos-quick-deploy-repo";
-      };
+  repoRoot = ../../..;
+
+  # Scoped repo source for AI stack / MCP services (Wave 4B):
+  # Uses lib.fileset.toSource so edits to dashboard/, dashboard.html, assets/,
+  # docs/, .agent/, .agents/, research_notes/, etc. do NOT invalidate
+  # ai-mcp-base, ai-aidb, ai-hybrid-coordinator, ai-ralph-wiggum,
+  # ai-drop-daemon, or apparmor.d.
+  repoSource = lib.fileset.toSource {
+    root = repoRoot;
+    # Strip .pyc/.pyo bytecode so Nix epoch mtimes never cause Python to load stale cached bytecode.
+    fileset = lib.fileset.difference
+      (lib.fileset.unions (
+        [
+          (repoRoot + "/ai-stack")
+          (repoRoot + "/config")
+          (repoRoot + "/scripts")
+          (repoRoot + "/lib")
+        ]
+        ++ lib.optional (builtins.pathExists (repoRoot + "/contracts")) (repoRoot + "/contracts")
+      ))
+      (lib.fileset.fileFilter (f: f.hasExt "pyc" || f.hasExt "pyo") repoRoot);
+  };
+
+  workflowHandlersSrc = lib.fileset.toSource {
+    root = repoRoot;
+    fileset = lib.fileset.unions [
+      (repoRoot + "/ai-stack/workflows")
+      (repoRoot + "/ai-stack/mcp-servers/hybrid-coordinator/yaml_workflow_handlers.py")
+    ];
+  };
 
   ownerAcceptanceAllowlistSource =
     builtins.readFile
@@ -113,7 +132,7 @@ let
   # derivation ensures the code comes from /nix/store, not the mutable repo.
   workflowHandlersPkg =
     pkgs.runCommand "yaml-workflow-handlers" {
-      src = repoSource;
+      src = workflowHandlersSrc;
     } ''
       sp="${pkgs.python3.sitePackages}"
       mkdir -p "$out/$sp/workflows"
@@ -914,7 +933,7 @@ in {
     (lib.mkIf (active && mcp.postgres.enable) {
       services.postgresql = {
         enable = lib.mkDefault true;
-        extensions = ps: [pkgs.postgresql.pkgs.pgvector];
+        extensions = ps: [ps.pgvector];
         ensureDatabases = [mcp.postgres.database];
         ensureUsers = [
           {
@@ -2037,6 +2056,10 @@ in {
             ];
             Restart = "always";
             RestartSec = "10s";
+            ReadWritePaths = [
+              "${mcp.repoPath}/.agents/telemetry"
+              "${mcp.repoPath}/.agents/attention"
+            ];
             Environment = [
               "REPO_ROOT=${mcp.repoPath}"
               "OWNER_ACCEPTANCE_ALLOWLIST_PATH=${ownerAcceptanceAllowlist}"
@@ -2226,9 +2249,9 @@ in {
       systemd.services.ai-auto-remediate = {
         description = "AI stack autonomous remediation loop";
         restartIfChanged = false;
-        # aq-qa phase 0 runs checks with the PATH python3, which needs the CLI
-        # package set (cryptography), bwrap and git, all required by 0.10.44.
-        path = with pkgs; [bash bubblewrap coreutils curl git gnugrep convergePython];
+        # aq-qa phase 0 runs checks with the PATH python3 (cryptography), bwrap, git,
+        # psql (0.2.4), and redis-cli (0.2.5).
+        path = with pkgs; [bash bubblewrap coreutils curl git gnugrep postgresql redis convergePython];
         serviceConfig =
           commonServiceConfig
           // {
@@ -2240,6 +2263,14 @@ in {
               "${toString repoSource}/scripts/automation/auto-remediate.sh"
             ];
             Environment = ["REPO_ROOT=${mcp.repoPath}"];
+            # Allow 0.10.29 state-authority snapshot publish and attention queue updates
+            # under ProtectHome=read-only.
+            ReadWritePaths =
+              serviceWritablePaths
+              ++ [
+                "${mcp.repoPath}/.agents/governance"
+                "${mcp.repoPath}/.agents/attention"
+              ];
           };
       };
 
@@ -2355,18 +2386,18 @@ in {
         wants = ["network-online.target" "ai-hybrid-coordinator.service"];
         serviceConfig = {
           Type = "oneshot";
-          User = "hyperd"; # needs ~/.continue/sessions access
+          User = svcUser; # needs ~/.continue/sessions access
           Group = aiGroup;
-          WorkingDirectory = "/home/hyperd";
+          WorkingDirectory = config.users.users.${svcUser}.home;
           ExecStart = lib.escapeShellArgs [
             "${pkgs.bash}/bin/bash"
             "${toString repoSource}/scripts/ai/aq-crystallize"
             "--session-dir"
-            "/home/hyperd/.continue/sessions"
+            "${config.users.users.${svcUser}.home}/.continue/sessions"
             "--session-dir"
-            "/home/hyperd/.claude/projects"
+            "${config.users.users.${svcUser}.home}/.claude/projects"
             "--session-dir"
-            "/home/hyperd/.codex/sessions"
+            "${config.users.users.${svcUser}.home}/.codex/sessions"
             "--since-hours"
             "25" # process sessions from last 25h (overlap buffer)
             "--max-sessions"
@@ -2982,6 +3013,9 @@ in {
             # exact file contains no values, hashes, paths, or key material.
             /run/aqos-security/ r,
             /run/aqos-security/credential-status.json r,
+            # Active Defense sensor snapshot (read-only; ai-active-defense-monitor is the single writer).
+            /var/lib/aq-active-defense/ r,
+            /var/lib/aq-active-defense/status.json r,
             # PRSI approval inbox view (read-only; prsi-orchestrator is the single writer).
             ${mutableOptimizerDir}/prsi/ r,
             ${mutableOptimizerDir}/prsi/{action-queue,approval-inbox,runtime-state}.json r,
@@ -3113,13 +3147,13 @@ in {
             # journalctl — dashboard reads journal logs via subprocess exec
             /nix/store/**/bin/journalctl ix,
             # Dashboard keyword signals
-            /home/hyperd/.local/share/nixos-system-dashboard/** r,
+            ${config.users.users.${svcUser}.home}/.local/share/nixos-system-dashboard/** r,
             # Durable sweeper health (written by aq-durable-sweeper)
-            /home/hyperd/.local/share/aq-durable-agent/sweeper-state.json r,
+            ${config.users.users.${svcUser}.home}/.local/share/aq-durable-agent/sweeper-state.json r,
             /var/lib/aq-durable-agent/sweeper-state.json r,
             # Dashboard consensus/planning cache
-            /home/hyperd/.cache/ai-harness/ r,
-            /home/hyperd/.cache/ai-harness/** r,
+            ${config.users.users.${svcUser}.home}/.cache/ai-harness/ r,
+            ${config.users.users.${svcUser}.home}/.cache/ai-harness/** r,
             # auto-added by apparmor-fix-agent 2026-06-07
             /proc/@{pids}/stat r,  # /proc/<pid> → @{pids}
             # auto-added by apparmor-fix-agent 2026-06-12

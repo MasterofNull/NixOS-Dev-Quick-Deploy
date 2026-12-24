@@ -1,10 +1,10 @@
 {
   "plan": {
     "id": "aqos-tools-inventory",
-    "title": "AQ-OS Tools \u2014 honest integration/validation inventory",
+    "title": "AQ-OS Tools — honest integration/validation inventory",
     "prd_ref": "AGENTS.md",
     "owner": "hyperd",
-    "goal": "Every imported/built tool the AQ-OS refactor depends on, on the honest tier scale \u2014 DEFINED (referenced) -> INTEGRATED (installed/on PATH + wired) -> VALIDATED (a real call works) -> ACCEPTED (owner signed off). PRESENT proves installed, not that it's wired or works.",
+    "goal": "Every imported/built tool the AQ-OS refactor depends on, on the honest tier scale — DEFINED (referenced) -> INTEGRATED (installed/on PATH + wired) -> VALIDATED (a real call works) -> ACCEPTED (owner signed off). PRESENT proves installed, not that it's wired or works.",
     "success_criteria": [
       "Every tool either present + validated, or honestly marked MISSING/unvalidated",
       "Context-compression toolchain (rtk/headroom/lean-ctx), delegation lanes, MCP servers, osint tools all accounted for",
@@ -46,25 +46,6 @@
   ],
   "items": [
     {
-      "id": "tool-rtk",
-      "name": "RTK (Rust Token Killer \u2014 CLI output compression)",
-      "phase": "compress",
-      "kind": "slice",
-      "goal": "60-90% token savings via hook rewrite",
-      "validation_goal": "`rtk gain` reports savings; hook rewrites live commands",
-      "deps": [],
-      "editorial_note": "PRESENT on PATH + validated via `rtk gain` reporting 23.0K tokens saved across 4551 commands.",
-      "detection": {
-        "command": "rtk"
-      },
-      "acceptance": {
-        "status": "accepted",
-        "by": "hyperd",
-        "date": "2026-10-07",
-        "note": "rtk verified operational and tracking token savings"
-      }
-    },
-    {
       "id": "tool-headroom",
       "name": "headroom (payload compression proxy)",
       "phase": "compress",
@@ -74,7 +55,10 @@
       "deps": [],
       "editorial_note": "CLI proxy wrapper integrated in `scripts/ai/headroom`; verified via `headroom --version`.",
       "detection": {
-        "command": "scripts/ai/headroom"
+        "command": "scripts/ai/headroom",
+        "tests": [
+          "scripts/testing/test-system-capability-catalog.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -93,7 +77,10 @@
       "deps": [],
       "editorial_note": "PRESENT on PATH; verified `lean-ctx 3.3.7` + active MCP context runtime.",
       "detection": {
-        "command": "lean-ctx"
+        "command": "lean-ctx",
+        "tests": [
+          "scripts/testing/test-lean-ctx-shell-security.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -112,7 +99,10 @@
       "deps": [],
       "editorial_note": "PRESENT and verified in `scripts/ai/delegate-to-local`; local Qwen inference lane validated.",
       "detection": {
-        "command": "scripts/ai/delegate-to-local"
+        "command": "scripts/ai/delegate-to-local",
+        "tests": [
+          "scripts/testing/test-aq-delegate-lanes.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -131,32 +121,16 @@
       "deps": [],
       "editorial_note": "PRESENT and verified in `scripts/ai/delegate-to-codex`; headless CLI interface validated.",
       "detection": {
-        "command": "scripts/ai/delegate-to-codex"
+        "command": "scripts/ai/delegate-to-codex",
+        "tests": [
+          "scripts/testing/test-aq-delegate-lanes.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
         "by": "hyperd",
         "date": "2026-10-07",
         "note": "delegate-to-codex verified"
-      }
-    },
-    {
-      "id": "tool-delegate-antigravity",
-      "name": "delegate-to-antigravity + inbox",
-      "phase": "delegation",
-      "kind": "slice",
-      "goal": "antigravity reviewer lane",
-      "validation_goal": "a wake produces an advisory doc",
-      "deps": [],
-      "editorial_note": "PRESENT and verified via `aq-antigravity-inbox` status/verify; inbox drained and active.",
-      "detection": {
-        "command": "aq-antigravity-inbox"
-      },
-      "acceptance": {
-        "status": "accepted",
-        "by": "hyperd",
-        "date": "2026-10-07",
-        "note": "antigravity inbox verified"
       }
     },
     {
@@ -169,7 +143,10 @@
       "deps": [],
       "editorial_note": "PRESENT and verified in `scripts/ai/aq-loop`; autonomous agent loop validated.",
       "detection": {
-        "command": "scripts/ai/aq-loop"
+        "command": "scripts/ai/aq-loop",
+        "tests": [
+          "scripts/testing/test-aq-loop-review-repair-guard.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -188,7 +165,10 @@
       "deps": [],
       "editorial_note": "PRESENT and verified in `scripts/ai/mcp-hybrid-coordinator` via `mcp-bridge-hybrid.py`; live stdio JSON-RPC initialization and `get_hints` tool verified against coordinator at :8003.",
       "detection": {
-        "command": "scripts/ai/mcp-hybrid-coordinator"
+        "command": "scripts/ai/mcp-hybrid-coordinator",
+        "tests": [
+          "scripts/testing/test-ai-coordinator.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -207,7 +187,10 @@
       "deps": [],
       "editorial_note": "PRESENT and verified in `scripts/ai/mcp-aidb` via `mcp-bridge-hybrid.py`; live stdio JSON-RPC `query_aidb` verified against AIDB at :8002.",
       "detection": {
-        "command": "scripts/ai/mcp-aidb"
+        "command": "scripts/ai/mcp-aidb",
+        "tests": [
+          "scripts/testing/test-agent-mcp-client-projection.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -226,7 +209,10 @@
       "deps": [],
       "editorial_note": "PRESENT and verified in `scripts/ai/mcp-github-server`; stdio JSON-RPC server verified.",
       "detection": {
-        "command": "scripts/ai/mcp-github-server"
+        "command": "scripts/ai/mcp-github-server",
+        "tests": [
+          "scripts/testing/test-agent-mcp-client-projection.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -245,7 +231,10 @@
       "deps": [],
       "editorial_note": "PRESENT on PATH and backed by `ai-stack/mcp-servers/osint-tools/server.py` bbot tool; verified.",
       "detection": {
-        "command": "bbot"
+        "command": "bbot",
+        "tests": [
+          "scripts/testing/test-osint-tools-mcp-contract.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -264,7 +253,10 @@
       "deps": [],
       "editorial_note": "PRESENT via `scripts/ai/maigret` delegating to Sherlock per OSINT MCP contract; tested and verified.",
       "detection": {
-        "command": "scripts/ai/maigret"
+        "command": "scripts/ai/maigret",
+        "tests": [
+          "scripts/testing/test-osint-tools-mcp-contract.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -283,7 +275,10 @@
       "deps": [],
       "editorial_note": "PRESENT via `scripts/ai/mosaic` behavioral intelligence wrapper; tested and verified.",
       "detection": {
-        "command": "scripts/ai/mosaic"
+        "command": "scripts/ai/mosaic",
+        "tests": [
+          "scripts/testing/test-osint-research-ingest.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -302,7 +297,10 @@
       "deps": [],
       "editorial_note": "PRESENT and verified in `scripts/ai/aq-pm-tracker`; validated against ground truth.",
       "detection": {
-        "command": "scripts/ai/aq-pm-tracker"
+        "command": "scripts/ai/aq-pm-tracker",
+        "tests": [
+          "scripts/testing/test-pm-tracker-activation-cap.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -321,7 +319,10 @@
       "deps": [],
       "editorial_note": "PRESENT and verified in `scripts/ai/aq-event`; append-only event stream tail validated.",
       "detection": {
-        "command": "scripts/ai/aq-event"
+        "command": "scripts/ai/aq-event",
+        "tests": [
+          "scripts/testing/test-agent-run-event-envelope.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",

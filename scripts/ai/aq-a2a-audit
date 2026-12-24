@@ -125,8 +125,8 @@ def _fmt_row(r: dict) -> str:
     dec = _decision(r)
     mark = {"BLOCK": "⛔", "WARN": "⚠️ ", "FLAGGED": "🔒", "ALLOW": "✓ ", "CLEAN": "· "}.get(dec, "? ")
     ts = (r.get("ts", "") or "")[11:19]  # HH:MM:SS
-    find = ",".join(r.get("secret_findings") or [])
-    find = f" [{find}]" if find else ""
+    finding_count = len(r.get("secret_findings") or [])
+    find = f" [findings={finding_count}]" if finding_count else ""
     tid = r.get("task_id", "") or ""
     tid = f" {tid}" if tid else ""
     return f"{mark} {ts} {r.get('direction',''):<8} → {r.get('to',''):<12}{tid} {r.get('summary','')[:88]}{find}"
@@ -178,7 +178,9 @@ def main() -> int:
     print("  by decision:   " + ", ".join(f"{k}={v}" for k, v in summ["by_decision"].items()))
     print("  by agent (to): " + ", ".join(f"{k}={v}" for k, v in summ["by_agent"].items()))
     if summ["secret_findings"]:
-        print("  🔒 secret findings: " + ", ".join(f"{k}={v}" for k, v in summ["secret_findings"].items()))
+        total_matches = sum(int(v) for v in summ["secret_findings"].values())
+        category_count = len(summ["secret_findings"])
+        print(f"  🔒 redacted findings: {total_matches} match(es) across {category_count} category(ies)")
     blocks = summ["by_decision"].get("BLOCK", 0)
     flagged = summ["by_decision"].get("FLAGGED", 0)
     warns = summ["by_decision"].get("WARN", 0)

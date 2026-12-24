@@ -2692,6 +2692,9 @@ class LocalAgentExecutor:
                     pass
 
         _ctrl_cursor = 0  # operator control-channel read cursor (messages consumed)
+        _budget_phase = "ok"
+        _budget_hard_reached = False
+        _budget_signal_disabled = False
         while True:
             # Hard termination bounds — checked FIRST, every iteration, before any LLM
             # call is made. This is the outer backstop (see setup block above): every
@@ -2856,9 +2859,57 @@ class LocalAgentExecutor:
                 else (AGENT_TASK_MAX_TOKENS if tool_call_count > 0 else AGENT_TOOL_CALL_MAX_TOKENS)
             )
             _dogfood_initial_llm_call_pending = False
+            # Athena A3: Dual-threshold loop budget signal (fail-soft, per-call copy).
+            _call_messages = messages
+            if not _budget_signal_disabled:
+                try:
+                    import sys as _bp_sys
+                    _bp_lib = str(Path(__file__).resolve().parents[2] / "scripts" / "ai" / "lib")
+                    if _bp_lib not in _bp_sys.path:
+                        _bp_sys.path.insert(0, _bp_lib)
+                    from context_boundary import (
+                        apply_budget_notice as _apply_budget_notice,
+                        compute_budget_phase as _compute_budget_phase,
+                        load_budget_config as _load_budget_config,
+                    )
+                    _bp_cfg = _load_budget_config()
+                    _bp_ctx_budget = min(
+                        int(_bp_cfg.get("context_budget", 50_000)),
+                        int(os.getenv("LLAMA_MAX_PROMPT_CHARS", "24000")) // 4,
+                    )
+                    _bp_res = _compute_budget_phase(
+                        tool_calls=tool_call_count,
+                        max_tool_calls=_HARD_TOOL_CALL_CEILING,
+                        elapsed_s=time.time() - _loop_start,
+                        wall_budget_s=_HARD_WALL_BUDGET_S,
+                        prompt_tokens=_estimate_prompt_tokens(messages),
+                        context_token_budget=_bp_ctx_budget,
+                        config=_bp_cfg,
+                    )
+                    _new_phase = _bp_res["phase"]
+                    if _new_phase == "hard":
+                        _budget_hard_reached = True
+                    if _new_phase != _budget_phase:
+                        _budget_phase = _new_phase
+                        await self._emit_agent_event(
+                            task.id, "agent_budget_phase",
+                            {
+                                "phase": _new_phase,
+                                "dimensions": _bp_res["dimensions"],
+                                "triggered": _bp_res["triggered"],
+                                "tool_call_count": tool_call_count,
+                                "elapsed_s": round(time.time() - _loop_start, 1),
+                            },
+                            _watchdog_last_activity,
+                        )
+                    if _new_phase in ("soft", "hard"):
+                        _call_messages = _apply_budget_notice(messages, _new_phase, _bp_res["triggered"])
+                except Exception as _bp_err:
+                    logger.warning("budget_phase helper error (disabling for run): %s", _bp_err)
+                    _budget_signal_disabled = True
             try:
                 response, tok = await self._call_llama(
-                    messages,
+                    _call_messages,
                     role=role,
                     max_tokens=call_max_tokens,
                     task_type=task.task_type,
@@ -2899,7 +2950,7 @@ class LocalAgentExecutor:
                     "active_tools": _active_tools,
                 }
                 try:
-                    response, tok = await self._call_llama(messages, **_retry_kwargs)
+                    response, tok = await self._call_llama(_call_messages, **_retry_kwargs)
                 except Exception as _retry_err:
                     if not _is_local_model_loading_error(_retry_err):
                         raise
@@ -3056,6 +3107,7 @@ class LocalAgentExecutor:
                         and not _is_analysis_only_task
                         and _edits_made == 0
                         and not _no_action_intervention_sent
+                        and not _budget_hard_reached
                         and response.strip()
                     ):
                         try:

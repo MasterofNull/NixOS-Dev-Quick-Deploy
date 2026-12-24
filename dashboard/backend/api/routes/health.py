@@ -376,26 +376,56 @@ async def _health_broadcast_loop():
 
 @router.get("/alerts")
 async def get_alerts():
-    """Get current system alerts with full metadata and status."""
+    """Get current system alerts merged with live .agents/attention pending alerts."""
+    hybrid_alerts: List[Dict[str, Any]] = []
+    hybrid_ok = False
     try:
         result = await asyncio.to_thread(_hybrid_request, "/alerts")
-        # Enhance response with dashboard context
-        return {
-            "alerts": result.get("alerts", []),
-            "summary": {
-                "total": len(result.get("alerts", [])),
-                "by_severity": {
-                    "critical": len([a for a in result.get("alerts", []) if a.get("severity") == "critical"]),
-                    "warning": len([a for a in result.get("alerts", []) if a.get("severity") == "warning"]),
-                    "info": len([a for a in result.get("alerts", []) if a.get("severity") == "info"]),
-                },
-                "acknowledged": len([a for a in result.get("alerts", []) if a.get("acknowledged")]),
-            },
-            "timestamp": asyncio.get_event_loop().time(),
-        }
+        hybrid_alerts = list(result.get("alerts") or [])
+        hybrid_ok = True
     except Exception as e:
-        logger.error(f"Failed to get alerts: {e}")
-        raise HTTPException(status_code=502, detail=f"Failed to fetch alerts: {e}")
+        logger.warning(f"Hybrid /alerts unavailable, falling back to attention queue: {e}")
+
+    attention_alerts: List[Dict[str, Any]] = []
+    try:
+        from api.routes.aistack import read_pending_attention_alerts
+        pending, _ = await asyncio.to_thread(read_pending_attention_alerts)
+        seen_ids = {a.get("id") for a in hybrid_alerts if isinstance(a, dict) and a.get("id")}
+        for item in pending:
+            aid = item.get("id")
+            if aid and aid in seen_ids:
+                continue
+            raw_sev = str(item.get("severity") or "medium").lower()
+            norm_sev = "critical" if raw_sev == "critical" else "warning" if raw_sev in ("high", "medium", "warn", "warning") else "info"
+            attention_alerts.append({
+                "id": aid,
+                "severity": norm_sev,
+                "message": item.get("title") or item.get("detail") or "Pending attention alert",
+                "source": item.get("source") or "attention-queue",
+                "status": item.get("status") or "pending",
+                "acknowledged": False,
+                "created_at": item.get("created_at"),
+            })
+    except Exception as exc:
+        logger.debug("Attention queue merge skipped: %s", exc)
+
+    if not hybrid_ok and not attention_alerts:
+        raise HTTPException(status_code=502, detail="Failed to fetch alerts from hybrid coordinator and attention queue")
+
+    alerts = hybrid_alerts + attention_alerts
+    return {
+        "alerts": alerts,
+        "summary": {
+            "total": len(alerts),
+            "by_severity": {
+                "critical": len([a for a in alerts if a.get("severity") == "critical"]),
+                "warning": len([a for a in alerts if a.get("severity") == "warning"]),
+                "info": len([a for a in alerts if a.get("severity") == "info"]),
+            },
+            "acknowledged": len([a for a in alerts if a.get("acknowledged")]),
+        },
+        "timestamp": asyncio.get_event_loop().time(),
+    }
 
 
 @router.get("/alerts/history")

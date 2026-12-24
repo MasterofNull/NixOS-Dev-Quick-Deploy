@@ -286,10 +286,11 @@ def inbox_cli(argv: list, approve_alert, resolve_actor) -> int:
             label = argv[i + 1][:64]
             del argv[i:i + 2]
         if not argv or argv[0] in ("-h", "--help"):
+            is_help = bool(argv) and argv[0] in ("-h", "--help")
             print("Usage: aq-approve [--actor LABEL] <alert-id>\n"
                   "       aq-approve [list] [--json|--summary]\n"
                   "       aq-approve approve|deny|dismiss N [N...] --tag TAG [--door chat|terminal|dashboard] [--note TEXT]")
-            return 1
+            return 0 if is_help else 1
         return approve_alert(argv[0], resolve_actor(label))
 
     ap = argparse.ArgumentParser(prog="aq-approve")

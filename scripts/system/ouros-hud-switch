@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# ouros-hud-switch — 1-command switcher between Quickshell, Waybar, and stock COSMIC top HUD.
+set -euo pipefail
+
+COSMIC_PANEL_ENTRIES="${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicPanel/v1/entries"
+
+usage() {
+  cat <<'EOF'
+Usage: ouros-hud-switch <quickshell|waybar|cosmic|status>
+
+Switch the active Ouros top desktop HUD bar cleanly in one command:
+  quickshell   Activate native QML Quickshell HUD (stops Waybar, keeps COSMIC Dock only)
+  waybar       Activate Waybar fallback HUD (stops Quickshell, keeps COSMIC Dock only)
+  cosmic       Restore stock COSMIC top Panel (stops Quickshell and Waybar)
+  status       Show current HUD service and COSMIC Panel state
+  -h, --help   Show this help and exit
+EOF
+}
+
+_set_cosmic_entries() {
+  local mode="$1"
+  mkdir -p "$(dirname "$COSMIC_PANEL_ENTRIES")"
+  if [[ "$mode" == "panel+dock" ]]; then
+    cat > "$COSMIC_PANEL_ENTRIES" <<'RON'
+[
+    "Panel",
+    "Dock",
+]
+RON
+  else
+    cat > "$COSMIC_PANEL_ENTRIES" <<'RON'
+[
+    "Dock",
+]
+RON
+  fi
+}
+
+_unit_state() {
+  local unit="$1"
+  local active enabled
+  active="$(systemctl --user is-active "$unit" 2>/dev/null || true)"
+  enabled="$(systemctl --user is-enabled "$unit" 2>/dev/null || true)"
+  printf '%s (enabled=%s)' "${active:-inactive}" "${enabled:-disabled}"
+}
+
+cmd="${1:-status}"
+case "$cmd" in
+  -h|--help|help)
+    usage
+    exit 0
+    ;;
+  quickshell)
+    systemctl --user stop ouros-waybar.service 2>/dev/null || true
+    _set_cosmic_entries "dock-only"
+    systemctl --user reset-failed ouros-quickshell.service 2>/dev/null || true
+    systemctl --user start ouros-quickshell.service
+    echo "✓ Active Ouros HUD: Quickshell (ouros-quickshell.service)"
+    ;;
+  waybar)
+    systemctl --user stop ouros-quickshell.service 2>/dev/null || true
+    _set_cosmic_entries "dock-only"
+    systemctl --user reset-failed ouros-waybar.service 2>/dev/null || true
+    systemctl --user start ouros-waybar.service
+    echo "✓ Active Ouros HUD: Waybar fallback (ouros-waybar.service)"
+    ;;
+  cosmic)
+    systemctl --user stop ouros-quickshell.service 2>/dev/null || true
+    systemctl --user stop ouros-waybar.service 2>/dev/null || true
+    _set_cosmic_entries "panel+dock"
+    echo "✓ Active Ouros HUD: Stock COSMIC top Panel restored"
+    ;;
+  status)
+    echo "Ouros HUD Status:"
+    echo "  ouros-quickshell.service : $(_unit_state ouros-quickshell.service)"
+    echo "  ouros-waybar.service     : $(_unit_state ouros-waybar.service)"
+    if [[ -f "$COSMIC_PANEL_ENTRIES" ]] && grep -q '"Panel"' "$COSMIC_PANEL_ENTRIES" 2>/dev/null; then
+      echo "  COSMIC Panel entries     : Panel + Dock"
+    else
+      echo "  COSMIC Panel entries     : Dock only"
+    fi
+    ;;
+  *)
+    echo "Unknown HUD target: $cmd" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

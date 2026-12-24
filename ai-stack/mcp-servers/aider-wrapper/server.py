@@ -246,6 +246,25 @@ def _resolve_allowed_workspace(workspace: str) -> tuple[str | None, bool]:
     return None, False
 
 
+def _extract_dotted_path_prefix(token: str) -> str:
+    """Return longest prefix ending in '.<ext>' in O(N) time without regex backtracking."""
+    ext_len = 0
+    end = len(token)
+    for idx in range(len(token) - 1, -1, -1):
+        ch = token[idx]
+        if ch == ".":
+            if ext_len > 0:
+                return token[:end]
+            end = idx
+            ext_len = 0
+        elif ch.isalnum() or ch == "_":
+            ext_len += 1
+        else:
+            end = idx
+            ext_len = 0
+    return ""
+
+
 def _derive_effective_files(workspace: Path, prompt: str, files: List[str], max_files: int) -> List[str]:
     """Use declared files first, then infer file paths from prompt mentions."""
     existing: List[str] = []
@@ -262,8 +281,17 @@ def _derive_effective_files(workspace: Path, prompt: str, files: List[str], max_
         return existing[:max_files]
 
     text = prompt or ""
-    path_pattern = r"(?:`([^`]+)`|([A-Za-z0-9._/-]+\.[A-Za-z0-9_]+))"
-    matches = re.findall(path_pattern, text)
+    # Tokenize in linear time, then extract the rightmost dotted extension prefix
+    # in O(N) without `[class]*\.[class]+` polynomial regex backtracking.
+    path_pattern = r"`([^`]+)`|([A-Za-z0-9._/-]+)"
+    matches = []
+    for quoted, token in re.findall(path_pattern, text):
+        if quoted:
+            matches.append((quoted, ""))
+            continue
+        ext_prefix = _extract_dotted_path_prefix(token)
+        if ext_prefix:
+            matches.append(("", ext_prefix))
     for m in matches:
         raw = (m[0] or m[1] or "").strip()
         if not raw:

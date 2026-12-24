@@ -9,6 +9,7 @@
   archive  move resolved incidents to a timestamped runtime archive
   convene  probe: ask the next dispatch run for one tiny real expert round (proves the unit sandbox); result in `status`
   sweep    observation-only ingest of persistent signals into the ledger (unknown != healthy)
+  synthesize-guard  generate a deterministic regression guard (semgrep/rego/tier0) from a failure signature or incident
 """
 from __future__ import annotations
 try:  # aq-usage-hook
@@ -21,6 +22,7 @@ except Exception:
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -30,6 +32,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "ai" / "lib"))
 
 PENDING_ALERT_HOURS = 24
+AUTO_ARCHIVE_RESOLVED_THRESHOLD = 150
+AUTO_ARCHIVE_TOTAL_THRESHOLD = 850
 
 
 def _queue_path() -> Path:
@@ -104,9 +108,35 @@ def compute_status(queue, incidents, now=None) -> dict:
     }
 
 
+def _maybe_auto_archive(dry_run: bool = False) -> dict | None:
+    """Auto-archive resolved incidents before hitting the 1000-incident ledger cap."""
+    data, err = _load(_incidents_path())
+    if err or not isinstance(data, dict):
+        return None
+    incidents = data.get("incidents")
+    if not isinstance(incidents, dict):
+        return None
+    total = len(incidents)
+    resolved = sum(1 for item in incidents.values() if isinstance(item, dict) and item.get("status") == "resolved")
+    if resolved < AUTO_ARCHIVE_RESOLVED_THRESHOLD and total < AUTO_ARCHIVE_TOTAL_THRESHOLD:
+        return None
+    if resolved == 0:
+        return None
+    import rsi_lifecycle
+    result = rsi_lifecycle.archive(0, all_resolved=True, dry_run=dry_run)
+    verb = "would auto-archive" if dry_run else "auto-archived"
+    print(
+        f"aq-rsi auto-archive: {verb} {result['archived_count']} resolved incidents "
+        f"(total={total}, resolved={resolved})",
+        file=sys.stderr,
+    )
+    return result
+
+
 def cmd_report(args) -> int:
     # Telemetry mirroring must never reach the network from an on-demand report.
     os.environ.pop("REDIS_URL", None)
+    _maybe_auto_archive(dry_run=False)
     import rsi_lifecycle
     try:
         incident = rsi_lifecycle.failure(
@@ -246,8 +276,301 @@ def cmd_convene(args) -> int:
 
 
 def cmd_sweep(args) -> int:
+    _maybe_auto_archive(dry_run=args.dry_run)
     import rsi_sweep
     return rsi_sweep.run(dry_run=args.dry_run, as_json=args.json)
+
+
+_GUARD_CLASSES = {
+    "path-injection": {
+        "rule_id": "ouros.py.path-injection",
+        "languages": ["python"],
+        "severity": "ERROR",
+        "why": "Uncontained filesystem path passed to file I/O enables directory traversal",
+        "fix": "Resolve target via Path(base, name).resolve() and assert .is_relative_to(base.resolve())",
+        "semgrep_patterns": (
+            "      - pattern-either:\n"
+            "          - pattern: open($PATH, ...)\n"
+            "          - pattern: pathlib.Path($PATH).read_text(...)\n"
+            "          - pattern: pathlib.Path($PATH).write_text(...)\n"
+            "      - pattern-not: open(\"...\", ...)\n"
+        ),
+        "regex": r"\bopen\(\s*(?![\"'])\w+",
+        "rego_field": "containment_verified",
+        "rego_why": "Uncontained path access detected",
+        "test_bad": "def handle_file(request):\n    return open(request.query['p']).read()\n",
+        "test_good": "def handle_file(request, base):\n    p = (base / request.query['p']).resolve()\n    assert p.is_relative_to(base.resolve())\n",
+    },
+    "erofs-readwritepaths": {
+        "rule_id": "ouros.nix.erofs-readwritepaths",
+        "languages": ["generic"],
+        "severity": "ERROR",
+        "why": "ReadWritePaths missing or ProtectSystem=strict causes EROFS on state writes",
+        "fix": "Declare StateDirectory or ReadWritePaths + tmpfiles/activationScripts in NixOS module",
+        "semgrep_patterns": (
+            "      - pattern: ProtectSystem = \"strict\"\n"
+            "      - pattern-not-inside: |\n"
+            "          ProtectSystem = \"strict\";\n"
+            "          ...\n"
+            "          ReadWritePaths = [ ... ];\n"
+        ),
+        "regex": r"ProtectSystem\s*=\s*\"strict\"",
+        "rego_field": "read_write_paths_declared",
+        "rego_why": "Service enables ProtectSystem=strict without declared writable state path",
+        "test_bad": 'serviceConfig = { ProtectSystem = "strict"; };\n',
+        "test_good": 'serviceConfig = { ProtectSystem = "strict"; ReadWritePaths = [ "/var/lib/svc" ]; };\n',
+    },
+    "clear-text-logging": {
+        "rule_id": "ouros.py.clear-text-logging",
+        "languages": ["python"],
+        "severity": "ERROR",
+        "why": "Sensitive credential/token logged in cleartext",
+        "fix": "Redact secrets before logging or log only a non-sensitive identifier/hash prefix",
+        "semgrep_patterns": (
+            "      - pattern-either:\n"
+            "          - pattern: logger.$METHOD(..., $SECRET, ...)\n"
+            "          - pattern: logging.$METHOD(..., $SECRET, ...)\n"
+            "      - metavariable-regex:\n"
+            "          metavariable: $SECRET\n"
+            "          regex: (?i).*(token|secret|password|api_key).*\n"
+        ),
+        "regex": r"(?:logger|logging)\.\w+\([^)]*(?:token|secret|password|api_key)",
+        "rego_field": "secrets_redacted",
+        "rego_why": "Clear-text secret logging detected without redaction",
+        "test_bad": "logger.info('auth token=%s', api_key)\n",
+        "test_good": "logger.info('auth token=[REDACTED]')\n",
+    },
+    "duplicate-dbus-portal": {
+        "rule_id": "ouros.nix.duplicate-dbus-portal",
+        "languages": ["generic"],
+        "severity": "ERROR",
+        "why": "Duplicate xdg-desktop-portal backend registration causes D-Bus activation races",
+        "fix": "Declare each xdg.portal.extraPortals backend once and pin xdg.portal.config.common.default",
+        "semgrep_patterns": (
+            "      - pattern: xdg.portal.extraPortals = [ ... $P ... $P ... ];\n"
+        ),
+        "regex": r"xdg\.portal\.extraPortals\s*=",
+        "rego_field": "unique_dbus_portals",
+        "rego_why": "Duplicate xdg-desktop-portal backend configured",
+        "test_bad": "xdg.portal.extraPortals = [ pkgs.xdg-desktop-portal-gtk pkgs.xdg-desktop-portal-gtk ];\n",
+        "test_good": "xdg.portal.extraPortals = [ pkgs.xdg-desktop-portal-gtk ];\n",
+    },
+    "consumer-sync": {
+        "rule_id": "ouros.governance.consumer-sync",
+        "languages": ["generic"],
+        "severity": "ERROR",
+        "why": "Producer contract changed without updating downstream consumers in the same slice",
+        "fix": "Update all declared consumers and re-run consumer-sync parity checks",
+        "semgrep_patterns": (
+            "      - pattern-regex: \"(schema_version|contract_version)\\\\s*[:=]\\\\s*[\\\"']v[0-9]+[\\\"']\"\n"
+        ),
+        "regex": r"(?:schema_version|contract_version)\s*[:=]\s*['\"]v\d+['\"]",
+        "rego_field": "consumers_in_sync",
+        "rego_why": "Producer contract version drifted from consumer expectations",
+        "test_bad": 'schema_version = "v2"\n',
+        "test_good": 'schema_version = "v1"\n',
+    },
+}
+
+
+def _classify_signature(signature: str) -> str:
+    low = signature.lower()
+    if any(k in low for k in ("path-injection", "path_injection", "traversal", "unguarded-open")):
+        return "path-injection"
+    if any(k in low for k in ("erofs", "readwritepaths", "read-only file system", "protectsystem")):
+        return "erofs-readwritepaths"
+    if any(k in low for k in ("clear-text", "cleartext", "secret-log", "logging")):
+        return "clear-text-logging"
+    if any(k in low for k in ("dbus", "portal", "xdg-desktop-portal")):
+        return "duplicate-dbus-portal"
+    if any(k in low for k in ("consumer-sync", "consumer_sync", "parity", "drift")):
+        return "consumer-sync"
+    return "generic"
+
+
+def _slugify(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")[:48] or "generic-guard"
+
+
+def _build_guard_spec(signature: str, incident: dict | None = None) -> dict:
+    failure_class = _classify_signature(signature)
+    if failure_class in _GUARD_CLASSES:
+        spec = dict(_GUARD_CLASSES[failure_class])
+    else:
+        slug = _slugify(signature)
+        escaped = re.escape(signature.strip() or "UNSAFE_PATTERN")
+        spec = {
+            "rule_id": f"ouros.custom.{slug}",
+            "languages": ["generic"],
+            "severity": "ERROR",
+            "why": f"Regression signature matched: {signature}",
+            "fix": (incident.get("root_fix") if incident else "") or f"Eliminate pattern matching {signature!r}",
+            "semgrep_patterns": f'      - pattern-regex: "{escaped}"\n',
+            "regex": escaped,
+            "rego_field": "guard_verified",
+            "rego_why": f"Regression signature detected: {signature}",
+            "test_bad": f"# triggers signature: {signature}\n",
+            "test_good": "# clean compliant sample\n",
+        }
+    spec["failure_class"] = failure_class
+    spec["signature"] = signature
+    if incident and incident.get("root_fix") and failure_class == "generic":
+        spec["fix"] = str(incident["root_fix"])
+    return spec
+
+
+def _render_semgrep(spec: dict) -> tuple[str, str]:
+    langs = ", ".join(spec["languages"])
+    rule_id = spec["rule_id"]
+    msg = f"FAIL | $FILE:$LINE | {rule_id} | {spec['why']} | Fix: {spec['fix']}"
+    yaml_text = (
+        f"# Synthesized by aq-rsi synthesize-guard (class={spec['failure_class']}, signature={spec['signature']})\n"
+        f"rules:\n"
+        f"  - id: {rule_id}\n"
+        f"    languages: [{langs}]\n"
+        f"    severity: {spec['severity']}\n"
+        f"    message: {json.dumps(msg)}\n"
+        f"    patterns:\n"
+        f"{spec['semgrep_patterns']}"
+        f"    metadata:\n"
+        f"      failure_class: {json.dumps(spec['failure_class'])}\n"
+        f"      signature: {json.dumps(spec['signature'])}\n"
+        f"      fix: {json.dumps(spec['fix'])}\n"
+        f"# --- Unit-Test Skeleton (save alongside rule as <rule>.test.py) ---\n"
+        f"# # ruleid: {rule_id}\n"
+        + "".join(f"# {line}\n" for line in spec["test_bad"].splitlines())
+        + f"# # ok: {rule_id}\n"
+        + "".join(f"# {line}\n" for line in spec["test_good"].splitlines())
+    )
+    test_text = (
+        f"# ruleid: {rule_id}\n"
+        f"{spec['test_bad']}\n"
+        f"# ok: {rule_id}\n"
+        f"{spec['test_good']}"
+    )
+    return yaml_text, test_text
+
+
+def _render_rego(spec: dict) -> tuple[str, str]:
+    pkg_slug = re.sub(r"[^a-z0-9_]+", "_", spec["failure_class"].lower()).strip("_") or "generic"
+    rule_id = f"rego/{spec['failure_class']}"
+    field = spec["rego_field"]
+    rego_text = (
+        f"# Synthesized by aq-rsi synthesize-guard (class={spec['failure_class']}, signature={spec['signature']})\n"
+        f"package ouros.guards.{pkg_slug}\n\n"
+        f"import rego.v1\n\n"
+        f"deny contains msg if {{\n"
+        f"\tinput.finding.failure_class == {json.dumps(spec['failure_class'])}\n"
+        f"\tnot object.get(input.finding, {json.dumps(field)}, false)\n"
+        f"\tfile := object.get(input.finding, \"file\", \"unknown\")\n"
+        f"\tline := object.get(input.finding, \"line\", 1)\n"
+        f"\tmsg := sprintf(\"FAIL | %s:%v | {rule_id} | {spec['rego_why']} | Fix: {spec['fix']}\", [file, line])\n"
+        f"}}\n\n"
+        f"# Unit-test skeleton (executable via `opa test`)\n"
+        f"test_deny_{pkg_slug} if {{\n"
+        f"\tcount(deny) == 1 with input as {{\"finding\": {{\"failure_class\": {json.dumps(spec['failure_class'])}, \"file\": \"sample.py\", \"line\": 10, {json.dumps(field)}: false}}}}\n"
+        f"}}\n\n"
+        f"test_allow_{pkg_slug} if {{\n"
+        f"\tcount(deny) == 0 with input as {{\"finding\": {{\"failure_class\": {json.dumps(spec['failure_class'])}, \"file\": \"sample.py\", \"line\": 10, {json.dumps(field)}: true}}}}\n"
+        f"}}\n"
+    )
+    test_text = rego_text
+    return rego_text, test_text
+
+
+def _render_tier0(spec: dict) -> tuple[str, str]:
+    rule_id = f"tier0/{spec['failure_class']}"
+    script = (
+        f"#!/usr/bin/env python3\n"
+        f'"""Synthesized tier0 regression guard for {spec["failure_class"]} ({spec["signature"]})."""\n'
+        f"from __future__ import annotations\n\n"
+        f"import re\n"
+        f"import sys\n"
+        f"from pathlib import Path\n\n"
+        f"RULE = {spec['rule_id']!r}\n"
+        f"WHY = {spec['why']!r}\n"
+        f"FIX = {spec['fix']!r}\n"
+        f"PATTERN = re.compile({spec['regex']!r})\n\n\n"
+        f"def scan_text(filename: str, text: str) -> list[str]:\n"
+        f"    findings: list[str] = []\n"
+        f"    for lineno, line in enumerate(text.splitlines(), start=1):\n"
+        f"        if PATTERN.search(line):\n"
+        f'            findings.append(f"FAIL | {{filename}}:{{lineno}} | {rule_id} | {{WHY}} | Fix: {{FIX}}")\n'
+        f"    return findings\n\n\n"
+        f"def run_self_test() -> int:\n"
+        f"    bad = scan_text('poisoned.txt', {spec['test_bad']!r})\n"
+        f"    assert bad, 'expected violation on poisoned sample'\n"
+        f"    print('PASS | self-test verified')\n"
+        f"    return 0\n\n\n"
+        f"def main(argv: list[str]) -> int:\n"
+        f"    if '--self-test' in argv:\n"
+        f"        return run_self_test()\n"
+        f"    failed = False\n"
+        f"    for raw in argv:\n"
+        f"        p = Path(raw)\n"
+        f"        if not p.is_file():\n"
+        f"            continue\n"
+        f"        for hit in scan_text(str(p), p.read_text(encoding='utf-8', errors='replace')):\n"
+        f"            print(hit)\n"
+        f"            failed = True\n"
+        f"    return 1 if failed else 0\n\n\n"
+        f"if __name__ == '__main__':\n"
+        f"    sys.exit(main(sys.argv[1:]))\n"
+    )
+    return script, script
+
+
+def cmd_synthesize_guard(args) -> int:
+    incident = None
+    signature = args.signature
+    if args.from_incident:
+        data, err = _load(_incidents_path())
+        if err or not isinstance(data, dict):
+            print(f"aq-rsi synthesize-guard: unable to read incident ledger ({err})", file=sys.stderr)
+            return 2
+        incident = (data.get("incidents") or {}).get(args.from_incident)
+        if not isinstance(incident, dict):
+            print(f"aq-rsi synthesize-guard: incident {args.from_incident!r} not found", file=sys.stderr)
+            return 1
+        if not signature:
+            signature = str(incident.get("error") or incident.get("subject") or incident.get("producer") or args.from_incident)
+    if not signature:
+        print("aq-rsi synthesize-guard: --signature or --from-incident is required", file=sys.stderr)
+        return 2
+
+    spec = _build_guard_spec(signature, incident=incident)
+    if args.kind == "semgrep":
+        guard_content, test_content = _render_semgrep(spec)
+        default_ext = ".yaml"
+    elif args.kind == "rego":
+        guard_content, test_content = _render_rego(spec)
+        default_ext = ".rego"
+    else:
+        guard_content, test_content = _render_tier0(spec)
+        default_ext = ".py"
+
+    out_path = Path(args.output) if args.output else None
+    if out_path and not args.dry_run:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(guard_content, encoding="utf-8")
+        if args.kind == "tier0":
+            out_path.chmod(0o755)
+
+    if args.json:
+        print(json.dumps({
+            "signature": signature,
+            "failure_class": spec["failure_class"],
+            "kind": args.kind,
+            "rule_id": spec["rule_id"],
+            "dry_run": args.dry_run,
+            "output": str(out_path) if out_path else None,
+            "default_ext": default_ext,
+            "guard_content": guard_content,
+            "test_content": test_content,
+        }, sort_keys=True))
+    else:
+        sys.stdout.write(guard_content)
+    return 0
 
 
 def main() -> int:
@@ -295,6 +618,14 @@ def main() -> int:
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_sweep)
+    p = sub.add_parser("synthesize-guard", help="generate a deterministic regression guard (semgrep/rego/tier0)")
+    p.add_argument("--signature", help="failure signature or rule class (e.g. py/path-injection)")
+    p.add_argument("--from-incident", dest="from_incident", help="incident ID from the RSI ledger")
+    p.add_argument("--kind", choices=("semgrep", "rego", "tier0"), default="semgrep", help="guard format to emit")
+    p.add_argument("--output", help="write synthesized guard to this path (omitted or --dry-run prints to stdout)")
+    p.add_argument("--dry-run", action="store_true", help="render guard without writing files")
+    p.add_argument("--json", action="store_true", help="emit JSON envelope with guard and test skeleton")
+    p.set_defaults(fn=cmd_synthesize_guard)
     args = ap.parse_args()
     return args.fn(args)
 

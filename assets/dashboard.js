@@ -125,9 +125,19 @@ const statusColor = (s) => {
   return "info";
 };
 
+function esc(v) {
+  return String(v ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  }[c]));
+}
+
 function fwRow(k, v, cls = "") {
-  const c = cls || statusColor(v);
-  return `<div class="fw-row"><span class="fk">${k}</span><span class="fv ${c}">${v ?? "--"
+  const c = esc(cls || statusColor(v));
+  return `<div class="fw-row"><span class="fk">${esc(k)}</span><span class="fv ${c}">${esc(v ?? "--")
     }</span></div>`;
 }
 const fmtImplStatus = (s) =>
@@ -186,6 +196,8 @@ function setLens(id, options = {}) {
   if (!lazyLoaded.has(id)) {
     lazyLoaded.add(id);
     loadLens(id);
+  } else if (id === "map") {
+    loadSubsystemTraffic();
   }
   qaProbeNotifyVisibility();
 }
@@ -200,8 +212,10 @@ function loadLens(id) {
     loadWorkflowGraph();
     loadVectorGraph();
     loadVectorizationPosture();
-  } else if (id === "logic") initLogic();
-  else if (id === "fleet") loadFleet();
+  } else if (id === "logic") {
+    initLogic();
+    loadLiveWorkflowTraces();
+  } else if (id === "fleet") loadFleet();
   else if (id === "spider") loadSpider();
   else if (id === "observe") loadObservability();
   else if (id === "logs") loadLogs();
@@ -238,32 +252,87 @@ function initLensTabs() {
       }
     });
   });
+
+  const applyHashLens = () => {
+    const hashId = (window.location.hash || "").replace(/^#/, "").trim().toLowerCase();
+    if (hashId && document.getElementById(`panel-${hashId}`)) {
+      setLens(hashId);
+    }
+  };
+  window.addEventListener("hashchange", applyHashLens);
+  applyHashLens();
 }
 
 // ─── HEALTH SPIDER ────────────────────────────────────────────────────────────
 async function loadSpider() {
-  console.log("Health Spider: Loading anomalies...");
   const res = await apiFetch("/telemetry/anomalies");
-  console.log("Health Spider API Response:", res);
 
   const listEl = document.getElementById("anomaly-list");
   const countEl = document.getElementById("anomaly-count");
+  const heroCountEl = document.getElementById("spiderHeroAnomalies");
+  const heroDeltaEl = document.getElementById("spiderHeroAnomalyDelta");
+  const heroLastEl = document.getElementById("spiderHeroLastRun");
+  const heroCycleEl = document.getElementById("spiderHeroCycleMeta");
+  const lastRunBadge = document.getElementById("spiderLastRunBadge");
+  const heroHealEl = document.getElementById("spiderHeroHealing");
 
-  if (countEl)
-    countEl.textContent = `${res && res.anomalies ? res.anomalies.length : 0
-      } Detected`;
+  const anomalies = res && Array.isArray(res.anomalies) ? res.anomalies : null;
+  const count = anomalies ? anomalies.length : null;
+
+  if (countEl) {
+    countEl.textContent = count != null ? `${count} Detected` : "--";
+    countEl.className = `card-badge ${count == null ? "badge-warn" : count > 0 ? "badge-err" : "badge-ok"}`;
+  }
+  if (heroCountEl) {
+    if (count == null) {
+      setUnavailable("spiderHeroAnomalies", "/api/telemetry/anomalies unavailable");
+    } else {
+      setText("spiderHeroAnomalies", `${count} DETECTED`);
+      heroCountEl.style.color = count > 0 ? "var(--red)" : "var(--grn)";
+    }
+  }
+  if (heroDeltaEl && count != null) {
+    heroDeltaEl.textContent = count > 0 ? "Active anomalies require review" : "Zero Regression Drift";
+    heroDeltaEl.className = `subsystem-vital-delta ${count > 0 ? "" : "delta-pos"}`;
+  }
+  if (heroHealEl && res && res.spider_status) {
+    heroHealEl.textContent = res.spider_status === "active" ? "PRSI ACTIVE" : String(res.spider_status).toUpperCase();
+    heroHealEl.style.color = res.spider_status === "active" ? "var(--grn)" : "var(--yel)";
+  }
+
+  const lastRunIso = res && res.last_run_at ? res.last_run_at : null;
+  const lastRunLabel = lastRunIso ? relTime(lastRunIso) : "--";
+  if (heroLastEl) {
+    setText("spiderHeroLastRun", lastRunLabel);
+    if (lastRunIso) heroLastEl.title = lastRunIso;
+  }
+  if (lastRunBadge) {
+    lastRunBadge.textContent = lastRunIso ? `Last sweep: ${lastRunLabel}` : "Last sweep: --";
+    lastRunBadge.className = `card-badge ${lastRunIso ? "badge-info" : "badge-warn"}`;
+    if (lastRunIso) lastRunBadge.title = lastRunIso;
+  }
+  if (heroCycleEl && res && res.last_cycle) {
+    const lc = res.last_cycle;
+    const parts = [];
+    if (lc.zones_checked != null) parts.push(`${lc.zones_checked} zones`);
+    if (lc.cycle_seconds != null) parts.push(`${lc.cycle_seconds}s`);
+    if (lc.rsi_auto_resolved != null) parts.push(`${lc.rsi_auto_resolved} auto-resolved`);
+    heroCycleEl.textContent = parts.length ? parts.join(" · ") : "Continuous Watch";
+  }
+
   if (listEl) {
-    if (!res || !res.anomalies) {
+    if (!res || !anomalies) {
       listEl.innerHTML =
         '<div style="color:var(--red);font-size:.6rem">Error: Could not fetch data.</div>';
       return;
     }
     listEl.innerHTML =
-      (res.anomalies || [])
-        .map(
-          (a) =>
-            `<div class="check-item fail"><span class="ci-status">ISSUE</span><span class="ci-id">${a.zone}</span><span class="ci-desc">${a.issue}</span></div>`
-        )
+      anomalies
+        .map((a) => {
+          const sev = String(a.severity || "warn").toUpperCase();
+          const meta = [a.source, a.timestamp ? relTime(a.timestamp) : null].filter(Boolean).join(" · ");
+          return `<div class="check-item fail"><span class="ci-status">${esc(sev)}</span><span class="ci-id">${esc(a.zone)}</span><span class="ci-desc">${esc(a.issue)}${meta ? ` <span style="color:var(--fg3)">(${esc(meta)})</span>` : ""}</span></div>`;
+        })
         .join("") ||
       '<div style="color:var(--fg3);font-size:.6rem">No anomalies detected.</div>';
   }
@@ -281,14 +350,14 @@ async function loadFleet() {
 
   const countEl = document.getElementById("fleet-count");
   if (countEl)
-    countEl.textContent = `${(fleet.agents || []).length} Agents Active`;
+    countEl.textContent = `${(fleet?.agents || []).length} Agents Active`;
 
   // Render Live Agent Fleet Matrix & Human Steering Table
   renderFleetSteering(fleet);
 
   const locksEl = document.getElementById("intent-locks-list");
   if (locksEl) {
-    const guard = locks.integration_guard || {};
+    const guard = (locks && locks.integration_guard) || {};
     const guardState = guard.state || "unavailable";
     const guardDetail = guard.attribution || guard.reason || "no local integration metadata";
     const guardText = (value) => String(value).replace(/[&<>"']/g, (c) => ({
@@ -296,16 +365,16 @@ async function loadFleet() {
     })[c]);
     locksEl.innerHTML =
       `<div class="check-item ${guardState === "idle" ? "pass" : "warn"}"><span class="ci-status">${guardText(guardState.toUpperCase())}</span><span class="ci-id">integration guard</span><span class="ci-desc">${guardText(guardDetail)}</span></div>` +
-      (locks.locks || [])
+      ((locks && locks.locks) || [])
         .map(
           (l) =>
-            `<div class="check-item pass"><span class="ci-status">LOCK</span><span class="ci-id">${l.agent_id}</span><span class="ci-desc">${l.reason}</span></div>`
+            `<div class="check-item pass"><span class="ci-status">LOCK</span><span class="ci-id">${guardText(l.agent_id)}</span><span class="ci-desc">${guardText(l.reason)}</span></div>`
         )
         .join("") ||
       '<div style="color:var(--fg3);font-size:.6rem">No active intent locks.</div>';
   }
 
-  if (fleet.sessions && fleet.sessions.length > 0) {
+  if (fleet && fleet.sessions && fleet.sessions.length > 0) {
     initFleetDAG(fleet.sessions[0]); // Visualize the first active session DAG
   } else {
     // Mock for demo if no real sessions
@@ -434,10 +503,23 @@ async function renderFleetSteering(fleetData) {
   if (!tbody) return;
 
   let sessions = [];
+  let localTokens = null;
   try {
-    const sData = await apiFetch("/aistack/orchestration/sessions").catch(() => null);
+    const [sResp, rResp] = await Promise.allSettled([
+      apiFetch("/aistack/orchestration/sessions"),
+      apiFetch("/aistack/agent-runs?limit=5"),
+    ]);
+    const sData = sResp.status === "fulfilled" ? sResp.value : null;
     if (sData && sData.sessions) {
       sessions = sData.sessions.slice(0, 5);
+    }
+    const rData = rResp.status === "fulfilled" ? rResp.value : null;
+    if (rData && Array.isArray(rData.runs)) {
+      const localRun = rData.runs.find((r) => r && (r.lane_id === "local" || String(r.agent_id || "").includes("qwen")));
+      if (localRun && localRun.tokens && localRun.tokens.total != null) {
+        const outTok = localRun.tokens.output ?? localRun.tokens.total;
+        localTokens = `${outTok.toLocaleString()} out`;
+      }
     }
   } catch (e) {}
 
@@ -449,12 +531,12 @@ async function renderFleetSteering(fleetData) {
       role: "coordinator",
       status: "RUNNING",
       objective: "Active system telemetry monitoring & interactive coordinator",
-      tokens: "1.4k + 620",
+      tokens: localTokens || "--",
       color: "var(--cyan)",
     },
     {
       id: "lane-remote-claude",
-      agent: "Claude 3.7",
+      agent: "Claude 5.6",
       lane: "Fable-5 :8085",
       role: "architect",
       status: "STANDBY",
@@ -474,7 +556,7 @@ async function renderFleetSteering(fleetData) {
     },
     {
       id: "lane-remote-gemini",
-      agent: "Gemini 2.5",
+      agent: "Gemini 4",
       lane: "Switchboard :8085",
       role: "researcher",
       status: "STANDBY",
@@ -487,22 +569,24 @@ async function renderFleetSteering(fleetData) {
   const rows = [];
   // Render real active orchestration sessions if present
   for (const s of sessions) {
-    const sId = s.session_id ? s.session_id.slice(0, 8) : "session";
-    const status = (s.status || "active").toUpperCase();
+    const rawSid = s.session_id ? String(s.session_id).slice(0, 8) : "session";
+    const sId = rawSid.replace(/[^a-zA-Z0-9_-]/g, "") || "session";
+    const status = String(s.status || "active").toUpperCase();
     const isRunning = status === "IN_PROGRESS" || status === "RUNNING";
     const badgeCls = isRunning ? "badge-ok" : "badge-info";
-    const agentName = (s.orchestration_runtime?.delegation?.selected_agent || "local-agent");
-    const roleName = s.current_phase || "implementer";
-    const obj = s.objective || "Autonomous slice execution";
-    const toks = `${s.usage?.tokens_used || 0} tok`;
+    const agentName = esc(s.orchestration_runtime?.delegation?.selected_agent || "local-agent");
+    const roleName = esc(s.current_phase || "implementer");
+    const obj = esc(s.objective || "Autonomous slice execution");
+    const toks = esc(`${s.usage?.tokens_used || 0} tok`);
+    const safeStatus = esc(status);
 
     rows.push(`
       <tr id="row-${sId}">
         <td>
           <div style="font-weight:700; color:var(--cyan);">󰚩 ${agentName}</div>
-          <div style="font-size:.52rem; color:var(--fg3);">id: ${sId} · ${roleName}</div>
+          <div style="font-size:.52rem; color:var(--fg3);">id: ${esc(sId)} · ${roleName}</div>
         </td>
-        <td><span class="card-badge ${badgeCls}">${status}</span></td>
+        <td><span class="card-badge ${badgeCls}">${safeStatus}</span></td>
         <td style="color:var(--fg);">${obj}</td>
         <td style="font-family:var(--font); color:var(--fg2);">${toks}</td>
         <td>
@@ -551,8 +635,18 @@ function appendThoughtStream(text, level = "info") {
   if (!box) return;
   const ts = new Date().toLocaleTimeString();
   const color = level === "warn" ? "var(--yel)" : level === "err" ? "var(--red)" : level === "action" ? "var(--cyan)" : "var(--fg2)";
-  const line = `<div style="margin-bottom:.25rem;"><span style="color:var(--fg3); margin-right:.4rem;">[${ts}]</span><span style="color:${color};">${text}</span></div>`;
-  box.innerHTML += line;
+  const row = document.createElement("div");
+  row.style.marginBottom = ".25rem";
+  const tsSpan = document.createElement("span");
+  tsSpan.style.color = "var(--fg3)";
+  tsSpan.style.marginRight = ".4rem";
+  tsSpan.textContent = `[${ts}]`;
+  const msgSpan = document.createElement("span");
+  msgSpan.style.color = color;
+  msgSpan.textContent = String(text ?? "");
+  row.appendChild(tsSpan);
+  row.appendChild(msgSpan);
+  box.appendChild(row);
   box.scrollTop = box.scrollHeight;
   if (label) {
     label.textContent = "STREAM: ACTIVE";
@@ -565,6 +659,7 @@ function steerAgentUI(agentId) {
 }
 
 function openSteeringModalUI(agentId = "orchestrator") {
+  const safeTarget = String(agentId || "orchestrator");
   let modal = document.getElementById("aqSteeringModal");
   if (!modal) {
     modal = document.createElement("div");
@@ -575,7 +670,7 @@ function openSteeringModalUI(agentId = "orchestrator") {
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.8rem;border-bottom:1px solid rgba(255,255,255,0.1);padding-bottom:0.4rem;">
           <div style="display:flex;align-items:center;gap:0.5rem;">
             <span style="font-family:var(--hud);font-size:0.75rem;letter-spacing:0.1em;color:var(--cyan);font-weight:700;">⚡ OPERATOR STEERING DOCK</span>
-            <span class="card-badge badge-info" id="steeringTargetBadge">TARGET: ${agentId}</span>
+            <span class="card-badge badge-info" id="steeringTargetBadge"></span>
           </div>
           <button onclick="closeSteeringModalUI()" style="background:none;border:none;color:var(--fg3);font-size:1rem;cursor:pointer;">✕</button>
         </div>
@@ -591,13 +686,13 @@ function openSteeringModalUI(agentId = "orchestrator") {
     `;
     document.body.appendChild(modal);
   } else {
-    const badge = document.getElementById("steeringTargetBadge");
-    if (badge) badge.textContent = `TARGET: ${agentId}`;
     modal.style.display = "flex";
   }
+  const badge = document.getElementById("steeringTargetBadge");
+  if (badge) badge.textContent = `TARGET: ${safeTarget}`;
   const input = document.getElementById("steeringInstructionInput");
   if (input) {
-    input.dataset.targetAgent = agentId;
+    input.dataset.targetAgent = safeTarget;
     input.value = "";
     setTimeout(() => input.focus(), 50);
   }
@@ -1214,8 +1309,8 @@ async function loadSystem() {
       if (mem.free != null) {
         setText("opsHeroRam", `${(mem.free / (1024 ** 3)).toFixed(1)} GB FREE`);
       }
-      if (disk && disk.free != null) {
-        setText("opsHeroDisk", `${(disk.free / (1024 ** 3)).toFixed(0)} GB FREE`);
+      if (dsk && dsk.free != null) {
+        setText("opsHeroDisk", `${(dsk.free / (1024 ** 3)).toFixed(0)} GB FREE`);
       }
       const gpuMatches = gpu.name ? gpu.name.match(/\[([^\]]+)\]/g) : null;
       const gpuDisplay =
@@ -1330,9 +1425,52 @@ async function loadSystem() {
 }
 
 // ─── ALERT RENDERER ──────────────────────────────────────────────────────────
-function renderAlerts({ cpuPct, gpuPct, memPct, dskPct, tempRaw, cb = {} }) {
+function _renderOverviewAlertBar() {
   const el = document.getElementById("alertItems");
   if (!el) return;
+  const hwAlerts = Array.isArray(window._lastHwAlerts) ? window._lastHwAlerts : [];
+  const attnData = window._pendingAttentionAlerts || {};
+  const attnAlerts = Array.isArray(attnData.alerts) ? attnData.alerts : [];
+  const attnChips = attnAlerts.slice(0, 4).map((a) => {
+    const sev = String(a.severity || "medium").toLowerCase();
+    const cls = sev === "critical" ? "err" : "warn";
+    return {
+      cls,
+      sev: sev === "critical" ? "CRIT" : "ATTN",
+      label: (a.title || "Pending alert").slice(0, 48),
+      val: a.source || "queue",
+      href: a.id && !String(a.id).startsWith("mirror-") ? `/api/alerts/${encodeURIComponent(a.id)}/view` : null,
+    };
+  });
+  const combined = [...attnChips, ...hwAlerts];
+  if (!combined.length && (attnData.pending || 0) > 0) {
+    combined.push({
+      cls: attnData.oldest_severity === "critical" ? "err" : "warn",
+      sev: "ATTN",
+      label: attnData.oldest_title || `${attnData.pending} pending alert(s)`,
+      val: `${attnData.pending} pending`,
+      href: null,
+    });
+  }
+  if (!combined.length) {
+    el.innerHTML =
+      '<span style="color:var(--fg3);font-size:.6rem">Nominal</span>';
+    return;
+  }
+  el.innerHTML = combined
+    .map((a) => {
+      const inner = `<span class="deck-alert-sev" style="color:${a.cls === "err" ? "var(--red)" : "var(--yel)"
+        }">${esc(a.sev)}</span>
+      <span class="deck-alert-msg">${esc(a.label)}</span>
+      <span class="deck-alert-meta">${esc(a.val)}</span>`;
+      return a.href
+        ? `<a class="deck-alert ${a.cls}" href="${esc(a.href)}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">${inner}</a>`
+        : `<div class="deck-alert ${a.cls}">${inner}</div>`;
+    })
+    .join("");
+}
+
+function renderAlerts({ cpuPct, gpuPct, memPct, dskPct, tempRaw, cb = {} }) {
   const alerts = [];
   const check = (label, val, w, e) => {
     if (val == null) return;
@@ -1388,22 +1526,8 @@ function renderAlerts({ cpuPct, gpuPct, memPct, dskPct, tempRaw, cb = {} }) {
       }
     });
   });
-  if (!alerts.length) {
-    el.innerHTML =
-      '<span style="color:var(--fg3);font-size:.6rem">Nominal</span>';
-    return;
-  }
-  el.innerHTML = alerts
-    .map(
-      (a) =>
-        `<div class="deck-alert ${a.cls}">
-      <span class="deck-alert-sev" style="color:${a.cls === "err" ? "var(--red)" : "var(--yel)"
-        }">${a.sev}</span>
-      <span class="deck-alert-msg">${a.label}</span>
-      <span class="deck-alert-meta">${a.val}</span>
-    </div>`
-    )
-    .join("");
+  window._lastHwAlerts = alerts;
+  _renderOverviewAlertBar();
 }
 
 // ─── DYNAMIC COLORING HELPERS ────────────────────────────────────────────────
@@ -1562,6 +1686,19 @@ async function loadServices() {
             ? "badge-warn"
             : "badge-err"
         }`;
+    if (services.length > 0) {
+      setText("cockpitApiHealth", `${up}/${services.length} UP`);
+      const opsSvcEl = document.getElementById("opsHeroServices");
+      if (opsSvcEl && opsSvcEl.textContent === "--") {
+        setText("opsHeroServices", `${up}/${services.length} UP`);
+        opsSvcEl.style.color = up === services.length ? "var(--grn)" : degraded > 0 ? "var(--yel)" : "var(--red)";
+      }
+      const opsBadgeEl = document.getElementById("opsHeroBadge");
+      if (opsBadgeEl && opsBadgeEl.textContent === "SERVICES NOT MEASURED") {
+        opsBadgeEl.textContent = `${up}/${services.length} SERVICES UP`;
+        opsBadgeEl.className = `gauge-status-badge ${up === services.length ? "badge-healthy" : degraded > 0 ? "badge-warning" : "badge-critical"}`;
+      }
+    }
 
     // Build port map from ai/metrics.services (keyed by service name like 'aidb', 'hybrid_coordinator')
     const portMap = {};
@@ -1716,6 +1853,8 @@ async function loadAlerts() {
   try {
     const d = await apiFetch("/alerts/status");
     if (!d) return;
+    window._pendingAttentionAlerts = d;
+    _renderOverviewAlertBar();
 
     const badge = document.getElementById("alertsBadge");
     const details = document.getElementById("alertsDetails");
@@ -1739,8 +1878,18 @@ async function loadAlerts() {
           )
         );
       }
-      if (d.oldest_title) {
-        rows.push(fwRow("Alert", d.oldest_title.slice(0, 60), "info"));
+      const items = Array.isArray(d.alerts) ? d.alerts.slice(0, 4) : [];
+      if (items.length > 0) {
+        for (const item of items) {
+          const title = esc((item.title || "Pending alert").slice(0, 56));
+          const sev = esc(item.severity || "medium");
+          const link = item.id && !String(item.id).startsWith("mirror-")
+            ? `<a href="/api/alerts/${encodeURIComponent(item.id)}/view" target="_blank" rel="noopener" style="color:var(--cyan);text-decoration:none">${title}</a>`
+            : title;
+          rows.push(fwRow(sev.toUpperCase(), link, sev === "critical" ? "err" : "warn"));
+        }
+      } else if (d.oldest_title) {
+        rows.push(fwRow("Alert", esc(d.oldest_title.slice(0, 60)), "info"));
       }
       if (d.oldest_age_s != null) {
         const age =
@@ -4170,6 +4319,38 @@ async function loadCollaborationMetrics() {
 }
 
 // ─── SECURITY ─────────────────────────────────────────────────────────────────
+async function loadActiveDefense() {
+  const d = await apiFetch("/security/active-defense");
+  const el = document.getElementById("activeDefenseDetails");
+  if (!el) return;
+  if (!d) {
+    setText("activeDefenseBadge", "offline");
+    el.innerHTML = fwRow("Status", "Unavailable", "warn");
+    return;
+  }
+  const tp = d.ssh_tarpit || {};
+  const cv = d.canary_vault || {};
+  const cs = d.crowdsec || {};
+  const trips = cv.trips_total ?? 0;
+  const conns = tp.total_connections ?? 0;
+  const bans = cs.active_bans ?? 0;
+  const badge = document.getElementById("activeDefenseBadge");
+  if (badge) {
+    badge.textContent = trips > 0 ? `${trips} canary trip(s)` : (tp.reachable ? "armed" : "degraded");
+    badge.className = "card-badge " + (trips > 0 ? "badge-err" : (tp.reachable ? "badge-ok" : "badge-warn"));
+  }
+  const rows = [
+    fwRow("SSH Tarpit (:2222)", tp.reachable ? `armed — ${conns} trapped (${tp.trapped_seconds_total ?? 0}s wasted)` : "offline", tp.reachable ? (conns > 0 ? "warn" : "ok") : "err"),
+    fwRow("Canary Vault (/var/lib/aq-canary)", cv.vault_present ? `auditd=${cv.auditd_active ? "active" : "off"} · trips=${trips}` : "missing", trips > 0 ? "err" : (cv.auditd_active ? "ok" : "warn")),
+    fwRow("CrowdSec Bouncer", cs.crowdsec_active ? `active · ${bans} ban(s)` : "inactive", cs.crowdsec_active ? "ok" : "warn"),
+  ];
+  const evs = Array.isArray(d.recent_events) ? d.recent_events.slice(0, 4) : [];
+  for (const ev of evs) {
+    rows.push(fwRow(esc(ev.kind || "event"), esc(ev.summary || ""), ev.severity === "critical" ? "err" : "warn"));
+  }
+  el.innerHTML = rows.join("");
+}
+
 async function loadFirewall() {
   const d = await apiFetch("/firewall/status");
   const el = document.getElementById("fwDetails");
@@ -4200,14 +4381,27 @@ async function loadFirewall() {
 async function loadSecMon() {
   const sys = await apiFetch("/metrics/system");
   const el = document.getElementById("secMonitor");
+  const badge = document.getElementById("secMonitorBadge");
   if (!el || !sys) return;
   const sec = sys.security || {};
   const fw = sec.firewall || {};
   const mac = sec.mandatory_access_control || {};
+  const safety = sys.agent_safety || {};
+  const watchdog = safety.process_watchdog || {};
   // Actual schema: fw.active (bool), fw.provider (str), mac.apparmor_active (bool)
   const fwActive = fw.active ?? fw.enabled;
   const aaActive = mac.apparmor_active;
   const net = sys.network || {};
+  if (badge) {
+    const ok = Boolean(fwActive && aaActive);
+    badge.textContent = ok ? "protected" : "attention";
+    badge.className = `card-badge ${ok ? "badge-ok" : "badge-warn"}`;
+  }
+  const aaHeroEl = document.getElementById("secHeroApparmor");
+  if (aaHeroEl && aaActive != null) {
+    setText("secHeroApparmor", aaActive ? "MAC ENFORCED" : "MAC INACTIVE");
+    aaHeroEl.style.color = aaActive ? "var(--cyan)" : "var(--red)";
+  }
   el.innerHTML = [
     fwRow("Firewall Provider", fw.provider || fw.backend || "--", "info"),
     fwRow(
@@ -4219,6 +4413,11 @@ async function loadSecMon() {
       "AppArmor",
       aaActive != null ? (aaActive ? "active" : "inactive") : "--",
       aaActive ? "ok" : "warn"
+    ),
+    fwRow(
+      "Process Watchdog",
+      watchdog.status || "--",
+      watchdog.clean ? "ok" : "warn"
     ),
     fwRow(
       "Active Conns",
@@ -4239,10 +4438,13 @@ async function loadCircuitBreakers() {
   }
   const cbs = d.circuit_breakers || {};
   const entries = Object.entries(cbs);
-  setText(
-    "cbBadge",
-    `${entries.filter(([, v]) => v.state === "open").length} open`
-  );
+  const openCount = entries.filter(([, v]) => v.state === "open").length;
+  setText("cbBadge", `${openCount} open`);
+  const secCbEl = document.getElementById("secHeroBreakers");
+  if (secCbEl) {
+    setText("secHeroBreakers", openCount > 0 ? `${openCount} TRIPPED` : "ALL NOMINAL");
+    secCbEl.style.color = openCount > 0 ? "var(--red)" : "var(--cyan)";
+  }
   el.innerHTML = entries.length
     ? entries.map(([k, v]) => fwRow(k, v.state, statusColor(v.state))).join("")
     : fwRow("Status", "No breakers registered", "info");
@@ -4665,6 +4867,11 @@ async function loadVulnAudit() {
     badge.textContent = !vulnMeasured ? "--" : vulnTotal > 0 ? `${vulnTotal} issues` : "0 vulns";
     badge.className = `card-badge ${!vulnMeasured ? "badge-warn" : vulnTotal > 0 ? "badge-err" : "badge-ok"}`;
   }
+  const secVulnEl = document.getElementById("secHeroVulns");
+  if (secVulnEl && vulnMeasured) {
+    setText("secHeroVulns", `${vulnTotal} ${vulnTotal > 0 ? "ISSUES" : "CRITICAL"}`);
+    secVulnEl.style.color = vulnTotal > 0 ? "var(--red)" : "var(--grn)";
+  }
   el.innerHTML = [
     fwRow("Scan Date", d.generated_at ? relTime(d.generated_at) : "--", "info"),
     fwRow(
@@ -4897,6 +5104,7 @@ async function loadSecretsAccess() {
 async function loadSecurity() {
   await Promise.allSettled([
     loadSecretsAccess(),
+    loadActiveDefense(),
     loadFirewall(),
     loadSecMon(),
     loadCircuitBreakers(),
@@ -5826,8 +6034,195 @@ async function loadOperations() {
 }
 
 // ─── NEURAL MAP (D3) ──────────────────────────────────────────────────────────
+let _topoController = null;
+let _logicController = null;
+
+function _classifyGraphTargets(ev) {
+  const evType = String(ev?.event_type || ev?.event || "").toLowerCase();
+  const subType = String(ev?.sub_type || "").toLowerCase();
+  const agent = String(ev?.agent || ev?.agent_id || ev?.lane_id || ev?.source || "").toLowerCase();
+  const route = String(ev?.route || ev?.route_profile || "").toLowerCase();
+  const summary = String(ev?.summary || ev?.tool_name || ev?.detail || "").toLowerCase();
+  const hay = `${evType} ${subType} ${agent} ${route} ${summary}`;
+
+  const statusRaw = String(ev?.outcome || ev?.status || "").toLowerCase();
+  const isInFlight = ["running", "pending", "in_progress", "started", "warn", "warning", "superseded"].includes(statusRaw) || evType.includes("tool_call");
+  const tone = isInFlight ? "gold" : "emerald";
+  const latency = ev?.latency_ms ?? ev?.duration_ms ?? null;
+
+  const topoNodes = new Set(["hybrid-coordinator"]);
+  const topoEdges = new Set();
+  const logicNodes = new Set(["HC"]);
+  const logicEdges = new Set();
+
+  const addTopoEdge = (a, b) => topoEdges.add(`${a}->${b}`);
+  const addLogicEdge = (a, b) => logicEdges.add(`${a}->${b}`);
+
+  if (hay.includes("switchboard") || hay.includes("route") || hay.includes("hint") || hay.includes("profile")) {
+    topoNodes.add("switchboard");
+    addTopoEdge("switchboard", "hybrid-coordinator");
+    addTopoEdge("hybrid-coordinator", "switchboard");
+    logicNodes.add("SWB");
+    addLogicEdge("SWB", "HC");
+    addLogicEdge("HC", "SWB");
+  }
+  if (hay.includes("llama") || hay.includes("qwen") || hay.includes("local") || hay.includes("model_call") || hay.includes("inference") || hay.includes("token")) {
+    topoNodes.add("switchboard");
+    topoNodes.add("llama-cpp");
+    addTopoEdge("hybrid-coordinator", "switchboard");
+    addTopoEdge("switchboard", "llama-cpp");
+    logicNodes.add("SWB");
+    logicNodes.add("LLAMA");
+    addLogicEdge("HC", "SWB");
+    addLogicEdge("SWB", "LLAMA");
+  }
+  if (hay.includes("embed") || hay.includes("vector") || hay.includes("aidb") || hay.includes("memory") || hay.includes("search") || hay.includes("qdrant")) {
+    topoNodes.add("aidb");
+    topoNodes.add("llama-embed");
+    addTopoEdge("hybrid-coordinator", "aidb");
+    addTopoEdge("hybrid-coordinator", "llama-embed");
+    logicNodes.add("AIDB");
+    logicNodes.add("EMBED");
+    addLogicEdge("HC", "AIDB");
+    addLogicEdge("HC", "EMBED");
+  }
+  if (hay.includes("rag") || hay.includes("ralph") || hay.includes("recall") || hay.includes("retriev")) {
+    topoNodes.add("ralph-wiggum");
+    topoNodes.add("aidb");
+    addTopoEdge("hybrid-coordinator", "ralph-wiggum");
+    addTopoEdge("ralph-wiggum", "aidb");
+    logicNodes.add("RALPH");
+    logicNodes.add("AIDB");
+    addLogicEdge("HC", "RALPH");
+    addLogicEdge("RALPH", "AIDB");
+  }
+  if (hay.includes("delegate") || hay.includes("codex") || hay.includes("gemini") || hay.includes("claude") || hay.includes("agent")) {
+    logicNodes.add("AGENTS");
+    addLogicEdge("AGENTS", "HC");
+  }
+  if (hay.includes("dashboard") || hay.includes("operator") || hay.includes("spider") || hay.includes("health")) {
+    topoNodes.add("dashboard");
+    addTopoEdge("dashboard", "hybrid-coordinator");
+    logicNodes.add("DASHBOARD");
+    addLogicEdge("DASHBOARD", "HC");
+  }
+  if (hay.includes("remote") || hay.includes("openrouter") || hay.includes("anthropic") || hay.includes("openai")) {
+    logicNodes.add("SWB");
+    logicNodes.add("REMOTE");
+    addLogicEdge("SWB", "REMOTE");
+  }
+
+  return {
+    topoNodes,
+    topoEdges,
+    logicNodes,
+    logicEdges,
+    tone,
+    latency,
+    label: ev?.event_type || ev?.event || "event",
+  };
+}
+
+function _formatLiveBadgeLabel(transport) {
+  if (transport === "ws-live") return "WS /ws/agent-state: LIVE";
+  if (transport === "sse-live") return "SSE FALLBACK: LIVE";
+  if (transport === "reconnecting") return "STREAM: RECONNECTING";
+  return "STREAM: CONNECTING";
+}
+
+let _subsystemsPollTimer = null;
+
+function ensureSubsystemTrafficPolling() {
+  if (_subsystemsPollTimer) return;
+  _subsystemsPollTimer = setInterval(() => {
+    if (activeLens === "map") loadSubsystemTraffic();
+  }, 15000);
+}
+
+async function loadSubsystemTraffic() {
+  const badge = document.getElementById("subsystemsSummaryBadge");
+  const grid = document.getElementById("subsystemsMatrixGrid");
+  if (!grid) return;
+
+  const d = await apiFetch("/telemetry/subsystems");
+  if (!d || !Array.isArray(d.subsystems)) {
+    if (badge) {
+      badge.textContent = "unavailable";
+      badge.className = "card-badge badge-warn";
+    }
+    grid.innerHTML =
+      '<div style="color:var(--fg3);font-size:.6rem">Subsystem telemetry unavailable</div>';
+    return;
+  }
+
+  const summary = d.summary && typeof d.summary === "object" ? d.summary : {};
+  const activeCount =
+    typeof summary.ACTIVE_TRAFFIC === "number" ? summary.ACTIVE_TRAFFIC : "--";
+  const idleCount =
+    typeof summary.IDLE_HEARTBEAT === "number" ? summary.IDLE_HEARTBEAT : "--";
+  const downCount = typeof summary.DOWN === "number" ? summary.DOWN : null;
+  const natsText =
+    typeof d.nats_in_msgs === "number" ? `${d.nats_in_msgs} msgs` : "--";
+
+  if (badge) {
+    const downSuffix =
+      downCount != null && downCount > 0 ? ` · ${downCount} DOWN` : "";
+    badge.textContent = `${activeCount} ACTIVE · ${idleCount} IDLE${downSuffix} · NATS: ${natsText}`;
+    badge.className = `card-badge ${
+      downCount != null && downCount > 0
+        ? "badge-err"
+        : typeof summary.IDLE_HEARTBEAT === "number" &&
+            summary.IDLE_HEARTBEAT > 0
+          ? "badge-warn"
+          : "badge-ok"
+    }`;
+  }
+
+  if (d.subsystems.length === 0) {
+    grid.innerHTML =
+      '<div style="color:var(--fg3);font-size:.6rem">No monitored subsystems reported</div>';
+    return;
+  }
+
+  grid.innerHTML = d.subsystems
+    .map((s) => {
+      const state = String(s?.traffic_state || "DOWN");
+      const pillCls =
+        state === "ACTIVE_TRAFFIC"
+          ? "subsystem-pill-active"
+          : state === "IDLE_HEARTBEAT"
+            ? "subsystem-pill-idle"
+            : "subsystem-pill-down";
+      const tileCls =
+        state === "ACTIVE_TRAFFIC"
+          ? ""
+          : state === "IDLE_HEARTBEAT"
+            ? " is-idle"
+            : " is-down";
+      const memText =
+        typeof s?.memory_mb === "number" ? `${s.memory_mb} MB` : "--";
+      const cpuText =
+        typeof s?.cpu_seconds === "number" ? `${s.cpu_seconds}s CPU` : "--";
+      const activeState = s?.active_state ? esc(s.active_state) : "--";
+      return `<div class="subsystem-tile${tileCls}">
+        <div class="subsystem-tile-top">
+          <span class="subsystem-unit-name" title="${esc(s?.unit || "--")}">${esc(s?.unit || "--")}</span>
+          <span class="subsystem-pill ${pillCls}">${esc(state)}</span>
+        </div>
+        <div class="subsystem-meta">
+          <span>${esc(memText)} · ${esc(cpuText)}</span>
+          <span>${activeState}</span>
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
 async function initTopo() {
-  const data = await apiFetch("/topology");
+  if (_topoController) {
+    _topoController.destroy();
+    _topoController = null;
+  }
   const c = document.getElementById("topoCanvas");
   if (!c) return;
   c.querySelectorAll("svg").forEach((s) => s.remove());
@@ -5836,6 +6231,9 @@ async function initTopo() {
     setTimeout(initTopo, 800);
     return;
   }
+  loadSubsystemTraffic();
+  ensureSubsystemTrafficPolling();
+  const data = await apiFetch("/topology");
   if (!data || !data.nodes) {
     setText("topoHud", "DATA_UNAVAILABLE");
     return;
@@ -5844,6 +6242,8 @@ async function initTopo() {
   const edges = (data.edges || data.links || []).map((e) => ({
     source: e.source || e.from,
     target: e.target || e.to,
+    fromId: e.source || e.from,
+    toId: e.target || e.to,
     label: e.label || "",
   }));
   const w = c.clientWidth || 800;
@@ -5867,11 +6267,11 @@ async function initTopo() {
       d3
         .forceLink(edges)
         .id((d) => d.id)
-        .distance(100)
+        .distance(115)
     )
-    .force("charge", d3.forceManyBody().strength(-300))
+    .force("charge", d3.forceManyBody().strength(-320))
     .force("center", d3.forceCenter(w / 2, h / 2))
-    .force("coll", d3.forceCollide(18));
+    .force("coll", d3.forceCollide(22));
   const link = g
     .append("g")
     .selectAll("line")
@@ -5885,6 +6285,7 @@ async function initTopo() {
     .data(data.nodes)
     .enter()
     .append("g")
+    .attr("class", "topo-node")
     .call(
       d3
         .drag()
@@ -5917,20 +6318,34 @@ async function initTopo() {
               : r === "dashboard"
                 ? "#e9c46a"
                 : "var(--fg3)";
+  const statusBadgeText = (d) => {
+    const st = String(d.status || "unknown").toUpperCase();
+    return d.latency_ms != null ? `${st} · ${d.latency_ms}ms` : st;
+  };
+  const statusFill = (st) =>
+    st === "up" ? "#34d399" : st === "degraded" ? "#fbbf24" : "#f87171";
+
   node
     .append("circle")
     .attr("r", (d) =>
       d.role === "coordinator" ? 12 : d.role === "inference" ? 10 : 8
     )
     .attr("fill", (d) => d.color || roleColor(d.role || d.type))
-    .attr("stroke", "var(--bg)")
+    .attr("stroke", (d) => statusFill(d.status))
     .attr("stroke-width", 2);
   node
     .append("text")
     .attr("class", "node-label")
     .attr("dx", 15)
-    .attr("dy", ".35em")
+    .attr("dy", ".15em")
     .text((d) => d.label || d.id);
+  const statusTextSel = node
+    .append("text")
+    .attr("class", "topo-node-status")
+    .attr("dx", 15)
+    .attr("dy", "1.35em")
+    .attr("fill", (d) => statusFill(d.status))
+    .text(statusBadgeText);
   sim.on("tick", () => {
     link
       .attr("x1", (d) => d.source.x)
@@ -5939,12 +6354,107 @@ async function initTopo() {
       .attr("y2", (d) => d.target.y);
     node.attr("transform", (d) => `translate(${d.x},${d.y})`);
   });
-  setText("topoHud", `NODES:${data.nodes.length} EDGES:${edges.length}`);
+
+  const activeNodeMap = new Map(); // id -> { tone, expiresAt }
+  const activeEdgeMap = new Map(); // "a->b" -> { tone, expiresAt }
+  let lastEventLabel = null;
+  let lastEventLatency = null;
+  let destroyed = false;
+
+  const updateClassesAndHud = () => {
+    if (destroyed) return;
+    const now = Date.now();
+    for (const [k, v] of activeNodeMap.entries()) {
+      if (v.expiresAt <= now) activeNodeMap.delete(k);
+    }
+    for (const [k, v] of activeEdgeMap.entries()) {
+      if (v.expiresAt <= now) activeEdgeMap.delete(k);
+    }
+    node.each(function (d) {
+      const el = d3.select(this);
+      const act = activeNodeMap.get(d.id);
+      const isEmerald = act ? act.tone === "emerald" : d.status === "up" && activeNodeMap.size === 0;
+      const isGold = act ? act.tone === "gold" : d.status === "degraded";
+      el.classed("topo-node-active-emerald", Boolean(isEmerald));
+      el.classed("topo-node-active-gold", Boolean(isGold));
+    });
+    link.each(function (d) {
+      const key = `${d.fromId}->${d.toId}`;
+      const act = activeEdgeMap.get(key);
+      const el = d3.select(this);
+      el.classed("topo-edge-active", Boolean(act));
+      el.classed("gold", Boolean(act && act.tone === "gold"));
+    });
+    const upN = data.nodes.filter((n) => n.status === "up").length;
+    const lats = data.nodes.map((n) => n.latency_ms).filter((v) => typeof v === "number");
+    const avgLat = lats.length ? `${(lats.reduce((a, b) => a + b, 0) / lats.length).toFixed(1)}ms` : "--";
+    const evSuffix = lastEventLabel
+      ? ` · ${lastEventLabel}${lastEventLatency != null ? ` (${Math.round(lastEventLatency)}ms)` : ""}`
+      : "";
+    setText("topoHud", `UP:${upN}/${data.nodes.length} AVG:${avgLat} ACTIVE:${activeNodeMap.size}${evSuffix}`);
+    const liveBadge = document.getElementById("topoLiveBadge");
+    if (liveBadge) {
+      liveBadge.textContent = _formatLiveBadgeLabel(window._agentStateTransport);
+    }
+  };
+
+  const onAgentMsg = (msg) => {
+    if (destroyed || !msg) return;
+    if (msg.type === "transport") {
+      updateClassesAndHud();
+      return;
+    }
+    if (msg.type === "state_delta" && msg.value) {
+      const targets = _classifyGraphTargets(msg.value);
+      const expiresAt = Date.now() + 8000;
+      targets.topoNodes.forEach((id) => activeNodeMap.set(id, { tone: targets.tone, expiresAt }));
+      targets.topoEdges.forEach((k) => activeEdgeMap.set(k, { tone: targets.tone, expiresAt }));
+      lastEventLabel = targets.label;
+      lastEventLatency = targets.latency;
+      updateClassesAndHud();
+    }
+  };
+
+  const unsub = typeof window._subscribeAgentState === "function"
+    ? window._subscribeAgentState(onAgentMsg, { replay: true })
+    : () => {};
+  const decayTimer = setInterval(updateClassesAndHud, 1500);
+  const pollTimer = setInterval(async () => {
+    if (destroyed || activeLens !== "map") return;
+    const fresh = await apiFetch("/topology");
+    if (destroyed || !fresh || !Array.isArray(fresh.nodes)) return;
+    const byId = new Map(fresh.nodes.map((n) => [n.id, n]));
+    data.nodes.forEach((n) => {
+      const upd = byId.get(n.id);
+      if (upd) {
+        n.status = upd.status;
+        n.latency_ms = upd.latency_ms;
+      }
+    });
+    node.select("circle").attr("stroke", (d) => statusFill(d.status));
+    statusTextSel.attr("fill", (d) => statusFill(d.status)).text(statusBadgeText);
+    updateClassesAndHud();
+  }, 15000);
+
+  updateClassesAndHud();
+  _topoController = {
+    destroy() {
+      destroyed = true;
+      unsub();
+      clearInterval(decayTimer);
+      clearInterval(pollTimer);
+      sim.stop();
+    },
+  };
 }
 
 // ─── LOGIC DAG (Mermaid) ──────────────────────────────────────────────────────
 let _logicRetries = 0;
 async function initLogic() {
+  if (_logicController) {
+    _logicController.destroy();
+    _logicController = null;
+  }
   const data = await apiFetch("/topology/flow");
   const c = document.getElementById("logicCanvas");
   if (!c) return;
@@ -5957,7 +6467,7 @@ async function initLogic() {
     _logicRetries++;
     if (_logicRetries > 10) {
       // Mermaid CDN failed — show raw text fallback
-      c.innerHTML = `<pre style="color:var(--fg2);font-size:.65rem;padding:1rem;overflow:auto;height:100%">${flowchart}</pre>`;
+      c.innerHTML = `<pre style="color:var(--fg2);font-size:.65rem;padding:1rem;overflow:auto;height:100%">${esc(flowchart)}</pre>`;
       setText("logicHud", "RAW_MERMAID (CDN unavailable)");
       return;
     }
@@ -5980,13 +6490,114 @@ async function initLogic() {
       },
     });
     const id = "mermaid-flow";
-    c.innerHTML = `<div id="${id}" style="width:100%;overflow:auto;padding:1rem"></div>`;
+    let flowContainer = document.getElementById(id);
+    if (!flowContainer) {
+      flowContainer = document.createElement("div");
+      flowContainer.id = id;
+      flowContainer.style.cssText = "width:100%;overflow:auto;padding:1rem";
+      c.querySelectorAll(`#${id}, pre`).forEach((n) => n.remove());
+      c.appendChild(flowContainer);
+    }
     const uid = "mermaid-svg-" + Date.now();
     const { svg } = await mermaid.render(uid, flowchart);
-    document.getElementById(id).innerHTML = svg;
-    setText("logicHud", "REQUEST_FLOW: RENDERED");
+    flowContainer.innerHTML = svg;
+
+    // Index rendered Mermaid nodes and edges for live animation
+    const svgEl = flowContainer.querySelector("svg");
+    const nodeGroups = svgEl ? Array.from(svgEl.querySelectorAll("g.node")) : [];
+    const edgePaths = svgEl ? Array.from(svgEl.querySelectorAll("path.flowchart-link, .edgePath path")) : [];
+    const mermaidNodeIds = ["IDE", "SWB", "HC", "LLAMA", "REMOTE", "CLI", "AIDB", "RALPH", "EMBED", "AGENTS", "DASHBOARD"];
+    const nodeByKey = new Map();
+    for (const key of mermaidNodeIds) {
+      const rx = new RegExp(`(?:^|[-_])${key}(?:[-_]|$)`);
+      const match = nodeGroups.find((el) => rx.test(el.id || ""));
+      if (match) nodeByKey.set(key, match);
+    }
+    const edgesForPair = (src, dst) =>
+      edgePaths.filter((el) => {
+        const eid = el.id || "";
+        const cls = el.getAttribute("class") || "";
+        const hasSrc = new RegExp(`(?:^|[-_])${src}(?:[-_]|$)`).test(eid) || cls.includes(`LS-${src}`);
+        const hasDst = new RegExp(`(?:^|[-_])${dst}(?:[-_]|$)`).test(eid) || cls.includes(`LE-${dst}`);
+        return hasSrc && hasDst;
+      });
+
+    const activeNodes = new Map();
+    const activeEdges = new Map();
+    let lastEventLabel = null;
+    let lastEventLatency = null;
+    let destroyed = false;
+
+    const applyLogicState = () => {
+      if (destroyed) return;
+      const now = Date.now();
+      for (const [k, v] of activeNodes.entries()) {
+        if (v.expiresAt <= now) activeNodes.delete(k);
+      }
+      for (const [k, v] of activeEdges.entries()) {
+        if (v.expiresAt <= now) activeEdges.delete(k);
+      }
+      for (const [key, el] of nodeByKey.entries()) {
+        const act = activeNodes.get(key);
+        el.classList.toggle("topo-node-active-emerald", Boolean(act && act.tone === "emerald"));
+        el.classList.toggle("topo-node-active-gold", Boolean(act && act.tone === "gold"));
+      }
+      edgePaths.forEach((p) => {
+        p.classList.remove("dag-edge-active", "gold");
+      });
+      for (const [pair, act] of activeEdges.entries()) {
+        const [src, dst] = pair.split("->");
+        const matched = edgesForPair(src, dst);
+        matched.forEach((p) => {
+          p.classList.add("dag-edge-active");
+          if (act.tone === "gold") p.classList.add("gold");
+        });
+      }
+      const liveBadge = document.getElementById("logicLiveBadge");
+      if (liveBadge) {
+        liveBadge.textContent = _formatLiveBadgeLabel(window._agentStateTransport);
+      }
+      const stagePart = activeNodes.size
+        ? `ACTIVE:[${Array.from(activeNodes.keys()).join(",")}]`
+        : "IDLE";
+      const evPart = lastEventLabel
+        ? ` · ${lastEventLabel}${lastEventLatency != null ? ` (${Math.round(lastEventLatency)}ms)` : ""}`
+        : "";
+      setText("logicHud", `FLOW:${stagePart}${evPart}`);
+    };
+
+    const onAgentMsg = (msg) => {
+      if (destroyed || !msg) return;
+      if (msg.type === "transport") {
+        applyLogicState();
+        return;
+      }
+      if (msg.type === "state_delta" && msg.value) {
+        const targets = _classifyGraphTargets(msg.value);
+        const expiresAt = Date.now() + 8000;
+        targets.logicNodes.forEach((k) => activeNodes.set(k, { tone: targets.tone, expiresAt }));
+        targets.logicEdges.forEach((k) => activeEdges.set(k, { tone: targets.tone, expiresAt }));
+        lastEventLabel = targets.label;
+        lastEventLatency = targets.latency;
+        applyLogicState();
+      }
+    };
+
+    const unsub = typeof window._subscribeAgentState === "function"
+      ? window._subscribeAgentState(onAgentMsg, { replay: true })
+      : () => {};
+    const decayTimer = setInterval(applyLogicState, 1500);
+    applyLogicState();
+
+    _logicController = {
+      destroy() {
+        destroyed = true;
+        unsub();
+        clearInterval(decayTimer);
+      },
+    };
   } catch (e) {
-    c.innerHTML = `<pre style="color:var(--fg2);font-size:.65rem;padding:1rem;overflow:auto;height:100%">${flowchart}</pre>`;
+    c.innerHTML = `<pre style="color:var(--fg2);font-size:.65rem;padding:1rem;overflow:auto;height:100%">${esc(flowchart)}</pre>`;
     setText("logicHud", "RAW_MERMAID");
   }
 }
@@ -6741,6 +7352,21 @@ async function loadHealthAggregate() {
   }
   const svcs = d.services || {};
   const summary = d.summary || {};
+  const healthyN = summary.healthy ?? Object.values(svcs).filter((s) => s.status === "healthy").length;
+  const totalN = summary.total ?? Object.keys(svcs).length;
+  if (totalN > 0) {
+    const opsSvcEl = document.getElementById("opsHeroServices");
+    if (opsSvcEl) {
+      setText("opsHeroServices", `${healthyN}/${totalN} UP`);
+      opsSvcEl.style.color = overall === "healthy" ? "var(--grn)" : overall === "degraded" ? "var(--yel)" : "var(--red)";
+    }
+    const opsBadgeEl = document.getElementById("opsHeroBadge");
+    if (opsBadgeEl) {
+      opsBadgeEl.textContent = `${overall.toUpperCase()} · ${healthyN}/${totalN}`;
+      opsBadgeEl.className = `gauge-status-badge ${overall === "healthy" ? "badge-healthy" : overall === "degraded" ? "badge-warning" : "badge-critical"}`;
+    }
+    setText("cockpitApiHealth", `${healthyN}/${totalN} UP`);
+  }
   el.innerHTML = [
     fwRow("Overall", overall, color),
     fwRow(
@@ -7342,6 +7968,16 @@ async function loadAuditIntegrity() {
         : "BROKEN";
     badge.className = `card-badge badge-${d.fully_sealed ? "ok" : d.valid ? "warn" : "err"
       }`;
+  }
+  const secGatesEl = document.getElementById("secHeroGates");
+  if (secGatesEl && d.checked_events != null && d.sealed_events != null) {
+    setText("secHeroGates", `${d.sealed_events}/${d.checked_events} SEALED`);
+    secGatesEl.style.color = d.fully_sealed ? "var(--grn)" : d.valid ? "var(--yel)" : "var(--red)";
+  }
+  const secBadgeEl = document.getElementById("secHeroBadge");
+  if (secBadgeEl && d.valid != null) {
+    secBadgeEl.textContent = d.fully_sealed ? "AUDIT CHAIN SEALED" : d.valid ? "AUDIT CHAIN VALID" : "AUDIT CHAIN BROKEN";
+    secBadgeEl.className = `gauge-status-badge ${d.fully_sealed ? "badge-healthy" : d.valid ? "badge-warning" : "badge-critical"}`;
   }
   el.innerHTML = [
     fwRow("Algorithm", d.seal_algorithm || "--", "info"),
@@ -8072,15 +8708,25 @@ async function loadAIServicesDetail() {
     badge.className = `card-badge badge-${healthy === entries.length ? "ok" : "warn"
       }`;
   }
-  el.innerHTML = entries
-    .map(([id, info]) => {
-      const h = info.http_health || {};
-      const rt = h.response_time_ms != null ? `${h.response_time_ms}ms` : "--";
-      const st = info.status || "unknown";
-      const col = st === "healthy" ? "ok" : st === "degraded" ? "warn" : "err";
-      return fwRow(id.replace(/^ai-/, ""), `${st} · ${rt}`, col);
-    })
-    .join("");
+  const frag = document.createDocumentFragment();
+  for (const [id, info] of entries) {
+    const h = (info && info.http_health) || {};
+    const rt = h.response_time_ms != null ? `${h.response_time_ms}ms` : "--";
+    const st = (info && info.status) || "unknown";
+    const col = st === "healthy" ? "ok" : st === "degraded" ? "warn" : "err";
+    const row = document.createElement("div");
+    row.className = "fw-row";
+    const fk = document.createElement("span");
+    fk.className = "fk";
+    fk.textContent = String(id).replace(/^ai-/, "");
+    const fv = document.createElement("span");
+    fv.className = `fv ${col}`;
+    fv.textContent = `${st} · ${rt}`;
+    row.appendChild(fk);
+    row.appendChild(fv);
+    frag.appendChild(row);
+  }
+  el.replaceChildren(frag);
   await _renderPayloadNormalizationStatus();
 }
 
@@ -8137,34 +8783,36 @@ async function loadSystemActions() {
     ],
   };
   const remaining = new Set(runActions.map((a) => a.label));
-  let html = "";
+  const frag = document.createDocumentFragment();
+  const appendActionGroup = (groupTitle, items) => {
+    const hdr = document.createElement("div");
+    hdr.style.cssText =
+      "color:var(--fg3);font-size:.55rem;padding:.2rem .4rem .1rem;text-transform:uppercase;letter-spacing:.06em";
+    hdr.textContent = groupTitle;
+    frag.appendChild(hdr);
+    for (const a of items) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "mini-btn";
+      btn.style.cssText = "text-align:left;width:100%;margin-bottom:.18rem";
+      btn.textContent = String(a.label ?? "");
+      btn.addEventListener("click", () => runSysAction(a.label));
+      frag.appendChild(btn);
+    }
+  };
   for (const [group, labels] of Object.entries(groups)) {
     const groupActions = runActions.filter((a) => labels.includes(a.label));
     if (!groupActions.length) continue;
     groupActions.forEach((a) => remaining.delete(a.label));
-    html += `<div style="color:var(--fg3);font-size:.55rem;padding:.2rem .4rem .1rem;text-transform:uppercase;letter-spacing:.06em">${group}</div>`;
-    html += groupActions
-      .map(
-        (a) =>
-          `<button class="mini-btn" style="text-align:left;width:100%;margin-bottom:.18rem" onclick="runSysAction(${JSON.stringify(
-            a.label
-          )})">${a.label}</button>`
-      )
-      .join("");
+    appendActionGroup(group, groupActions);
   }
   if (remaining.size) {
-    html += `<div style="color:var(--fg3);font-size:.55rem;padding:.2rem .4rem .1rem;text-transform:uppercase;letter-spacing:.06em">Other</div>`;
-    html += runActions
-      .filter((a) => remaining.has(a.label))
-      .map(
-        (a) =>
-          `<button class="mini-btn" style="text-align:left;width:100%;margin-bottom:.18rem" onclick="runSysAction(${JSON.stringify(
-            a.label
-          )})">${a.label}</button>`
-      )
-      .join("");
+    appendActionGroup(
+      "Other",
+      runActions.filter((a) => remaining.has(a.label))
+    );
   }
-  el.innerHTML = html;
+  el.replaceChildren(frag);
 }
 
 async function runSysAction(label) {
@@ -8692,16 +9340,64 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 // Expose to HTML onclick handlers
-// ─── Phase 69.2 — Live Event Feed (WebSocket /ws/agent-state) ────────────────
+// ─── Phase 69.2 — Live Event Feed (WebSocket /ws/agent-state + SSE fallback) ─
 (function initLiveEventFeed() {
   const MAX_EVENTS = 20;
   let _ws = null;
+  let _sse = null;
   let _events = [];
   let _reconnectTimer = null;
+  let _wsFailCount = 0;
+
+  window._agentStateSubscribers = window._agentStateSubscribers || new Set();
+  window._recentAgentEvents = _events;
+  window._agentStateTransport = "connecting";
+
+  function _notifySubscribers(msg) {
+    for (const fn of Array.from(window._agentStateSubscribers)) {
+      try {
+        fn(msg);
+      } catch (_) {}
+    }
+  }
+
+  window._subscribeAgentState = function (fn, opts = {}) {
+    if (typeof fn !== "function") return () => {};
+    window._agentStateSubscribers.add(fn);
+    try {
+      fn({ type: "transport", transport: window._agentStateTransport });
+      if (opts.replay && _events.length) {
+        _events.slice(-5).forEach((ev) => fn({ type: "state_delta", path: "agent_events[-1]", value: ev }));
+      }
+    } catch (_) {}
+    return () => window._agentStateSubscribers.delete(fn);
+  };
+
+  function _updateTransportIndicators(transport, badgeText, badgeCls) {
+    window._agentStateTransport = transport;
+    const badge = document.getElementById("liveEventsBadge");
+    if (badge && badgeText) {
+      badge.textContent = badgeText;
+      badge.className = `card-badge ${badgeCls || "badge-info"}`;
+    }
+    const streamEl = document.getElementById("cockpitStreamState");
+    if (streamEl) {
+      streamEl.textContent =
+        transport === "ws-live"
+          ? "● STREAM: WS LIVE"
+          : transport === "sse-live"
+            ? "● STREAM: SSE LIVE"
+            : transport === "reconnecting"
+              ? "○ STREAM: RECONNECTING"
+              : "○ STREAM: CONNECTING";
+      streamEl.style.color =
+        transport === "ws-live" || transport === "sse-live" ? "var(--grn)" : "var(--yel)";
+    }
+    _notifySubscribers({ type: "transport", transport });
+  }
 
   function _render() {
     const el = document.getElementById("liveEventsDetails");
-    const badge = document.getElementById("liveEventsBadge");
     if (!el) return;
     if (!_events.length) {
       el.innerHTML =
@@ -8723,19 +9419,58 @@ document.addEventListener("DOMContentLoaded", () => {
         const ts = ev.timestamp ? ev.timestamp.slice(11, 19) : "";
         return `<div style="display:flex;justify-content:space-between;font-size:.58rem;margin:.1rem 0">
         <span style="color:var(--${color === "ok" ? "ok" : color === "warn" ? "warn" : "err"
-          });flex:0 0 auto">${label}</span>
-        <span style="color:var(--fg3);flex:1;margin:0 .4rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${(
+          });flex:0 0 auto">${esc(label)}</span>
+        <span style="color:var(--fg3);flex:1;margin:0 .4rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc((
             ev.summary ||
             ev.agent ||
             ""
-          ).slice(0, 50)}</span>
-        <span style="color:var(--fg3);flex:0 0 auto">${ts}</span>
+          ).slice(0, 50))}</span>
+        <span style="color:var(--fg3);flex:0 0 auto">${esc(ts)}</span>
       </div>`;
       })
       .join("");
-    if (badge) {
-      badge.textContent = "live";
-      badge.className = "card-badge badge-ok";
+  }
+
+  function _handleStateDelta(ev) {
+    if (!ev || typeof ev !== "object") return;
+    _events.push(ev);
+    if (_events.length > MAX_EVENTS) _events.shift();
+    _render();
+    _notifySubscribers({ type: "state_delta", path: "agent_events[-1]", value: ev });
+  }
+
+  function _closeSse() {
+    if (_sse) {
+      _sse.close();
+      _sse = null;
+    }
+  }
+
+  function _connectSseFallback() {
+    if (_sse || typeof EventSource === "undefined") return;
+    try {
+      _sse = new EventSource(`${BASE}/api/agent-state/stream?limit=20`);
+      _sse.onopen = () => {
+        _updateTransportIndicators("sse-live", "live (sse)", "badge-ok");
+      };
+      _sse.addEventListener("state_delta", (e) => {
+        try {
+          const pkt = JSON.parse(e.data);
+          if (pkt && pkt.value) _handleStateDelta(pkt.value);
+        } catch (_) {}
+      });
+      _sse.addEventListener("status", (e) => {
+        try {
+          const pkt = JSON.parse(e.data);
+          _updateTransportIndicators("sse-live", pkt.status || "live (sse)", "badge-ok");
+        } catch (_) {}
+      });
+      _sse.onerror = () => {
+        _closeSse();
+        _updateTransportIndicators("reconnecting", "reconnecting", "badge-warn");
+      };
+    } catch (_) {
+      _closeSse();
     }
   }
 
@@ -8748,13 +9483,13 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     _ws = new WebSocket(`${proto}//${location.host}/ws/agent-state`);
+    let opened = false;
 
     _ws.onopen = () => {
-      const badge = document.getElementById("liveEventsBadge");
-      if (badge) {
-        badge.textContent = "connecting";
-        badge.className = "card-badge badge-info";
-      }
+      opened = true;
+      _wsFailCount = 0;
+      _closeSse();
+      _updateTransportIndicators("ws-live", "connecting", "badge-info");
       if (_reconnectTimer) {
         clearTimeout(_reconnectTimer);
         _reconnectTimer = null;
@@ -8765,39 +9500,38 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         const pkt = JSON.parse(msg.data);
         if (pkt.type === "state_delta" && pkt.value) {
-          _events.push(pkt.value);
-          if (_events.length > MAX_EVENTS) _events.shift();
-          _render();
+          _handleStateDelta(pkt.value);
+          _updateTransportIndicators("ws-live", "live", "badge-ok");
         } else if (pkt.type === "status") {
-          const badge = document.getElementById("liveEventsBadge");
-          if (badge) {
-            badge.textContent = pkt.status || "live";
-            badge.className = "card-badge badge-ok";
-          }
+          _updateTransportIndicators("ws-live", pkt.status || "live", "badge-ok");
         }
       } catch (_) { }
     };
 
     _ws.onerror = () => {
-      const badge = document.getElementById("liveEventsBadge");
-      if (badge) {
-        badge.textContent = "error";
-        badge.className = "card-badge badge-warn";
+      _wsFailCount++;
+      if (_wsFailCount >= 2 || !opened) {
+        _connectSseFallback();
+      } else {
+        _updateTransportIndicators("reconnecting", "error", "badge-warn");
       }
     };
 
     _ws.onclose = () => {
-      const badge = document.getElementById("liveEventsBadge");
-      if (badge) {
-        badge.textContent = "reconnecting";
-        badge.className = "card-badge badge-warn";
+      if (!opened) _wsFailCount++;
+      if (_wsFailCount >= 2) {
+        _connectSseFallback();
+      } else {
+        _updateTransportIndicators("reconnecting", "reconnecting", "badge-warn");
       }
-      // Auto-reconnect after 5 seconds
+      // Retry WebSocket after 5s (or 15s when SSE fallback is active)
       if (!_reconnectTimer) {
+        let retryMs = 5000;
+        if (_sse) retryMs = 15000;
         _reconnectTimer = setTimeout(() => {
           _reconnectTimer = null;
           _connect();
-        }, 5000);
+        }, retryMs);
       }
     };
   }
@@ -9984,8 +10718,900 @@ async function sendPiGuidanceAction(action) {
   }
 }
 
+// ─── SOTA Observability & Live Trace Console (Grafana / Tempo / Temporal) ───
+const _obsEmbeddedTargets = {
+  grafana: "http://127.0.0.1:3000",
+  temporal_ui: "http://127.0.0.1:8233",
+};
+let _obsEmbeddedCurrent = "grafana";
+
+function _safeHttpUrl(raw, fallback = "about:blank") {
+  try {
+    const parsed = new URL(String(raw || ""));
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+  } catch {
+    // fall through
+  }
+  return fallback;
+}
+
+function toggleObsEmbeddedConsole(forceState) {
+  const wrap = document.getElementById("obsEmbeddedConsoleWrap");
+  const btn = document.getElementById("obsEmbedToggleBtn");
+  const frame = document.getElementById("obsEmbeddedFrame");
+  if (!wrap || !frame) return;
+  const currentlyOpen = wrap.style.display !== "none";
+  const nextOpen = typeof forceState === "boolean" ? forceState : !currentlyOpen;
+  if (nextOpen) {
+    wrap.style.display = "block";
+    if (btn) btn.textContent = "Hide Embedded Console";
+    switchObsEmbeddedTarget(_obsEmbeddedCurrent);
+  } else {
+    wrap.style.display = "none";
+    frame.src = "about:blank";
+    if (btn) btn.textContent = "Show Embedded Console";
+  }
+}
+
+function switchObsEmbeddedTarget(target) {
+  const key = target === "temporal_ui" ? "temporal_ui" : "grafana";
+  _obsEmbeddedCurrent = key;
+  const url = _safeHttpUrl(_obsEmbeddedTargets[key]);
+  const frame = document.getElementById("obsEmbeddedFrame");
+  const ext = document.getElementById("obsEmbedOpenExternal");
+  const btnGrafana = document.getElementById("obsEmbedBtnGrafana");
+  const btnTemporal = document.getElementById("obsEmbedBtnTemporal");
+  if (frame) frame.src = url;
+  if (ext) ext.href = url;
+  if (btnGrafana) btnGrafana.style.borderColor = key === "grafana" ? "var(--cyan)" : "";
+  if (btnTemporal) btnTemporal.style.borderColor = key === "temporal_ui" ? "var(--cyan)" : "";
+}
+
+async function loadSotaObservability() {
+  const pillsEl = document.getElementById("obsStackPills");
+  const stackBadge = document.getElementById("obsStackBadge");
+  const tracesBody = document.getElementById("obsTracesTableBody");
+  const tracesBadge = document.getElementById("obsTracesBadge");
+  if (!pillsEl && !tracesBody) return;
+
+  const [stackRes, tracesRes] = await Promise.allSettled([
+    apiFetch("/observability/stack", {}, 6000),
+    apiFetch("/observability/traces?limit=15", {}, 6000),
+  ]);
+
+  if (pillsEl) {
+    const stack = stackRes.status === "fulfilled" ? stackRes.value : null;
+    const services = (stack && stack.services) || {};
+    const order = ["grafana", "temporal_ui", "tempo", "otel_collector", "litellm", "nats"];
+    const items = order.map((k) => services[k]).filter(Boolean);
+
+    if (services.grafana && services.grafana.url) {
+      _obsEmbeddedTargets.grafana = _safeHttpUrl(services.grafana.url, _obsEmbeddedTargets.grafana);
+    }
+    if (services.temporal_ui && services.temporal_ui.url) {
+      _obsEmbeddedTargets.temporal_ui = _safeHttpUrl(
+        services.temporal_ui.url,
+        _obsEmbeddedTargets.temporal_ui
+      );
+    }
+
+    if (stackBadge) {
+      const ok = Number(stack && stack.healthy_count) || 0;
+      const tot = Number(stack && stack.total_count) || items.length || 6;
+      stackBadge.textContent = stack ? `${ok}/${tot} ONLINE` : "UNAVAILABLE";
+      stackBadge.className = `card-badge badge-${ok === tot && tot > 0 ? "ok" : ok > 0 ? "warn" : "err"}`;
+    }
+
+    const frag = document.createDocumentFragment();
+    if (!items.length) {
+      const msg = document.createElement("div");
+      msg.style.cssText = "color:var(--fg3);font-size:.58rem";
+      msg.textContent = "Observability stack probe unavailable.";
+      frag.appendChild(msg);
+    } else {
+      for (const svc of items) {
+        const isOk = svc.status === "healthy";
+        const isDeg = svc.status === "degraded";
+        const dotColor = isOk ? "var(--grn)" : isDeg ? "var(--yel)" : "var(--red)";
+        const card = document.createElement("div");
+        card.style.cssText =
+          "background:var(--bg2);border:1px solid var(--border);border-radius:4px;padding:.45rem .55rem;display:flex;flex-direction:column;gap:.3rem";
+
+        const top = document.createElement("div");
+        top.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:.35rem";
+        const nameWrap = document.createElement("span");
+        nameWrap.style.cssText = "font-size:.6rem;font-weight:700;color:var(--fg0);display:flex;align-items:center;gap:.3rem";
+        const dot = document.createElement("span");
+        dot.style.color = dotColor;
+        dot.textContent = "●";
+        const nameTxt = document.createElement("span");
+        nameTxt.textContent = String(svc.label || svc.id || "service");
+        nameWrap.appendChild(dot);
+        nameWrap.appendChild(nameTxt);
+
+        const lat = document.createElement("span");
+        lat.style.cssText = "font-size:.52rem;color:var(--fg3);font-family:var(--hud)";
+        lat.textContent = svc.latency_ms != null ? `${svc.latency_ms}ms` : "--";
+        top.appendChild(nameWrap);
+        top.appendChild(lat);
+
+        const bottom = document.createElement("div");
+        bottom.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:.35rem";
+        const stTxt = document.createElement("span");
+        stTxt.style.cssText = `font-size:.52rem;color:${dotColor};text-transform:uppercase`;
+        stTxt.textContent = String(svc.status || "unknown");
+
+        const openLink = document.createElement("a");
+        openLink.href = _safeHttpUrl(svc.url);
+        openLink.target = "_blank";
+        openLink.rel = "noopener noreferrer";
+        openLink.className = "mini-btn";
+        openLink.style.cssText = "font-size:.5rem;padding:.1rem .35rem;text-decoration:none";
+        openLink.textContent = "Open ↗";
+
+        bottom.appendChild(stTxt);
+        bottom.appendChild(openLink);
+        card.appendChild(top);
+        card.appendChild(bottom);
+        frag.appendChild(card);
+      }
+    }
+    pillsEl.replaceChildren(frag);
+  }
+
+  if (tracesBody) {
+    const td = tracesRes.status === "fulfilled" ? tracesRes.value : null;
+    const traces = Array.isArray(td && td.traces) ? td.traces : [];
+    if (tracesBadge) {
+      tracesBadge.textContent =
+        td && td.status === "ok" ? `${traces.length} TRACES` : "TEMPO OFFLINE";
+      tracesBadge.className = `card-badge badge-${td && td.status === "ok" ? "ok" : "warn"}`;
+    }
+    const frag = document.createDocumentFragment();
+    if (!traces.length) {
+      const tr = document.createElement("tr");
+      const cell = document.createElement("td");
+      cell.colSpan = 5;
+      cell.style.cssText = "padding:.5rem .4rem;color:var(--fg3)";
+      cell.textContent =
+        td && td.error
+          ? `No traces available (${td.error}).`
+          : "No recent Tempo traces captured yet.";
+      tr.appendChild(cell);
+      frag.appendChild(tr);
+    } else {
+      for (const t of traces) {
+        const tr = document.createElement("tr");
+        tr.style.borderBottom = "1px solid rgba(255,255,255,.05)";
+
+        const tdSvc = document.createElement("td");
+        tdSvc.style.cssText = "padding:.32rem .4rem;color:var(--cyan);font-weight:600";
+        tdSvc.textContent = String(t.root_service || "unknown");
+
+        const tdOp = document.createElement("td");
+        tdOp.style.cssText = "padding:.32rem .4rem;color:var(--fg1)";
+        tdOp.textContent = String(t.root_name || "unknown");
+
+        const tdDur = document.createElement("td");
+        const durMs = Number(t.duration_ms) || 0;
+        tdDur.style.cssText = `padding:.32rem .4rem;font-family:var(--hud);color:${durMs > 1000 ? "var(--yel)" : "var(--grn)"}`;
+        tdDur.textContent = `${durMs}ms`;
+
+        const tdId = document.createElement("td");
+        tdId.style.cssText = "padding:.32rem .4rem;font-family:var(--hud);color:var(--fg3)";
+        const fullId = String(t.trace_id || "");
+        tdId.title = fullId;
+        tdId.textContent = fullId.length > 16 ? `${fullId.slice(0, 16)}…` : fullId;
+
+        const tdAct = document.createElement("td");
+        tdAct.style.cssText = "padding:.32rem .4rem;text-align:right;white-space:nowrap";
+
+        const inspectBtn = document.createElement("button");
+        inspectBtn.type = "button";
+        inspectBtn.className = "mini-btn";
+        inspectBtn.style.cssText =
+          "font-size:.52rem;padding:.12rem .38rem;margin-right:.25rem;border-color:var(--cyan);color:var(--cyan)";
+        inspectBtn.textContent = "Inspect Waterfall";
+        inspectBtn.addEventListener("click", () => inspectTraceWaterfall(fullId, "observe"));
+
+        const viewLink = document.createElement("a");
+        viewLink.href = _safeHttpUrl(t.grafana_explore_url);
+        viewLink.target = "_blank";
+        viewLink.rel = "noopener noreferrer";
+        viewLink.className = "mini-btn";
+        viewLink.style.cssText = "font-size:.52rem;padding:.12rem .38rem;text-decoration:none;margin-right:.25rem";
+        viewLink.textContent = "Grafana ↗";
+
+        const rawLink = document.createElement("a");
+        rawLink.href = _safeHttpUrl(t.tempo_url);
+        rawLink.target = "_blank";
+        rawLink.rel = "noopener noreferrer";
+        rawLink.className = "mini-btn";
+        rawLink.style.cssText = "font-size:.5rem;padding:.12rem .3rem;text-decoration:none;opacity:.85";
+        rawLink.textContent = "JSON";
+
+        tdAct.appendChild(inspectBtn);
+        tdAct.appendChild(viewLink);
+        tdAct.appendChild(rawLink);
+
+        tr.appendChild(tdSvc);
+        tr.appendChild(tdOp);
+        tr.appendChild(tdDur);
+        tr.appendChild(tdId);
+        tr.appendChild(tdAct);
+        frag.appendChild(tr);
+      }
+    }
+    tracesBody.replaceChildren(frag);
+  }
+}
+
+// ─── Unified Live Workflow Trace Canvas + Inline Tempo Span Waterfall ───────
+let _wfLiveState = {
+  payload: null,
+  selectedTraceId: null,
+  selectedRun: null,
+  autoTimer: null,
+  autoEnabled: false,
+};
+
+function _wfServiceColor(serviceName) {
+  const s = String(serviceName || "").toLowerCase();
+  if (s.includes("hybrid") || s.includes("coordinator")) return "#38bdf8";
+  if (s.includes("litellm") || s.includes("llama") || s.includes("model")) return "#c084fc";
+  if (s.includes("aidb") || s.includes("qdrant") || s.includes("redis") || s.includes("postgres")) return "#34d399";
+  if (s.includes("temporal") || s.includes("ralph")) return "#fbbf24";
+  if (s.includes("otel") || s.includes("nats") || s.includes("switchboard")) return "#60a5fa";
+  return "#94a3b8";
+}
+
+function _wfEnrichStagesWithSpans(baseStages, traceDetail) {
+  const stages = (Array.isArray(baseStages) ? baseStages : []).map((s) => ({ ...s }));
+  const spans = Array.isArray(traceDetail && traceDetail.spans) ? traceDetail.spans : [];
+  if (!spans.length || !stages.length) return stages;
+
+  const buckets = {
+    ingress: { dur: 0, count: 0, err: false },
+    coordinator: { dur: 0, count: 0, err: false },
+    model: { dur: 0, count: 0, err: false },
+    storage: { dur: 0, count: 0, err: false },
+    response: { dur: 0, count: 0, err: false },
+  };
+
+  for (const sp of spans) {
+    const svc = String(sp.service || "").toLowerCase();
+    const name = String(sp.name || "").toLowerCase();
+    const dur = Number(sp.duration_ms) || 0;
+    const isErr = sp.status === "error";
+
+    if (sp.depth === 0) {
+      buckets.ingress.count += 1;
+      buckets.ingress.dur = Math.max(buckets.ingress.dur, Number(sp.start_offset_ms) || 0.2);
+      buckets.response.count += 1;
+      buckets.response.dur = Math.max(buckets.response.dur, Number(traceDetail.total_duration_ms) || dur);
+      if (isErr) buckets.response.err = true;
+    }
+
+    if (
+      svc.includes("litellm") ||
+      svc.includes("llama") ||
+      name.includes("chat") ||
+      name.includes("completion") ||
+      name.includes("infer") ||
+      name.includes("embed")
+    ) {
+      buckets.model.count += 1;
+      buckets.model.dur += dur;
+      if (isErr) buckets.model.err = true;
+    } else if (
+      svc.includes("aidb") ||
+      svc.includes("qdrant") ||
+      svc.includes("redis") ||
+      svc.includes("postgres") ||
+      name.includes("query") ||
+      name.includes("search") ||
+      name.includes("memory") ||
+      name.includes("tool") ||
+      name.includes("events")
+    ) {
+      buckets.storage.count += 1;
+      buckets.storage.dur += dur;
+      if (isErr) buckets.storage.err = true;
+    } else {
+      buckets.coordinator.count += 1;
+      buckets.coordinator.dur += dur;
+      if (isErr) buckets.coordinator.err = true;
+    }
+  }
+
+  return stages.map((st) => {
+    const b = buckets[st.id];
+    if (!b || b.count === 0) return st;
+    const durRounded = Math.round(b.dur * 100) / 100;
+    let status = st.status;
+    if (b.err) status = "error";
+    else if (durRounded >= 2000) status = "slow";
+    else status = st.id === "ingress" || st.id === "response" ? "completed" : "active";
+    return {
+      ...st,
+      status,
+      duration_ms: durRounded,
+      detail: st.id === "response" ? `${durRounded}ms (${spans.length} spans)` : `${b.count} span${b.count === 1 ? "" : "s"} · ${durRounded}ms`,
+    };
+  });
+}
+
+function renderWorkflowStageCanvas(containerEl, run, livePayload, traceDetail) {
+  if (!containerEl) return;
+  const frag = document.createDocumentFragment();
+
+  const headerRow = document.createElement("div");
+  headerRow.style.cssText =
+    "display:flex;justify-content:space-between;align-items:center;gap:.45rem;flex-wrap:wrap";
+  const titleWrap = document.createElement("div");
+  titleWrap.style.cssText = "display:flex;align-items:center;gap:.4rem;flex-wrap:wrap";
+  const titleEl = document.createElement("span");
+  titleEl.style.cssText = "font-size:.6rem;font-weight:700;color:var(--fg0);letter-spacing:.04em";
+  titleEl.textContent = run
+    ? `ACTIVE PIPELINE: ${run.root_service} · ${run.root_name}`
+    : "WORKFLOW STAGE PIPELINE";
+  titleWrap.appendChild(titleEl);
+
+  if (run) {
+    const durBadge = document.createElement("span");
+    const durMs =
+      traceDetail && traceDetail.total_duration_ms != null
+        ? Number(traceDetail.total_duration_ms)
+        : Number(run.duration_ms) || 0;
+    durBadge.className = `card-badge badge-${durMs >= 2000 ? "warn" : "ok"}`;
+    durBadge.textContent = `${durMs}ms`;
+    titleWrap.appendChild(durBadge);
+  }
+  headerRow.appendChild(titleWrap);
+
+  if (run && run.trace_id) {
+    const traceChip = document.createElement("span");
+    traceChip.style.cssText = "font-size:.52rem;color:var(--fg3);font-family:var(--hud)";
+    traceChip.textContent = `trace: ${run.trace_id}`;
+    headerRow.appendChild(traceChip);
+  }
+  frag.appendChild(headerRow);
+
+  const stages = run
+    ? _wfEnrichStagesWithSpans(run.stages, traceDetail)
+    : [
+        { id: "ingress", label: "Ingress", status: "idle", duration_ms: 0, detail: "awaiting run" },
+        { id: "coordinator", label: "Coordinator", status: "idle", duration_ms: 0, detail: "awaiting run" },
+        { id: "model", label: "LiteLLM / Model", status: "idle", duration_ms: 0, detail: "awaiting run" },
+        { id: "storage", label: "Storage / Tool", status: "idle", duration_ms: 0, detail: "awaiting run" },
+        { id: "response", label: "Response", status: "idle", duration_ms: 0, detail: "awaiting run" },
+      ];
+
+  const counters = (livePayload && livePayload.stage_counters) || {};
+  const pipeEl = document.createElement("div");
+  pipeEl.className = "wf-stage-pipeline";
+
+  stages.forEach((st, idx) => {
+    const card = document.createElement("div");
+    const stStatus = String(st.status || "idle");
+    card.className = `wf-stage-card stage-${stStatus}`;
+
+    const top = document.createElement("div");
+    top.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:.25rem";
+    const lbl = document.createElement("span");
+    lbl.style.cssText = "font-size:.56rem;font-weight:700;color:var(--fg0)";
+    lbl.textContent = String(st.label || st.id);
+
+    const statusDot = document.createElement("span");
+    const dotColor =
+      stStatus === "error"
+        ? "var(--red)"
+        : stStatus === "slow"
+          ? "var(--yel)"
+          : stStatus === "active"
+            ? "var(--cyan)"
+            : stStatus === "completed"
+              ? "var(--grn)"
+              : "var(--fg3)";
+    statusDot.style.cssText = `font-size:.52rem;color:${dotColor}`;
+    statusDot.textContent = "●";
+    top.appendChild(lbl);
+    top.appendChild(statusDot);
+
+    const timing = document.createElement("div");
+    timing.style.cssText = `font-size:.78rem;font-weight:700;font-family:var(--hud);color:${dotColor}`;
+    timing.textContent = stStatus === "idle" ? "--" : `${Number(st.duration_ms || 0)}ms`;
+
+    const detail = document.createElement("div");
+    detail.style.cssText =
+      "font-size:.5rem;color:var(--fg3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis";
+    detail.title = String(st.detail || "");
+    detail.textContent = String(st.detail || "");
+
+    const cnt = document.createElement("div");
+    cnt.style.cssText = "font-size:.48rem;color:var(--fg3);font-family:var(--hud);margin-top:auto";
+    const stageHits = Number(counters[st.id] || 0);
+    cnt.textContent = `recent hits: ${stageHits}`;
+
+    card.appendChild(top);
+    card.appendChild(timing);
+    card.appendChild(detail);
+    card.appendChild(cnt);
+    pipeEl.appendChild(card);
+
+    if (idx < stages.length - 1) {
+      const arrow = document.createElement("div");
+      const isHot = stStatus !== "idle";
+      arrow.className = `wf-stage-arrow${isHot ? " arrow-hot" : ""}`;
+      arrow.textContent = "➜";
+      pipeEl.appendChild(arrow);
+    }
+  });
+  frag.appendChild(pipeEl);
+
+  // Live Subsystem Health Strip
+  const subsystems = (livePayload && livePayload.subsystems) || {};
+  const subOrder = ["hybrid-coordinator", "ai-litellm", "ai-temporal", "qdrant", "ai-otel-collector"];
+  const subItems = subOrder.map((k) => subsystems[k]).filter(Boolean);
+  if (subItems.length) {
+    const subStrip = document.createElement("div");
+    subStrip.style.cssText =
+      "display:flex;flex-wrap:wrap;gap:.35rem;padding-top:.4rem;border-top:1px solid rgba(255,255,255,.06)";
+    for (const sub of subItems) {
+      const pill = document.createElement("span");
+      const ok = sub.status === "healthy";
+      const deg = sub.status === "degraded";
+      const col = ok ? "var(--grn)" : deg ? "var(--yel)" : "var(--red)";
+      pill.style.cssText =
+        "display:inline-flex;align-items:center;gap:.25rem;font-size:.5rem;padding:.15rem .4rem;border-radius:3px;background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.08);color:var(--fg1);font-family:var(--hud)";
+      const dot = document.createElement("span");
+      dot.style.color = col;
+      dot.textContent = "●";
+      const txt = document.createElement("span");
+      const latTxt = sub.latency_ms != null ? ` ${sub.latency_ms}ms` : "";
+      txt.textContent = `${sub.id}${latTxt}`;
+      pill.appendChild(dot);
+      pill.appendChild(txt);
+      subStrip.appendChild(pill);
+    }
+    frag.appendChild(subStrip);
+  }
+
+  containerEl.replaceChildren(frag);
+}
+
+function renderSpanWaterfall(containerEl, traceDetail) {
+  if (!containerEl) return;
+  const frag = document.createDocumentFragment();
+
+  if (!traceDetail || traceDetail.status !== "ok") {
+    const errBox = document.createElement("div");
+    errBox.style.cssText = "color:var(--yel);font-size:.58rem;padding:.35rem";
+    errBox.textContent =
+      (traceDetail && traceDetail.error) ||
+      "Unable to load trace spans from Tempo.";
+    frag.appendChild(errBox);
+    containerEl.replaceChildren(frag);
+    return;
+  }
+
+  const spans = Array.isArray(traceDetail.spans) ? traceDetail.spans : [];
+  const totalMs = Number(traceDetail.total_duration_ms) || 0;
+
+  // Header bar
+  const hdr = document.createElement("div");
+  hdr.style.cssText =
+    "display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap;margin-bottom:.45rem;padding-bottom:.4rem;border-bottom:1px solid var(--border)";
+
+  const left = document.createElement("div");
+  left.style.cssText = "display:flex;align-items:center;gap:.45rem;flex-wrap:wrap";
+  const title = document.createElement("span");
+  title.style.cssText = "font-size:.6rem;font-weight:700;color:var(--cyan);letter-spacing:.04em";
+  title.textContent = "TEMPO SPAN WATERFALL";
+  const meta = document.createElement("span");
+  meta.style.cssText = "font-size:.54rem;color:var(--fg2);font-family:var(--hud)";
+  meta.textContent = `Trace ${traceDetail.trace_id} · ${spans.length} span${spans.length === 1 ? "" : "s"} · ${totalMs}ms total`;
+  left.appendChild(title);
+  left.appendChild(meta);
+
+  const right = document.createElement("div");
+  right.style.cssText = "display:flex;align-items:center;gap:.35rem";
+  if (traceDetail.grafana_explore_url) {
+    const grafLink = document.createElement("a");
+    grafLink.href = _safeHttpUrl(traceDetail.grafana_explore_url);
+    grafLink.target = "_blank";
+    grafLink.rel = "noopener noreferrer";
+    grafLink.className = "mini-btn";
+    grafLink.style.cssText = "font-size:.52rem;padding:.12rem .4rem;text-decoration:none";
+    grafLink.textContent = "Open in Grafana ↗";
+    right.appendChild(grafLink);
+  }
+  if (traceDetail.tempo_url) {
+    const rawLink = document.createElement("a");
+    rawLink.href = _safeHttpUrl(traceDetail.tempo_url);
+    rawLink.target = "_blank";
+    rawLink.rel = "noopener noreferrer";
+    rawLink.className = "mini-btn";
+    rawLink.style.cssText = "font-size:.5rem;padding:.12rem .35rem;text-decoration:none;opacity:.85";
+    rawLink.textContent = "Raw OTLP JSON";
+    right.appendChild(rawLink);
+  }
+  hdr.appendChild(left);
+  hdr.appendChild(right);
+  frag.appendChild(hdr);
+
+  if (!spans.length) {
+    const empty = document.createElement("div");
+    empty.style.cssText = "color:var(--fg3);font-size:.56rem;padding:.4rem";
+    empty.textContent = "Trace contains 0 spans.";
+    frag.appendChild(empty);
+    containerEl.replaceChildren(frag);
+    return;
+  }
+
+  // Ruler header
+  const ruler = document.createElement("div");
+  ruler.style.cssText =
+    "display:grid;grid-template-columns:minmax(210px,38%) 1fr 68px;gap:.5rem;padding:.15rem .35rem .3rem;font-size:.5rem;color:var(--fg3);font-family:var(--hud);border-bottom:1px solid rgba(255,255,255,.08)";
+  const rLeft = document.createElement("span");
+  rLeft.textContent = "SERVICE · OPERATION (click span for attributes)";
+  const rMid = document.createElement("div");
+  rMid.style.cssText = "display:flex;justify-content:space-between";
+  for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
+    const tick = document.createElement("span");
+    tick.textContent = `${Math.round(totalMs * frac * 10) / 10}ms`;
+    rMid.appendChild(tick);
+  }
+  const rRight = document.createElement("span");
+  rRight.style.textAlign = "right";
+  rRight.textContent = "DUR";
+  ruler.appendChild(rLeft);
+  ruler.appendChild(rMid);
+  ruler.appendChild(rRight);
+  frag.appendChild(ruler);
+
+  // Span rows
+  const listWrap = document.createElement("div");
+  listWrap.style.cssText = "max-height:22rem;overflow-y:auto";
+
+  for (const sp of spans) {
+    const rowGroup = document.createElement("div");
+    const row = document.createElement("div");
+    row.className = "wf-waterfall-row";
+
+    const svcColor = _wfServiceColor(sp.service);
+    const barColor = sp.status === "error" ? "#f87171" : svcColor;
+
+    // Col 1: Tree indentation + service pill + op name
+    const colLabel = document.createElement("div");
+    const indentPx = Math.min(Number(sp.depth) || 0, 8) * 14;
+    colLabel.style.cssText = `display:flex;align-items:center;gap:.35rem;padding-left:${indentPx}px;min-width:0`;
+
+    if (sp.depth > 0) {
+      const branch = document.createElement("span");
+      branch.style.cssText = "color:var(--fg3);font-size:.52rem;flex-shrink:0";
+      branch.textContent = "└";
+      colLabel.appendChild(branch);
+    }
+
+    const svcPill = document.createElement("span");
+    svcPill.style.cssText = `font-size:.48rem;padding:.08rem .3rem;border-radius:2px;font-weight:700;flex-shrink:0;background:rgba(0,0,0,.35);border:1px solid ${svcColor};color:${svcColor}`;
+    svcPill.textContent = String(sp.service || "unknown");
+    colLabel.appendChild(svcPill);
+
+    const opName = document.createElement("span");
+    opName.style.cssText =
+      "font-size:.55rem;color:var(--fg1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis";
+    opName.title = String(sp.name || "");
+    opName.textContent = String(sp.name || "unnamed");
+    colLabel.appendChild(opName);
+
+    if (sp.status === "error") {
+      const errTag = document.createElement("span");
+      errTag.style.cssText =
+        "font-size:.46rem;padding:.05rem .22rem;border-radius:2px;background:rgba(248,113,113,.2);color:var(--red);font-weight:700;flex-shrink:0";
+      errTag.textContent = "ERR";
+      colLabel.appendChild(errTag);
+    }
+
+    // Col 2: Waterfall bar
+    const track = document.createElement("div");
+    track.className = "wf-waterfall-track";
+    const bar = document.createElement("div");
+    bar.className = "wf-waterfall-bar";
+    const pctLeft = Math.max(0, Math.min(100, Number(sp.pct_left) || 0));
+    const pctWidth = Math.max(0.8, Math.min(100 - pctLeft, Number(sp.pct_width) || 1));
+    bar.style.left = `${pctLeft}%`;
+    bar.style.width = `${pctWidth}%`;
+    bar.style.background = barColor;
+    bar.title = `${sp.name} · +${sp.start_offset_ms}ms · ${sp.duration_ms}ms`;
+    track.appendChild(bar);
+
+    // Col 3: Duration
+    const colDur = document.createElement("div");
+    colDur.style.cssText = `text-align:right;font-family:var(--hud);font-size:.54rem;color:${
+      sp.status === "error" ? "var(--red)" : Number(sp.duration_ms) > 1000 ? "var(--yel)" : "var(--fg1)"
+    }`;
+    colDur.textContent = `${Number(sp.duration_ms || 0)}ms`;
+
+    row.appendChild(colLabel);
+    row.appendChild(track);
+    row.appendChild(colDur);
+
+    // Expandable attributes drawer
+    const attrDrawer = document.createElement("div");
+    attrDrawer.className = "wf-attr-drawer";
+    attrDrawer.style.display = "none";
+
+    const addAttrItem = (k, v) => {
+      const item = document.createElement("div");
+      item.style.cssText = "display:flex;gap:.3rem;min-width:0";
+      const kEl = document.createElement("span");
+      kEl.style.cssText = "color:var(--fg3);font-family:var(--hud);flex-shrink:0";
+      kEl.textContent = `${k}:`;
+      const vEl = document.createElement("span");
+      vEl.style.cssText = "color:var(--fg1);font-family:var(--hud);overflow-wrap:anywhere";
+      vEl.textContent = String(v);
+      item.appendChild(kEl);
+      item.appendChild(vEl);
+      attrDrawer.appendChild(item);
+    };
+
+    addAttrItem("span_id", sp.span_id || "--");
+    if (sp.parent_span_id) addAttrItem("parent_span_id", sp.parent_span_id);
+    addAttrItem("offset", `+${sp.start_offset_ms}ms`);
+    addAttrItem("status", sp.status || "unset");
+
+    const attrs = sp.attributes && typeof sp.attributes === "object" ? sp.attributes : {};
+    const attrKeys = Object.keys(attrs);
+    for (const k of attrKeys) {
+      addAttrItem(k, attrs[k]);
+    }
+
+    row.addEventListener("click", () => {
+      const open = attrDrawer.style.display !== "none";
+      attrDrawer.style.display = open ? "none" : "grid";
+    });
+
+    rowGroup.appendChild(row);
+    rowGroup.appendChild(attrDrawer);
+    listWrap.appendChild(rowGroup);
+  }
+
+  frag.appendChild(listWrap);
+  containerEl.replaceChildren(frag);
+}
+
+async function selectWorkflowRun(run) {
+  if (!run || !run.trace_id) return;
+  _wfLiveState.selectedTraceId = run.trace_id;
+  _wfLiveState.selectedRun = run;
+
+  // Highlight selected item in run list
+  const runList = document.getElementById("wfTraceRunList");
+  if (runList) {
+    runList.querySelectorAll(".wf-run-item").forEach((el) => {
+      el.classList.toggle("selected", el.dataset.traceId === run.trace_id);
+    });
+  }
+
+  const canvasEl = document.getElementById("wfTraceCanvas");
+  const wfEl = document.getElementById("wfSpanWaterfall");
+
+  // Immediately illuminate stage canvas with run metadata
+  renderWorkflowStageCanvas(canvasEl, run, _wfLiveState.payload, null);
+
+  if (wfEl) {
+    const loading = document.createElement("div");
+    loading.style.cssText = "color:var(--fg3);font-size:.56rem;padding:.35rem";
+    loading.textContent = `Loading Tempo spans for trace ${run.trace_id}...`;
+    wfEl.replaceChildren(loading);
+  }
+
+  try {
+    const detail = await apiFetch(
+      `/observability/traces/${encodeURIComponent(run.trace_id)}`,
+      {},
+      6000
+    );
+    if (_wfLiveState.selectedTraceId !== run.trace_id) return;
+    renderWorkflowStageCanvas(canvasEl, run, _wfLiveState.payload, detail);
+    renderSpanWaterfall(wfEl, detail);
+  } catch (err) {
+    if (_wfLiveState.selectedTraceId !== run.trace_id) return;
+    renderSpanWaterfall(wfEl, { status: "unavailable", error: String(err && err.message ? err.message : err) });
+  }
+}
+
+async function loadLiveWorkflowTraces() {
+  const runListEl = document.getElementById("wfTraceRunList");
+  const canvasEl = document.getElementById("wfTraceCanvas");
+  const pillEl = document.getElementById("wfTraceLivePill");
+  const natsEl = document.getElementById("wfTraceNatsCounters");
+  const countEl = document.getElementById("wfTraceRunCount");
+  if (!runListEl && !canvasEl) return;
+
+  try {
+    const data = await apiFetch("/observability/workflows/live", {}, 7000);
+    _wfLiveState.payload = data;
+
+    const runs = Array.isArray(data && data.runs) ? data.runs : [];
+    const nats = (data && data.nats) || {};
+
+    if (pillEl) {
+      const ok = data && data.status === "ok";
+      const deg = data && data.status === "degraded";
+      pillEl.textContent = ok
+        ? "Tempo + NATS Live"
+        : deg
+          ? "Tempo / NATS Degraded"
+          : "Tempo Offline";
+      pillEl.className = `card-badge badge-${ok ? "ok" : deg ? "warn" : "err"}`;
+    }
+
+    if (natsEl) {
+      const inM = Number(nats.in_msgs || 0);
+      const outM = Number(nats.out_msgs || 0);
+      natsEl.textContent =
+        nats.status === "healthy"
+          ? `NATS in: ${inM} · out: ${outM} · subs: ${Number(nats.subscriptions || 0)}`
+          : "NATS: unavailable";
+    }
+
+    if (countEl) {
+      countEl.textContent = `${runs.length} run${runs.length === 1 ? "" : "s"}`;
+    }
+
+    if (runListEl) {
+      const frag = document.createDocumentFragment();
+      if (!runs.length) {
+        const msg = document.createElement("div");
+        msg.style.cssText = "color:var(--fg3);font-size:.58rem;padding:.45rem";
+        msg.textContent =
+          (data && data.error)
+            ? `No live workflow runs (${data.error}).`
+            : "No recent Tempo workflow traces captured yet.";
+        frag.appendChild(msg);
+      } else {
+        for (const r of runs) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "wf-run-item";
+          btn.dataset.traceId = String(r.trace_id || "");
+          if (_wfLiveState.selectedTraceId === r.trace_id) {
+            btn.classList.add("selected");
+          }
+
+          const top = document.createElement("div");
+          top.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:.35rem";
+          const svcBadge = document.createElement("span");
+          const col = _wfServiceColor(r.root_service);
+          svcBadge.style.cssText = `font-size:.5rem;font-weight:700;padding:.08rem .3rem;border-radius:2px;background:rgba(0,0,0,.35);border:1px solid ${col};color:${col}`;
+          svcBadge.textContent = String(r.root_service || "unknown");
+
+          const durEl = document.createElement("span");
+          const durMs = Number(r.duration_ms) || 0;
+          durEl.style.cssText = `font-size:.54rem;font-family:var(--hud);font-weight:700;color:${
+            durMs >= 2000 ? "var(--yel)" : "var(--grn)"
+          }`;
+          durEl.textContent = `${durMs}ms`;
+          top.appendChild(svcBadge);
+          top.appendChild(durEl);
+
+          const opEl = document.createElement("div");
+          opEl.style.cssText =
+            "font-size:.56rem;color:var(--fg0);white-space:nowrap;overflow:hidden;text-overflow:ellipsis";
+          opEl.title = String(r.root_name || "");
+          opEl.textContent = String(r.root_name || "unknown");
+
+          const idEl = document.createElement("div");
+          idEl.style.cssText = "font-size:.49rem;color:var(--fg3);font-family:var(--hud)";
+          const tid = String(r.trace_id || "");
+          idEl.textContent = tid.length > 16 ? `${tid.slice(0, 16)}…` : tid;
+
+          btn.appendChild(top);
+          btn.appendChild(opEl);
+          btn.appendChild(idEl);
+          btn.addEventListener("click", () => selectWorkflowRun(r));
+          frag.appendChild(btn);
+        }
+      }
+      runListEl.replaceChildren(frag);
+    }
+
+    if (runs.length) {
+      const existing = runs.find((r) => r.trace_id === _wfLiveState.selectedTraceId);
+      await selectWorkflowRun(existing || runs[0]);
+    } else {
+      renderWorkflowStageCanvas(canvasEl, null, data, null);
+    }
+  } catch (err) {
+    if (pillEl) {
+      pillEl.textContent = "Probe Error";
+      pillEl.className = "card-badge badge-err";
+    }
+    if (runListEl) {
+      const msg = document.createElement("div");
+      msg.style.cssText = "color:var(--red);font-size:.56rem;padding:.4rem";
+      msg.textContent = `Failed to load live workflow traces: ${err && err.message ? err.message : err}`;
+      runListEl.replaceChildren(msg);
+    }
+  }
+}
+
+function toggleWfTraceAutoRefresh() {
+  const btn = document.getElementById("wfTraceAutoBtn");
+  if (_wfLiveState.autoEnabled) {
+    _wfLiveState.autoEnabled = false;
+    if (_wfLiveState.autoTimer) {
+      clearInterval(_wfLiveState.autoTimer);
+      _wfLiveState.autoTimer = null;
+    }
+    if (btn) {
+      btn.textContent = "Auto-Refresh (5s): OFF";
+      btn.style.borderColor = "";
+    }
+  } else {
+    _wfLiveState.autoEnabled = true;
+    if (btn) {
+      btn.textContent = "Auto-Refresh (5s): ON";
+      btn.style.borderColor = "var(--cyan)";
+    }
+    _wfLiveState.autoTimer = setInterval(() => {
+      const panel = document.getElementById("panel-logic");
+      if (panel && !panel.hidden) {
+        loadLiveWorkflowTraces();
+      }
+    }, 5000);
+  }
+}
+
+async function inspectTraceWaterfall(traceId, target = "observe") {
+  const cleanId = String(traceId || "").trim();
+  if (!cleanId) return;
+
+  const isObs = target === "observe";
+  const drawer = isObs ? document.getElementById("obsSpanWaterfallDrawer") : null;
+  const body = isObs
+    ? document.getElementById("obsSpanWaterfallBody")
+    : document.getElementById("wfSpanWaterfall");
+
+  if (drawer) {
+    drawer.style.display = "block";
+    drawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  if (body) {
+    const loading = document.createElement("div");
+    loading.style.cssText = "color:var(--fg3);font-size:.56rem;padding:.35rem";
+    loading.textContent = `Loading Tempo spans for trace ${cleanId}...`;
+    body.replaceChildren(loading);
+  }
+
+  try {
+    const detail = await apiFetch(
+      `/observability/traces/${encodeURIComponent(cleanId)}`,
+      {},
+      6000
+    );
+    renderSpanWaterfall(body, detail);
+  } catch (err) {
+    renderSpanWaterfall(body, {
+      status: "unavailable",
+      error: String(err && err.message ? err.message : err),
+    });
+  }
+}
+
+function closeObsWaterfallDrawer() {
+  const drawer = document.getElementById("obsSpanWaterfallDrawer");
+  if (drawer) drawer.style.display = "none";
+}
+
 async function loadObservability() {
   await Promise.allSettled([
+    loadSotaObservability(),
     loadLocalAgentMonitor(),
     loadEffectivenessScorecard(),
     loadSwimlane(),
@@ -10057,6 +11683,13 @@ window.mlPromote = mlPromote;
 window.mlCancel = mlCancel;
 window.mlRollback = mlRollback;
 window.loadAgentReplay = loadAgentReplay;
+window.loadSotaObservability = loadSotaObservability;
+window.loadLiveWorkflowTraces = loadLiveWorkflowTraces;
+window.toggleWfTraceAutoRefresh = toggleWfTraceAutoRefresh;
+window.inspectTraceWaterfall = inspectTraceWaterfall;
+window.closeObsWaterfallDrawer = closeObsWaterfallDrawer;
+window.toggleObsEmbeddedConsole = toggleObsEmbeddedConsole;
+window.switchObsEmbeddedTarget = switchObsEmbeddedTarget;
 window.sendControl = sendControl;
 window.updateNetworkResilience = updateNetworkResilience;
 
@@ -10232,10 +11865,16 @@ async function updateMissionCockpitTelemetry() {
     // Update Homeostasis Badge
     const homeoBadge = document.getElementById("cockpitHomeostasisBadge");
     if (homeoBadge && homeostasisData.status === "fulfilled" && homeostasisData.value) {
-      const state = homeostasisData.value.state;
-      if (state) {
-        homeoBadge.textContent = `HOMEOSTASIS: ${state.toUpperCase()}`;
-        homeoBadge.className = `card-badge ${state.toUpperCase() === "OPTIMAL" ? "badge-healthy" : "badge-warn"}`;
+      const rawState = homeostasisData.value.state;
+      const stateLabel = typeof rawState === "string"
+        ? rawState
+        : rawState && typeof rawState === "object"
+          ? (rawState.dominant_signal || rawState.status || rawState.mode || (homeostasisData.value.enabled ? "ACTIVE" : null))
+          : null;
+      if (stateLabel) {
+        const upper = String(stateLabel).toUpperCase();
+        homeoBadge.textContent = `HOMEOSTASIS: ${upper}`;
+        homeoBadge.className = `card-badge ${upper === "OPTIMAL" || upper === "RECIPROCITY" || upper === "ACTIVE" ? "badge-healthy" : "badge-warn"}`;
       } else {
         homeoBadge.textContent = "HOMEOSTASIS: --";
         homeoBadge.className = "card-badge badge-info";

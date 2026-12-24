@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+"""aq-skill-audit — Skill footprint, reference, and pruning auditor (Wave 4D).
+
+Audits ``.agent/skills/*/SKILL.md`` (and ``~/.agents/skills/*/SKILL.md`` if present):
+  - Measures byte size, line count, estimated token footprint (bytes / 4),
+    and frontmatter description length.
+  - Cross-references mentions across AGENTS.md, CLAUDE.md, .agent/, scripts/,
+    and .agents/plans/ (excluding each skill's own directory).
+  - Flags ``oversized`` (>8 KB), ``unreferenced`` (0 external references),
+    and ``duplicate_name`` skills.
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import importlib.util as _aqu, os as _aqo
+    _aqs = _aqu.spec_from_file_location("aq_usage", _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"))
+    _aqm = _aqu.module_from_spec(_aqs); _aqs.loader.exec_module(_aqm); _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import os
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+DEFAULT_OVERSIZED_BYTES = 8192
+MAX_SCAN_FILE_BYTES = 2 * 1024 * 1024
+SKIP_DIR_NAMES = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv", "target"})
+
+
+def _parse_frontmatter(text: str) -> dict[str, str]:
+    """Extract top-level ``name`` and ``description`` from YAML frontmatter."""
+    if not text.startswith("---"):
+        return {}
+    lines = text.splitlines()
+    end_idx = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        return {}
+
+    fm_lines = lines[1:end_idx]
+    result: dict[str, str] = {}
+    i = 0
+    while i < len(fm_lines):
+        line = fm_lines[i]
+        m = re.match(r"^(name|description)\s*:\s*(.*)$", line)
+        if not m:
+            i += 1
+            continue
+        key = m.group(1)
+        val = m.group(2).strip()
+        if val in ("|", ">", "|-", ">-", "|+", ">+"):
+            block: list[str] = []
+            i += 1
+            while i < len(fm_lines) and (fm_lines[i].startswith((" ", "\t")) or fm_lines[i].strip() == ""):
+                block.append(fm_lines[i].strip())
+                i += 1
+            result[key] = " ".join(p for p in block if p).strip()
+            continue
+        # Handle single/double quoted scalar or multi-line indented continuation
+        if (val.startswith('"') and val.endswith('"') and len(val) >= 2) or (
+            val.startswith("'") and val.endswith("'") and len(val) >= 2
+        ):
+            val = val[1:-1]
+        i += 1
+        cont: list[str] = [val] if val else []
+        while i < len(fm_lines) and fm_lines[i].startswith((" ", "\t")):
+            cont.append(fm_lines[i].strip())
+            i += 1
+        result[key] = " ".join(p for p in cont if p).strip()
+    return result
+
+
+def _discover_skills(repo_root: Path, user_skills_dir: Path | None) -> list[dict[str, Any]]:
+    """Discover SKILL.md files from repo ``.agent/skills`` and optional ``~/.agents/skills``."""
+    skills: list[dict[str, Any]] = []
+    seen_realpaths: set[Path] = set()
+    repo_dir_names: set[str] = set()
+
+    repo_skills_dir = repo_root / ".agent" / "skills"
+    if repo_skills_dir.is_dir():
+        for entry in sorted(repo_skills_dir.iterdir()):
+            skill_file = entry / "SKILL.md"
+            if not skill_file.is_file():
+                continue
+            rp = skill_file.resolve()
+            seen_realpaths.add(rp)
+            repo_dir_names.add(entry.name)
+            skills.append(_read_skill_record(skill_file, entry, "repo"))
+
+    if user_skills_dir is not None and user_skills_dir.is_dir():
+        for entry in sorted(user_skills_dir.iterdir()):
+            skill_file = entry / "SKILL.md"
+            if not skill_file.is_file():
+                continue
+            rp = skill_file.resolve()
+            if rp in seen_realpaths:
+                continue
+            # Avoid false duplicate when ~/.agents/skills/<name> symlinks to the main
+            # checkout's .agent/skills/<name> while auditing from a git worktree.
+            if entry.is_symlink() and entry.name in repo_dir_names:
+                target_parts = rp.parts
+                if len(target_parts) >= 4 and target_parts[-4:-1] == (".agent", "skills", entry.name):
+                    continue
+            seen_realpaths.add(rp)
+            skills.append(_read_skill_record(skill_file, entry, "user"))
+
+    return skills
+
+
+def _read_skill_record(skill_file: Path, skill_dir: Path, source: str) -> dict[str, Any]:
+    raw = skill_file.read_bytes()
+    text = raw.decode("utf-8", errors="replace")
+    fm = _parse_frontmatter(text)
+    name = (fm.get("name") or skill_dir.name).strip() or skill_dir.name
+    description = fm.get("description", "")
+    size_bytes = len(raw)
+    line_count = text.count("\n") + (1 if text and not text.endswith("\n") else 0)
+    return {
+        "name": name,
+        "dir_name": skill_dir.name,
+        "source": source,
+        "path": str(skill_file),
+        "skill_dir_resolved": str(skill_dir.resolve()),
+        "bytes": size_bytes,
+        "lines": line_count,
+        "estimated_tokens": round(size_bytes / 4),
+        "description_length": len(description),
+        "references": 0,
+        "reference_files": 0,
+        "flags": [],
+    }
+
+
+def _iter_reference_corpus(repo_root: Path) -> list[Path]:
+    """Collect candidate text files under AGENTS.md, CLAUDE.md, .agent/, scripts/, .agents/plans/."""
+    files: list[Path] = []
+    for single in ("AGENTS.md", "CLAUDE.md"):
+        p = repo_root / single
+        if p.is_file():
+            files.append(p)
+    for rel_dir in (".agent", "scripts", ".agents/plans"):
+        base = repo_root / rel_dir
+        if not base.is_dir():
+            continue
+        for root, dirs, filenames in os.walk(base):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIR_NAMES]
+            root_path = Path(root)
+            for fname in filenames:
+                fpath = root_path / fname
+                try:
+                    if not fpath.is_file() or fpath.stat().st_size > MAX_SCAN_FILE_BYTES:
+                        continue
+                except OSError:
+                    continue
+                files.append(fpath)
+    return files
+
+
+def _count_references(repo_root: Path, skills: list[dict[str, Any]]) -> None:
+    """Count references to each skill outside its own directory in one corpus pass."""
+    if not skills:
+        return
+
+    # Map every search token (skill name and dir_name) -> list of skill indices.
+    token_to_indices: dict[str, list[int]] = {}
+    for idx, sk in enumerate(skills):
+        for tok in {sk["name"], sk["dir_name"]}:
+            if tok:
+                token_to_indices.setdefault(tok, []).append(idx)
+
+    # Sort longest first so hyphenated names match before shorter prefixes.
+    tokens_sorted = sorted(token_to_indices.keys(), key=len, reverse=True)
+    pattern = re.compile(
+        r"(?<![A-Za-z0-9_-])(" + "|".join(re.escape(t) for t in tokens_sorted) + r")(?![A-Za-z0-9_-])"
+    )
+
+    own_dirs = [Path(sk["skill_dir_resolved"]) for sk in skills]
+    ref_counts = [0] * len(skills)
+    ref_file_counts = [0] * len(skills)
+
+    for fpath in _iter_reference_corpus(repo_root):
+        try:
+            raw = fpath.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in raw[:4096]:
+            continue
+        text = raw.decode("utf-8", errors="replace")
+        matches = pattern.findall(text)
+        if not matches:
+            continue
+
+        resolved_fpath = fpath.resolve()
+        matched_counts = Counter(matches)
+        file_hit_skills: dict[int, int] = {}
+        for tok, cnt in matched_counts.items():
+            for idx in token_to_indices[tok]:
+                # Avoid double-counting when name == dir_name (already deduplicated above),
+                # and take max if both name and dir_name differ and appear in same file.
+                file_hit_skills[idx] = file_hit_skills.get(idx, 0) + cnt
+
+        for idx, cnt in file_hit_skills.items():
+            own_dir = own_dirs[idx]
+            try:
+                resolved_fpath.relative_to(own_dir)
+                continue  # Skip references inside the skill's own directory
+            except ValueError:
+                pass
+            ref_counts[idx] += cnt
+            ref_file_counts[idx] += 1
+
+    for idx, sk in enumerate(skills):
+        sk["references"] = ref_counts[idx]
+        sk["reference_files"] = ref_file_counts[idx]
+
+
+def audit_skills(
+    repo_root: Path,
+    *,
+    user_skills_dir: Path | None = None,
+    oversized_bytes: int = DEFAULT_OVERSIZED_BYTES,
+) -> dict[str, Any]:
+    skills = _discover_skills(repo_root, user_skills_dir)
+    _count_references(repo_root, skills)
+
+    name_counts = Counter(sk["name"] for sk in skills)
+    oversized: list[str] = []
+    unreferenced: list[str] = []
+    duplicate_name: list[str] = []
+
+    for sk in skills:
+        flags: list[str] = []
+        if sk["bytes"] > oversized_bytes:
+            flags.append("oversized")
+            oversized.append(sk["name"])
+        if sk["references"] == 0:
+            flags.append("unreferenced")
+            unreferenced.append(sk["name"])
+        if name_counts[sk["name"]] > 1:
+            flags.append("duplicate_name")
+            if sk["name"] not in duplicate_name:
+                duplicate_name.append(sk["name"])
+        sk["flags"] = flags
+        sk.pop("skill_dir_resolved", None)
+
+    skills.sort(key=lambda s: (-s["bytes"], s["name"]))
+
+    return {
+        "repo_root": str(repo_root),
+        "oversized_threshold_bytes": oversized_bytes,
+        "summary": {
+            "total_skills": len(skills),
+            "total_bytes": sum(s["bytes"] for s in skills),
+            "total_estimated_tokens": sum(s["estimated_tokens"] for s in skills),
+            "oversized_count": len(oversized),
+            "unreferenced_count": len(unreferenced),
+            "duplicate_name_count": len(duplicate_name),
+        },
+        "flags": {
+            "oversized": sorted(set(oversized)),
+            "unreferenced": sorted(set(unreferenced)),
+            "duplicate_name": sorted(set(duplicate_name)),
+        },
+        "skills": skills,
+    }
+
+
+def _format_human_table(report: dict[str, Any], top: int) -> str:
+    summary = report["summary"]
+    lines = [
+        f"Skill Audit — {summary['total_skills']} skills | "
+        f"{summary['total_bytes'] / 1024:.1f} KB (~{summary['total_estimated_tokens']:,} tokens)",
+        f"Flags: oversized(>{report['oversized_threshold_bytes']}B)={summary['oversized_count']} | "
+        f"unreferenced={summary['unreferenced_count']} | "
+        f"duplicate_name={summary['duplicate_name_count']}",
+        "",
+        f"{'SKILL':<32} {'SRC':<5} {'BYTES':>7} {'LINES':>6} {'~TOK':>6} {'DESC':>5} {'REFS':>5}  FLAGS",
+        "-" * 92,
+    ]
+    rows = report["skills"][:top] if top > 0 else report["skills"]
+    for sk in rows:
+        flag_str = ",".join(sk["flags"]) if sk["flags"] else "-"
+        lines.append(
+            f"{sk['name'][:32]:<32} {sk['source']:<5} {sk['bytes']:>7} {sk['lines']:>6} "
+            f"{sk['estimated_tokens']:>6} {sk['description_length']:>5} {sk['references']:>5}  {flag_str}"
+        )
+    if top > 0 and len(report["skills"]) > top:
+        lines.append(f"... ({len(report['skills']) - top} more skills; pass --top 0 to show all)")
+    for flag_key in ("oversized", "unreferenced", "duplicate_name"):
+        flagged = report["flags"][flag_key]
+        if flagged:
+            lines.append(f"\n[{flag_key}] ({len(flagged)}): {', '.join(flagged)}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    default_repo = Path(__file__).resolve().parents[2]
+    parser = argparse.ArgumentParser(description="Audit skill footprint, references, and pruning candidates.")
+    parser.add_argument("--repo-root", type=Path, default=default_repo, help="Repository root path.")
+    parser.add_argument(
+        "--user-skills-dir",
+        type=Path,
+        default=Path.home() / ".agents" / "skills",
+        help="Optional user skills directory (default: ~/.agents/skills).",
+    )
+    parser.add_argument("--no-user-skills", action="store_true", help="Audit repo .agent/skills only.")
+    parser.add_argument(
+        "--oversized-bytes",
+        type=int,
+        default=DEFAULT_OVERSIZED_BYTES,
+        help="Byte threshold for oversized flag (default: 8192).",
+    )
+    parser.add_argument("--top", type=int, default=15, help="Number of rows in human summary table (0 = all).")
+    parser.add_argument("--json", action="store_true", help="Emit JSON report.")
+    args = parser.parse_args(argv)
+
+    user_dir = None if args.no_user_skills else args.user_skills_dir
+    report = audit_skills(
+        args.repo_root.resolve(),
+        user_skills_dir=user_dir,
+        oversized_bytes=args.oversized_bytes,
+    )
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(_format_human_table(report, args.top))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

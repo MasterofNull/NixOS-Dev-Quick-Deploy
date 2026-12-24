@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""ouros-screensaver — Animated Gold/Black/Emerald pixel-art Ouroboros screensaver.
+
+Renders the original Ouros golden Ouroboros dragon sprite rotating head-first
+(clockwise, biting into its own tail) with a traveling emerald inner-ring pulse
+and subtle golden starfield. Zero external Python dependencies.
+"""
+from __future__ import annotations
+
+import argparse
+import math
+import os
+import select
+import shutil
+import signal
+import sys
+import termios
+import time
+import tty
+from pathlib import Path
+
+BG = (13, 16, 18)          # #0d1012 deep obsidian black
+GOLD = (246, 201, 103)     # #f6c967 molten gold
+BRONZE = (128, 92, 38)     # muted gold/bronze
+EMERALD = (52, 211, 153)   # #34d399 emerald green
+SPRITE_N = 56
+
+
+def _lerp(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
+    t = max(0.0, min(1.0, t))
+    return (
+        int(a[0] + (b[0] - a[0]) * t),
+        int(a[1] + (b[1] - a[1]) * t),
+        int(a[2] + (b[2] - a[2]) * t),
+    )
+
+
+def _load_sprite() -> bytes | None:
+    candidates = [
+        Path("/etc/ouros/sprite-56.rgb"),
+        Path(__file__).resolve().parents[2] / "assets" / "branding" / "ouros" / "ouros-sprite-56.rgb",
+        Path("/run/current-system/sw/share/ouros/sprite-56.rgb"),
+    ]
+    for p in candidates:
+        if p.is_file() and p.stat().st_size == SPRITE_N * SPRITE_N * 3:
+            return p.read_bytes()
+    return None
+
+
+def _sample_sprite(
+    raw: bytes, nx: float, ny: float, cos_a: float, sin_a: float, phase: float
+) -> tuple[int, int, int]:
+    # Rotate clockwise (head on top-right advances clockwise into its tail)
+    # Inverse-map screen (nx, ny) by -angle to sample source sprite
+    sx = nx * cos_a + ny * sin_a
+    sy = -nx * sin_a + ny * cos_a
+
+    u = int((sx * 0.5 + 0.5) * SPRITE_N)
+    v = int((sy * 0.5 + 0.5) * SPRITE_N)
+    if 0 <= u < SPRITE_N and 0 <= v < SPRITE_N:
+        idx = (v * SPRITE_N + u) * 3
+        r, g, b = raw[idx], raw[idx + 1], raw[idx + 2]
+        if not (r < 24 and g < 28 and b < 32):
+            # Subtle traveling emerald pulse along the inner ring + warm gold sheen
+            ang = math.atan2(ny, nx)
+            wave = 0.5 + 0.5 * math.sin(ang * 2.0 - phase * 3.0)
+            if g > r and g > b:  # emerald inner ring / eye
+                return _lerp((r, g, b), (110, 255, 195), 0.35 * wave)
+            return _lerp((r, g, b), GOLD, 0.14 * wave)
+
+    # Subtle twinkling obsidian starfield
+    gx = int((nx + 2.5) * 19)
+    gy = int((ny + 2.5) * 19)
+    h = (gx * 73856093 ^ gy * 19349663) & 0xFF
+    if h > 251:
+        twinkle = 0.35 + 0.65 * math.sin(phase * 2.2 + h)
+        star_c = EMERALD if (h & 1) else GOLD
+        return _lerp(BG, star_c, 0.32 * twinkle)
+
+    return BG
+
+
+def render_frame(cols: int, rows: int, phase: float, raw: bytes | None) -> str:
+    pw = min(cols - 2, 72)
+    ph = min((rows - 4) * 2, 56)
+    if pw < 20 or ph < 16:
+        return "\033[H\033[2JOUROS"
+
+    pad_x = max(0, (cols - pw) // 2)
+    pad_y = max(0, (rows - ph // 2 - 3) // 2)
+    scale = min(pw / 2.0, ph / 2.0) * 0.94
+    cx = pw / 2.0
+    cy = ph / 2.0
+    cos_a = math.cos(phase)
+    sin_a = math.sin(phase)
+
+    bg_esc = f"\033[48;2;{BG[0]};{BG[1]};{BG[2]}m"
+    out = ["\033[H", bg_esc]
+
+    for _ in range(pad_y):
+        out.append(" " * cols + "\n")
+
+    for py in range(0, ph - 1, 2):
+        line = [" " * pad_x]
+        for px in range(pw):
+            nx = (px - cx) / scale
+            ny_top = (py - cy) / scale
+            ny_bot = (py + 1 - cy) / scale
+            if raw is not None:
+                ct = _sample_sprite(raw, nx, ny_top, cos_a, sin_a, phase)
+                cb = _sample_sprite(raw, nx, ny_bot, cos_a, sin_a, phase)
+            else:
+                ct = cb = BG
+            line.append(
+                f"\033[38;2;{ct[0]};{ct[1]};{ct[2]};48;2;{cb[0]};{cb[1]};{cb[2]}m▀"
+            )
+        line.append(bg_esc + " " * max(0, cols - pad_x - pw))
+        out.append("".join(line) + "\n")
+
+    pulse = 0.55 + 0.45 * math.sin(phase * 1.6)
+    tc = _lerp(BRONZE, GOLD, pulse)
+    ec = _lerp(BG, EMERALD, 0.75 + 0.25 * pulse)
+    clock = time.strftime("%H:%M")
+    footer_plain = f"O  U  R  O  S   ·   {clock}"
+    fpad = max(0, (cols - len(footer_plain)) // 2)
+    out.append(" " * cols + "\n")
+    out.append(
+        " " * fpad
+        + f"\033[38;2;{tc[0]};{tc[1]};{tc[2]}mO  U  R  O  S"
+        + f"\033[38;2;{ec[0]};{ec[1]};{ec[2]}m   ·   {clock}{bg_esc}"
+        + " " * max(0, cols - fpad - len(footer_plain))
+    )
+    return "".join(out)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Ouros animated Gold/Black/Emerald Ouroboros screensaver")
+    ap.add_argument("--duration", type=float, default=0.0, help="Auto-exit after N seconds (0 = until keypress)")
+    ap.add_argument("--fps", type=float, default=14.0, help="Frames per second")
+    args = ap.parse_args()
+
+    raw = _load_sprite()
+    is_tty = sys.stdin.isatty() and sys.stdout.isatty()
+    old_tty = termios.tcgetattr(sys.stdin) if is_tty else None
+    running = True
+
+    def _stop(_sig: int, _frm: object) -> None:
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+
+    try:
+        if is_tty:
+            tty.setcbreak(sys.stdin.fileno())
+        sys.stdout.write("\033[?1049h\033[?25l\033[2J")
+        sys.stdout.flush()
+
+        t0 = time.monotonic()
+        frame_dt = 1.0 / max(1.0, args.fps)
+        while running:
+            now = time.monotonic()
+            elapsed = now - t0
+            if args.duration > 0 and elapsed >= args.duration:
+                break
+            sz = shutil.get_terminal_size((80, 24))
+            # Positive phase rotates head clockwise (forward, eating its own tail)
+            sys.stdout.write(render_frame(sz.columns, sz.lines, elapsed * 0.75, raw))
+            sys.stdout.flush()
+
+            if is_tty:
+                rlist, _, _ = select.select([sys.stdin], [], [], frame_dt)
+                if rlist:
+                    sys.stdin.read(1)
+                    break
+            else:
+                time.sleep(frame_dt)
+    finally:
+        sys.stdout.write("\033[0m\033[?25h\033[?1049l")
+        sys.stdout.flush()
+        if old_tty is not None:
+            termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old_tty)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

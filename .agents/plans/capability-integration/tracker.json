@@ -1,7 +1,7 @@
 {
   "plan": {
     "id": "capability-integration",
-    "title": "Capability Integration \u2014 no derelict capabilities (MVP)",
+    "title": "Capability Integration — no derelict capabilities (MVP)",
     "prd_ref": ".agents/plans/capability-integration/DESIGN.md",
     "owner": "hyperd",
     "goal": "Every implementation/tool/feature integrated into agents' working memory, workflows and repertoire; none derelict, unused, stale, dead or unavailable (enabled != done).",
@@ -64,6 +64,13 @@
           "aq-usage logging",
           "usage logging",
           "log every aq-* invocation"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-pm-tracker",
+          "pattern": "aq_usage"
+        },
+        "tests": [
+          "scripts/testing/test-aq-usage-logging.py"
         ]
       },
       "acceptance": {
@@ -86,6 +93,13 @@
         "commit_match": [
           "aq-capability-audit",
           "capability audit"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/roles/ai-stack.nix",
+          "pattern": "ai-capability-audit"
+        },
+        "tests": [
+          "scripts/testing/test-capability-audit.py"
         ]
       },
       "acceptance": {
@@ -110,6 +124,13 @@
           "capability audit rsi",
           "capability-audit timer",
           "ci-3"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/roles/ai-stack.nix",
+          "pattern": "ai-capability-audit"
+        },
+        "tests": [
+          "scripts/testing/test-capability-audit.py"
         ]
       },
       "acceptance": {
@@ -132,6 +153,13 @@
         "commit_match": [
           "capability index",
           "CAPABILITY-INDEX"
+        ],
+        "wired_caller": {
+          "file": "AGENTS.md",
+          "pattern": "CAPABILITY-INDEX\\.md"
+        },
+        "tests": [
+          "scripts/testing/test-capability-index.py"
         ]
       },
       "acceptance": {
@@ -154,6 +182,13 @@
         "commit_match": [
           "stale claim",
           "catalog honesty"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-pm-tracker",
+          "pattern": "_cap_unactivated"
+        },
+        "tests": [
+          "scripts/testing/test-capability-enforcement-check.py"
         ]
       },
       "acceptance": {
@@ -178,6 +213,13 @@
           "(ci-6)",
           "dead-candidate triage",
           "archive derelict"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-capabilities",
+          "pattern": "capabilit"
+        },
+        "tests": [
+          "scripts/testing/test-ai-capability-implementation-backlog.py"
         ]
       },
       "acceptance": {
@@ -200,6 +242,13 @@
         "commit_match": [
           "wire unused",
           "workflow wiring"
+        ],
+        "wired_caller": {
+          "file": "scripts/governance/tier0.d/check-active-wiring.sh",
+          "pattern": "wiring|active"
+        },
+        "tests": [
+          "scripts/testing/test-active-wiring-contract.py"
         ]
       },
       "acceptance": {
@@ -222,6 +271,13 @@
         "commit_match": [
           "collision-free vector ids",
           "route AIDB knowledge"
+        ],
+        "wired_caller": {
+          "file": "scripts/data/sync-docs-to-ai.sh",
+          "pattern": "aidb|sync"
+        },
+        "tests": [
+          "scripts/testing/test-aidb-vector-sync.py"
         ]
       },
       "acceptance": {
@@ -244,6 +300,13 @@
         "commit_match": [
           "understand-anything",
           "knowledge graph"
+        ],
+        "wired_caller": {
+          "file": "AGENTS.md",
+          "pattern": "aq-graph-query"
+        },
+        "tests": [
+          "scripts/testing/test-understand-anything-batch-validation.py"
         ]
       },
       "acceptance": {
@@ -266,6 +329,13 @@
         "commit_match": [
           "meta-optimization",
           "query expansion"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/http_server_impl.py",
+          "pattern": "query"
+        },
+        "tests": [
+          "scripts/testing/test-meta-optimization-routing-source.py"
         ]
       },
       "acceptance": {

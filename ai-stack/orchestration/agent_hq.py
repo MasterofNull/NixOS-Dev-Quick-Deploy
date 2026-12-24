@@ -464,14 +464,24 @@ class AgentHQ:
             return []
         return sorted(session.checkpoints, key=lambda c: c.created_at, reverse=True)
 
+    def _resolve_checkpoint_path(self, checkpoint_id: str) -> str:
+        cid = str(checkpoint_id or "").strip()
+        if not cid or "/" in cid or "\\" in cid or ".." in cid:
+            raise ValueError(f"Invalid checkpoint_id: {checkpoint_id!r}")
+        base_real = os.path.realpath(str(self.persistence_dir / "checkpoints"))
+        target_real = os.path.realpath(os.path.join(base_real, f"{cid}.json"))
+        if os.path.commonpath([base_real, target_real]) != base_real:
+            raise ValueError(f"Checkpoint path escapes checkpoints directory: {checkpoint_id!r}")
+        return target_real
+
     def _persist_checkpoint(self, checkpoint: Checkpoint) -> None:
-        checkpoint_path = self.persistence_dir / "checkpoints" / f"{checkpoint.checkpoint_id}.json"
+        checkpoint_path = self._resolve_checkpoint_path(checkpoint.checkpoint_id)
         with open(checkpoint_path, "w", encoding="utf-8") as f:
             json.dump(checkpoint.to_dict(), f, indent=2)
 
     def _load_checkpoint(self, checkpoint_id: str) -> Optional[Checkpoint]:
-        checkpoint_path = self.persistence_dir / "checkpoints" / f"{checkpoint_id}.json"
-        if not checkpoint_path.exists():
+        checkpoint_path = self._resolve_checkpoint_path(checkpoint_id)
+        if not os.path.exists(checkpoint_path):
             return None
         with open(checkpoint_path, "r", encoding="utf-8") as f:
             data = json.load(f)

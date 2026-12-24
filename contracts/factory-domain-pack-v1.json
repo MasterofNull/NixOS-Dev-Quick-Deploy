@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aq-os.local/contracts/factory-domain-pack-v1.json",
+  "title": "AQ-OS Open Factory Spec Domain Pack v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "pack_id",
+    "name",
+    "status",
+    "entry_manifest",
+    "upstream_tools",
+    "isolation_mode",
+    "parity_test",
+    "layers"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "pack_id": {
+      "type": "string",
+      "pattern": "^dp[1-9][0-9]*-[a-z0-9-]+$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 3
+    },
+    "status": {
+      "type": "string",
+      "enum": ["active", "planned", "deprecated"]
+    },
+    "entry_manifest": {
+      "type": "string",
+      "minLength": 1
+    },
+    "upstream_tools": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "isolation_mode": {
+      "type": "string",
+      "enum": ["bwrap-sandbox", "nixos-vm", "airgapped-netns", "portable-host"]
+    },
+    "parity_test": {
+      "type": "string",
+      "minLength": 1
+    },
+    "layers": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "prerequisites": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": false
+}

@@ -12,7 +12,7 @@
     # Core build tools
     gnumake
     gcc
-    binutils
+    (lib.lowPrio binutils)
     flex
     bison
     bc

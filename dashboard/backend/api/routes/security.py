@@ -17,6 +17,15 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+_DEPLOYMENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+_ALLOWED_COMPLIANCE_FRAMEWORKS = frozenset({"SOC2", "ISO27001", "CIS-L1", "CIS-L2"})
+
+
+def _validate_deployment_id(deployment_id: str) -> str:
+    if not isinstance(deployment_id, str) or not _DEPLOYMENT_ID_RE.fullmatch(deployment_id):
+        raise HTTPException(status_code=400, detail="Invalid deployment_id")
+    return deployment_id
+
 # Configuration
 REPO_ROOT = os.getenv('REPO_ROOT', os.getcwd())
 SECURITY_LIB_DIR = Path(REPO_ROOT) / "lib" / "security"
@@ -39,7 +48,8 @@ def run_security_scanner(command: List[str]) -> dict:
             text=True,
             timeout=120,
             env=env,
-            cwd=REPO_ROOT
+            cwd=REPO_ROOT,
+            shell=False,
         )
 
         if result.returncode != 0:
@@ -149,16 +159,18 @@ async def get_security_scan(deployment_id: str):
 async def trigger_security_scan(deployment_id: str):
     """Trigger an ad-hoc security scan"""
     try:
-        # Run security scanner via bash
+        safe_deployment_id = _validate_deployment_id(deployment_id)
+        # Run security scanner via bash with positional args (no shell interpolation)
         scanner_script = SECURITY_LIB_DIR / "scanner.sh"
 
         result = subprocess.run(
-            ["bash", "-c", f"source {scanner_script} && scan_deployment {deployment_id}"],
+            ["bash", "-c", 'source "$1" && scan_deployment "$2"', "_", str(scanner_script), safe_deployment_id],
             capture_output=True,
             text=True,
             timeout=120,
             env={**os.environ, "REPO_ROOT": REPO_ROOT},
-            cwd=REPO_ROOT
+            cwd=REPO_ROOT,
+            shell=False,
         )
 
         if result.returncode != 0:
@@ -178,9 +190,11 @@ async def trigger_security_scan(deployment_id: str):
 
     except subprocess.TimeoutExpired:
         raise HTTPException(status_code=504, detail="Scan timed out")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to trigger scan: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to trigger scan")
 
 
 @router.get("/vulnerabilities")
@@ -431,16 +445,28 @@ async def trigger_compliance_check(
 ):
     """Trigger compliance check for a framework"""
     try:
-        # Run compliance checker
+        safe_deployment_id = _validate_deployment_id(deployment_id)
+        if framework not in _ALLOWED_COMPLIANCE_FRAMEWORKS:
+            raise HTTPException(status_code=400, detail="Unsupported compliance framework")
+        # Run compliance checker via bash with positional args (no shell interpolation)
         compliance_script = SECURITY_LIB_DIR.parent / "security" / "compliance-checker.sh"
 
         result = subprocess.run(
-            ["bash", "-c", f"source {compliance_script} && check_compliance {deployment_id} {framework}"],
+            [
+                "bash",
+                "-c",
+                'source "$1" && check_compliance "$2" "$3"',
+                "_",
+                str(compliance_script),
+                safe_deployment_id,
+                framework,
+            ],
             capture_output=True,
             text=True,
             timeout=60,
             env={**os.environ, "REPO_ROOT": REPO_ROOT},
-            cwd=REPO_ROOT
+            cwd=REPO_ROOT,
+            shell=False,
         )
 
         if result.returncode != 0:

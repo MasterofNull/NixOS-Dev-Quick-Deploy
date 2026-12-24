@@ -29,7 +29,8 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timezone
 from pathlib import Path
 from random import SystemRandom
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+import urllib.request
 
 logger = logging.getLogger("aq-oncalld")
 _SAFE_BRANCH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
@@ -558,6 +559,8 @@ class OnCallDaemonEngine:
         repairs_enabled: Optional[bool] = None,
         clone_dir: Optional[Path] = None,
         source_repo: Optional[Path] = None,
+        dedup_ttl_seconds: Optional[float] = None,
+        health_probe: Optional[Callable[[OnCallIncident], bool]] = None,
     ) -> None:
         self.repo_root = (repo_root or _DEFAULT_REPO_ROOT).resolve()
         # Repairs are opt-in: without it the daemon only records incidents (monitoring).
@@ -571,7 +574,81 @@ class OnCallDaemonEngine:
         self.source_repo = Path(source_repo or source_env or self.repo_root).resolve()
         self.state_dir = (state_dir or _DEFAULT_STATE_DIR).resolve()
         self.confidence_threshold = confidence_threshold
+        self.dedup_ttl_seconds = dedup_ttl_seconds
+        self._health_probe = health_probe
         self.storage = OnCallStorage(self.state_dir / "oncall.db")
+
+    def _get_dedup_ttl_seconds(self) -> float:
+        """Return max-age TTL in seconds for active deduplicated incidents."""
+        if self.dedup_ttl_seconds is not None:
+            return max(0.0, float(self.dedup_ttl_seconds))
+        raw = os.getenv("ONCALL_DEDUP_TTL_SECONDS", "1800")
+        try:
+            return max(0.0, float(raw))
+        except (ValueError, TypeError):
+            return 1800.0
+
+    @staticmethod
+    def _parse_iso_utc(ts: str) -> Optional[datetime]:
+        if not ts:
+            return None
+        try:
+            dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt
+        except (ValueError, TypeError):
+            return None
+
+    def _is_incident_target_healthy(self, incident: OnCallIncident, age_s: float) -> bool:
+        """Best-effort check whether an active incident's target probe/service is now healthy."""
+        if self._health_probe is not None:
+            try:
+                return bool(self._health_probe(incident))
+            except Exception:
+                return False
+        if os.getenv("ONCALL_DEDUP_HEALTH_CHECK", "1") == "0":
+            return False
+        raw = incident.raw_details if isinstance(incident.raw_details, dict) else {}
+        health_url = raw.get("health_url")
+        if isinstance(health_url, str) and health_url.startswith(("http://127.0.0.1", "http://localhost")):
+            try:
+                with urllib.request.urlopen(health_url, timeout=2) as resp:
+                    if resp.status < 400:
+                        return True
+            except Exception:
+                return False
+        # Only probe systemd active state after a brief settle window to avoid expiring
+        # freshly-submitted duplicate bursts for a unit that is flapping.
+        if age_s >= 60.0:
+            unit = raw.get("service") or (incident.source if incident.source.endswith(".service") else "")
+            if isinstance(unit, str) and unit.endswith(".service"):
+                try:
+                    res = subprocess.run(
+                        ["systemctl", "is-active", unit],
+                        capture_output=True, text=True, timeout=2,
+                    )
+                    if res.returncode == 0 and res.stdout.strip() == "active":
+                        return True
+                except Exception:
+                    return False
+        return False
+
+    def _check_dedup_expiry(
+        self,
+        existing: OnCallIncident,
+        now: Optional[datetime] = None,
+    ) -> Tuple[bool, str]:
+        """Return (expired, reason) if an active dedup incident exceeded TTL or recovered."""
+        now_dt = now or datetime.now(timezone.utc)
+        created_dt = self._parse_iso_utc(existing.created_at) or self._parse_iso_utc(existing.updated_at)
+        age_s = (now_dt - created_dt).total_seconds() if created_dt else 0.0
+        ttl = self._get_dedup_ttl_seconds()
+        if ttl > 0 and age_s >= ttl:
+            return True, f"dedup TTL expired ({age_s:.0f}s >= {ttl:.0f}s)"
+        if self._is_incident_target_healthy(existing, age_s):
+            return True, f"target service/probe healthy (age {age_s:.0f}s)"
+        return False, ""
 
     def admit_incident(
         self,
@@ -613,15 +690,32 @@ class OnCallDaemonEngine:
             logger.info("Filtered out: severity %s not eligible for autonomous wakeup", raw["severity"])
             return None
 
-        # Check correlation deduplication
+        # Check correlation deduplication (with configurable max-age TTL + target-health unstick)
         correlation_key = raw.get("correlation_key") or f"{raw['source']}:{raw['incident_class']}"
         existing = self.storage.find_active_by_correlation(correlation_key)
         if existing:
-            logger.info("Deduplicated: incident %s already active for key %s", existing.incident_id, correlation_key)
-            return None
+            expired, expire_reason = self._check_dedup_expiry(existing)
+            if expired:
+                logger.info(
+                    "Expiring stale deduplicated incident %s for key %s: %s",
+                    existing.incident_id, correlation_key, expire_reason,
+                )
+                self.storage.supersede_active_claims(existing.incident_id)
+                self._release_incident(
+                    existing.incident_id,
+                    status="RESOLVED",
+                    actor="oncalld-dedup-ttl",
+                    action="auto_expire",
+                    note=expire_reason,
+                )
+            else:
+                logger.info("Deduplicated: incident %s already active for key %s", existing.incident_id, correlation_key)
+                return None
 
         now_iso = datetime.now(timezone.utc).isoformat()
         incident_id = raw.get("incident_id") or f"oncall-inc-{hashlib.sha256(now_iso.encode()).hexdigest()[:12]}"
+        if existing and incident_id == existing.incident_id:
+            incident_id = f"{incident_id}-{hashlib.sha256(now_iso.encode()).hexdigest()[:6]}"
         title = raw.get("summary") or f"Incident in {raw.get('source', 'unknown')}"
 
         incident = OnCallIncident(

@@ -38,8 +38,21 @@ FORMAT="prefixed"
 AGENT=""
 TASK=""
 
+usage() {
+  cat <<'EOF'
+Usage: aq-delegate <agent> "<task>" [flags]
+  agent: qwen | codex | gemini | pi
+  flags: --dry-run  --auto-approve  --no-context  --format=prefixed|system|piped  -h|--help
+
+Example:
+  aq-delegate qwen "find the PRSI queue and fix issues"
+  aq-delegate --auto-approve codex "implement dashboard health endpoint"
+EOF
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    -h|--help)   usage ; exit 0 ;;
     --dry-run)   DRY_RUN=1 ; shift ;;
     --auto-approve) AUTO_APPROVE=1 ; shift ;;
     --no-context) NO_CONTEXT=1 ; shift ;;
@@ -63,15 +76,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$AGENT" || -z "$TASK" ]]; then
-  cat >&2 <<'EOF'
-Usage: aq-delegate <agent> "<task>" [flags]
-  agent: qwen | codex | gemini | pi
-  flags: --dry-run  --auto-approve  --no-context  --format=prefixed|system|piped
-
-Example:
-  aq-delegate qwen "find the PRSI queue and fix issues"
-  aq-delegate --auto-approve codex "implement dashboard health endpoint"
-EOF
+  usage >&2
   exit 1
 fi
 

@@ -124,6 +124,18 @@ case "$SUBCMD" in
         shift || die "remove: missing name"
         cmd_remove "$1"
         ;;
+    -h|--help|help)
+        cat <<'EOF'
+Usage: aq-worktree {new|list|remove} [options]
+
+Commands:
+  new --name <name> --base <branch>   Create isolated worktree
+  list                                List active worktrees
+  remove <name>                       Remove a worktree
+  -h, --help                          Show this help message
+EOF
+        exit 0
+        ;;
     "")
         die "Usage: aq-worktree {new|list|remove} [options]"
         ;;

@@ -37,6 +37,13 @@
       "detection": {
         "commit_match": [
           "feat\\(agent-auth\\): .*AUTH-S0"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/middleware/authz.py",
+          "pattern": "agent_auth"
+        },
+        "tests": [
+          "scripts/testing/test-agent-action-policy.py"
         ]
       },
       "status": "SHIPPED",
@@ -60,6 +67,13 @@
       "detection": {
         "commit_match": [
           "fix\\(security\\): coordinator Host/Origin/content-type guard"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/middleware/authz.py",
+          "pattern": "agent_auth"
+        },
+        "tests": [
+          "scripts/testing/test-agent-action-policy.py"
         ]
       },
       "status": "SHIPPED",
@@ -83,6 +97,13 @@
       "detection": {
         "commit_match": [
           "feat\\(agent-auth\\): .*AUTH-S2"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/middleware/authz.py",
+          "pattern": "agent_auth"
+        },
+        "tests": [
+          "scripts/testing/test-agent-action-policy.py"
         ]
       },
       "status": "SHIPPED",
@@ -106,6 +127,13 @@
       "detection": {
         "commit_match": [
           "feat\\(agent-auth\\): .*AUTH-S3"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/middleware/authz.py",
+          "pattern": "agent_auth"
+        },
+        "tests": [
+          "scripts/testing/test-agent-action-policy.py"
         ]
       },
       "status": "SHIPPED",
@@ -130,6 +158,13 @@
       "detection": {
         "commit_match": [
           "feat\\(agent-auth\\): .*AUTH-S4"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/middleware/authz.py",
+          "pattern": "agent_auth"
+        },
+        "tests": [
+          "scripts/testing/test-agent-action-policy.py"
         ]
       },
       "status": "SHIPPED",
@@ -156,6 +191,13 @@
       "detection": {
         "commit_match": [
           "feat\\(agent-auth\\): .*AUTH-S5"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/middleware/authz.py",
+          "pattern": "agent_auth"
+        },
+        "tests": [
+          "scripts/testing/test-agent-auth-s5.py"
         ]
       },
       "status": "SHIPPED",
@@ -179,6 +221,13 @@
       "detection": {
         "commit_match": [
           "feat\\(agent-auth\\): .*AUTH-S6"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/middleware/authz.py",
+          "pattern": "agent_auth"
+        },
+        "tests": [
+          "scripts/testing/test-agent-auth-s5.py"
         ]
       },
       "status": "SHIPPED",
@@ -202,6 +251,13 @@
       "detection": {
         "commit_match": [
           "feat\\(agent-auth\\): .*AUTH-S7"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/middleware/authz.py",
+          "pattern": "agent_auth"
+        },
+        "tests": [
+          "scripts/testing/test-agent-auth-s7-s9.py"
         ]
       },
       "status": "SHIPPED",
@@ -225,6 +281,13 @@
       "detection": {
         "commit_match": [
           "feat\\(agent-auth\\): .*AUTH-S8"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/middleware/authz.py",
+          "pattern": "agent_auth"
+        },
+        "tests": [
+          "scripts/testing/test-agent-auth-s7-s9.py"
         ]
       },
       "status": "SHIPPED",
@@ -248,6 +311,13 @@
       "detection": {
         "commit_match": [
           "feat\\(agent-auth\\): .*AUTH-S9"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/middleware/authz.py",
+          "pattern": "agent_auth"
+        },
+        "tests": [
+          "scripts/testing/test-agent-auth-s7-s9.py"
         ]
       },
       "status": "SHIPPED",
@@ -272,6 +342,14 @@
       "detection": {
         "commit_match": [
           "feat\\(agent-auth\\): .*AUTH-S10"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-confine",
+          "pattern": "aq-confine"
+        },
+        "tests": [
+          "scripts/testing/test-agent-auth-s10.py",
+          "scripts/testing/test-aq-confine.py"
         ]
       },
       "status": "SHIPPED",

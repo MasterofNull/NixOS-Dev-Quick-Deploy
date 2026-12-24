@@ -1,0 +1,5 @@
+{
+  "classification": "durable_plan",
+  "tracking_route": "tracker.json",
+  "evidence": "tracker.json declares plan.id=ouros-sota-bringup-20261223 with 12 items covering Waves 0-4, Consolidation Slices 1-3, COSMIC Quickshell HUD, and Closed-Loop RSI."
+}

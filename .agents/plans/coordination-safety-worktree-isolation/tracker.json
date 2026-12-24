@@ -50,7 +50,14 @@
       "editorial_note": "core fix; reuse git worktree + the Agent-tool hand-back pattern (Rule 20); coordination-critical infra = top risk-tier, isolated impl + rigorous review",
       "detection": {
         "commit_match": [
-          "CS-1 \u2014 worktree-isolate delegation lanes"
+          "CS-1 — worktree-isolate delegation lanes"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/delegate-to-codex",
+          "pattern": "worktree"
+        },
+        "tests": [
+          "scripts/testing/test-worktree-isolation.py"
         ]
       },
       "acceptance": {
@@ -74,7 +81,14 @@
       "editorial_note": "canonical change",
       "detection": {
         "commit_match": [
-          "CS-1 \u2014 worktree-isolate delegation lanes"
+          "CS-1 — worktree-isolate delegation lanes"
+        ],
+        "wired_caller": {
+          "file": "AGENTS.md",
+          "pattern": "One branch and worktree per slice"
+        },
+        "tests": [
+          "scripts/testing/test-agent-instruction-parity.py"
         ]
       },
       "acceptance": {
@@ -99,7 +113,14 @@
       "detection": {
         "commit_match": [
           "guard explicit commit transactions",
-          "CS-1 \u2014 worktree-isolate delegation lanes"
+          "CS-1 — worktree-isolate delegation lanes"
+        ],
+        "wired_caller": {
+          "file": "scripts/governance/tier0-validation-gate.sh",
+          "pattern": "worktree"
+        },
+        "tests": [
+          "scripts/testing/test-worktree-write-guard.py"
         ]
       },
       "acceptance": {
@@ -125,6 +146,14 @@
       "detection": {
         "commit_match": [
           "CS-4 concurrent-dispatch isolation proof"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-worktree-reap",
+          "pattern": "worktree"
+        },
+        "tests": [
+          "scripts/testing/test-aq-worktree-reap.py",
+          "scripts/testing/test-multi-agent-coordination.py"
         ]
       },
       "acceptance": {
