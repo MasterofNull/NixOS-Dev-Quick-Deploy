@@ -118,6 +118,13 @@
       install -m 0755 ${../../../scripts/ai/aq-alert-to-drop} "$out/bin/aq-alert-to-drop"
       install -m 0755 ${../../../scripts/ai/aq-boot-reconcile} "$out/bin/aq-boot-reconcile"
       install -m 0755 ${../../../scripts/ai/aq-worktree-gc} "$out/bin/aq-worktree-gc"
+      cat > "$out/bin/aq-llama-warm" <<'EOF'
+      #!${pkgs.bash}/bin/bash
+      export PYTHONPATH="${../../../ai-stack/mcp-servers}''${PYTHONPATH:+:$PYTHONPATH}"
+      export HARNESS_GROUNDING_FILE="''${HARNESS_GROUNDING_FILE:-${../../../config/local-agent-grounding-micro.md}}"
+      exec ${pkgs.python3}/bin/python3 ${../../../scripts/ai/aq-llama-warm} "$@"
+      EOF
+      chmod 0755 "$out/bin/aq-llama-warm"
       install -m 0755 ${../../../scripts/security/aq-advisory-sync} "$out/bin/aq-advisory-sync"
       install -m 0755 ${../../../scripts/security/aq-foundation-c-audit} "$out/bin/aq-foundation-c-audit"
       mkdir -p "$out/bin/lib"

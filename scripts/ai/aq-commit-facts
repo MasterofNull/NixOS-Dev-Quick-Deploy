@@ -57,8 +57,41 @@ ${COMMIT_MSGS}
 DIFF SUMMARY:
 ${DIFF_CONTENT}"
 
-printf "  [*] Distilling architectural facts via local Qwen...\n"
-FACTS_RAW=$("${SCRIPT_DIR}/delegate-to-local" --mode direct --prompt "${PROMPT}" --wait 2>/dev/null || true)
+printf "  [*] Distilling architectural facts via local-fast tier (fallback: local-default)...\n"
+FACTS_RAW=$(REPO_ROOT="${REPO_ROOT}" PROMPT_TEXT="${PROMPT}" python3 - <<'PY' 2>/dev/null || true
+import json
+import os
+import sys
+import urllib.request
+
+sys.path.insert(0, os.path.join(os.environ["REPO_ROOT"], "ai-stack", "mcp-servers"))
+from shared.llm_config import build_llama_payload, resolve_local_tier
+
+route = resolve_local_tier("fast", caller="aq-commit-facts")
+payload = build_llama_payload(
+    [{"role": "user", "content": os.environ["PROMPT_TEXT"]}],
+    max_tokens=256,
+    task_type="structured",
+    model=route["model"],
+)
+req = urllib.request.Request(
+    f"{route['base_url']}/v1/chat/completions",
+    data=json.dumps(payload).encode("utf-8"),
+    headers=route["headers"],
+    method="POST",
+)
+with urllib.request.urlopen(req, timeout=30) as resp:
+    data = json.loads(resp.read().decode("utf-8"))
+content = (
+    ((data.get("choices") or [{}])[0].get("message") or {}).get("content")
+    or ""
+)
+print(content)
+PY
+)
+if [[ -z "${FACTS_RAW}" ]]; then
+    FACTS_RAW=$("${SCRIPT_DIR}/delegate-to-local" --mode direct --prompt "${PROMPT}" --wait 2>/dev/null || true)
+fi
 FACTS_JSON=$(printf '%s\n' "${FACTS_RAW}" | python3 -c '
 import json, sys
 text = sys.stdin.read()

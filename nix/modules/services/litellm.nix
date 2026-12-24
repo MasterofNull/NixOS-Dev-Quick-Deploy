@@ -10,48 +10,66 @@
   ports = config.mySystem.ports;
 
   litellmConfig = pkgs.writeText "ai-litellm-config.yaml" (builtins.toJSON {
-    model_list = [
-      {
-        model_name = "local-switchboard";
-        litellm_params = {
-          model = "openai/local-chat";
-          api_base = "http://127.0.0.1:${toString ports.switchboard}/v1";
-          api_key = "local-loopback-only";
-        };
-      }
-      {
-        model_name = "local-default";
-        litellm_params = {
-          model = "openai/local-chat";
-          api_base = "http://127.0.0.1:${toString ports.llamaCpp}/v1";
-          api_key = "local-loopback-only";
-        };
-      }
-      {
-        model_name = "qwen";
-        litellm_params = {
-          model = "openai/local-chat";
-          api_base = "http://127.0.0.1:${toString ports.llamaCpp}/v1";
-          api_key = "local-loopback-only";
-        };
-      }
-      {
-        model_name = "local-chat";
-        litellm_params = {
-          model = "openai/local-chat";
-          api_base = "http://127.0.0.1:${toString ports.llamaCpp}/v1";
-          api_key = "local-loopback-only";
-        };
-      }
-      {
-        model_name = "local-embed";
-        litellm_params = {
-          model = "openai/local-embed";
-          api_base = "http://127.0.0.1:${toString config.mySystem.aiStack.embeddingServer.port}/v1";
-          api_key = "local-loopback-only";
-        };
-      }
-    ];
+    model_list =
+      [
+        {
+          model_name = "local-switchboard";
+          litellm_params = {
+            model = "openai/local-chat";
+            api_base = "http://127.0.0.1:${toString ports.switchboard}/v1";
+            api_key = "local-loopback-only";
+          };
+        }
+      ]
+      ++ lib.optionals config.mySystem.aiStack.smallResident.enable [
+        {
+          model_name = "local-fast";
+          litellm_params = {
+            model = "openai/local-fast";
+            api_base = "http://127.0.0.1:${toString config.mySystem.aiStack.smallResident.port}/v1";
+            api_key = "local-loopback-only";
+          };
+        }
+      ]
+      ++ [
+        {
+          model_name = "local-default";
+          litellm_params = {
+            model = "openai/local-chat";
+            api_base = "http://127.0.0.1:${toString ports.llamaCpp}/v1";
+            api_key = "local-loopback-only";
+          };
+        }
+        {
+          model_name = "qwen";
+          litellm_params = {
+            model = "openai/local-chat";
+            api_base = "http://127.0.0.1:${toString ports.llamaCpp}/v1";
+            api_key = "local-loopback-only";
+          };
+        }
+        {
+          model_name = "local-chat";
+          litellm_params = {
+            model = "openai/local-chat";
+            api_base = "http://127.0.0.1:${toString ports.llamaCpp}/v1";
+            api_key = "local-loopback-only";
+          };
+        }
+        {
+          model_name = "local-embed";
+          litellm_params = {
+            model = "openai/local-embed";
+            api_base = "http://127.0.0.1:${toString config.mySystem.aiStack.embeddingServer.port}/v1";
+            api_key = "local-loopback-only";
+          };
+        }
+      ];
+    router_settings = lib.optionalAttrs config.mySystem.aiStack.smallResident.enable {
+      fallbacks = [
+        {"local-fast" = ["local-default"];}
+      ];
+    };
     general_settings = {
       store_model_in_db = false;
       disable_spend_logs = true;

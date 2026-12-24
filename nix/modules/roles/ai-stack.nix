@@ -167,6 +167,20 @@ let
   # Wave 4D: zero-VRAM n-gram speculative decoding (--spec-type ngram-mod)
   # verified supported in live llama-server --help (b12503+ / b13409).
   llamaHasNgramMod = lib.versionAtLeast pkgs.llama-cpp.version "12503";
+  # Qwen3.6-35B MoE GGUF builds do not expose active draft-mtp heads on
+  # llama-server b13409 (/props reports speculative=null when draft-mtp is
+  # passed). Default to active zero-VRAM ngram-mod when specType is empty or
+  # draft-mtp is requested on qwen3.6-35b* with ngram-mod support.
+  effectiveLlamaSpecType =
+    if
+      llamaHasNgramMod
+      && (
+        llama.specType
+        == ""
+        || (llama.specType == "draft-mtp" && lib.hasPrefix "qwen3.6-35b" (llama.activeModel or ""))
+      )
+    then "ngram-mod"
+    else llama.specType;
   # Top 10 #7 / FE-9 (SARIA): persistent NVMe KV slot-save (--slot-save-path PATH)
   # verified supported in live llama-server --help (b12503+ / b13409).
   llamaHasSlotSavePath = lib.versionAtLeast pkgs.llama-cpp.version "12503";
@@ -1448,23 +1462,17 @@ in {
               "2"
             ]
             ++ (
-              if llama.specType != ""
+              if effectiveLlamaSpecType != ""
               then
                 [
                   "--spec-type"
-                  llama.specType
+                  effectiveLlamaSpecType
                 ]
-                ++ (lib.optionals (llama.specType != "none" && llama.specType != "ngram-mod") [
+                ++ (lib.optionals (effectiveLlamaSpecType != "none" && effectiveLlamaSpecType != "ngram-mod") [
                   "--spec-draft-n-max"
                   (toString llama.specDraftNMax)
                 ])
-              else
-                # Wave 4D: zero-VRAM speculative decoding fallback when no draft/MTP
-                # specType is configured (verified in live llama-server --help).
-                lib.optionals llamaHasNgramMod [
-                  "--spec-type"
-                  "ngram-mod"
-                ]
+              else []
             )
             # Phase 66.1 / Wave 4D: KV cache quantization — halves KV RAM on Renoir APU
             # (--cache-type-k q8_0 --cache-type-v q8_0 by default via options.nix kvCacheType).
@@ -1506,6 +1514,38 @@ in {
               else lib.optionals llama.mlock ["--mlock"]
             )
             ++ (map lib.escapeShellArg llamaArgs));
+        };
+      };
+
+      # Idle-priority KV-cache prefix warmup & slot persistence after llama-cpp starts.
+      # Sends a tiny 1-token DirectRunner micro-grounding + canonical prefix warmup and
+      # persists slot 0 to /var/lib/llama-cpp/kv-cache/ouros-system-prefix-<sha8>.bin
+      # without contending with interactive workloads.
+      systemd.services.llama-cpp-kv-warm = {
+        description = "Idle-priority KV-cache prefix warmup and slot persistence for llama.cpp";
+        after = ["llama-cpp.service"];
+        wants = ["llama-cpp.service"];
+        wantedBy = ["llama-cpp.service"];
+        environment = {
+          LLAMA_URL = "http://${llama.host}:${toString llama.port}";
+          LLAMA_PORT = toString llama.port;
+          HARNESS_GROUNDING_FILE = "${../../../config/local-agent-grounding-micro.md}";
+          PYTHONPATH = "${../../../ai-stack/mcp-servers}";
+        };
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = false;
+          CPUSchedulingPolicy = "idle";
+          IOSchedulingClass = "idle";
+          Nice = 19;
+          DynamicUser = true;
+          NoNewPrivileges = true;
+          PrivateTmp = true;
+          ProtectSystem = "strict";
+          ProtectHome = "read-only";
+          IPAddressDeny = "any";
+          IPAddressAllow = "localhost";
+          ExecStart = "${pkgs.python3}/bin/python3 ${../../../scripts/ai/aq-llama-warm} --restore-first --json";
         };
       };
 
