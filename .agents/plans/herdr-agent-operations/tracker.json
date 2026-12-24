@@ -151,11 +151,11 @@
       "detection": {
         "blocker_note": "requires active dispatch broker/TEG and execution-cell boundary",
         "commit_match": [
-          "#1024"
+          "(?m)\\(#1024\\)$"
         ],
         "wired_caller": {
-          "file": "scripts/security/aq-bwrap-sandbox",
-          "pattern": "def build_bwrap_argv"
+          "file": "scripts/ai/aq-workspace",
+          "pattern": "aq-bwrap-sandbox"
         },
         "tests": [
           "scripts/testing/test-herdr-h3-execution-boundary.py",

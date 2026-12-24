@@ -292,8 +292,15 @@ def main(argv: list[str] | None = None) -> int:
                     help="Revoke a promoted advisory/lesson ID")
     ap.add_argument("--vex-out", type=Path, help="Write validated CycloneDX 1.5 VEX JSON to this path")
     ap.add_argument("--summary-md", type=Path, help="Write Markdown VEX summary to this path")
+    ap.add_argument("--visibility-summary", type=Path, metavar="VEX_PATH",
+                    help="Read a CycloneDX 1.5 VEX file and print its bounded fail-closed visibility summary JSON")
     ap.add_argument("--json", action="store_true", help="Print JSON execution summary")
     args = ap.parse_args(argv)
+
+    if args.visibility_summary is not None:
+        vis = advisory_catalog_visibility_summary(vex_paths=[args.visibility_summary])
+        print(json.dumps(vis))
+        return 0 if vis.get("status") != "unverified" else 1
 
     records: list[dict[str, Any]] = []
     if args.osv_json:
@@ -368,15 +375,44 @@ def advisory_catalog_visibility_summary(
         }
     try:
         vex = json.loads(vex_file.read_text(encoding="utf-8"))
-        vulns = vex.get("vulnerabilities") or []
+        if not isinstance(vex, dict):
+            return {
+                "available": False,
+                "status": "unverified",
+                "reason": "advisory_vex_invalid_root",
+                "origins": origins,
+            }
+        if vex.get("bomFormat") != "CycloneDX" or not isinstance(vex.get("specVersion"), str) or not vex["specVersion"]:
+            return {
+                "available": False,
+                "status": "unverified",
+                "reason": "advisory_vex_invalid_envelope",
+                "origins": origins,
+            }
+        vulns = vex.get("vulnerabilities")
+        if not isinstance(vulns, list) or not all(isinstance(v, dict) for v in vulns):
+            return {
+                "available": False,
+                "status": "unverified",
+                "reason": "advisory_vex_invalid_vulnerabilities",
+                "origins": origins,
+            }
         by_state: dict[str, int] = {}
         for v in vulns:
-            st = str(((v.get("analysis") or {}).get("state")) or "in_triage")
+            analysis = v.get("analysis")
+            if analysis is not None and not isinstance(analysis, dict):
+                return {
+                    "available": False,
+                    "status": "unverified",
+                    "reason": "advisory_vex_invalid_analysis",
+                    "origins": origins,
+                }
+            st = str(((analysis or {}).get("state")) or "in_triage")
             by_state[st] = by_state.get(st, 0) + 1
         return {
             "available": True,
             "status": "ok",
-            "spec_version": str(vex.get("specVersion") or ""),
+            "spec_version": vex["specVersion"],
             "total_vulnerabilities": len(vulns),
             "by_state": by_state,
             "origins": origins,

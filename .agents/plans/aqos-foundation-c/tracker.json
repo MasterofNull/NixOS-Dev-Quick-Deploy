@@ -140,7 +140,7 @@
         "commit_match": [
           "C2-SCI activation",
           "c2-scheduler-context-issuer-ACTIVATE",
-          "#1024"
+          "(?m)\\(#1024\\)$"
         ],
         "wired_caller": {
           "file": "scripts/security/aq-foundation-c-audit",
@@ -225,7 +225,7 @@
       "detection": {
         "activation_subject": "c6-ACTIVATE",
         "commit_match": [
-          "#1024"
+          "(?m)\\(#1024\\)$"
         ],
         "wired_caller": {
           "file": "scripts/security/aq-foundation-c-audit",
@@ -283,7 +283,7 @@
       "detection": {
         "blocker_note": "gated on C6 activation",
         "commit_match": [
-          "#1024"
+          "(?m)\\(#1024\\)$"
         ],
         "wired_caller": {
           "file": "scripts/security/aq-foundation-c-audit",

@@ -167,6 +167,31 @@ class TestSecurityAdvisoryCatalog(unittest.TestCase):
         self.assertEqual(present["total_vulnerabilities"], 3)
         self.assertEqual(present["by_state"], {"exploitable": 1, "resolved": 2})
 
+        # CLI --visibility-summary exercises the same helper end-to-end.
+        cli = subprocess.run(
+            [sys.executable, str(SCRIPT), "--visibility-summary", str(vex_file)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        cli_data = json.loads(cli.stdout)
+        self.assertEqual(cli_data["total_vulnerabilities"], 3)
+
+        # Malformed JSON roots/shapes must fail closed as unverified without raising.
+        for idx, bad_payload in enumerate([
+            "{}",
+            "[]",
+            '"x"',
+            '{"bomFormat":"CycloneDX","specVersion":"1.5","vulnerabilities":[null]}',
+            '{"bomFormat":"CycloneDX","specVersion":"1.5","vulnerabilities":"abc"}',
+            '{"bomFormat":"CycloneDX","specVersion":"1.5","vulnerabilities":[{"id":"CVE-1","analysis":"bad"}]}',
+        ]):
+            bad_file = self.tmp / f"bad-{idx}.vex.json"
+            bad_file.write_text(bad_payload, encoding="utf-8")
+            res = self.mod.advisory_catalog_visibility_summary(vex_paths=[bad_file])
+            self.assertFalse(res["available"], f"expected fail-closed for payload {bad_payload}")
+            self.assertEqual(res["status"], "unverified", f"expected unverified for payload {bad_payload}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -121,7 +121,7 @@
       ],
       "detection": {
         "commit_match": [
-          "#1024"
+          "(?m)\\(#1024\\)$"
         ],
         "wired_caller": {
           "file": "ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py",
@@ -144,7 +144,7 @@
       ],
       "detection": {
         "commit_match": [
-          "#1024"
+          "(?m)\\(#1024\\)$"
         ],
         "wired_caller": {
           "file": "ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py",
@@ -168,7 +168,7 @@
       ],
       "detection": {
         "commit_match": [
-          "#1024"
+          "(?m)\\(#1024\\)$"
         ],
         "wired_caller": {
           "file": "ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py",
@@ -193,7 +193,7 @@
         "commit_match": [
           "experience_emit claude",
           "experience_emit local",
-          "#1021"
+          "(?m)\\(#1021\\)$"
         ],
         "wired_caller": {
           "file": "scripts/ai/aq-workspace",

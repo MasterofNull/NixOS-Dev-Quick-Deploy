@@ -27,7 +27,7 @@
         "commit_match": [
           "learning attribution",
           "outcome attribution",
-          "#1024"
+          "(?m)\\(#1024\\)$"
         ],
         "wired_caller": {
           "file": "ai-stack/mcp-servers/hybrid-coordinator/extensions/interaction_tracker.py",
@@ -49,7 +49,7 @@
       ],
       "detection": {
         "commit_match": [
-          "#1024"
+          "(?m)\\(#1024\\)$"
         ],
         "test_match": [
           "learning attribution",
@@ -75,7 +75,7 @@
       ],
       "detection": {
         "commit_match": [
-          "#1024"
+          "(?m)\\(#1024\\)$"
         ],
         "validation_commands": [
           "pytest focused interaction tracker tests",
