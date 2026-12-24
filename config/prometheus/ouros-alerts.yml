@@ -35,7 +35,7 @@ groups:
           description: "Host swap usage has exceeded 80% for more than 5 minutes (current ratio: {{ $value | humanizePercentage }})."
 
       - alert: OurosCoordinator5xxSurge
-        expr: sum(rate(http_requests_total{job="hybrid-coordinator",status=~"5.."}[5m])) > 0
+        expr: sum(rate(hybrid_requests_total{job="hybrid-coordinator",status=~"5.."}[5m])) > 0
         for: 2m
         labels:
           severity: high

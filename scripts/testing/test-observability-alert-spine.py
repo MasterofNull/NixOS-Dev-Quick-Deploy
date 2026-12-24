@@ -75,9 +75,12 @@ class TestPrometheusAlertRules(unittest.TestCase):
                 ann = rule.get("annotations", {})
                 self.assertTrue(str(ann.get("summary", "")).strip())
                 self.assertTrue(str(ann.get("description", "")).strip())
+            self.assertIn("hybrid_requests_total", str(by_alert["OurosCoordinator5xxSurge"]["expr"]))
+            self.assertNotIn("http_requests_total", str(by_alert["OurosCoordinator5xxSurge"]["expr"]))
         else:
             for alert_name in required:
                 self.assertIn(f"alert: {alert_name}", raw)
+            self.assertIn("hybrid_requests_total", raw)
 
     def test_prometheus_rules_wired_in_monitoring_module(self) -> None:
         mon_path = REPO_ROOT / "nix" / "modules" / "services" / "monitoring.nix"
@@ -278,6 +281,50 @@ class TestHealthSpiderAutoResolveReconciler(unittest.TestCase):
                 self.assertEqual(res, [])
             self.assertEqual(resolved_calls, [])
 
+    def test_sample_zone_does_not_bypass_three_pass_reconciler(self) -> None:
+        import asyncio
+
+        spider_inst = self.spider.HealthSpider(interval=60)
+        with (
+            mock.patch.object(self.spider, "_http_check", return_value=(True, 12.0)),
+            mock.patch.object(self.spider, "_json_probe", return_value=(True, 15.0, "")),
+            mock.patch.object(self.spider, "_apparmor_scan", return_value=[]),
+            mock.patch.object(self.spider, "_service_active_since_epoch", return_value=None),
+            mock.patch.object(self.spider, "rsi_resolve_cleared", return_value=[]),
+            mock.patch.object(self.spider, "auto_resolve_by_source") as mock_auto_resolve,
+            mock.patch.object(self.spider, "_resolve_recovered_dashboard_probe_alerts") as mock_dash_resolve,
+        ):
+            anomalies = asyncio.run(spider_inst.sample_zone("dashboard"))
+            self.assertEqual(anomalies, [])
+            mock_auto_resolve.assert_not_called()
+            mock_dash_resolve.assert_not_called()
+
+    def test_push_alert_only_emits_nats_when_not_deduped(self) -> None:
+        with (
+            mock.patch.object(self.spider, "_trigger_alert_to_drop"),
+            mock.patch.object(self.spider, "publish_alert_event") as mock_pub,
+            mock.patch.object(self.spider, "push", return_value=None),
+        ):
+            self.spider._push_alert("health-spider", "high", "human_gate", "dup alert", "detail", "act")
+            mock_pub.assert_not_called()
+
+        with (
+            mock.patch.object(self.spider, "_trigger_alert_to_drop"),
+            mock.patch.object(self.spider, "publish_alert_event") as mock_pub,
+            mock.patch.object(self.spider, "push", return_value="alert-123"),
+        ):
+            self.spider._push_alert("health-spider", "high", "human_gate", "new alert", "detail", "act")
+            mock_pub.assert_called_once()
+            self.assertEqual(mock_pub.call_args[0][0], "high")
+            self.assertEqual(mock_pub.call_args[0][1], "raised")
+            self.assertEqual(mock_pub.call_args[0][2]["alert_id"], "alert-123")
+
+    def test_llama_slot_probe_state_returns_unknown_when_unreachable(self) -> None:
+        with mock.patch.object(self.spider.urllib.request, "urlopen", side_effect=OSError("conn refused")):
+            state, anomalies = self.spider._llama_slot_probe_state()
+        self.assertEqual(state, "unknown")
+        self.assertEqual(anomalies, [])
+
 
 class TestSemgrepSilent200Guard(unittest.TestCase):
     def test_semgrep_rule_exists_and_validates(self) -> None:
@@ -301,6 +348,43 @@ class TestSemgrepSilent200Guard(unittest.TestCase):
                 0,
                 f"semgrep --validate failed:\nstdout={proc.stdout}\nstderr={proc.stderr}",
             )
+            with tempfile.TemporaryDirectory() as td:
+                routes_dir = Path(td) / "dashboard" / "backend" / "api" / "routes"
+                routes_dir.mkdir(parents=True)
+                sample = routes_dir / "sample_route.py"
+                sample.write_text(
+                    "def bad_ok():\n"
+                    "    try:\n"
+                    "        do_work()\n"
+                    "    except Exception:\n"
+                    '        return {"status": "ok"}\n\n'
+                    "def bad_pass():\n"
+                    "    try:\n"
+                    "        do_work()\n"
+                    "    except Exception:\n"
+                    "        pass\n\n"
+                    "def good_degraded():\n"
+                    "    try:\n"
+                    "        do_work()\n"
+                    "    except Exception:\n"
+                    '        return {"status": "ok", "degraded": True}\n',
+                    encoding="utf-8",
+                )
+                scan = subprocess.run(
+                    [semgrep_bin, "--json", "--config", str(cfg), str(sample)],
+                    cwd=td,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(scan.returncode, 0, scan.stderr)
+                parsed = json.loads(scan.stdout)
+                matches = [
+                    r for r in parsed.get("results", [])
+                    if r.get("check_id", "").endswith("aq-os-python-silent-200-catchall")
+                ]
+                self.assertEqual(len(matches), 2, f"Expected 2 matches (bad_ok + bad_pass), got {matches}")
 
 
 class TestSystemJournalNotificationCollector(unittest.TestCase):
@@ -335,25 +419,43 @@ class TestSystemJournalNotificationCollector(unittest.TestCase):
                 "not-json-garbage",
             ]
         )
-        with mock.patch.object(self.telemetry, "_run", return_value=(0, sample_lines)) as mock_run:
-            items = self.telemetry._collect_system_journal_notifications()
-            self.assertEqual(len(items), 2)
-            self.assertTrue(items[0]["id"].startswith("sysjnl:"))
-            self.assertEqual(items[0]["source"], "ai-hybrid-coordinator.service")
-            self.assertEqual(items[0]["title"], "Upstream timeout calling llama-cpp")
-            self.assertEqual(items[1]["source"], "command-center-dashboard-api.service")
-            self.assertEqual(items[1]["title"], "AppArmor DENIED")
-            called_cmd = mock_run.call_args[0][0]
-            self.assertIn("ai-*", called_cmd)
-            self.assertIn("llama-cpp", called_cmd)
-            self.assertIn("command-center-dashboard-api", called_cmd)
-            self.assertEqual(mock_run.call_args[1]["timeout"], 0.08)
+        with tempfile.TemporaryDirectory() as td:
+            cache_file = Path(td) / "sysjnl-cache.json"
+            with (
+                mock.patch.object(self.telemetry, "SYSTEM_JOURNAL_CACHE_FILE", cache_file),
+                mock.patch.object(self.telemetry, "_run", return_value=(0, sample_lines)) as mock_run,
+            ):
+                items = self.telemetry._collect_system_journal_notifications()
+                self.assertEqual(len(items), 2)
+                self.assertTrue(items[0]["id"].startswith("sysjnl:"))
+                self.assertEqual(items[0]["source"], "ai-hybrid-coordinator.service")
+                self.assertEqual(items[0]["title"], "Upstream timeout calling llama-cpp")
+                self.assertEqual(items[1]["source"], "command-center-dashboard-api.service")
+                self.assertEqual(items[1]["title"], "AppArmor DENIED")
+                called_cmd = mock_run.call_args[0][0]
+                self.assertIn("--since", called_cmd)
+                self.assertIn("ai-*", called_cmd)
+                self.assertIn("llama-cpp", called_cmd)
+                self.assertIn("command-center-dashboard-api", called_cmd)
+                self.assertEqual(mock_run.call_args[1]["timeout"], 0.35)
 
-        # Fail-open on journalctl error or exception
-        with mock.patch.object(self.telemetry, "_run", return_value=(1, "")):
-            self.assertEqual(self.telemetry._collect_system_journal_notifications(), [])
-        with mock.patch.object(self.telemetry, "_run", side_effect=RuntimeError("boom")):
-            self.assertEqual(self.telemetry._collect_system_journal_notifications(), [])
+                # Second call within TTL hits cache without calling journalctl again
+                cached_items = self.telemetry._collect_system_journal_notifications()
+                self.assertEqual(len(cached_items), 2)
+                self.assertEqual(mock_run.call_count, 1)
+
+            # Fail-open on journalctl error or exception (when cache absent)
+            cache_file.unlink(missing_ok=True)
+            with (
+                mock.patch.object(self.telemetry, "SYSTEM_JOURNAL_CACHE_FILE", cache_file),
+                mock.patch.object(self.telemetry, "_run", return_value=(1, "")),
+            ):
+                self.assertEqual(self.telemetry._collect_system_journal_notifications(), [])
+            with (
+                mock.patch.object(self.telemetry, "SYSTEM_JOURNAL_CACHE_FILE", cache_file),
+                mock.patch.object(self.telemetry, "_run", side_effect=RuntimeError("boom")),
+            ):
+                self.assertEqual(self.telemetry._collect_system_journal_notifications(), [])
 
 
 if __name__ == "__main__":

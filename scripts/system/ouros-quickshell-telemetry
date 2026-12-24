@@ -31,6 +31,8 @@ DEFAULT_REPO = Path(
 )
 WEATHER_CACHE = Path("/tmp/ouros-weather-waybar.json")
 CPU_STATE_FILE = Path("/tmp/ouros-qs-cpu-prev.json")
+SYSTEM_JOURNAL_CACHE_FILE = Path("/tmp/ouros-qs-sysjnl-cache.json")
+SYSTEM_JOURNAL_CACHE_TTL_S = 30.0
 DEFENSE_STATUS_FILE = Path("/var/lib/aq-active-defense/status.json")
 ATTENTION_MIRROR_FILE = Path("/var/lib/ai-stack/hybrid/telemetry/attention-snapshot.json")
 COSMIC_CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))) / "cosmic"
@@ -1735,11 +1737,28 @@ def _collect_journal_notifications() -> list[dict[str, Any]]:
 
 
 def _collect_system_journal_notifications() -> list[dict[str, Any]]:
-    """Bounded fail-open collector for system-level ai-* / llama-cpp / dashboard errors."""
+    """Bounded fail-open collector for system-level ai-* / llama-cpp / dashboard errors.
+
+    Uses `--since "5 minutes ago"` (measured ~160ms live vs >2s unbounded) plus a
+    30s on-disk cache so normal HUD polls stay <1ms while real service errors surface.
+    """
+    now = time.time()
+    try:
+        if SYSTEM_JOURNAL_CACHE_FILE.is_file():
+            age = now - SYSTEM_JOURNAL_CACHE_FILE.stat().st_mtime
+            if 0.0 <= age < SYSTEM_JOURNAL_CACHE_TTL_S:
+                cached = json.loads(SYSTEM_JOURNAL_CACHE_FILE.read_text(encoding="utf-8"))
+                if isinstance(cached, list):
+                    return cached
+    except Exception:
+        pass
+
     try:
         rc, out = _run(
             [
                 "journalctl",
+                "--since",
+                "5 minutes ago",
                 "-u",
                 "ai-*",
                 "-u",
@@ -1752,19 +1771,26 @@ def _collect_system_journal_notifications() -> list[dict[str, Any]]:
                 "10",
                 "--output=json",
             ],
-            timeout=0.08,
+            timeout=0.35,
         )
     except Exception:
         return []
-    if rc != 0 or not out:
+    if rc != 0:
         return []
-    return _parse_journal_entries(
+    items = _parse_journal_entries(
         out,
         id_prefix="sysjnl",
         default_source="systemd",
         default_priority="3",
         source_fields=("_SYSTEMD_UNIT", "SYSLOG_IDENTIFIER"),
     )
+    try:
+        tmp = SYSTEM_JOURNAL_CACHE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(items), encoding="utf-8")
+        os.replace(tmp, SYSTEM_JOURNAL_CACHE_FILE)
+    except Exception:
+        pass
+    return items
 
 
 def _format_notifications_output(items: list[dict[str, Any]]) -> dict[str, Any]:

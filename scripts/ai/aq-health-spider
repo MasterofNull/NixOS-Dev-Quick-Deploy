@@ -210,28 +210,29 @@ def _trigger_alert_to_drop() -> None:
 
 
 def _push_alert(*args, **kwargs):
-    """Push alert to ATTENTION.json, emit NATS CloudEvent, and best-effort flush via aq-alert-to-drop."""
+    """Push alert to ATTENTION.json, emit NATS CloudEvent on new alerts, and best-effort flush."""
     res = push(*args, **kwargs)
-    try:
-        severity = kwargs.get("severity") if "severity" in kwargs else (args[1] if len(args) > 1 else "medium")
-        source = kwargs.get("source") if "source" in kwargs else (args[0] if len(args) > 0 else "health-spider")
-        boundary = kwargs.get("autonomy_boundary") if "autonomy_boundary" in kwargs else (args[2] if len(args) > 2 else "human_gate")
-        title = kwargs.get("title") if "title" in kwargs else (args[3] if len(args) > 3 else "")
-        detail = kwargs.get("detail") if "detail" in kwargs else (args[4] if len(args) > 4 else "")
-        publish_alert_event(
-            str(severity or "medium"),
-            "raised",
-            {
-                "alert_id": res if isinstance(res, str) else None,
-                "source": str(source or "health-spider"),
-                "autonomy_boundary": str(boundary or "human_gate"),
-                "title": str(title or ""),
-                "detail": str(detail or "")[:400],
-            },
-            source=str(source or "health-spider"),
-        )
-    except Exception as e:
-        logger.debug(f"NATS alert publish skipped/failed: {e}")
+    if res:
+        try:
+            severity = kwargs.get("severity") if "severity" in kwargs else (args[1] if len(args) > 1 else "medium")
+            source = kwargs.get("source") if "source" in kwargs else (args[0] if len(args) > 0 else "health-spider")
+            boundary = kwargs.get("autonomy_boundary") if "autonomy_boundary" in kwargs else (args[2] if len(args) > 2 else "human_gate")
+            title = kwargs.get("title") if "title" in kwargs else (args[3] if len(args) > 3 else "")
+            detail = kwargs.get("detail") if "detail" in kwargs else (args[4] if len(args) > 4 else "")
+            publish_alert_event(
+                str(severity or "medium"),
+                "raised",
+                {
+                    "alert_id": res if isinstance(res, str) else None,
+                    "source": str(source or "health-spider"),
+                    "autonomy_boundary": str(boundary or "human_gate"),
+                    "title": str(title or ""),
+                    "detail": str(detail or "")[:400],
+                },
+                source=str(source or "health-spider"),
+            )
+        except Exception as e:
+            logger.debug(f"NATS alert publish skipped/failed: {e}")
     _trigger_alert_to_drop()
     return res
 
@@ -958,13 +959,13 @@ def _llm_speed_check() -> List[Dict[str, Any]]:
     return []
 
 
-def _llama_slot_wedged_check() -> List[Dict[str, Any]]:
-    """Detect an ORPHANED/wedged llama.cpp slot — the root cause behind cascading local-agent failures.
-    On the single-slot APU, an abandoned generation (client timed out, but llama.cpp keeps prefilling)
-    holds the only slot and starves ALL subsequent local dispatches (they fail with 'server silent',
-    0 tool calls — victims, not culprits). CONSERVATIVE to avoid false-positives during a legitimate
-    long generation: flags ONLY when the slot is_processing=True AND there is NO live local-agent
-    process driving it AND a bounded completion probe is unresponsive."""
+def _llama_slot_probe_state() -> Tuple[str, List[Dict[str, Any]]]:
+    """Return (state, anomalies) where state is 'healthy', 'unhealthy', or 'unknown'.
+
+    'unknown' is returned when /slots is unreachable or a live local-agent process is
+    actively using the slot so transient unreachability never counts toward the 3-pass
+    auto-resolve streak.
+    """
     base = LLAMA_URL.rstrip("/")
     # 1. Is the slot busy at all?
     try:
@@ -972,15 +973,15 @@ def _llama_slot_wedged_check() -> List[Dict[str, Any]]:
             slots = json.loads(r.read().decode())
         s0 = (slots if isinstance(slots, list) else [slots])[0] if slots else {}
         if not s0.get("is_processing"):
-            return []
+            return ("healthy", [])
     except Exception:  # noqa: BLE001 — /slots may be disabled; can't assess
-        return []
+        return ("unknown", [])
     # 2. Is a live local-agent process legitimately driving it? Then busy is EXPECTED, not wedged.
     try:
         out = subprocess.run(["pgrep", "-f", "agent_executor|aq-agent-loop"],
                              capture_output=True, text=True, timeout=5)
         if out.stdout.strip():
-            return []
+            return ("unknown", [])
     except Exception:  # noqa: BLE001
         pass
     # 3. Busy with no live consumer → probe responsiveness. A healthy free slot answers in seconds;
@@ -994,14 +995,20 @@ def _llama_slot_wedged_check() -> List[Dict[str, Any]]:
                                      headers={"Content-Type": "application/json"}, method="POST")
         with urllib.request.urlopen(req, timeout=int(os.environ.get("HS_SLOT_PROBE_TIMEOUT", "40"))) as r:
             r.read()
-        return []  # responded → not wedged
+        return ("healthy", [])  # responded → not wedged
     except Exception:  # noqa: BLE001
-        return [{
+        return ("unhealthy", [{
             "type": "llama_slot_wedged", "zone": "llama-cpp",
             "detail": "llama.cpp slot is_processing=True with NO live local-agent consumer and an "
                       "unresponsive completion probe — orphaned/wedged slot starving all local work",
             "timestamp": time.time(),
-        }]
+        }])
+
+
+def _llama_slot_wedged_check() -> List[Dict[str, Any]]:
+    """Detect an ORPHANED/wedged llama.cpp slot — the root cause behind cascading local-agent failures."""
+    _, anomalies = _llama_slot_probe_state()
+    return anomalies
 
 
 def _capability_enforcement_check() -> List[Dict[str, Any]]:
@@ -1289,15 +1296,6 @@ class HealthSpider:
             for prod in ("health-spider:http-failure", "health-spider:service-down"):
                 await self._auto_resolve(prod, lambda i, p=svc_path: i.get("path") == p,
                                          f"http:{zone}", observed)
-            if os.environ.get("RSI_AUTO_RESOLVE") != "0":
-                healed = await asyncio.to_thread(
-                    auto_resolve_by_source,
-                    "health-spider",
-                    title_substr=f"zone {zone}",
-                    reason="auto-healed: probe healthy",
-                )
-                if healed:
-                    logger.info(f"[{zone}] auto-resolved {healed} alert(s) (probe healthy)")
         else:
             logger.warning(f"[{zone}] HTTP FAILED {cfg['url']}")
             # 2. Service check only on HTTP failure (saves bandwidth)
@@ -1327,21 +1325,6 @@ class HealthSpider:
             )
             if probe_ok:
                 logger.info(f"[{zone}] probe {probe['name']} OK {probe_ms}ms")
-                recovered = await asyncio.to_thread(
-                    _resolve_recovered_dashboard_probe_alerts,
-                    probe["name"],
-                )
-                if recovered:
-                    logger.info(f"[{zone}] resolved {recovered} recovered alert(s) for probe {probe['name']}")
-                if os.environ.get("RSI_AUTO_RESOLVE") != "0":
-                    healed = await asyncio.to_thread(
-                        auto_resolve_by_source,
-                        "health-spider",
-                        title_substr=f"Dashboard probe degraded: {probe['name']}",
-                        reason="auto-healed: probe healthy",
-                    )
-                    if healed:
-                        logger.info(f"[{zone}] auto-resolved {healed} alert(s) for probe {probe['name']}")
                 prod = "health-spider:osi-layered" if probe["name"] == "osi-layered" else f"health-spider:dashboard-{probe['name']}"
                 await self._auto_resolve(prod, lambda i: True, f"probe:{probe['name']}", observed)
                 continue
@@ -1880,9 +1863,9 @@ class HealthSpider:
         try:
             speed_anomalies = await asyncio.to_thread(_llm_speed_check)
             if speed_anomalies:
-                unhealthy_probe_keys.append("LLM speed regression")
+                unhealthy_probe_keys.append("Closed-loop advisory: llm_speed_slow")
             else:
-                healthy_probe_keys.append("LLM speed regression")
+                healthy_probe_keys.append("Closed-loop advisory: llm_speed_slow")
             for a in speed_anomalies:
                 if await self.handle_anomaly(a):
                     total += 1
@@ -1890,10 +1873,10 @@ class HealthSpider:
             logger.error(f"[llm-speed] error: {e}")
         # Harness-level: wedged llama.cpp slot (orphaned generation starving all local work).
         try:
-            slot_anomalies = await asyncio.to_thread(_llama_slot_wedged_check)
-            if slot_anomalies:
+            slot_state, slot_anomalies = await asyncio.to_thread(_llama_slot_probe_state)
+            if slot_state == "unhealthy":
                 unhealthy_probe_keys.append("llama.cpp slot wedged")
-            else:
+            elif slot_state == "healthy":
                 healthy_probe_keys.append("llama.cpp slot wedged")
             for a in slot_anomalies:
                 if await self.handle_anomaly(a):
