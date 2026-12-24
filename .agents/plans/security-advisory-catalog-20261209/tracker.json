@@ -79,8 +79,7 @@
       ],
       "detection": {
         "commit_match": [
-          "advisory-catalog.*SAC-S3",
-          "(?m)\\(#1024\\)$"
+          "advisory-catalog.*SAC-S3"
         ],
         "wired_caller": {
           "file": ".github/workflows/flake-cve-autofix.yml",

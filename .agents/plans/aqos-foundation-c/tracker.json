@@ -139,8 +139,7 @@
         "activation_subject": "c2-scheduler-context-issuer-ACTIVATE",
         "commit_match": [
           "C2-SCI activation",
-          "c2-scheduler-context-issuer-ACTIVATE",
-          "(?m)\\(#1024\\)$"
+          "c2-scheduler-context-issuer-ACTIVATE"
         ],
         "wired_caller": {
           "file": "scripts/security/aq-foundation-c-audit",
@@ -224,9 +223,6 @@
       "editorial_note": "Active in dev under owner authorization",
       "detection": {
         "activation_subject": "c6-ACTIVATE",
-        "commit_match": [
-          "(?m)\\(#1024\\)$"
-        ],
         "wired_caller": {
           "file": "scripts/security/aq-foundation-c-audit",
           "pattern": "def audit_c6_owner_keys"
@@ -282,9 +278,6 @@
       "editorial_note": "SHIPPED via C4 network egress confinement suite and broker audit invariants",
       "detection": {
         "blocker_note": "gated on C6 activation",
-        "commit_match": [
-          "(?m)\\(#1024\\)$"
-        ],
         "wired_caller": {
           "file": "scripts/security/aq-foundation-c-audit",
           "pattern": "def audit_c4_nftables"

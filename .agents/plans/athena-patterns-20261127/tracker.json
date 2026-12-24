@@ -67,8 +67,7 @@
       "validation_goal": "Live journeys recorded with evidence",
       "deps": ["A1", "A2", "A3"],
       "detection": {
-        "commit_match": ["A4-ATHENA-ACTIVATION ", "(?m)\\(#1024\\)$"],
-        "wired_caller": {"file": "scripts/ai/lib/context_boundary.py", "pattern": "def estimate_tokens"},
+        "commit_match": ["A4-ATHENA-ACTIVATION "],
         "tests": ["scripts/testing/test-athena-patterns.py"]
       }
     }

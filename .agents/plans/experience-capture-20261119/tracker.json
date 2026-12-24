@@ -120,9 +120,6 @@
         "EC-M1"
       ],
       "detection": {
-        "commit_match": [
-          "(?m)\\(#1024\\)$"
-        ],
         "wired_caller": {
           "file": "ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py",
           "pattern": "def emit_experience_yield_span"
@@ -143,9 +140,6 @@
         "EC-C1"
       ],
       "detection": {
-        "commit_match": [
-          "(?m)\\(#1024\\)$"
-        ],
         "wired_caller": {
           "file": "ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py",
           "pattern": "author_run_ids"
@@ -167,9 +161,6 @@
         "EC-M1"
       ],
       "detection": {
-        "commit_match": [
-          "(?m)\\(#1024\\)$"
-        ],
         "wired_caller": {
           "file": "ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py",
           "pattern": "def compute_experience_yield_card"
@@ -192,15 +183,7 @@
       "detection": {
         "commit_match": [
           "experience_emit claude",
-          "experience_emit local",
-          "(?m)\\(#1021\\)$"
-        ],
-        "wired_caller": {
-          "file": "scripts/ai/aq-workspace",
-          "pattern": "aq-yield-report"
-        },
-        "tests": [
-          "scripts/testing/test-aq-live-oracle-and-yield.py"
+          "experience_emit local"
         ]
       }
     },
