@@ -465,6 +465,27 @@
       ]
     },
     {
+      "feature": "Ouros passive D-Bus desktop notification history tap (ouros-notification-tap)",
+      "entrypoint": "scripts/system/ouros-notification-tap",
+      "live_caller": "nix/home/base.nix",
+      "enable": null,
+      "health_signal": "scripts/system/ouros-notification-tap:process_monitor_stream",
+      "state": "on: systemd.user.services.ouros-notification-tap runs passively alongside graphical-session.target, eavesdropping on org.freedesktop.Notifications.Notify via dbus-monitor without claiming the bus name and persisting alerts to ~/.local/state/ouros/notifications-history.json for ouros-quickshell-telemetry.",
+      "observed_by": "systemctl --user status ouros-notification-tap; scripts/testing/test-hud-notification-noise-filter.py",
+      "consumers": [
+        {
+          "path": "nix/home/base.nix",
+          "kind": "unit",
+          "ref": "ouros-notification-tap"
+        },
+        {
+          "path": "scripts/system/ouros-quickshell-telemetry",
+          "kind": "caller",
+          "ref": "notifications-history.json"
+        }
+      ]
+    },
+    {
       "feature": "llama.cpp idle-priority KV-cache warmup & slot persistence (llama-cpp-kv-warm / aq-llama-warm)",
       "entrypoint": "scripts/ai/aq-llama-warm",
       "live_caller": "nix/modules/roles/ai-stack.nix",
