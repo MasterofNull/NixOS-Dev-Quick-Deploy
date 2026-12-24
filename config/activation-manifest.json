@@ -491,7 +491,7 @@
       "live_caller": "nix/modules/roles/ai-stack.nix",
       "enable": "mySystem.roles.aiStack.enable",
       "health_signal": "nix/modules/roles/ai-stack.nix:llama-cpp-kv-warm",
-      "state": "on: triggered After=llama-cpp.service with CPUSchedulingPolicy=idle, IOSchedulingClass=idle, Nice=19; persists slot 0 to /var/lib/llama-cpp/kv-cache/ouros-system-prefix.bin and packaged via ouros-branding.nix",
+      "state": "on: triggered After=llama-cpp.service with CPUSchedulingPolicy=idle, IOSchedulingClass=idle, Nice=19; persists slot 0 to /var/lib/llama-cpp/kv-cache/ouros-system-prefix-<sha8>.bin and packaged via ouros-branding.nix",
       "observed_by": "systemctl status llama-cpp-kv-warm; GET /api/models/local-perf; scripts/testing/test-local-model-perf-and-routing.py",
       "consumers": [
         {

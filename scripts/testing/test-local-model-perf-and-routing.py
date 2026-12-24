@@ -124,19 +124,31 @@ class TestLocalModelPerfAndRouting(unittest.TestCase):
 
     def test_aq_llama_warm_prefix_matches_real_callers(self) -> None:
         mod = _load_aq_llama_warm()
-        with mock.patch.dict(os.environ, {"AI_LOCAL_MODEL_ID": "qwen3.6-35b-mtp"}, clear=False):
+        grounding_file = str(REPO_ROOT / "config" / "local-agent-grounding-micro.md")
+        sys.path.insert(0, str(REPO_ROOT / "scripts" / "ai" / "lib"))
+        import dispatch  # type: ignore[import-not-found]
+
+        with mock.patch.dict(
+            os.environ,
+            {"HARNESS_GROUNDING_FILE": grounding_file},
+            clear=False,
+        ):
+            os.environ.pop("AI_LOCAL_MODEL_ID", None)
             warm_payload = mod.build_warmup_payload(max_tokens=1)
-            # DirectRunner (scripts/ai/lib/dispatch.py) sends user message through build_llama_payload
+            # Assemble exact DirectRunner messages (scripts/ai/lib/dispatch.py:602-610)
+            with mock.patch.object(dispatch, "_GROUNDING_FILE", Path(grounding_file)):
+                direct_msgs = dispatch._prepend_grounding([], None)
+            direct_msgs.append({"role": "user", "content": "Hello"})
             real_payload = build_llama_payload(
-                [{"role": "user", "content": "Hello"}],
+                direct_msgs,
                 max_tokens=256,
                 task_type="code",
             )
             self.assertEqual(warm_payload["messages"][0]["role"], "system")
             self.assertEqual(real_payload["messages"][0]["role"], "system")
-            self.assertEqual(warm_payload["messages"][0]["content"], canonical_system_prefix())
             self.assertEqual(warm_payload["messages"][0]["content"], real_payload["messages"][0]["content"])
-            self.assertIn("qwen3.6-35b-mtp", warm_payload["messages"][0]["content"])
+            self.assertIn(canonical_system_prefix(), warm_payload["messages"][0]["content"])
+            self.assertGreater(len(warm_payload["messages"][0]["content"]), 1000)
             fname = mod.default_kv_filename()
             self.assertTrue(fname.startswith("ouros-system-prefix-"))
             self.assertTrue(fname.endswith(".bin"))

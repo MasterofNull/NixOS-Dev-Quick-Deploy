@@ -120,6 +120,7 @@
       cat > "$out/bin/aq-llama-warm" <<'EOF'
       #!${pkgs.bash}/bin/bash
       export PYTHONPATH="${../../../ai-stack/mcp-servers}''${PYTHONPATH:+:$PYTHONPATH}"
+      export HARNESS_GROUNDING_FILE="''${HARNESS_GROUNDING_FILE:-${../../../config/local-agent-grounding-micro.md}}"
       exec ${pkgs.python3}/bin/python3 ${../../../scripts/ai/aq-llama-warm} "$@"
       EOF
       chmod 0755 "$out/bin/aq-llama-warm"

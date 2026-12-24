@@ -1518,9 +1518,9 @@ in {
       };
 
       # Idle-priority KV-cache prefix warmup & slot persistence after llama-cpp starts.
-      # Sends a tiny 1-token canonical Ouros prefix warmup and persists slot 0 to
-      # /var/lib/llama-cpp/kv-cache/ouros-system-prefix.bin without contending with
-      # interactive workloads.
+      # Sends a tiny 1-token DirectRunner micro-grounding + canonical prefix warmup and
+      # persists slot 0 to /var/lib/llama-cpp/kv-cache/ouros-system-prefix-<sha8>.bin
+      # without contending with interactive workloads.
       systemd.services.llama-cpp-kv-warm = {
         description = "Idle-priority KV-cache prefix warmup and slot persistence for llama.cpp";
         after = ["llama-cpp.service"];
@@ -1529,10 +1529,7 @@ in {
         environment = {
           LLAMA_URL = "http://${llama.host}:${toString llama.port}";
           LLAMA_PORT = toString llama.port;
-          AI_LOCAL_MODEL_ID =
-            if llama.activeModel != null
-            then llama.activeModel
-            else builtins.baseNameOf llama.model;
+          HARNESS_GROUNDING_FILE = "${../../../config/local-agent-grounding-micro.md}";
           PYTHONPATH = "${../../../ai-stack/mcp-servers}";
         };
         serviceConfig = {

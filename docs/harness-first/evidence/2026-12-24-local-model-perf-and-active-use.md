@@ -11,7 +11,7 @@
 ## Changes Shipped
 1. **Active Zero-VRAM Speculative Decoding (`ngram-mod`) & Idle KV-Cache Warmup:**
    - Updated `nix/hosts/hyperd/facts.nix` (`llamaCpp.specType = "ngram-mod"`) and `nix/modules/roles/ai-stack.nix` (`effectiveLlamaSpecType`) so `Qwen3.6-35B` uses `--spec-type ngram-mod` when `llamaHasNgramMod` is true.
-   - Added `scripts/ai/aq-llama-warm` (packaged in `nix/modules/core/ouros-branding.nix`) and idle-priority systemd oneshot `llama-cpp-kv-warm.service` (`After=llama-cpp.service`, `CPUSchedulingPolicy=idle`, `IOSchedulingClass=idle`, `Nice=19`) that sends a 1-token `build_llama_payload()` warmup (`chat_template_kwargs.enable_thinking=false`) and saves slot 0 to `/var/lib/llama-cpp/kv-cache/ouros-system-prefix.bin` (`--restore` and `--bench` also supported).
+   - Added `scripts/ai/aq-llama-warm` (packaged in `nix/modules/core/ouros-branding.nix`) and idle-priority systemd oneshot `llama-cpp-kv-warm.service` (`After=llama-cpp.service`, `CPUSchedulingPolicy=idle`, `IOSchedulingClass=idle`, `Nice=19`) that warms the exact `DirectRunner` micro-grounding + canonical Ouros system prefix via `build_llama_payload()` (`chat_template_kwargs.enable_thinking=false`) and saves/restores slot 0 to `/var/lib/llama-cpp/kv-cache/ouros-system-prefix-<sha8>.bin` (`--restore-first`, `--restore`, and `--bench` supported).
 2. **Dual-Tier LiteLLM Routing & Auth Helper:**
    - Registered `local-fast` pointing to `config.mySystem.aiStack.smallResident.port` alongside `local-default`/`qwen` in `nix/modules/services/litellm.nix` (zero hardcoded ports).
    - Added `resolve_local_tier(tier="fast"|"deep")` and `build_litellm_headers()` (reads `LITELLM_API_KEY` / `/run/secrets/litellm_master_key` / `/var/lib/ai-litellm/master.key` — never hardcoded) to `ai-stack/mcp-servers/shared/llm_config.py`.
@@ -30,11 +30,10 @@
 - `nix eval --raw "path:${PWD}#nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel.drvPath"` — PASS
 
 ## Live Measured Proof (2026-12-24, pre-rebuild host)
-- `AI_LOCAL_MODEL_ID=qwen3.6-35b-mtp python3 scripts/ai/aq-llama-warm --bench --json`:
-  - `kv_saved: true`, `saved_tokens: 130`, `filename: ouros-system-prefix-14d3eb41.bin` (205M written to `/var/lib/llama-cpp/kv-cache/ouros-system-prefix-14d3eb41.bin`)
-  - `cache_n: 116`, `prompt_tps: 10.903`, `gen_tps: 1.539`
-- Subsequent `DirectRunner`-style `build_llama_payload([{"role": "user", "content": "Say OK."}], max_tokens=120, task_type="code")` against live `:8080`:
-  - `cache_n: 116` / `prompt_n: 15` (88.5% KV-prefix reuse; `prompt_ms: 1216.5ms` vs ~10.6s cold)
+- `python3 scripts/ai/aq-llama-warm --timeout 300 --json` (warming `config/local-agent-grounding-micro.md` + `canonical_system_prefix()`):
+  - `kv_saved: true`, `saved_tokens: 488`, `filename: ouros-system-prefix-098f7e85.bin` written to `/var/lib/llama-cpp/kv-cache/`
+- Subsequent real `DirectRunner` assembly (`dispatch._prepend_grounding([], None)` + `build_llama_payload(..., max_tokens=120, task_type="code")`) against live `:8080`:
+  - `cache_n: 474` / `prompt_n: 15` (**96.9% KV-prefix cache hit**; `prompt_ms: 1208.0ms` vs ~39s cold prefill for 489 tokens)
   - Confirmed pre-rebuild `draft-mtp` had `draft_n: 2, draft_n_accepted: 0` (0% acceptance), validating the switch to `ngram-mod` on rebuild.
 - `python3 scripts/ai/aq-triage --classify "Connection refused to upstream at 127.0.0.1:8080" --unit swb.service --llm --json`:
   - Returned sub-second root-cause `llm_hint` from `llama-cpp-small-resident` (`:8083`).
