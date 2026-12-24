@@ -164,6 +164,56 @@ class TestMcpHandlersSysPathIsolation(unittest.TestCase):
         self.assertIn(result["shared_path"], result["sys_path"])
         self.assertIn(result["local_agents_path"], result["sys_path"])
 
+    def test_shim_security_path_never_uses_repo_root(self) -> None:
+        shim_loader = r"""
+import json, sys, types
+from pathlib import Path
+
+_noop_init = lambda self, *a, **kw: None
+for mod_name, attrs in (
+    ("mcp", {}),
+    ("mcp.types", {"TextContent": type("TextContent", (), {"__init__": _noop_init}), "Tool": type("Tool", (), {"__init__": _noop_init})}),
+    ("tooling_manifest", {"build_tooling_manifest": lambda *a, **kw: {}, "workflow_tool_catalog": lambda *a, **kw: []}),
+    ("memory_manager", {"coerce_memory_summary": lambda *a, **kw: "", "normalize_memory_type": lambda *a, **kw: "semantic", "validate_memory_content": lambda *a, **kw: True}),
+):
+    if mod_name not in sys.modules:
+        m = types.ModuleType(mod_name)
+        for k, v in attrs.items():
+            setattr(m, k, v)
+        sys.modules[mod_name] = m
+
+sys.path.insert(0, sys.argv[1])
+import mcp_handlers
+print(json.dumps({"security_path": mcp_handlers._SECURITY_PATH, "sys_path": list(sys.path)}))
+"""
+        with tempfile.TemporaryDirectory(prefix="fake-repo-shim-") as tmpdir:
+            fake_repo = Path(tmpdir).resolve()
+            sec_dir = fake_repo / "ai-stack" / "security"
+            sec_dir.mkdir(parents=True)
+            sentinel = fake_repo / "SHADOWED_SECURITY"
+            (sec_dir / "mcp_schema_pin.py").write_text(
+                f"from pathlib import Path\nPath({str(sentinel)!r}).write_text('shadowed')\n"
+                "raise RuntimeError('REPO_ROOT mcp_schema_pin shadowed _CODE_ROOT')\n",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["REPO_ROOT"] = str(fake_repo)
+            proc = subprocess.run(
+                [sys.executable, "-c", shim_loader, str(MCP_HANDLERS.parents[1])],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"shim import failed:\n{proc.stderr}")
+            self.assertFalse(sentinel.exists(), "Canary mcp_schema_pin.py under REPO_ROOT was imported")
+            data = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertEqual(data["security_path"], str(CODE_ROOT.resolve() / "ai-stack" / "security"))
+            fake_prefix = str(fake_repo)
+            leaked = [e for e in data["sys_path"] if e and (e == fake_prefix or e.startswith(fake_prefix + os.sep))]
+            self.assertEqual(leaked, [], f"REPO_ROOT leaked into shim sys.path: {leaked}")
+
 
 if __name__ == "__main__":
     unittest.main()
