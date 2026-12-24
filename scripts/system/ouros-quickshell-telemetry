@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import copy
 import datetime
+import fcntl
 import hashlib
 import json
 import math
@@ -38,7 +40,8 @@ NOTIFICATIONS_STATE_FILE = (
     / "ouros"
     / "notifications-history.json"
 )
-NOTIFICATIONS_MAX_ITEMS = 50
+NOTIFICATIONS_MAX_ITEMS = 250
+NOTIFICATIONS_MAX_DISMISSED = 500
 
 DEFAULT_HUD_CONFIG: dict[str, Any] = {
     "theme_mode": "cosmic",
@@ -1466,25 +1469,43 @@ def _load_notifications_state() -> dict[str, Any]:
             nid = str(it.get("id", "")).strip()
             if not nid:
                 continue
+            source = str(it.get("source", "system"))[:60]
+            title = str(it.get("title", ""))[:120]
+            body = str(it.get("body", ""))[:260]
+            if nid.startswith("jnl:") and _is_benign_journal_notification(source, f"{title}\n{body}"):
+                continue
             clean_items.append(
                 {
                     "id": nid,
                     "ts": _parse_ts(it.get("ts")),
-                    "source": str(it.get("source", "system"))[:60],
+                    "source": source,
                     "severity": _normalize_severity(str(it.get("severity", "info"))),
-                    "title": str(it.get("title", ""))[:120],
-                    "body": str(it.get("body", ""))[:260],
+                    "title": title,
+                    "body": body,
                     "read": bool(it.get("read", False)),
                 }
             )
         dismissed = [str(x) for x in (raw.get("dismissed_ids") or []) if isinstance(x, str)]
         return {
             "cleared_before_ts": int(raw.get("cleared_before_ts", 0) or 0),
-            "dismissed_ids": dismissed[-200:],
+            "dismissed_ids": dismissed[-NOTIFICATIONS_MAX_DISMISSED:],
             "items": clean_items[:NOTIFICATIONS_MAX_ITEMS],
         }
     except Exception:
         return default_state
+
+
+@contextlib.contextmanager
+def _notifications_lock():
+    """Serialize read-modify-write access to NOTIFICATIONS_STATE_FILE with ouros-notification-tap."""
+    NOTIFICATIONS_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = NOTIFICATIONS_STATE_FILE.parent / f".{NOTIFICATIONS_STATE_FILE.name}.lock"
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
 
 def _save_notifications_state(state: dict[str, Any]) -> None:
@@ -1492,13 +1513,14 @@ def _save_notifications_state(state: dict[str, Any]) -> None:
     items = sorted(state.get("items") or [], key=lambda x: int(x.get("ts", 0)), reverse=True)
     payload = {
         "cleared_before_ts": int(state.get("cleared_before_ts", 0) or 0),
-        "dismissed_ids": list(state.get("dismissed_ids") or [])[-200:],
+        "dismissed_ids": list(state.get("dismissed_ids") or [])[-NOTIFICATIONS_MAX_DISMISSED:],
         "items": items[:NOTIFICATIONS_MAX_ITEMS],
     }
     fd, tmp_path = tempfile.mkstemp(
         prefix=".notif-", suffix=".json", dir=str(NOTIFICATIONS_STATE_FILE.parent)
     )
     try:
+        os.chmod(tmp_path, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2)
             fh.write("\n")
@@ -1589,6 +1611,39 @@ def _collect_attention_notifications() -> list[dict[str, Any]]:
     return collected
 
 
+_BENIGN_JOURNAL_SOURCES = frozenset(
+    {
+        "cosmic-comp",
+        "cosmic-notifications",
+        "xdg-desktop-portal",
+        "xdg-desktop-portal-cosmic",
+        "pipewire",
+        "wireplumber",
+    }
+)
+_BENIGN_JOURNAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "dbus-broker-launch",
+        re.compile(r"Ignoring duplicate name\b", re.IGNORECASE),
+    ),
+    (
+        "gnome-keyring-daemon",
+        re.compile(r"already registered\b", re.IGNORECASE),
+    ),
+)
+
+
+def _is_benign_journal_notification(source: str, msg: str) -> bool:
+    """Return True for harmless desktop/reload journal warnings that should not spam HUD notifications."""
+    src = source.strip().lower()
+    if src in _BENIGN_JOURNAL_SOURCES:
+        return True
+    for pat_source, pattern in _BENIGN_JOURNAL_PATTERNS:
+        if src == pat_source and pattern.search(msg):
+            return True
+    return False
+
+
 def _parse_journal_entries(
     raw_output: str,
     *,
@@ -1596,14 +1651,13 @@ def _parse_journal_entries(
     default_source: str = "systemd-user",
     default_priority: str = "4",
     source_fields: tuple[str, ...] = ("SYSLOG_IDENTIFIER", "_SYSTEMD_USER_UNIT"),
-    skip_sources: set[str] | None = None,
+    filter_benign: bool = False,
 ) -> list[dict[str, Any]]:
     """Parse newline-delimited `journalctl --output=json` lines into HUD notification dicts."""
     if not raw_output:
         return []
     collected: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    skip = skip_sources or set()
     for line in raw_output.splitlines():
         line = line.strip()
         if not line:
@@ -1632,7 +1686,7 @@ def _parse_journal_entries(
                 source = str(val)
                 break
         source = (source or default_source)[:60]
-        if source in skip:
+        if filter_benign and _is_benign_journal_notification(source, msg):
             continue
         ts = _parse_ts(entry.get("__REALTIME_TIMESTAMP"))
         severity = _normalize_severity(str(entry.get("PRIORITY") or default_priority))
@@ -1669,21 +1723,14 @@ def _collect_journal_notifications() -> list[dict[str, Any]]:
     )
     if rc != 0 or not out:
         return []
-    # Skip noisy desktop compositor / portal plumbing warnings so HUD notifications stay signal-only.
+    # Skip noisy desktop compositor / portal plumbing and benign NixOS reload warnings so HUD notifications stay signal-only.
     return _parse_journal_entries(
         out,
         id_prefix="jnl",
         default_source="systemd-user",
         default_priority="4",
         source_fields=("SYSLOG_IDENTIFIER", "_SYSTEMD_USER_UNIT"),
-        skip_sources={
-            "cosmic-comp",
-            "cosmic-notifications",
-            "xdg-desktop-portal",
-            "xdg-desktop-portal-cosmic",
-            "pipewire",
-            "wireplumber",
-        },
+        filter_benign=True,
     )
 
 
@@ -1731,39 +1778,39 @@ def _format_notifications_output(items: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _read_notifications() -> dict[str, Any]:
-    state = _load_notifications_state()
-    cleared_before = int(state.get("cleared_before_ts", 0) or 0)
-    dismissed = set(state.get("dismissed_ids") or [])
-    by_id: dict[str, dict[str, Any]] = {it["id"]: it for it in state.get("items") or []}
-    dirty = False
-
     incoming = (
         _collect_attention_notifications()
         + _collect_journal_notifications()
         + _collect_system_journal_notifications()
     )
-    for item in incoming:
-        nid = item["id"]
-        if nid in by_id:
-            continue
-        if nid in dismissed or int(item.get("ts", 0)) <= cleared_before:
-            continue
-        by_id[nid] = item
-        dirty = True
+    with _notifications_lock():
+        state = _load_notifications_state()
+        cleared_before = int(state.get("cleared_before_ts", 0) or 0)
+        dismissed = set(state.get("dismissed_ids") or [])
+        by_id: dict[str, dict[str, Any]] = {it["id"]: it for it in state.get("items") or []}
+        dirty = False
 
-    merged = sorted(by_id.values(), key=lambda x: int(x.get("ts", 0)), reverse=True)[:NOTIFICATIONS_MAX_ITEMS]
-    if dirty or not NOTIFICATIONS_STATE_FILE.is_file():
-        state["items"] = merged
-        try:
-            _save_notifications_state(state)
-        except Exception:
-            pass
+        for item in incoming:
+            nid = item["id"]
+            if nid in by_id:
+                continue
+            if nid in dismissed or int(item.get("ts", 0)) <= cleared_before:
+                continue
+            by_id[nid] = item
+            dirty = True
+
+        merged = sorted(by_id.values(), key=lambda x: int(x.get("ts", 0)), reverse=True)[:NOTIFICATIONS_MAX_ITEMS]
+        if dirty or not NOTIFICATIONS_STATE_FILE.is_file():
+            state["items"] = merged
+            try:
+                _save_notifications_state(state)
+            except Exception:
+                pass
 
     return _format_notifications_output(merged)
 
 
 def add_notification(severity: str, source: str, title: str, body: str) -> dict[str, Any]:
-    state = _load_notifications_state()
     now_ms = int(time.time() * 1000)
     digest = hashlib.sha1(f"{now_ms}:{source}:{title}:{body}".encode()).hexdigest()[:8]
     item = {
@@ -1775,31 +1822,35 @@ def add_notification(severity: str, source: str, title: str, body: str) -> dict[
         "body": str(body or "")[:260],
         "read": False,
     }
-    items = [item] + [it for it in (state.get("items") or []) if it.get("id") != item["id"]]
-    state["items"] = items[:NOTIFICATIONS_MAX_ITEMS]
-    _save_notifications_state(state)
+    with _notifications_lock():
+        state = _load_notifications_state()
+        items = [item] + [it for it in (state.get("items") or []) if it.get("id") != item["id"]]
+        state["items"] = items[:NOTIFICATIONS_MAX_ITEMS]
+        _save_notifications_state(state)
     return _format_notifications_output(state["items"])
 
 
 def mark_notifications_read() -> dict[str, Any]:
-    state = _load_notifications_state()
-    for it in state.get("items") or []:
-        it["read"] = True
-    _save_notifications_state(state)
+    with _notifications_lock():
+        state = _load_notifications_state()
+        for it in state.get("items") or []:
+            it["read"] = True
+        _save_notifications_state(state)
     return _format_notifications_output(state.get("items") or [])
 
 
 def clear_notifications() -> dict[str, Any]:
-    state = _load_notifications_state()
-    dismissed = list(state.get("dismissed_ids") or [])
-    for it in state.get("items") or []:
-        nid = str(it.get("id", ""))
-        if nid and nid not in dismissed:
-            dismissed.append(nid)
-    state["cleared_before_ts"] = int(time.time())
-    state["dismissed_ids"] = dismissed[-200:]
-    state["items"] = []
-    _save_notifications_state(state)
+    with _notifications_lock():
+        state = _load_notifications_state()
+        dismissed = list(state.get("dismissed_ids") or [])
+        for it in state.get("items") or []:
+            nid = str(it.get("id", ""))
+            if nid and nid not in dismissed:
+                dismissed.append(nid)
+        state["cleared_before_ts"] = int(time.time())
+        state["dismissed_ids"] = dismissed[-NOTIFICATIONS_MAX_DISMISSED:]
+        state["items"] = []
+        _save_notifications_state(state)
     return _format_notifications_output([])
 
 
