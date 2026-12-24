@@ -588,9 +588,9 @@
       "feature": "Atomic A/B boot-verified updater (ouros-update --boot-verify + ouros-boot-verify.service)",
       "entrypoint": "scripts/system/ouros-boot-verify",
       "live_caller": "nix/modules/core/ouros-branding.nix",
-      "enable": "mySystem.branding.enable",
+      "enable": null,
       "health_signal": "scripts/system/ouros-boot-verify:verify_boot",
-      "state": "on: packaged in ouros-branding.nix and wired to systemd.services.ouros-boot-verify (Type=oneshot, Restart=no, After=multi-user/dashboard/hybrid-coordinator/llama-cpp); zero-overhead noop unless ouros-update --boot-verify writes /var/lib/ouros-boot-verify/pending.json.",
+      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true) and wired to systemd.services.ouros-boot-verify (Type=oneshot, Restart=no, After=multi-user/dashboard/hybrid-coordinator/llama-cpp); zero-overhead noop unless ouros-update --boot-verify writes /var/lib/ouros-boot-verify/pending.json.",
       "observed_by": "ouros-boot-verify --status --json; systemctl status ouros-boot-verify; scripts/testing/test-boot-verify-and-owner-sign.py",
       "consumers": [
         {
@@ -608,10 +608,10 @@
     {
       "feature": "Cryptographic FIDO2 / Ed25519 owner sign-off (aq-owner-sign + dev_tracker.verify_owner_signature)",
       "entrypoint": "scripts/security/aq-owner-sign",
-      "live_caller": "scripts/ai/lib/dev_tracker.py",
-      "enable": "mySystem.branding.enable",
+      "live_caller": "scripts/ai/aq-dev-tracker",
+      "enable": null,
       "health_signal": "scripts/security/aq-owner-sign:verify_payload",
-      "state": "on: packaged in ouros-branding.nix using upstream OpenSSH ssh-keygen -Y sign/verify (hardware FIDO2 sk-ssh-ed25519@openssh.com and ssh-ed25519) with fail-closed dev_tracker.verify_owner_signature integration on aq-dev-tracker accept.",
+      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true) using upstream OpenSSH ssh-keygen -Y sign/verify (hardware FIDO2 sk-ssh-ed25519@openssh.com and ssh-ed25519) with fail-closed dev_tracker.verify_owner_signature integration on aq-dev-tracker accept.",
       "observed_by": "aq-owner-sign status --json; scripts/testing/test-boot-verify-and-owner-sign.py",
       "consumers": [
         {
