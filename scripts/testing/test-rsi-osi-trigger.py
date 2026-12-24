@@ -272,8 +272,7 @@ class TestHealthIncidentAutoResolve(TestRsiOsiTrigger):
             {"name": "osi-layered", "url": "http://x/y"}]}}
         with patch.dict(aq_health_spider.ZONES, zones, clear=True), \
              patch.object(aq_health_spider, "_http_check", return_value=http), \
-             patch.object(aq_health_spider, "_json_probe", return_value=probe_result), \
-             patch.object(aq_health_spider, "_resolve_recovered_dashboard_probe_alerts", return_value=0):
+             patch.object(aq_health_spider, "_json_probe", return_value=probe_result):
             return asyncio.run(spider.sample_zone("dashboard"))
 
     def test_clear_resolves_with_evidence_and_queue_row(self):
@@ -301,8 +300,7 @@ class TestHealthIncidentAutoResolve(TestRsiOsiTrigger):
         zones = {"dashboard": {"url": "http://x/h", "probes": [{"name": "aggregate", "url": "http://x/a"}]}}
         with patch.dict(aq_health_spider.ZONES, zones, clear=True), \
              patch.object(aq_health_spider, "_http_check", return_value=(True, 1.0)), \
-             patch.object(aq_health_spider, "_json_probe", return_value=(True, 1.0, "")), \
-             patch.object(aq_health_spider, "_resolve_recovered_dashboard_probe_alerts", return_value=0):
+             patch.object(aq_health_spider, "_json_probe", return_value=(True, 1.0, "")):
             asyncio.run(spider.sample_zone("dashboard"))
         self.assertEqual(next(iter(self._ledger().values()))["status"], "open")
 
@@ -315,9 +313,10 @@ class TestHealthIncidentAutoResolve(TestRsiOsiTrigger):
         def run(units):
             with patch.object(aq_health_spider, "_failed_systemd_units", return_value=units), \
                  patch.object(aq_health_spider, "ZONES", {}), \
+                 patch.object(aq_health_spider, "_PROBE_STREAKS_PATH", self.runtime_dir / "streaks.json"), \
                  patch.object(aq_health_spider, "_closed_loop_check", return_value=[]), \
-                 patch.object(aq_health_spider, "_llm_speed_check", return_value=[]), \
-                 patch.object(aq_health_spider, "_llama_slot_wedged_check", return_value=[]), \
+                 patch.object(aq_health_spider, "_llm_speed_probe_state", return_value=("unknown", [])), \
+                 patch.object(aq_health_spider, "_llama_slot_probe_state", return_value=("unknown", [])), \
                  patch.object(aq_health_spider, "_capability_enforcement_check", return_value=[]), \
                  patch.object(aq_health_spider, "_confine_alerts_check", return_value=[]), \
                  patch.object(aq_health_spider, "_owner_acceptance_check", return_value=[]), \
