@@ -318,7 +318,8 @@
 
       flakeAttr = lib.mkOption {
         type = lib.types.str;
-        default = "hyperd-ai-dev";
+        default = "${config.mySystem.hostName}-${config.mySystem.profile}";
+        defaultText = lib.literalExpression "\${config.mySystem.hostName}-\${config.mySystem.profile}";
         description = "nixosConfigurations attribute built and activated by the pipeline.";
       };
 
