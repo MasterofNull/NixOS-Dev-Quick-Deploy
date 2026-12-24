@@ -52,8 +52,7 @@
       ],
       "detection": {
         "commit_match": [
-          "S0b ",
-          "(?m)\\(#1024\\)$"
+          "S0b "
         ],
         "wired_caller": {
           "file": "scripts/ai/aq-boot-reconcile",
@@ -106,8 +105,7 @@
       ],
       "detection": {
         "commit_match": [
-          "S3-BOOT-RESUME ",
-          "(?m)\\(#1024\\)$"
+          "S3-BOOT-RESUME "
         ],
         "wired_caller": {
           "file": "scripts/ai/aq-boot-reconcile",
@@ -158,8 +156,7 @@
       "deps": [],
       "detection": {
         "commit_match": [
-          "S6-COORDINATOR-STATE ",
-          "(?m)\\(#1024\\)$"
+          "S6-COORDINATOR-STATE "
         ],
         "wired_caller": {
           "file": "scripts/ai/aq-boot-reconcile",
@@ -183,8 +180,7 @@
       ],
       "detection": {
         "commit_match": [
-          "S7-COORDINATOR-RECONCILE ",
-          "(?m)\\(#1024\\)$"
+          "S7-COORDINATOR-RECONCILE "
         ],
         "wired_caller": {
           "file": "scripts/ai/lib/durable_step_journal.py",
