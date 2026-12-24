@@ -486,6 +486,32 @@
       ]
     },
     {
+      "feature": "Safe git worktree & merged branch garbage collector (aq-worktree-gc / ai-worktree-gc.timer)",
+      "entrypoint": "scripts/ai/aq-worktree-gc",
+      "live_caller": "nix/modules/roles/ai-stack.nix",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-worktree-gc:run_worktree_gc",
+      "state": "live: packaged in ouros-branding.nix and scheduled weekly at idle priority via ai-worktree-gc.timer.",
+      "observed_by": "systemctl status ai-worktree-gc.timer; aq-worktree-gc --dry-run --json",
+      "consumers": [
+        {
+          "path": "nix/modules/roles/ai-stack.nix",
+          "kind": "timer",
+          "ref": "ai-worktree-gc"
+        },
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-worktree-gc"
+        },
+        {
+          "path": "scripts/testing/test-sprawl-hygiene.py",
+          "kind": "test-only",
+          "ref": "aq-worktree-gc"
+        }
+      ]
+    },
+    {
       "feature": "llama.cpp idle-priority KV-cache warmup & slot persistence (llama-cpp-kv-warm / aq-llama-warm)",
       "entrypoint": "scripts/ai/aq-llama-warm",
       "live_caller": "nix/modules/roles/ai-stack.nix",
