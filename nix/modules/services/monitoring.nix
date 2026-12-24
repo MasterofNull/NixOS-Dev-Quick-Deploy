@@ -640,6 +640,9 @@ in {
         if mon.listenOnLan
         then "0.0.0.0"
         else "127.0.0.1";
+      ruleFiles = [
+        ../../../config/prometheus/ouros-alerts.yml
+      ];
       scrapeConfigs =
         [
           {

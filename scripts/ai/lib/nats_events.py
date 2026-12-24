@@ -11,7 +11,7 @@ import json
 import os
 import socket
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 
@@ -39,10 +39,50 @@ def build_cloudevent(
         "id": str(uuid.uuid4()),
         "source": src,
         "type": subj,
-        "time": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "time": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         "datacontenttype": "application/json",
         "data": payload,
     }
+
+
+_SEVERITY_MAP = {
+    "critical": "critical",
+    "crit": "critical",
+    "emerg": "critical",
+    "alert": "critical",
+    "high": "high",
+    "error": "high",
+    "err": "high",
+    "medium": "medium",
+    "warning": "medium",
+    "warn": "medium",
+    "low": "low",
+    "info": "info",
+}
+
+
+def alert_subject(severity: str) -> str:
+    """Return canonical NATS alert subject `ouros.events.alert.<severity>`."""
+    norm = _SEVERITY_MAP.get(str(severity or "").strip().lower(), "medium")
+    return f"ouros.events.alert.{norm}"
+
+
+def publish_alert_event(
+    severity: str,
+    action: str,
+    payload: dict[str, Any],
+    source: str = "health-spider",
+    timeout: float = 0.25,
+) -> bool:
+    """Publish a CloudEvents 1.0 alert lifecycle event (`raised` / `resolved`). Fail-open."""
+    subj = alert_subject(severity)
+    norm_sev = subj.rsplit(".", 1)[-1]
+    event_payload = {
+        "action": str(action or "raised").strip().lower(),
+        "severity": norm_sev,
+        **payload,
+    }
+    return publish(subj, event_payload, source=source, timeout=timeout)
 
 
 def publish(

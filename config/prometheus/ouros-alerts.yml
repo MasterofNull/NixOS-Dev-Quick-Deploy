@@ -1,0 +1,45 @@
+# Declarative Prometheus alerting rules for the Ouros AI stack.
+# Wired into services.prometheus.ruleFiles via nix/modules/services/monitoring.nix.
+groups:
+  - name: ouros-core-alerts
+    interval: 30s
+    rules:
+      - alert: OurosServiceDown
+        expr: up == 0
+        for: 2m
+        labels:
+          severity: high
+          component: ouros
+        annotations:
+          summary: "Ouros target {{ $labels.job }} ({{ $labels.instance }}) is down"
+          description: "Prometheus scrape target {{ $labels.job }} on {{ $labels.instance }} has been unreachable (up == 0) for more than 2 minutes."
+
+      - alert: OurosThermalCritical
+        expr: node_hwmon_temp_celsius > 85
+        for: 1m
+        labels:
+          severity: high
+          component: hardware
+        annotations:
+          summary: "Critical hardware temperature on {{ $labels.chip }}/{{ $labels.sensor }}"
+          description: "Temperature sensor {{ $labels.chip }} {{ $labels.sensor }} exceeded 85C (current: {{ $value }}C) for more than 1 minute."
+
+      - alert: OurosHighSwapUsage
+        expr: (node_memory_SwapTotal_bytes > 0) and ((node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes) / node_memory_SwapTotal_bytes > 0.80)
+        for: 5m
+        labels:
+          severity: medium
+          component: memory
+        annotations:
+          summary: "High swap utilization (>80%) indicating llama-cpp/host memory pressure"
+          description: "Host swap usage has exceeded 80% for more than 5 minutes (current ratio: {{ $value | humanizePercentage }})."
+
+      - alert: OurosCoordinator5xxSurge
+        expr: sum(rate(hybrid_requests_total{job="hybrid-coordinator",status=~"5.."}[5m])) > 0
+        for: 2m
+        labels:
+          severity: high
+          component: hybrid-coordinator
+        annotations:
+          summary: "Hybrid coordinator HTTP 5xx error rate surge"
+          description: "hybrid-coordinator has sustained HTTP 5xx responses over the last 2 minutes (5m rate: {{ $value }}/s)."
