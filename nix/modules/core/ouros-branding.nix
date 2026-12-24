@@ -95,6 +95,7 @@
       cp ${bannerTxt} "$out/share/ouros/banner.txt"
       cp ${sprite56} "$out/share/ouros/sprite-56.rgb"
       install -m 0755 ${../../../scripts/system/ouros-update} "$out/bin/ouros-update"
+      install -m 0755 ${../../../scripts/system/ouros-boot-verify} "$out/bin/ouros-boot-verify"
       install -m 0755 ${../../../scripts/system/ouros-update-available} "$out/bin/ouros-update-available"
       install -m 0755 ${../../../scripts/system/ouros-menu} "$out/bin/ouros-menu"
       install -m 0755 ${../../../scripts/system/ouros-keybindings} "$out/bin/ouros-keybindings"
@@ -127,9 +128,12 @@
       chmod 0755 "$out/bin/aq-llama-warm"
       install -m 0755 ${../../../scripts/security/aq-advisory-sync} "$out/bin/aq-advisory-sync"
       install -m 0755 ${../../../scripts/security/aq-foundation-c-audit} "$out/bin/aq-foundation-c-audit"
+      install -m 0755 ${../../../scripts/security/aq-owner-sign} "$out/bin/aq-owner-sign"
       mkdir -p "$out/bin/lib" "$out/bin/lib/telemetry"
       install -m 0755 ${../../../scripts/ai/aq-dev-tracker} "$out/bin/aq-dev-tracker"
       install -m 0644 ${../../../scripts/ai/lib/dev_tracker.py} "$out/bin/lib/dev_tracker.py"
+      install -m 0644 ${../../../scripts/ai/lib/attention_queue.py} "$out/bin/lib/attention_queue.py"
+      install -m 0644 ${../../../scripts/ai/lib/nats_events.py} "$out/bin/lib/nats_events.py"
       install -m 0755 ${../../../scripts/ai/aq-context-packet} "$out/bin/aq-context-packet"
       install -m 0644 ${../../../scripts/ai/lib/causal_context.py} "$out/bin/lib/causal_context.py"
       install -m 0755 ${../../../scripts/ai/aq-temporal-run} "$out/bin/aq-temporal-run"
@@ -171,6 +175,32 @@ in {
       pkgs.vhs
       pkgs.grim
     ];
+
+    systemd.tmpfiles.rules = [
+      "d /var/lib/ouros-boot-verify 0755 root root -"
+    ];
+
+    systemd.services.ouros-boot-verify = {
+      description = "Ouros Atomic A/B Post-Boot Health Verification";
+      after = [
+        "multi-user.target"
+        "command-center-dashboard-api.service"
+        "ai-hybrid-coordinator.service"
+        "llama-cpp.service"
+      ];
+      wantedBy = ["multi-user.target"];
+      path = [pkgs.python3 ourosAssetsPkg];
+      serviceConfig = {
+        Type = "oneshot";
+        Restart = "no";
+        StateDirectory = "ouros-boot-verify";
+        ExecStart = "${ourosAssetsPkg}/bin/ouros-boot-verify --state-dir /var/lib/ouros-boot-verify";
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        ReadWritePaths = ["/var/lib/ouros-boot-verify"];
+      };
+    };
 
     boot = lib.mkIf cfg.plymouth {
       plymouth = {

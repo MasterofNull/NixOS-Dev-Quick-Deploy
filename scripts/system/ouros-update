@@ -19,6 +19,8 @@ USER_NAME="${USER:-$(id -un)}"
 PROFILE="${OUROS_PROFILE:-ai-dev}"
 FLAKE_PATH=""
 DRY_RUN=0
+BOOT_VERIFY=0
+BOOT_VERIFY_STATE_DIR="${OUROS_BOOT_VERIFY_DIR:-/var/lib/ouros-boot-verify}"
 SYSTEM_ONLY=0
 HOME_ONLY=0
 WITH_FIRMWARE=0
@@ -41,6 +43,7 @@ Options:
   --host <name>      Override NixOS host name (default: $HOST_NAME)
   --profile <name>   Override flake profile suffix (default: $PROFILE)
   --dry-run          Build & show closure diff without switching
+  --boot-verify      Stage A/B boot-verified NixOS generation (nixos-rebuild boot + pending marker; no unattended reboot)
   --flake-update     Refresh local flake.lock to latest upstream packages (with auto-rollback on build failure)
   --flake-input <n>  Refresh a single flake.lock input (implies --flake-update)
   --allow-fresh      Bypass 48-hour minimum age advisory when using --flake-update
@@ -60,6 +63,7 @@ while [[ $# -gt 0 ]]; do
     --host)        HOST_NAME="$2"; shift 2 ;;
     --profile)     PROFILE="$2"; shift 2 ;;
     --dry-run)       DRY_RUN=1; shift ;;
+    --boot-verify)   BOOT_VERIFY=1; shift ;;
     --flake-update)  FLAKE_UPDATE=1; shift ;;
     --flake-input)   FLAKE_UPDATE=1; FLAKE_INPUT="$2"; shift 2 ;;
     --allow-fresh)   ALLOW_FRESH=1; shift ;;
@@ -236,6 +240,59 @@ if [[ "$HOME_ONLY" -eq 0 ]]; then
       printf "${C_ACCENT}${C_BOLD}▸ Closure diff (current → built):${C_RESET}\n"
       nvd diff "$prev_system" ./result || true
     fi
+  elif [[ "$BOOT_VERIFY" -eq 1 ]]; then
+    # Atomic A/B boot-verified staging: build & register boot entry without live switch or unattended reboot.
+    printf "${C_ACCENT}${C_BOLD}▸ Authenticating administrator privileges (boot-verify A/B mode)...${C_RESET}\n"
+    sudo -v
+    printf "${C_ACCENT}${C_BOLD}▸ Building & staging next Ouros boot generation (nixos-rebuild boot)...${C_RESET}\n"
+    if command -v nom >/dev/null 2>&1; then
+      run_inhibited nom build --no-link "${FLAKE_URI}#nixosConfigurations.${HOST_NAME}-${PROFILE}.config.system.build.toplevel"
+      run_inhibited sudo nixos-rebuild boot --flake "$SYS_TARGET"
+    else
+      run_inhibited sudo nixos-rebuild boot --flake "$SYS_TARGET"
+    fi
+    target_system=$(readlink -f /nix/var/nix/profiles/system 2>/dev/null || true)
+    if command -v nvd >/dev/null 2>&1 && [[ -n "$prev_system" && -n "$target_system" && "$prev_system" != "$target_system" ]]; then
+      echo ""
+      printf "${C_ACCENT}${C_BOLD}▸ Staged closure diff (current → next boot):${C_RESET}\n"
+      nvd diff "$prev_system" "$target_system" || true
+    fi
+    rollback_cmd="sudo nixos-rebuild switch --rollback"
+    if [[ -n "$prev_system" && -x "${prev_system}/bin/switch-to-configuration" ]]; then
+      rollback_cmd="sudo ${prev_system}/bin/switch-to-configuration switch"
+    fi
+    pending_tmp=$(mktemp)
+    python3 - "$prev_system" "$target_system" "$SYS_TARGET" "$rollback_cmd" "$pending_tmp" <<'PY'
+import datetime, json, sys
+prev_sys, target_sys, flake_target, rollback_cmd, out_path = sys.argv[1:6]
+payload = {
+    "schema_version": 1,
+    "status": "pending",
+    "previous_system": prev_sys,
+    "target_system": target_sys,
+    "flake_target": flake_target,
+    "rollback_command": rollback_cmd,
+    "created_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+}
+with open(out_path, "w", encoding="utf-8") as fh:
+    json.dump(payload, fh, indent=2)
+    fh.write("\n")
+PY
+    sudo install -d -m 0755 "$BOOT_VERIFY_STATE_DIR"
+    sudo install -m 0644 "$pending_tmp" "${BOOT_VERIFY_STATE_DIR}/pending.json"
+    rm -f "$pending_tmp"
+    echo ""
+    printf "${C_GREEN}${C_BOLD}✓ A/B boot generation staged and pending verification marker written:${C_RESET}\n"
+    printf "  ${C_MUTED}Marker:${C_RESET}   %s/pending.json\n" "$BOOT_VERIFY_STATE_DIR"
+    printf "  ${C_MUTED}Previous:${C_RESET} %s\n" "${prev_system:-unknown}"
+    printf "  ${C_MUTED}Target:${C_RESET}   %s\n" "${target_system:-unknown}"
+    echo ""
+    printf "${C_ACCENT}${C_BOLD}Next steps (manual owner reboot — never forced unattended):${C_RESET}\n"
+    printf "  1. Inspect boot entries:      ${C_BOLD}bootctl list${C_RESET}\n"
+    printf "  2. Optional one-shot test:    ${C_BOLD}sudo bootctl set-oneshot <nixos-generation-entry.conf>${C_RESET}\n"
+    printf "  3. Reboot when ready:         ${C_BOLD}sudo systemctl reboot${C_RESET}\n"
+    printf "  4. Verify after boot:         ${C_BOLD}ouros-boot-verify --status${C_RESET}\n"
+    printf "  5. Emergency rollback cmd:    ${C_BOLD}%s${C_RESET}\n" "$rollback_cmd"
   else
     # Authenticate sudo on the live TTY BEFORE building so the password prompt
     # is never hidden or swallowed.

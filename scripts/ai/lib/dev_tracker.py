@@ -817,6 +817,126 @@ def claim_task(
     return record
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_owner_signature(
+    payload_file: Path | str,
+    sig_file: Path | str,
+    *,
+    allowed_signers: Path | str | None = None,
+    namespace: str = "ouros-owner-approval",
+    identity: str | None = None,
+) -> dict[str, Any]:
+    """Fail-closed OpenSSH FIDO2/Ed25519 owner signature verification (`ssh-keygen -Y`)."""
+    if not shutil.which("ssh-keygen"):
+        raise PermissionError("ssh-keygen not found on PATH; cannot verify owner signature")
+    payload_path = Path(payload_file).expanduser().resolve()
+    sig_path = Path(sig_file).expanduser().resolve()
+    if allowed_signers is not None:
+        signers_path = Path(allowed_signers).expanduser().resolve()
+    else:
+        env_signers = os.environ.get("OUROS_ALLOWED_SIGNERS", "").strip()
+        if env_signers:
+            signers_path = Path(env_signers).expanduser().resolve()
+        else:
+            xdg_cfg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+            base = Path(xdg_cfg).expanduser() if xdg_cfg else (Path.home() / ".config")
+            signers_path = (base / "ouros" / "allowed_signers").resolve()
+
+    if not payload_path.is_file() or payload_path.stat().st_size == 0:
+        raise ValueError(f"signed payload file missing or empty: {payload_path}")
+    if not sig_path.is_file() or sig_path.stat().st_size == 0:
+        raise ValueError(f"signature file missing or empty: {sig_path}")
+    if not signers_path.is_file():
+        raise PermissionError(f"allowed_signers file not found: {signers_path}")
+    ns = str(namespace or "").strip()
+    if not ns or any(ch.isspace() for ch in ns):
+        raise ValueError(f"invalid signing namespace: {namespace!r}")
+
+    find_proc = subprocess.run(
+        ["ssh-keygen", "-Y", "find-principals", "-f", str(signers_path), "-s", str(sig_path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if find_proc.returncode != 0:
+        err = find_proc.stderr.strip() or find_proc.stdout.strip() or "signer key not in allowed_signers"
+        raise PermissionError(f"untrusted owner signature: {err}")
+
+    matched = [line.strip() for line in find_proc.stdout.splitlines() if line.strip()]
+    if not matched:
+        raise PermissionError("no matching principal found in allowed_signers")
+    if identity:
+        if identity not in matched:
+            raise PermissionError(f"identity {identity!r} does not match signature principals {matched}")
+        principal = identity
+    else:
+        principal = matched[0]
+
+    with payload_path.open("rb") as payload_fh:
+        verify_proc = subprocess.run(
+            [
+                "ssh-keygen",
+                "-Y",
+                "verify",
+                "-f",
+                str(signers_path),
+                "-I",
+                principal,
+                "-n",
+                ns,
+                "-s",
+                str(sig_path),
+            ],
+            stdin=payload_fh,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    if verify_proc.returncode != 0:
+        err_text = (verify_proc.stderr or verify_proc.stdout or b"").decode("utf-8", "replace").strip()
+        raise PermissionError(f"owner signature verification failed: {err_text or f'rc={verify_proc.returncode}'}")
+
+    key_type = "unknown"
+    fido2_types = {"sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com"}
+    for raw in signers_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        principals = [p.strip() for p in parts[0].split(",") if p.strip()]
+        if principal not in principals:
+            continue
+        for tok in parts[1:]:
+            if tok.startswith(("sk-ssh-", "sk-ecdsa-", "ssh-", "ecdsa-sha2-")):
+                key_type = tok
+                break
+        if key_type != "unknown":
+            break
+
+    return {
+        "verified": True,
+        "principal": principal,
+        "namespace": ns,
+        "payload_sha256": _sha256_file(payload_path),
+        "sig_sha256": _sha256_file(sig_path),
+        "signer_key_type": key_type,
+        "hardware_fido2": key_type in fido2_types,
+    }
+
+
 def record_owner_acceptance(
     plan_id: str,
     item_id: str,
@@ -824,6 +944,10 @@ def record_owner_acceptance(
     note: str = "",
     *,
     door: str = "terminal",
+    sig_file: Path | str | None = None,
+    payload_file: Path | str | None = None,
+    allowed_signers: Path | str | None = None,
+    sig_namespace: str = "ouros-owner-approval",
     repo_root: Path | str | None = None,
     cache_db_path: Path | str | None = None,
 ) -> dict[str, Any]:
@@ -871,14 +995,30 @@ def record_owner_acceptance(
         raise ValueError(f"item {plan_id}:{item_id} already has a verified approval_ref")
 
     tracker_sha256 = hashlib.sha256(tracker_path.read_bytes()).hexdigest()
+    sig_meta: dict[str, Any] | None = None
+    if sig_file is not None:
+        sig_payload = Path(payload_file) if payload_file is not None else tracker_path
+        sig_meta = verify_owner_signature(
+            sig_payload,
+            sig_file,
+            allowed_signers=allowed_signers,
+            namespace=sig_namespace,
+        )
+
     acceptance_proposal: dict[str, Any] = {
         "status": "proposed",
         "by": norm_owner,
         "date": today,
         "note": clean_note,
     }
+    if sig_meta is not None:
+        acceptance_proposal["sig_sha256"] = sig_meta["sig_sha256"]
+        acceptance_proposal["signer_key_type"] = sig_meta["signer_key_type"]
+        acceptance_proposal["signer_principal"] = sig_meta["principal"]
+        acceptance_proposal["hardware_fido2"] = sig_meta["hardware_fido2"]
+        acceptance_proposal["sig_namespace"] = sig_meta["namespace"]
 
-    audit_entry = {
+    audit_entry: dict[str, Any] = {
         "timestamp": _utc_now(),
         "plan_id": plan_id,
         "item_id": item_id,
@@ -889,6 +1029,12 @@ def record_owner_acceptance(
         "approval_status": "proposed_pending_aq_approve",
         "tracker_sha256": tracker_sha256,
     }
+    if sig_meta is not None:
+        audit_entry["sig_sha256"] = sig_meta["sig_sha256"]
+        audit_entry["signer_key_type"] = sig_meta["signer_key_type"]
+        audit_entry["signer_principal"] = sig_meta["principal"]
+        audit_entry["hardware_fido2"] = sig_meta["hardware_fido2"]
+        audit_entry["sig_namespace"] = sig_meta["namespace"]
     audit_path = root / ".beads" / "owner-acceptances.jsonl"
     audit_path.parent.mkdir(parents=True, exist_ok=True)
     with _file_lock(root / ".beads" / ".owner-acceptances.lock"), audit_path.open("a", encoding="utf-8") as fh:
