@@ -75,6 +75,7 @@ Usage:
   aq-workspace repl               Open Coordinator & Steering REPL directly
   aq-workspace fleet              Open Sub-Agent Fleet Matrix monitor
   aq-workspace status             Show live AI stack & telemetry status
+  aq-workspace panel              Agents & models HUD (aq-agent-panel)
   aq-workspace tools              List declared tools & readiness via aq-capabilities
   aq-workspace plan               Show live program progress rollup via aq-pm-tracker
   aq-workspace factory [args]     Run SOTA 20-Layer Factory QA suite (aq-factory-qa)
@@ -153,6 +154,9 @@ case "${1:-}" in
   antigravity)
     echo "aq-workspace antigravity is retired (no IDE lane); use: aq-workspace gemini" >&2
     exit 2
+    ;;
+  panel|hud)
+    exec python3 "${SCRIPT_DIR}/aq-agent-panel" "${@:2}"
     ;;
   status)
     exec python3 "${SCRIPT_DIR}/aq-cockpit-monitor" --once

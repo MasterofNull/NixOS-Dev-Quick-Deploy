@@ -443,6 +443,7 @@
         (nixpkgs.lib.nixosSystem {
           system = system';
           modules = [./nix/iso/aqos-cosmic-iso.nix];
+          specialArgs = {aqosRepoSrc = self;};
         }).config.system.build.isoImage;
     });
     # s1a disk/install MECHANICS proof (rootless, no sudo — see

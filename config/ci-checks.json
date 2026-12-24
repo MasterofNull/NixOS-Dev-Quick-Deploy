@@ -10,6 +10,10 @@
       "timeout_s": 360,
       "reason": "WrapperLedgerTest drives the real delegate-to-{codex,gemini,claude,local} wrappers across 4 lanes x 2 modes with stub providers: 34-66 s wall unloaded to moderate and 156 s at load ~35 (no network; the flock slot race that also made it fail was fixed in the production delegate-to-claude wrapper and worker, not in the test env). Allow over twice the worst observed wall; follow-up: virtual-clock the status polling."
     },
+    "scripts/testing/test-aqos-cosmic-iso-installer.sh": {
+      "timeout_s": 300,
+      "reason": "Evaluates nix/iso/aqos-cosmic-iso.nix and runs aqos-install-flake dry-run (~89s warm store); needs headroom above the 120s default."
+    },
     "scripts/testing/test-aq-land.py": {
       "timeout_s": 450,
       "reason": "161 subprocess-heavy landing tests: 104.9 s and 112.2 s unloaded-to-moderate, and still running at the 225 s cap (killed, wall=225.4 s) in a 4-worker tests-aq run at load 21 on 16 cores. Allow twice the worst observed wall time; follow-up: split or virtual-clock the file."
@@ -938,6 +942,8 @@
       "id": "tests-aq",
       "cmd": "scripts/testing/run-test-group.py tests-aq",
       "paths": [
+        "scripts/ai/aq-agent-panel",
+        "scripts/testing/test-aq-agent-panel.py",
         "scripts/testing/aq-live-oracle",
         "scripts/ai/aq-yield-report",
         "scripts/testing/test-aq-live-oracle-and-yield.py",
@@ -1045,7 +1051,9 @@
         "scripts/testing/test-aq-screenshot-contract.sh",
         "scripts/testing/test-aq-sequential-edit.py",
         "scripts/testing/test-aq-session-compact.py",
+        "scripts/testing/test-repl-compaction.py",
         "scripts/testing/test-aq-session-start-machine.sh",
+        "scripts/testing/test-aq-hook-session-start.py",
         "scripts/testing/test-auto-session-start.py",
         "scripts/testing/test-aq-slice-helper-contract.sh",
         "scripts/testing/test-aq-tempest.py",
@@ -1078,6 +1086,7 @@
       ],
       "ci_workflow": ".github/workflows/test.yml#syntax",
       "tests": [
+        "scripts/testing/test-aq-agent-panel.py",
         "scripts/testing/test-aq-live-oracle-and-yield.py",
         "scripts/testing/test-no-tmpfs-guard.py",
         "scripts/testing/test-approval-recovery.py",
@@ -1163,7 +1172,9 @@
         "scripts/testing/test-aq-screenshot-contract.sh",
         "scripts/testing/test-aq-sequential-edit.py",
         "scripts/testing/test-aq-session-compact.py",
+        "scripts/testing/test-repl-compaction.py",
         "scripts/testing/test-aq-session-start-machine.sh",
+        "scripts/testing/test-aq-hook-session-start.py",
         "scripts/testing/test-auto-session-start.py",
         "scripts/testing/test-aq-slice-helper-contract.sh",
         "scripts/testing/test-aq-tempest.py",
@@ -1186,6 +1197,10 @@
       "id": "tests-aqos",
       "cmd": "scripts/testing/run-test-group.py tests-aqos",
       "paths": [
+        "nix/iso/aqos-cosmic-iso.nix",
+        "nix/modules/aqos-first-boot.nix",
+        "nix/pkgs/aqos-first-boot.nix",
+        "scripts/testing/test-aqos-cosmic-iso-installer.sh",
         "scripts/testing/run-test-group.py",
         "scripts/testing/test-aqos-adapter-parity.py",
         "scripts/testing/test-aqos-ai-proposal.py",
@@ -1207,6 +1222,7 @@
       ],
       "ci_workflow": ".github/workflows/test.yml#syntax",
       "tests": [
+        "scripts/testing/test-aqos-cosmic-iso-installer.sh",
         "scripts/testing/test-aqos-adapter-parity.py",
         "scripts/testing/test-aqos-ai-proposal.py",
         "scripts/testing/test-aqos-ai-propose.py",
@@ -2173,6 +2189,7 @@
         "scripts/testing/test-prsi-sync-idempotent.py",
         "scripts/testing/test-python-tooling-policy.py",
         "scripts/testing/test-qa-evidence-store.py",
+        "scripts/testing/test-qa-execution-cell-adapter-detail.py",
         "scripts/testing/test-qa-flagship-cli-worker-thread.py",
         "scripts/testing/test-qa-host-mode.py",
         "scripts/testing/test-qa-provider-probe-adoption.py",
@@ -2303,6 +2320,7 @@
         "scripts/testing/test-prsi-sync-idempotent.py",
         "scripts/testing/test-python-tooling-policy.py",
         "scripts/testing/test-qa-evidence-store.py",
+        "scripts/testing/test-qa-execution-cell-adapter-detail.py",
         "scripts/testing/test-qa-flagship-cli-worker-thread.py",
         "scripts/testing/test-qa-host-mode.py",
         "scripts/testing/test-qa-provider-probe-adoption.py",
