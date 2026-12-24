@@ -4,6 +4,9 @@
 - **Slice**: `fix/aq-collab-round-codex-shared`
 - **Alert addressed**: `attn-6b8ee1025fac48c2` (`Payload audit: high finding`)
 
+## Objective
+Pass `--shared` on read-only Codex reviewer dispatches in `scripts/ai/aq-collab-round` and update its dispatch contract test so `aq-payload-audit` reports zero high findings without creating redundant per-round worktrees.
+
 ## Change
 - `scripts/ai/aq-collab-round:364`: added `"--shared"` to `delegate-to-codex --role reviewer --mode safe --shared --last-message`.
 - **Behavioral effect**: reverses the prior isolated-worktree contract for Codex reviews — `--shared` skips creating a per-round worktree and runs Codex read-only (`-s read-only`) directly against the live checkout (`REPO_ROOT`, or `AQ_DELEGATE_CWD` if set), matching `scripts/ai/lib/rsi_convene.py:252`.
