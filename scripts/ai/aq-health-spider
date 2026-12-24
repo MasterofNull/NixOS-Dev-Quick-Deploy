@@ -62,6 +62,11 @@ except ImportError:
     def rsi_failure(*args, **kwargs): return ""
     def rsi_resolve_cleared(*args, **kwargs): return []
 
+try:
+    from nats_events import publish_alert_event
+except ImportError:
+    def publish_alert_event(*args, **kwargs): return False
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("health-spider")
 
@@ -70,6 +75,16 @@ logger = logging.getLogger("health-spider")
 REPO_ROOT = Path(os.environ["REPO_ROOT"]) if "REPO_ROOT" in os.environ else Path(__file__).resolve().parent.parent.parent
 TELEMETRY_SPOOL = REPO_ROOT / ".agents" / "telemetry" / "hybrid-events.jsonl"
 HANDOFF_MD      = REPO_ROOT / ".agent" / "collaboration" / "HANDOFF.md"
+_PROBE_STREAKS_PATH = Path(
+    os.environ.get(
+        "HS_PROBE_STREAKS_PATH",
+        str(REPO_ROOT / ".agents" / "telemetry" / "health-spider-probe-streaks.json"),
+    )
+)
+_AUTO_RESOLVE_CONSECUTIVE_PASSES = int(os.environ.get("HS_AUTO_RESOLVE_CONSECUTIVE_PASSES", "3"))
+_AUTO_RESOLVE_AUDIT_NOTE = "Auto-resolved by health-spider after 3 consecutive healthy checks"
+_PROTECTED_SOURCE_TOKENS = ("active-defense", "security", "canary", "aq-confine")
+_PROTECTED_TITLE_TOKENS = ("[gate]", "active-defense", "security", "tamper", "apparmor")
 # Closed local-improvement loop telemetry (P1.x). Service writes to /var/lib; repo path is the
 # fallback for a user-run loop. Spider checks both so it works in either deployment.
 _LOOP_TELEMETRY_DIRS = [
@@ -195,8 +210,28 @@ def _trigger_alert_to_drop() -> None:
 
 
 def _push_alert(*args, **kwargs):
-    """Push alert to ATTENTION.json and best-effort flush via aq-alert-to-drop --once."""
+    """Push alert to ATTENTION.json, emit NATS CloudEvent, and best-effort flush via aq-alert-to-drop."""
     res = push(*args, **kwargs)
+    try:
+        severity = kwargs.get("severity") if "severity" in kwargs else (args[1] if len(args) > 1 else "medium")
+        source = kwargs.get("source") if "source" in kwargs else (args[0] if len(args) > 0 else "health-spider")
+        boundary = kwargs.get("autonomy_boundary") if "autonomy_boundary" in kwargs else (args[2] if len(args) > 2 else "human_gate")
+        title = kwargs.get("title") if "title" in kwargs else (args[3] if len(args) > 3 else "")
+        detail = kwargs.get("detail") if "detail" in kwargs else (args[4] if len(args) > 4 else "")
+        publish_alert_event(
+            str(severity or "medium"),
+            "raised",
+            {
+                "alert_id": res if isinstance(res, str) else None,
+                "source": str(source or "health-spider"),
+                "autonomy_boundary": str(boundary or "human_gate"),
+                "title": str(title or ""),
+                "detail": str(detail or "")[:400],
+            },
+            source=str(source or "health-spider"),
+        )
+    except Exception as e:
+        logger.debug(f"NATS alert publish skipped/failed: {e}")
     _trigger_alert_to_drop()
     return res
 
@@ -447,6 +482,150 @@ def _emit_event(event_type: str, payload: Dict[str, Any]) -> None:
             f.write(json.dumps(event) + "\n")
     except Exception as e:
         logger.debug(f"emit_event error: {e}")
+
+
+def _is_protected_alert(alert: Dict[str, Any]) -> bool:
+    """Return True if an alert must NEVER be auto-resolved by health-spider."""
+    src = str(alert.get("source") or "").strip().lower()
+    if src != "health-spider":
+        return True
+    if any(tok in src for tok in _PROTECTED_SOURCE_TOKENS):
+        return True
+    title = str(alert.get("title") or "").strip().lower()
+    if any(tok in title for tok in _PROTECTED_TITLE_TOKENS):
+        return True
+    boundary = str(alert.get("autonomy_boundary") or "").strip().lower()
+    if boundary == "rebuild_required":
+        return True
+    payload = alert.get("payload")
+    if isinstance(payload, dict):
+        if payload.get("owner_gate") is True or payload.get("security") is True:
+            return True
+    return False
+
+
+def _load_probe_streaks(path: Path) -> Dict[str, int]:
+    try:
+        if path.is_file():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            streaks = raw.get("streaks") if isinstance(raw, dict) else None
+            if isinstance(streaks, dict):
+                return {str(k): int(v) for k, v in streaks.items() if isinstance(v, (int, float))}
+    except Exception:
+        pass
+    return {}
+
+
+def _save_probe_streaks(path: Path, streaks: Dict[str, int]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        payload = {"streaks": streaks, "updated_at": _now_iso()}
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception as e:
+        logger.debug(f"probe streaks save failed: {e}")
+
+
+def reconcile_resolved_alerts(
+    healthy_probe_keys: List[str],
+    unhealthy_probe_keys: Optional[List[str]] = None,
+    *,
+    threshold: int = _AUTO_RESOLVE_CONSECUTIVE_PASSES,
+    streaks_path: Optional[Path] = None,
+    pending_alerts: Optional[List[Dict[str, Any]]] = None,
+    resolve_fn=None,
+    nats_publish_fn=None,
+) -> List[Dict[str, Any]]:
+    """Track consecutive healthy passes per probe key and auto-resolve stale health-spider alerts.
+
+    A matching pending `source="health-spider"` alert is resolved only after `threshold`
+    (default 3) consecutive healthy checks, with an honest audit note. Protected alerts
+    (security, active-defense, canary, aq-confine, AppArmor, `[GATE]`, `rebuild_required`)
+    are never auto-resolved.
+    """
+    state_file = streaks_path or _PROBE_STREAKS_PATH
+    streaks = _load_probe_streaks(state_file)
+    unhealthy_set = {str(k).strip() for k in (unhealthy_probe_keys or []) if str(k).strip()}
+    healthy_set = {str(k).strip() for k in healthy_probe_keys if str(k).strip()} - unhealthy_set
+
+    for key in unhealthy_set:
+        streaks[key] = 0
+    for key in healthy_set:
+        streaks[key] = int(streaks.get(key, 0)) + 1
+
+    _save_probe_streaks(state_file, streaks)
+
+    eligible_keys = [k for k in healthy_set if streaks.get(k, 0) >= max(1, int(threshold))]
+    if not eligible_keys:
+        return []
+
+    alerts = list(pending_alerts) if pending_alerts is not None else get_pending()
+    do_resolve = resolve_fn or resolve
+    do_publish = nats_publish_fn or publish_alert_event
+    audit_note = (
+        _AUTO_RESOLVE_AUDIT_NOTE
+        if threshold == 3
+        else f"Auto-resolved by health-spider after {threshold} consecutive healthy checks"
+    )
+    resolved_records: List[Dict[str, Any]] = []
+    resolved_ids: set = set()
+
+    for alert in alerts:
+        aid = str(alert.get("id") or "")
+        if not aid or aid in resolved_ids:
+            continue
+        if _is_protected_alert(alert):
+            continue
+        title = str(alert.get("title") or "")
+        title_l = title.lower()
+        matched_key = next((k for k in eligible_keys if k.lower() in title_l), None)
+        if not matched_key:
+            continue
+        try:
+            ok = do_resolve(
+                aid,
+                "dismissed",
+                resolved_by="health-spider-reconciler",
+                note=audit_note,
+            )
+        except TypeError:
+            ok = do_resolve(aid, "dismissed", resolved_by="health-spider-reconciler")
+        except Exception as e:
+            logger.debug(f"reconcile_resolved_alerts resolve failed for {aid}: {e}")
+            continue
+        if not ok:
+            continue
+        resolved_ids.add(aid)
+        rec = {
+            "alert_id": aid,
+            "title": title,
+            "probe_key": matched_key,
+            "consecutive_passes": streaks.get(matched_key, threshold),
+            "severity": str(alert.get("severity") or "medium"),
+            "audit_note": audit_note,
+        }
+        resolved_records.append(rec)
+        try:
+            do_publish(
+                rec["severity"],
+                "resolved",
+                {
+                    "alert_id": aid,
+                    "source": "health-spider",
+                    "title": title,
+                    "probe_key": matched_key,
+                    "consecutive_passes": rec["consecutive_passes"],
+                    "audit_note": audit_note,
+                    "resolved_by": "health-spider-reconciler",
+                },
+                source="health-spider",
+            )
+        except Exception as e:
+            logger.debug(f"NATS resolve publish skipped/failed for {aid}: {e}")
+        _emit_event("health_spider_alert_auto_resolved", rec)
+
+    return resolved_records
 
 
 def _resolve_recovered_dashboard_probe_alerts(probe: str) -> int:
@@ -1644,6 +1823,8 @@ class HealthSpider:
         """Single cycle — returns anomaly count."""
         total = 0
         self._rsi_auto_resolved = 0
+        healthy_probe_keys: List[str] = []
+        unhealthy_probe_keys: List[str] = []
         observed = _now_iso()
         failed_units = await asyncio.to_thread(_failed_systemd_units)
         # "systemctl" is the pseudo-unit for a check that could not run: never counts as a clear.
@@ -1653,15 +1834,10 @@ class HealthSpider:
                 "health-spider:systemd-failed-units",
                 lambda i: bool(_systemd_incident_units(i)) and not (_systemd_incident_units(i) & still_failed),
                 "systemd:failed-units", observed)
-            if not failed_units and os.environ.get("RSI_AUTO_RESOLVE") != "0":
-                healed = await asyncio.to_thread(
-                    auto_resolve_by_source,
-                    "health-spider",
-                    title_substr="Systemd failed units",
-                    reason="auto-healed: probe healthy",
-                )
-                if healed:
-                    logger.info(f"[systemd] auto-resolved {healed} failed-unit alert(s) (probe healthy)")
+            if not failed_units:
+                healthy_probe_keys.append("Systemd failed units")
+            else:
+                unhealthy_probe_keys.append("Systemd failed units")
         if failed_units:
             logger.warning(f"[systemd] {len(failed_units)} failed unit(s): {', '.join(u['unit'] for u in failed_units[:8])}")
             anomaly = {
@@ -1675,6 +1851,19 @@ class HealthSpider:
         for zone in ZONES:
             try:
                 anomalies = await self.sample_zone(zone)
+                zone_http_failed = any(a.get("type") in ("http_failure", "service_down") for a in anomalies)
+                if zone_http_failed:
+                    unhealthy_probe_keys.append(f"HTTP Failure in zone {zone}")
+                else:
+                    healthy_probe_keys.append(f"HTTP Failure in zone {zone}")
+                failed_probes = {a.get("probe") for a in anomalies if a.get("type") == "dashboard_degraded"}
+                for probe in ZONES[zone].get("probes", []):
+                    pname = probe["name"]
+                    pkey = f"Dashboard probe degraded: {pname}"
+                    if pname in failed_probes:
+                        unhealthy_probe_keys.append(pkey)
+                    else:
+                        healthy_probe_keys.append(pkey)
                 for a in anomalies:
                     if await self.handle_anomaly(a):
                         total += 1
@@ -1689,14 +1878,24 @@ class HealthSpider:
             logger.error(f"[closed-loop] error: {e}")
         # Harness-level: local model throughput regression (power/memory) from aq-llm-speed-probe.
         try:
-            for a in await asyncio.to_thread(_llm_speed_check):
+            speed_anomalies = await asyncio.to_thread(_llm_speed_check)
+            if speed_anomalies:
+                unhealthy_probe_keys.append("LLM speed regression")
+            else:
+                healthy_probe_keys.append("LLM speed regression")
+            for a in speed_anomalies:
                 if await self.handle_anomaly(a):
                     total += 1
         except Exception as e:
             logger.error(f"[llm-speed] error: {e}")
         # Harness-level: wedged llama.cpp slot (orphaned generation starving all local work).
         try:
-            for a in await asyncio.to_thread(_llama_slot_wedged_check):
+            slot_anomalies = await asyncio.to_thread(_llama_slot_wedged_check)
+            if slot_anomalies:
+                unhealthy_probe_keys.append("llama.cpp slot wedged")
+            else:
+                healthy_probe_keys.append("llama.cpp slot wedged")
+            for a in slot_anomalies:
                 if await self.handle_anomaly(a):
                     total += 1
         except Exception as e:
@@ -1729,6 +1928,20 @@ class HealthSpider:
                     total += 1
         except Exception as e:
             logger.error(f"[deployed-revision] error: {e}")
+        if os.environ.get("RSI_AUTO_RESOLVE") != "0":
+            try:
+                reconciled = await asyncio.to_thread(
+                    reconcile_resolved_alerts,
+                    healthy_probe_keys,
+                    unhealthy_probe_keys,
+                )
+                if reconciled:
+                    logger.info(
+                        f"[reconciler] auto-resolved {len(reconciled)} stale health-spider alert(s) "
+                        f"after {_AUTO_RESOLVE_CONSECUTIVE_PASSES} consecutive healthy passes"
+                    )
+            except Exception as e:
+                logger.debug(f"reconcile_resolved_alerts error: {e}")
         if self._rsi_auto_resolved:
             await self._queue_prsi({})  # prsi sync reconciles queue rows of the now-resolved incidents
         logger.info(f"[rsi] auto-resolved {self._rsi_auto_resolved} cleared health incident(s) this cycle")

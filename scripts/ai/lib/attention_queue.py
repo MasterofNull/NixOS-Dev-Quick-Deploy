@@ -573,7 +573,7 @@ def _publish_human_gate_event(alert: dict) -> None:
             source=f"attention-queue:{alert.get('source', 'unknown')}",
         )
     except Exception:
-        pass
+        return
 
 
 def _notify_critical_desktop(alert: dict) -> None:
@@ -616,7 +616,7 @@ def _notify_critical_desktop(alert: dict) -> None:
             start_new_session=True,
         )
     except Exception:
-        pass
+        return
 
 
 def push(
@@ -796,7 +796,12 @@ def get_by_id(alert_id: str) -> Optional[dict]:
     return None
 
 
-def resolve(alert_id: str, new_status: str, resolved_by: str = "human") -> bool:
+def resolve(
+    alert_id: str,
+    new_status: str,
+    resolved_by: str = "human",
+    note: str = "",
+) -> bool:
     """Set status on a pending alert. Returns True on success.
 
     new_status must be one of: approved, rejected, deferred, dismissed.
@@ -821,6 +826,8 @@ def resolve(alert_id: str, new_status: str, resolved_by: str = "human") -> bool:
                     a["status"] = new_status
                     a["resolved_at"] = _now_iso()
                     a["resolved_by"] = resolved_by
+                    if note:
+                        a["resolution_note"] = note
                     found = True
                     resolved_alert = dict(a)
                     break
