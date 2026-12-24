@@ -48,6 +48,11 @@ let
     substituteInPlace $out/bin/ouros-quickshell-telemetry \
       --replace-fail "#!/usr/bin/env python3" "#!${pkgs.python3}/bin/python3"
   '';
+  ourosNotificationTap = pkgs.runCommand "ouros-notification-tap" {} ''
+    install -Dm755 ${../../scripts/system/ouros-notification-tap} $out/bin/ouros-notification-tap
+    substituteInPlace $out/bin/ouros-notification-tap \
+      --replace-fail "#!/usr/bin/env python3" "#!${pkgs.python3}/bin/python3"
+  '';
   aqTopbarTrayTypelibPath = lib.makeSearchPath "lib/girepository-1.0" [
     pkgs.gtk3.out
     pkgs.libayatana-appindicator.out
@@ -3111,6 +3116,21 @@ in {
       ExecStart = "${pkgs.quickshell}/bin/quickshell -p ${config.xdg.configHome}/quickshell/ouros";
       Restart = "on-failure";
       RestartSec = 2;
+    };
+    Install.WantedBy = ["graphical-session.target"];
+  };
+
+  systemd.user.services.ouros-notification-tap = {
+    Unit = {
+      Description = "Ouros Passive D-Bus Desktop Notification History Tap";
+      After = ["graphical-session.target"];
+      PartOf = ["graphical-session.target"];
+    };
+    Service = {
+      Environment = ["DBUS_MONITOR_BIN=${pkgs.dbus}/bin/dbus-monitor"];
+      ExecStart = "${ourosNotificationTap}/bin/ouros-notification-tap";
+      Restart = "on-failure";
+      RestartSec = 3;
     };
     Install.WantedBy = ["graphical-session.target"];
   };
