@@ -91,7 +91,8 @@ let
   repoSource = lib.fileset.toSource {
     root = repoRoot;
     # Strip .pyc/.pyo bytecode so Nix epoch mtimes never cause Python to load stale cached bytecode.
-    fileset = lib.fileset.difference
+    fileset =
+      lib.fileset.difference
       (lib.fileset.unions (
         [
           (repoRoot + "/ai-stack")

@@ -549,21 +549,21 @@ in {
       seed com.system76.CosmicTheme.Mode/v1/is_dark ${pkgs.writeText "aqos-cosmic-true" "true"}
       seed com.system76.CosmicBackground/v1/same-on-all ${pkgs.writeText "aqos-cosmic-true" "true"}
       seed com.system76.CosmicSettings.Wallpaper/v1/custom-images ${pkgs.writeText "aqos-cosmic-images" ''
-        [
-            "${cosmicWallpaperPath}",
-        ]
-      ''}
+      [
+          "${cosmicWallpaperPath}",
+      ]
+    ''}
       seed com.system76.CosmicBackground/v1/all ${pkgs.writeText "aqos-cosmic-bg" ''
-        (
-            output: "all",
-            source: Path("${cosmicWallpaperPath}"),
-            filter_by_theme: true,
-            rotation_frequency: 300,
-            filter_method: Lanczos,
-            scaling_mode: Zoom,
-            sampling_method: Alphanumeric,
-        )
-      ''}
+      (
+          output: "all",
+          source: Path("${cosmicWallpaperPath}"),
+          filter_by_theme: true,
+          rotation_frequency: 300,
+          filter_method: Lanczos,
+          scaling_mode: Zoom,
+          sampling_method: Alphanumeric,
+      )
+    ''}
       mkdir -p "$HOME/.config" && : > "$sentinel"
       unset -f seed
     fi
@@ -612,7 +612,7 @@ in {
     aq-agent-panel = {
       name = "Ouros Agents & Models HUD";
       comment = "Agent lanes, local model, health and host vitals";
-      exec = "cosmic-term -e ${../../scripts/ai/aq-agent-panel}";
+      exec = "cosmic-term -e ${repoPath}/scripts/ai/aq-agent-panel";
       icon = "ouros";
       terminal = false;
       categories = ["System" "Monitor"];
@@ -638,49 +638,49 @@ in {
   # Seed Omarchy-parity COSMIC hotkeys once so users migrating between Omarchy
   # and Ouros share muscle memory; never overwrites user edits on future switches.
   home.activation.seedOurosHotkeysOnce = lib.hm.dag.entryAfter ["writeBoundary" "linkGeneration"] ''
-    sentinel="$HOME/.config/ouros-hotkeys-seeded"
-    custom_file="$HOME/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom"
-    if [ ! -e "$sentinel" ]; then
-      mkdir -p "$(dirname "$custom_file")"
-      if [ ! -f "$custom_file" ]; then
-        cat > "$custom_file" <<'RON'
-{
-    (modifiers: [Super], key: "k"): Spawn("cosmic-term -e ouros-keybindings"),
-    (modifiers: [Super, Alt], key: "space"): Spawn("cosmic-term -e ouros-menu"),
-    (modifiers: [Super, Alt], key: "n"): Spawn("ouros-net-hud"),
-    (modifiers: [Super], key: "space"): System(Launcher),
-    (modifiers: [Super], key: "Return"): System(Terminal),
-    (modifiers: [Super, Shift], key: "Return"): System(WebBrowser),
-    (modifiers: [Super, Shift], key: "f"): System(HomeFolder),
-    (modifiers: [Super], key: "w"): Close,
-    (modifiers: [Super], key: "f"): Fullscreen,
-    (modifiers: [Super], key: "Escape"): Spawn("cosmic-term -e ouros-menu --system"),
-    (modifiers: [Super, Ctrl], key: "t"): Spawn("cosmic-settings appearance"),
-}
-RON
-      fi
-      mkdir -p "$(dirname "$sentinel")"
-      : > "$sentinel"
-    fi
-    unset sentinel custom_file
+        sentinel="$HOME/.config/ouros-hotkeys-seeded"
+        custom_file="$HOME/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom"
+        if [ ! -e "$sentinel" ]; then
+          mkdir -p "$(dirname "$custom_file")"
+          if [ ! -f "$custom_file" ]; then
+            cat > "$custom_file" <<'RON'
+    {
+        (modifiers: [Super], key: "k"): Spawn("cosmic-term -e ouros-keybindings"),
+        (modifiers: [Super, Alt], key: "space"): Spawn("cosmic-term -e ouros-menu"),
+        (modifiers: [Super, Alt], key: "n"): Spawn("ouros-net-hud"),
+        (modifiers: [Super], key: "space"): System(Launcher),
+        (modifiers: [Super], key: "Return"): System(Terminal),
+        (modifiers: [Super, Shift], key: "Return"): System(WebBrowser),
+        (modifiers: [Super, Shift], key: "f"): System(HomeFolder),
+        (modifiers: [Super], key: "w"): Close,
+        (modifiers: [Super], key: "f"): Fullscreen,
+        (modifiers: [Super], key: "Escape"): Spawn("cosmic-term -e ouros-menu --system"),
+        (modifiers: [Super, Ctrl], key: "t"): Spawn("cosmic-settings appearance"),
+    }
+    RON
+          fi
+          mkdir -p "$(dirname "$sentinel")"
+          : > "$sentinel"
+        fi
+        unset sentinel custom_file
   '';
 
   home.activation.seedCosmicTopBarOnce = lib.hm.dag.entryAfter ["linkGeneration" "seedCosmicThemeOnce"] ''
-    sentinel="$HOME/.config/ouros-waybar-panel-v1-seeded"
-    if [ ! -e "$sentinel" ]; then
-      # Remove the old stock COSMIC top Panel (keeping the bottom Dock intact)
-      # so ouros-waybar is the single, crisp Omarchy-parity top HUD bar.
-      panel_entries="$HOME/.config/cosmic/com.system76.CosmicPanel/v1/entries"
-      mkdir -p "$(dirname "$panel_entries")"
-      cat > "$panel_entries" <<'RON'
-[
-    "Dock",
-]
-RON
-      mkdir -p "$(dirname "$sentinel")"
-      : > "$sentinel"
-    fi
-    unset sentinel panel_entries
+        sentinel="$HOME/.config/ouros-waybar-panel-v1-seeded"
+        if [ ! -e "$sentinel" ]; then
+          # Remove the old stock COSMIC top Panel (keeping the bottom Dock intact)
+          # so ouros-waybar is the single, crisp Omarchy-parity top HUD bar.
+          panel_entries="$HOME/.config/cosmic/com.system76.CosmicPanel/v1/entries"
+          mkdir -p "$(dirname "$panel_entries")"
+          cat > "$panel_entries" <<'RON'
+    [
+        "Dock",
+    ]
+    RON
+          mkdir -p "$(dirname "$sentinel")"
+          : > "$sentinel"
+        fi
+        unset sentinel panel_entries
   '';
 
   xdg.configFile."quickshell/ouros/shell.qml" = {
@@ -2874,142 +2874,142 @@ RON
   xdg.configFile."waybar/config.jsonc" = {
     onChange = "${pkgs.systemd}/bin/systemctl --user try-restart ouros-waybar.service || true";
     text = ''
-    {
-      "reload_style_on_change": true,
-      "layer": "top",
-      "position": "top",
-      "spacing": 0,
-      "height": 36,
-      "modules-left": ["custom/ouros", "custom/workspaces", "custom/applications"],
-      "modules-center": ["clock", "custom/weather", "custom/update"],
-      "modules-right": [
-        "group/tray-expander",
-        "bluetooth",
-        "network",
-        "pulseaudio",
-        "cpu",
-        "battery"
-      ],
-      "custom/ouros": {
-        "format": "◆ OUROS",
-        "on-click": "cosmic-term -e ouros-menu",
-        "on-click-right": "cosmic-term",
-        "tooltip-format": "Ouros Menu (Super + Alt + Space)\nRight-click: Terminal"
-      },
-      "custom/workspaces": {
-        "format": "󰨑  Workspaces",
-        "on-click": "cosmic-workspaces",
-        "tooltip-format": "COSMIC Workspaces Overview"
-      },
-      "custom/applications": {
-        "format": "󰀻  Applications",
-        "on-click": "cosmic-app-library",
-        "on-click-right": "cosmic-launcher",
-        "tooltip-format": "Applications Library\nRight-click: Quick Launcher (Super + Space)"
-      },
-      "clock": {
-        "format": "{:L%A %H:%M}",
-        "format-alt": "{:L%d %B W%V %Y}",
-        "tooltip": false,
-        "on-click-right": "ouros-weather-hud"
-      },
-      "custom/weather": {
-        "exec": "ouros-waybar-weather",
-        "return-type": "json",
-        "interval": 60,
-        "on-click": "ouros-weather-hud"
-      },
-      "custom/update": {
-        "format": "",
-        "exec": "ouros-update-available --check 2>/dev/null || true",
-        "on-click": "cosmic-term -e ouros-update",
-        "tooltip-format": "Ouros update available — click to run ouros-update",
-        "interval": 3600
-      },
-      "group/tray-expander": {
-        "orientation": "inherit",
-        "drawer": {
-          "transition-duration": 400,
-          "children-class": "tray-group-item"
+      {
+        "reload_style_on_change": true,
+        "layer": "top",
+        "position": "top",
+        "spacing": 0,
+        "height": 36,
+        "modules-left": ["custom/ouros", "custom/workspaces", "custom/applications"],
+        "modules-center": ["clock", "custom/weather", "custom/update"],
+        "modules-right": [
+          "group/tray-expander",
+          "bluetooth",
+          "network",
+          "pulseaudio",
+          "cpu",
+          "battery"
+        ],
+        "custom/ouros": {
+          "format": "◆ OUROS",
+          "on-click": "cosmic-term -e ouros-menu",
+          "on-click-right": "cosmic-term",
+          "tooltip-format": "Ouros Menu (Super + Alt + Space)\nRight-click: Terminal"
         },
-        "modules": ["custom/expand-icon", "tray"]
-      },
-      "custom/expand-icon": {
-        "format": "",
-        "tooltip": false
-      },
-      "tray": {
-        "icon-size": 16,
-        "spacing": 10
-      },
-      "bluetooth": {
-        "format": "",
-        "format-off": "󰂲",
-        "format-disabled": "󰂲",
-        "format-connected": "󰂱",
-        "format-no-controller": "",
-        "tooltip-format": "Devices connected: {num_connections}\nClick: Ouros Bluetooth HUD · Right-click: COSMIC Bluetooth",
-        "tooltip-format-connected": "{device_enumerate}",
-        "tooltip-format-enumerate-connected": "{device_alias} ({device_battery_percentage}%)",
-        "on-click": "ouros-hud-popups --mode bluetooth",
-        "on-click-right": "cosmic-settings bluetooth"
-      },
-      "network": {
-        "format-icons": ["󰤯", "󰤟", "󰤢", "󰤥", "󰤨"],
-        "format": "{icon}",
-        "format-wifi": "{icon}",
-        "format-ethernet": "󰀂",
-        "format-disconnected": "󰤮",
-        "tooltip-format-wifi": "{essid} ({frequency} GHz · {signalStrength}%)\nIP: {ipaddr} · ↓{bandwidthDownBytes} ↑{bandwidthUpBytes}\nClick: Ouros Network & DNS-over-TLS HUD · Right-click: nmtui",
-        "tooltip-format-ethernet": "Ethernet {ifname} · IP: {ipaddr}\n↓{bandwidthDownBytes} ↑{bandwidthUpBytes}",
-        "tooltip-format-disconnected": "Disconnected — click to open Ouros Network HUD",
-        "interval": 3,
-        "spacing": 1,
-        "on-click": "ouros-net-hud",
-        "on-click-right": "cosmic-term -e nmtui"
-      },
-      "pulseaudio": {
-        "format": "{icon}",
-        "on-click": "ouros-hud-popups --mode audio",
-        "on-click-right": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
-        "tooltip-format": "Playing at {volume}% ({desc})\nScroll: ±5% · Right-click: mute · Click: Ouros Audio HUD",
-        "scroll-step": 5,
-        "format-muted": "",
-        "format-icons": {
-          "headphone": "",
-          "headset": "",
-          "default": ["", "", ""]
-        }
-      },
-      "cpu": {
-        "interval": 5,
-        "format": "󰍛",
-        "tooltip-format": "CPU: {usage}% · Load: {load}\nClick: btop · Right-click: Terminal",
-        "on-click": "cosmic-term -e btop",
-        "on-click-right": "cosmic-term"
-      },
-      "battery": {
-        "format": "{capacity}% {icon}",
-        "format-discharging": "{icon}",
-        "format-charging": "{icon}",
-        "format-plugged": "",
-        "format-icons": {
-          "charging": ["󰢜", "󰂆", "󰂇", "󰂈", "󰢝", "󰂉", "󰢞", "󰂊", "󰂋", "󰂅"],
-          "default": ["󰁺", "󰁻", "󰁼", "󰁽", "󰁾", "󰁿", "󰂀", "󰂁", "󰂂", "󰁹"]
+        "custom/workspaces": {
+          "format": "󰨑  Workspaces",
+          "on-click": "cosmic-workspaces",
+          "tooltip-format": "COSMIC Workspaces Overview"
         },
-        "format-full": "󰂅",
-        "tooltip-format-discharging": "{power:>1.0f}W↓ {capacity}% ({timeTo})\nClick: Ouros Power/System Menu",
-        "tooltip-format-charging": "{power:>1.0f}W↑ {capacity}% ({timeTo})\nClick: Ouros Power/System Menu",
-        "interval": 5,
-        "on-click": "ouros-hud-popups --mode power",
-        "on-click-right": "ouros-power status | xargs -0 notify-send -u low 'Ouros Power'",
-        "states": {
-          "warning": 20,
-          "critical": 10
+        "custom/applications": {
+          "format": "󰀻  Applications",
+          "on-click": "cosmic-app-library",
+          "on-click-right": "cosmic-launcher",
+          "tooltip-format": "Applications Library\nRight-click: Quick Launcher (Super + Space)"
+        },
+        "clock": {
+          "format": "{:L%A %H:%M}",
+          "format-alt": "{:L%d %B W%V %Y}",
+          "tooltip": false,
+          "on-click-right": "ouros-weather-hud"
+        },
+        "custom/weather": {
+          "exec": "ouros-waybar-weather",
+          "return-type": "json",
+          "interval": 60,
+          "on-click": "ouros-weather-hud"
+        },
+        "custom/update": {
+          "format": "",
+          "exec": "ouros-update-available --check 2>/dev/null || true",
+          "on-click": "cosmic-term -e ouros-update",
+          "tooltip-format": "Ouros update available — click to run ouros-update",
+          "interval": 3600
+        },
+        "group/tray-expander": {
+          "orientation": "inherit",
+          "drawer": {
+            "transition-duration": 400,
+            "children-class": "tray-group-item"
+          },
+          "modules": ["custom/expand-icon", "tray"]
+        },
+        "custom/expand-icon": {
+          "format": "",
+          "tooltip": false
+        },
+        "tray": {
+          "icon-size": 16,
+          "spacing": 10
+        },
+        "bluetooth": {
+          "format": "",
+          "format-off": "󰂲",
+          "format-disabled": "󰂲",
+          "format-connected": "󰂱",
+          "format-no-controller": "",
+          "tooltip-format": "Devices connected: {num_connections}\nClick: Ouros Bluetooth HUD · Right-click: COSMIC Bluetooth",
+          "tooltip-format-connected": "{device_enumerate}",
+          "tooltip-format-enumerate-connected": "{device_alias} ({device_battery_percentage}%)",
+          "on-click": "ouros-hud-popups --mode bluetooth",
+          "on-click-right": "cosmic-settings bluetooth"
+        },
+        "network": {
+          "format-icons": ["󰤯", "󰤟", "󰤢", "󰤥", "󰤨"],
+          "format": "{icon}",
+          "format-wifi": "{icon}",
+          "format-ethernet": "󰀂",
+          "format-disconnected": "󰤮",
+          "tooltip-format-wifi": "{essid} ({frequency} GHz · {signalStrength}%)\nIP: {ipaddr} · ↓{bandwidthDownBytes} ↑{bandwidthUpBytes}\nClick: Ouros Network & DNS-over-TLS HUD · Right-click: nmtui",
+          "tooltip-format-ethernet": "Ethernet {ifname} · IP: {ipaddr}\n↓{bandwidthDownBytes} ↑{bandwidthUpBytes}",
+          "tooltip-format-disconnected": "Disconnected — click to open Ouros Network HUD",
+          "interval": 3,
+          "spacing": 1,
+          "on-click": "ouros-net-hud",
+          "on-click-right": "cosmic-term -e nmtui"
+        },
+        "pulseaudio": {
+          "format": "{icon}",
+          "on-click": "ouros-hud-popups --mode audio",
+          "on-click-right": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+          "tooltip-format": "Playing at {volume}% ({desc})\nScroll: ±5% · Right-click: mute · Click: Ouros Audio HUD",
+          "scroll-step": 5,
+          "format-muted": "",
+          "format-icons": {
+            "headphone": "",
+            "headset": "",
+            "default": ["", "", ""]
+          }
+        },
+        "cpu": {
+          "interval": 5,
+          "format": "󰍛",
+          "tooltip-format": "CPU: {usage}% · Load: {load}\nClick: btop · Right-click: Terminal",
+          "on-click": "cosmic-term -e btop",
+          "on-click-right": "cosmic-term"
+        },
+        "battery": {
+          "format": "{capacity}% {icon}",
+          "format-discharging": "{icon}",
+          "format-charging": "{icon}",
+          "format-plugged": "",
+          "format-icons": {
+            "charging": ["󰢜", "󰂆", "󰂇", "󰂈", "󰢝", "󰂉", "󰢞", "󰂊", "󰂋", "󰂅"],
+            "default": ["󰁺", "󰁻", "󰁼", "󰁽", "󰁾", "󰁿", "󰂀", "󰂁", "󰂂", "󰁹"]
+          },
+          "format-full": "󰂅",
+          "tooltip-format-discharging": "{power:>1.0f}W↓ {capacity}% ({timeTo})\nClick: Ouros Power/System Menu",
+          "tooltip-format-charging": "{power:>1.0f}W↑ {capacity}% ({timeTo})\nClick: Ouros Power/System Menu",
+          "interval": 5,
+          "on-click": "ouros-hud-popups --mode power",
+          "on-click-right": "ouros-power status | xargs -0 notify-send -u low 'Ouros Power'",
+          "states": {
+            "warning": 20,
+            "critical": 10
+          }
         }
       }
-    }
-  '';
+    '';
   };
 
   xdg.configFile."waybar/style.css".text = ''

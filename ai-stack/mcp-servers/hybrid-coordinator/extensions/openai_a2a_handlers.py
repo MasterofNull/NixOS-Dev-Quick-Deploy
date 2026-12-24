@@ -184,8 +184,10 @@ async def _proxy_openai_request_via_coordinator(
             payload.get("timeout_s") or os.environ.get("COORDINATOR_STREAM_READ_TIMEOUT_S") or 600.0
         )
         stream_timeout = httpx.Timeout(read_gap_s, connect=10.0)
-        async with httpx.AsyncClient(timeout=stream_timeout) as client:
-            async with client.stream("POST", upstream_url, headers=outbound_headers, json=payload) as upstream:
+        async with (
+            httpx.AsyncClient(timeout=stream_timeout) as client,
+            client.stream("POST", upstream_url, headers=outbound_headers, json=payload) as upstream,
+        ):
                 content_type = upstream.headers.get("content-type", "application/json")
                 if upstream.status_code >= 400 or "event-stream" not in content_type.lower():
                     body = await upstream.aread()

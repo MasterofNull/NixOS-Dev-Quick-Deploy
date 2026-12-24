@@ -587,10 +587,11 @@ def remote_onboarding_guide(host: str, paths: Dict[str, Path]) -> Dict[str, obje
     }
 
 
-def missing_entry_details(payload: Dict[str, str]) -> List[Dict[str, str]]:
+def missing_entry_details(payload: object) -> List[Dict[str, str]]:
     details: List[Dict[str, str]] = []
+    data = payload if isinstance(payload, dict) else {}
     for spec in MANAGED_SPECS:
-        if payload.get(spec["name"]):
+        if data.get(spec["name"]):
             continue
         details.append(
             {

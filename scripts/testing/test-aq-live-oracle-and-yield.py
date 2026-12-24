@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def _load(name: str, rel: str):
     loader = importlib.machinery.SourceFileLoader(name, str(ROOT / rel))
     spec = importlib.util.spec_from_loader(name, loader)
+    assert spec is not None
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
@@ -38,7 +39,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body.encode())
 
-    def log_message(self, *args):
+    def log_message(self, format: str, *args: object) -> None:
         pass
 
 

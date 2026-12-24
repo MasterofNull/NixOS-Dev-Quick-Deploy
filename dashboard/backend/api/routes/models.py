@@ -188,7 +188,7 @@ async def list_models(request: Request):
     for m in models:
         local = m.get("local_path")
         try:
-            m["file_exists"] = bool(local and Path(local).exists())
+            m["file_exists"] = bool(local and await asyncio.to_thread(os.path.exists, local))
         except PermissionError:
             m["file_exists"] = None
     return {"models": models, "count": len(models), "freshness": _model_freshness()}
@@ -243,7 +243,7 @@ async def get_model(model_id: str, request: Request):
     if entry is None:
         raise HTTPException(status_code=404, detail=f"Model {model_id!r} not found")
     local = entry.get("local_path")
-    entry["file_exists"] = bool(local and Path(local).exists())
+    entry["file_exists"] = bool(local and await asyncio.to_thread(os.path.exists, local))
     return entry
 
 

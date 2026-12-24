@@ -633,7 +633,7 @@ class AuditLogger:
 
         except Exception as e:
             logger.error(f"Failed to get statistics: {e}")
-            return {"error": str(e)}
+            return {"error": "audit_statistics_unavailable"}
 
 
 # ============================================================================
