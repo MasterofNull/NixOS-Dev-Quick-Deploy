@@ -7,9 +7,10 @@ Safe garbage collector for clean, merged git worktrees and merged local branches
 Safety invariants (fail-closed):
 - Defaults to --dry-run (pass --apply to actually remove worktrees/branches).
 - Never touches the primary checkout, protected branches (main, master, live-test-all),
-  locked worktrees, dirty worktrees (uncommitted or untracked files), unmerged worktrees
-  (HEAD not an ancestor of --base-ref), or active worktrees under /tmp/.
-- Uses safe `git worktree remove` (never --force) and `git branch -d` (never -D).
+  locked worktrees, dirty worktrees (uncommitted, untracked, or non-cache gitignored files),
+  unmerged worktrees, or active worktrees under /tmp/ (and TMPDIR).
+- Uses safe `git worktree remove` (never --force) and `git branch -d` for ancestor-merged
+  branches (`-D` only after explicit squash/cherry or `headRefOid`-verified PR merge proof).
 """
 from __future__ import annotations
 
@@ -37,7 +38,13 @@ from pathlib import Path
 from typing import Any
 
 PROTECTED_BRANCHES = frozenset({"main", "master", "live-test-all"})
-PROTECTED_TMP_ROOT = Path(tempfile.gettempdir()).resolve()
+_SYSTEM_TMP_ROOT = Path(os.sep, "tmp").resolve()
+IGNORED_CACHE_PREFIXES = (
+    ".pytest_cache/",
+    "__pycache__/",
+    ".ruff_cache/",
+    ".mypy_cache/",
+)
 
 
 @dataclass
@@ -114,13 +121,19 @@ def parse_worktree_list(repo: Path) -> list[WorktreeInfo]:
     return worktrees
 
 
+def _protected_tmp_roots() -> tuple[Path, ...]:
+    roots = {_SYSTEM_TMP_ROOT, Path(tempfile.gettempdir()).resolve()}
+    return tuple(roots)
+
+
 def _is_under_tmp(path: Path) -> bool:
+    roots = _protected_tmp_roots()
     try:
         resolved = path.resolve()
-        return resolved == PROTECTED_TMP_ROOT or resolved.is_relative_to(PROTECTED_TMP_ROOT)
+        return any(resolved == root or resolved.is_relative_to(root) for root in roots)
     except OSError:
-        tmp_str = str(PROTECTED_TMP_ROOT)
-        return str(path).startswith(f"{tmp_str}/") or str(path) == tmp_str
+        p_str = str(path)
+        return any(p_str == str(root) or p_str.startswith(f"{root}{os.sep}") for root in roots)
 
 
 def _is_ancestor(repo: Path, commit: str, base_ref: str) -> bool:
@@ -161,14 +174,14 @@ def _is_cherry_merged(repo: Path, commit: str, base_ref: str) -> bool:
     return False
 
 
-def _load_merged_pr_branches(repo: Path) -> set[str]:
-    """Fetch MERGED PR headRefNames via `gh` CLI; gracefully returns empty set if unavailable/offline."""
+def _load_merged_pr_heads(repo: Path) -> dict[str, set[str]]:
+    """Fetch MERGED PR headRefName -> {headRefOid} via `gh` CLI; gracefully returns {} if offline."""
     gh_bin = shutil.which("gh")
     if not gh_bin:
-        return set()
+        return {}
     try:
         proc = subprocess.run(
-            [gh_bin, "pr", "list", "--state", "merged", "--limit", "500", "--json", "headRefName"],
+            [gh_bin, "pr", "list", "--state", "merged", "--limit", "500", "--json", "headRefName,headRefOid"],
             cwd=str(repo),
             capture_output=True,
             text=True,
@@ -176,20 +189,24 @@ def _load_merged_pr_branches(repo: Path) -> set[str]:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return set()
+        return {}
     if proc.returncode != 0 or not proc.stdout.strip():
-        return set()
+        return {}
     try:
         rows = json.loads(proc.stdout)
     except ValueError:
-        return set()
+        return {}
     if not isinstance(rows, list):
-        return set()
-    return {
-        str(row["headRefName"]).strip()
-        for row in rows
-        if isinstance(row, dict) and isinstance(row.get("headRefName"), str) and row["headRefName"].strip()
-    }
+        return {}
+    merged: dict[str, set[str]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ref = row.get("headRefName")
+        oid = row.get("headRefOid")
+        if isinstance(ref, str) and ref.strip() and isinstance(oid, str) and oid.strip():
+            merged.setdefault(ref.strip(), set()).add(oid.strip())
+    return merged
 
 
 def _merge_proof(
@@ -197,21 +214,39 @@ def _merge_proof(
     commit: str,
     branch: str | None,
     base_ref: str,
-    merged_pr_branches: set[str],
+    merged_pr_heads: dict[str, set[str]],
 ) -> str | None:
     """Return merge proof string ('ancestor', 'cherry', 'gh_merged_pr') or None if unmerged."""
     if _is_ancestor(repo, commit, base_ref):
         return "ancestor"
     if _is_cherry_merged(repo, commit, base_ref):
         return "cherry"
-    if branch and branch in merged_pr_branches:
-        return "gh_merged_pr"
+    if branch and branch in merged_pr_heads and commit:
+        for oid in merged_pr_heads[branch]:
+            if commit == oid or _is_ancestor(repo, commit, oid):
+                return "gh_merged_pr"
     return None
 
 
-def _is_worktree_clean(wt_path: Path) -> bool:
-    proc = _run_git(wt_path, ["status", "--porcelain", "--untracked-files=normal"])
-    return proc.returncode == 0 and proc.stdout.strip() == ""
+def _worktree_dirty_reason(wt_path: Path) -> str | None:
+    """Return None if clean (no dirty/untracked/non-cache ignored files), else a skip reason."""
+    proc = _run_git(
+        wt_path,
+        ["status", "--porcelain", "--untracked-files=normal", "--ignored=matching"],
+    )
+    if proc.returncode != 0:
+        return "status_error"
+    has_ignored = False
+    for line in proc.stdout.splitlines():
+        if not line:
+            continue
+        if line.startswith("!! "):
+            rel = line[3:].strip()
+            if not any(rel == p.rstrip("/") or rel.startswith(p) for p in IGNORED_CACHE_PREFIXES):
+                has_ignored = True
+        else:
+            return "dirty"
+    return "has_ignored_files" if has_ignored else None
 
 
 def _worktree_mtime(wt_path: Path) -> float:
@@ -245,7 +280,7 @@ def run_worktree_gc(
     cutoff = now - max(0.0, float(max_age_days)) * 86400.0
 
     _resolve_base_ref(repo, base_ref)
-    merged_pr_branches = _load_merged_pr_branches(repo) if use_gh else set()
+    merged_pr_heads = _load_merged_pr_heads(repo) if use_gh else {}
     worktrees = parse_worktree_list(repo)
     primary_path = worktrees[0].path if worktrees else repo.resolve()
 
@@ -289,6 +324,8 @@ def run_worktree_gc(
         if wt.prunable or not wt.path.exists():
             entry["reason"] = "prunable_missing"
             skipped_worktrees.append(entry)
+            if wt.branch:
+                kept_branches.add(wt.branch)
             continue
         if _worktree_mtime(wt.path) > cutoff:
             entry["reason"] = "too_recent"
@@ -296,13 +333,14 @@ def run_worktree_gc(
             if wt.branch:
                 kept_branches.add(wt.branch)
             continue
-        if not _is_worktree_clean(wt.path):
-            entry["reason"] = "dirty"
+        dirty_reason = _worktree_dirty_reason(wt.path)
+        if dirty_reason is not None:
+            entry["reason"] = dirty_reason
             skipped_worktrees.append(entry)
             if wt.branch:
                 kept_branches.add(wt.branch)
             continue
-        proof = _merge_proof(repo, wt.head, wt.branch, base_ref, merged_pr_branches)
+        proof = _merge_proof(repo, wt.head, wt.branch, base_ref, merged_pr_heads)
         if not proof:
             entry["reason"] = "not_merged_into_base"
             skipped_worktrees.append(entry)
@@ -359,7 +397,7 @@ def run_worktree_gc(
                 bentry["reason"] = "too_recent"
                 skipped_branches.append(bentry)
                 continue
-            bproof = _merge_proof(repo, bsha, bname, base_ref, merged_pr_branches)
+            bproof = _merge_proof(repo, bsha, bname, base_ref, merged_pr_heads)
             if not bproof:
                 bentry["reason"] = "not_merged_into_base"
                 skipped_branches.append(bentry)

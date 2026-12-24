@@ -1094,7 +1094,23 @@ class OnCallDaemonEngine:
         max_state_mib: float | None = None,
         now_ts: float | None = None,
     ) -> dict[str, Any]:
-        """Enforce bounded disk/DB retention on state_dir and inactive worktrees."""
+        """Enforce bounded disk/DB retention on state_dir and inactive worktrees.
+
+        Fails closed when SQLite storage is in volatile :memory: fallback mode so active
+        claims on disk are never misidentified as orphaned and deleted.
+        """
+        if self.storage._fallback_memory:
+            logger.warning(
+                "oncalld retention skipped: storage is in volatile :memory: fallback mode (fail-closed)"
+            )
+            return {
+                "skipped": True,
+                "reason": "storage_fallback_memory",
+                "removed_worktrees": [],
+                "archived_journals": [],
+                "pruned_archives": [],
+                "pruned_db_rows": {"claims": 0, "incidents": 0},
+            }
         days = float(
             max_age_days
             if max_age_days is not None

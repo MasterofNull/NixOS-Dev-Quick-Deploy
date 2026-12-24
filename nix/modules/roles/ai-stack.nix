@@ -2721,7 +2721,7 @@ in {
     (lib.mkIf roleEnabled {
       systemd.services.ai-worktree-gc = {
         description = "Garbage-collect clean merged git worktrees and branches (aq-worktree-gc)";
-        path = [pkgs.git pkgs.python3];
+        path = [pkgs.git pkgs.python3 pkgs.gh];
         serviceConfig = {
           Type = "oneshot";
           User = cfg.primaryUser;

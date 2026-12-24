@@ -92,7 +92,8 @@ in {
       "d '${cfg.stateDir}' 0750 hyperd users - -"
       "d '${cfg.stateDir}/archive' 0750 hyperd users ${toString cfg.retentionDays}d -"
       "d '${cfg.stateDir}/triage' 0750 hyperd users - -"
-      "d '${cfg.worktreesDir}' 0750 hyperd users ${toString cfg.retentionDays}d -"
+      # No tmpfiles age rule on worktreesDir: claim-aware enforce_oncalld_retention handles pruning so active claims are never deleted.
+      "d '${cfg.worktreesDir}' 0750 hyperd users - -"
       "d '${cfg.cloneDir}' 0750 hyperd users - -"
     ];
 

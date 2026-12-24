@@ -262,10 +262,11 @@ let
   # Continue CLI — declarative npm packaging
   continueCli = pkgs.callPackage ../pkgs/continue-cli.nix {};
 
+  continueVersion = "1.3.38";
   continueMutableVsix = pkgs.fetchurl {
-    url = "https://open-vsx.org/api/Continue/continue/${vscodeLinuxTarget}/1.3.38/file/Continue.continue-1.3.38@${vscodeLinuxTarget}.vsix";
+    url = "https://open-vsx.org/api/Continue/continue/${vscodeLinuxTarget}/${continueVersion}/file/Continue.continue-${continueVersion}@${vscodeLinuxTarget}.vsix";
     sha256 = continueVsixHashByTarget.${vscodeLinuxTarget};
-    name = "Continue.continue-1.3.38-${vscodeLinuxTarget}.vsix";
+    name = "Continue.continue-${continueVersion}-${vscodeLinuxTarget}.vsix";
   };
 
   cyberpunkThemeArchive =
@@ -4056,7 +4057,7 @@ in {
           rm -rf "$ext_root"/continue.continue-*.disabled 2>/dev/null || true
           # Continue mutates files under its own extension dir; install a pinned
           # writable VSIX copy from the local Nix store only when missing (or forced).
-          if [[ "''${AQ_VSCODIUM_FORCE_CONTINUE:-0}" == "1" ]] || ! compgen -G "$ext_root/continue.continue-1.3.38*" >/dev/null 2>&1; then
+          if [[ "''${AQ_VSCODIUM_FORCE_CONTINUE:-0}" == "1" ]] || ! compgen -G "$ext_root/continue.continue-${continueVersion}*" >/dev/null 2>&1; then
             echo "[vscodium] Installing Continue extension from pinned store VSIX..."
             if (set -o pipefail; env -u NIXOS_OZONE_WL ${pkgs.coreutils}/bin/timeout 60 "$_codium" --install-extension ${continueMutableVsix} --force 2>&1 | tail -3); then
               echo "[vscodium] Continue extension installed"
