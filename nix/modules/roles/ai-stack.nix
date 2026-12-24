@@ -2790,6 +2790,39 @@ in {
       };
     })
 
+    # Milestone A (f3-s5-trajectory-collector) — Weekly idle-priority verified trajectory collector.
+    (lib.mkIf roleEnabled {
+      systemd.services.ai-trajectory-collect = {
+        description = "Collect attribution-gated verified ShareGPT trajectories (aq-trajectory-collect)";
+        path = [pkgs.git pkgs.python3];
+        serviceConfig = {
+          Type = "oneshot";
+          User = cfg.primaryUser;
+          Group = "users";
+          WorkingDirectory = cfg.mcpServers.repoPath;
+          ExecStart = "${pkgs.python3}/bin/python3 ${cfg.mcpServers.repoPath}/scripts/ai/aq-trajectory-collect --repo ${cfg.mcpServers.repoPath} --json";
+          CPUSchedulingPolicy = "idle";
+          IOSchedulingClass = "idle";
+          Nice = 19;
+          StandardOutput = "journal";
+          StandardError = "journal";
+          NoNewPrivileges = true;
+          TimeoutStartSec = "300";
+          MemoryMax = "256M";
+        };
+      };
+
+      systemd.timers.ai-trajectory-collect = {
+        description = "Weekly idle-priority attribution-gated trajectory collection timer";
+        wantedBy = ["timers.target"];
+        timerConfig = {
+          OnCalendar = "Sun 05:00:00";
+          Persistent = true;
+          RandomizedDelaySec = "15min";
+        };
+      };
+    })
+
     # Phase 18.5.2 — Weekly report auto-imports to AIDB every Sunday 08:00.
     (lib.mkIf roleEnabled {
       systemd.services.ai-weekly-report = {
