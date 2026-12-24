@@ -584,6 +584,26 @@ in {
     unset theme_dir
   '';
 
+  # Launchers only: new desktop entries; no COSMIC theme/wallpaper files touched.
+  xdg.desktopEntries = {
+    aq-agent-panel = {
+      name = "AQ-OS Agents & Models HUD";
+      comment = "Agent lanes, local model, health and host vitals";
+      exec = "cosmic-term -e ${repoPath}/scripts/ai/aq-agent-panel";
+      icon = "utilities-system-monitor";
+      terminal = false;
+      categories = ["System" "Monitor"];
+    };
+    aq-system-monitor = {
+      name = "AQ-OS System Monitor";
+      comment = "btop resource monitor";
+      exec = "cosmic-term -e btop";
+      icon = "utilities-system-monitor";
+      terminal = false;
+      categories = ["System" "Monitor"];
+    };
+  };
+
   # ---- Core user packages -------------------------------------------------
   home.packages = with pkgs; [
     zensical # S9 Owner User Manual
@@ -2181,12 +2201,16 @@ in {
     fi
     gemini_cfg="$HOME/.gemini/settings.json"
     if [ -f "$gemini_cfg" ]; then
-      if ${pkgs.jq}/bin/jq -e 'type == "object"' "$gemini_cfg" >/dev/null 2>&1; then
+      if ${pkgs.jq}/bin/jq -se 'length == 1 and (.[0] | type == "object")' "$gemini_cfg" >/dev/null 2>&1; then
         gemini_tmp="$(mktemp)" || { echo "error: mktemp failed for $gemini_cfg" >&2; exit 1; }
-        if ${pkgs.jq}/bin/jq --arg policy "$policy_cmd" '
+        # Gemini timeouts are milliseconds and lifecycle matchers are exact strings.
+        if ${pkgs.jq}/bin/jq --arg policy "$policy_cmd" --arg session "$session_cmd --format gemini" '
+          def strip($frag): map(.hooks |= map(select((.command // "") | contains($frag) | not))) | map(select((.hooks | length) > 0));
           .hooks = (.hooks // {})
-          | .hooks.BeforeTool = (((.hooks.BeforeTool // []) | map(.hooks |= map(select((.command // "") | contains("aq-bash-tool-policy-hook") | not))) | map(select((.hooks | length) > 0)))
+          | .hooks.BeforeTool = (((.hooks.BeforeTool // []) | strip("aq-bash-tool-policy-hook"))
               + [{matcher: "shell|execute_command|run_shell_command", hooks: [{type: "command", command: $policy}]}])
+          | .hooks.SessionStart = ((.hooks.SessionStart // []) | strip("aq-hook-session-start"))
+          | .hooks.SessionStart += [{hooks: [{type: "command", command: $session, timeout: 10000}]}]
         ' "$gemini_cfg" > "$gemini_tmp" && chmod 600 "$gemini_tmp" && mv "$gemini_tmp" "$gemini_cfg"; then
           :
         else
@@ -2197,7 +2221,28 @@ in {
         echo "warning: $gemini_cfg is not a valid JSON object; leaving it untouched (Gemini hooks not registered)" >&2
       fi
     fi
-    unset policy_cmd session_cmd codex_hooks codex_tmp gemini_cfg gemini_tmp
+    claude_cfg="$HOME/.claude/settings.json"
+    mkdir -p "$HOME/.claude"
+    if [ ! -e "$claude_cfg" ]; then
+      printf '{}\n' > "$claude_cfg" && chmod 600 "$claude_cfg" || echo "warning: cannot initialise $claude_cfg" >&2
+    fi
+    if ${pkgs.jq}/bin/jq -se 'length == 1 and (.[0] | type == "object")' "$claude_cfg" >/dev/null 2>&1; then
+      claude_tmp="$(mktemp)" || { echo "error: mktemp failed for $claude_cfg" >&2; exit 1; }
+      if ${pkgs.jq}/bin/jq --arg session "$session_cmd" '
+        def strip($frag): map(.hooks |= map(select((.command // "") | contains($frag) | not))) | map(select((.hooks | length) > 0));
+        .hooks = (.hooks // {})
+        | .hooks.SessionStart = ((.hooks.SessionStart // []) | strip("aq-hook-session-start"))
+        | .hooks.SessionStart += [{matcher: "startup|resume|clear", hooks: [{type: "command", command: $session, timeout: 10}]}]
+      ' "$claude_cfg" > "$claude_tmp" && chmod 600 "$claude_tmp" && mv "$claude_tmp" "$claude_cfg"; then
+        :
+      else
+        rm -f "$claude_tmp"
+        echo "warning: failed to register Claude hooks in $claude_cfg; leaving it untouched" >&2
+      fi
+    else
+      echo "warning: $claude_cfg is not a valid JSON object; leaving it untouched (Claude hooks not registered)" >&2
+    fi
+    unset policy_cmd session_cmd codex_hooks codex_tmp gemini_cfg gemini_tmp claude_cfg claude_tmp
   '';
 
   # Make skills catalog agent-agnostic: every lane reads the same project skill
