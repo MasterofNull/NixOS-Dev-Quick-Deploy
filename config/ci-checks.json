@@ -897,9 +897,12 @@
         "scripts/testing/test-agent-status-reporting.py",
         "scripts/testing/test-agent-surface-parity.py",
         "scripts/testing/test-agent-unbacked-write-guard.py",
+        "scripts/ai/aq-worktree-gc",
+        "scripts/ai/lib/oncalld_engine.py",
         "scripts/testing/test-agent-budget-phase.py",
         "scripts/testing/test-agent-work-durability.py",
-        "scripts/testing/test-agentic-routing-plan.py"
+        "scripts/testing/test-agentic-routing-plan.py",
+        "scripts/testing/test-sprawl-hygiene.py"
       ],
       "needs": [
         "python3",
@@ -941,7 +944,8 @@
         "scripts/testing/test-agent-surface-parity.py",
         "scripts/testing/test-agent-unbacked-write-guard.py",
         "scripts/testing/test-agent-work-durability.py",
-        "scripts/testing/test-agentic-routing-plan.py"
+        "scripts/testing/test-agentic-routing-plan.py",
+        "scripts/testing/test-sprawl-hygiene.py"
       ]
     },
     {
