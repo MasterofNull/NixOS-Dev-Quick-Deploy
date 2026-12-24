@@ -184,8 +184,10 @@ async def _proxy_openai_request_via_coordinator(
             payload.get("timeout_s") or os.environ.get("COORDINATOR_STREAM_READ_TIMEOUT_S") or 600.0
         )
         stream_timeout = httpx.Timeout(read_gap_s, connect=10.0)
-        async with httpx.AsyncClient(timeout=stream_timeout) as client:
-            async with client.stream("POST", upstream_url, headers=outbound_headers, json=payload) as upstream:
+        async with (
+            httpx.AsyncClient(timeout=stream_timeout) as client,
+            client.stream("POST", upstream_url, headers=outbound_headers, json=payload) as upstream,
+        ):
                 content_type = upstream.headers.get("content-type", "application/json")
                 if upstream.status_code >= 400 or "event-stream" not in content_type.lower():
                     body = await upstream.aread()
@@ -701,10 +703,10 @@ def _ensure_a2a_signing_key() -> Optional[Path]:
             return None
         path.chmod(0o600)
         _a2a_signing_key_path = path
-        logger.info("A2A signing key initialized at %s", path)
+        logger.info("A2A signing key initialized")
         return path
     except Exception as exc:
-        logger.warning("A2A signing key initialization failed at %s: %s", path, exc)
+        logger.warning("A2A signing key initialization failed (%s)", type(exc).__name__)
         return None
 
 
@@ -766,7 +768,7 @@ def _sign_with_pynacl(path: Path, payload: bytes) -> Optional[bytes]:
             return None
         return SigningKey(seed).sign(payload).signature
     except Exception as exc:
-        logger.debug("A2A PyNaCl signing unavailable for %s: %s", path, exc)
+        logger.debug("A2A PyNaCl signing unavailable (%s)", type(exc).__name__)
         return None
 
 
@@ -782,7 +784,7 @@ def _sign_with_cryptography(path: Path, payload: bytes) -> Optional[bytes]:
             return None
         return key.sign(payload)
     except Exception as exc:
-        logger.debug("A2A cryptography signing unavailable for %s: %s", path, exc)
+        logger.debug("A2A cryptography signing unavailable (%s)", type(exc).__name__)
         return None
 
 
@@ -796,7 +798,7 @@ def _sign_with_openssl(path: Path, payload: bytes) -> Optional[bytes]:
         )
         return proc.stdout
     except Exception as exc:
-        logger.debug("A2A openssl signing unavailable for %s: %s", path, exc)
+        logger.debug("A2A openssl signing unavailable (%s)", type(exc).__name__)
         return None
 
 
@@ -813,7 +815,7 @@ def _sign_with_ssh_keygen(path: Path, payload: bytes) -> Optional[bytes]:
             sig_path = payload_path.with_name(payload_path.name + ".sig")
             return sig_path.read_bytes()
     except Exception as exc:
-        logger.debug("A2A ssh-keygen signing unavailable for %s: %s", path, exc)
+        logger.debug("A2A ssh-keygen signing unavailable (%s)", type(exc).__name__)
         return None
 
 
@@ -827,7 +829,7 @@ def _a2a_verification_method(path: Path) -> str:
         if shutil.which("openssl"):
             return f"did:web:hybrid-coordinator#ed25519-{_openssl_public_key_b64url(path)}"
     except Exception as exc:
-        logger.debug("A2A verification method derivation failed for %s: %s", path, exc)
+        logger.debug("A2A verification method derivation failed (%s)", type(exc).__name__)
     return "did:web:hybrid-coordinator#ed25519"
 
 

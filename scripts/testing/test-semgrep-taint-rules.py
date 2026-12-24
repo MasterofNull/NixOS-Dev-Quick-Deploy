@@ -15,12 +15,14 @@ CONFIG = "config/semgrep/aq-os-taint.yaml"
 FIXTURES = "tests/fixtures/taint"
 COMMAND_RULE = "aq-os-python-command-injection"
 PATH_RULE = "aq-os-python-path-traversal"
+POLY_REGEX_RULE = "aq-os-python-poly-dot-suffix-regex"
+RAW_EXC_RULE = "aq-os-python-raw-exc-in-response"
 
 
 def test_taint_rule_config():
     rules = yaml.safe_load((ROOT / CONFIG).read_text())["rules"]
     by_id = {rule["id"]: rule for rule in rules}
-    assert len(rules) == len(by_id) == 2
+    assert len(rules) == len(by_id) == 4
     for rule_id, cwe, owasp in (
         (COMMAND_RULE, "CWE-78", "A03:2021"),
         (PATH_RULE, "CWE-22", "A01:2021"),
@@ -32,6 +34,14 @@ def test_taint_rule_config():
         assert rule["metadata"]["owasp"].startswith(owasp)
         for field in ("pattern-sources", "pattern-sinks", "pattern-sanitizers"):
             assert isinstance(rule[field], list) and rule[field]
+    for rule_id, cwe, owasp in (
+        (POLY_REGEX_RULE, "CWE-1333", "A03:2021"),
+        (RAW_EXC_RULE, "CWE-209", "A04:2021"),
+    ):
+        rule = by_id[rule_id]
+        assert rule["severity"] == "WARNING"
+        assert rule["metadata"]["cwe"] == cwe
+        assert rule["metadata"]["owasp"].startswith(owasp)
 
 
 def test_semgrep_fixture_findings():

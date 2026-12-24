@@ -132,7 +132,7 @@ def _build_profile_registry() -> Dict[str, ProfileEntry]:
         alias_gemini    = Config.SWITCHBOARD_REMOTE_ALIAS_GEMINI       or "gemini-3.8-flash"
         alias_free      = Config.SWITCHBOARD_REMOTE_ALIAS_FREE         or "gemini-3.8-flash"
         alias_coding    = Config.SWITCHBOARD_REMOTE_ALIAS_CODING       or "qwen-coder"
-        alias_reasoning = Config.SWITCHBOARD_REMOTE_ALIAS_REASONING    or "claude-sonnet-5-5"
+        alias_reasoning = Config.SWITCHBOARD_REMOTE_ALIAS_REASONING    or "claude-sonnet-5-6"
         alias_tool      = Config.SWITCHBOARD_REMOTE_ALIAS_TOOL_CALLING or alias_reasoning
         alias_opencode  = Config.SWITCHBOARD_REMOTE_ALIAS_OPENCODE     or "opencode/v1-coder-7b"
     except (ImportError, AttributeError):
@@ -140,7 +140,7 @@ def _build_profile_registry() -> Dict[str, ProfileEntry]:
         alias_gemini    = os.getenv("SWITCHBOARD_REMOTE_ALIAS_GEMINI",       "gemini-3.8-flash")
         alias_free      = os.getenv("SWITCHBOARD_REMOTE_ALIAS_FREE",         "gemini-3.8-flash")
         alias_coding    = os.getenv("SWITCHBOARD_REMOTE_ALIAS_CODING",       "qwen-coder")
-        alias_reasoning = os.getenv("SWITCHBOARD_REMOTE_ALIAS_REASONING",    "claude-sonnet-5-5")
+        alias_reasoning = os.getenv("SWITCHBOARD_REMOTE_ALIAS_REASONING",    "claude-sonnet-5-6")
         alias_tool      = os.getenv("SWITCHBOARD_REMOTE_ALIAS_TOOL_CALLING", alias_reasoning)
         alias_opencode  = os.getenv("SWITCHBOARD_REMOTE_ALIAS_OPENCODE",     "opencode/v1-coder-7b")
 

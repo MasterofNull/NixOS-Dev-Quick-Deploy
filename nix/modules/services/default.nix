@@ -15,6 +15,7 @@
     ./world-model.nix
     ./meta-optimization.nix
     ./crowdsec.nix
+    ./active-defense.nix
     ./lore-sync.nix
     ./nvd-sync.nix
     ./data-retention.nix

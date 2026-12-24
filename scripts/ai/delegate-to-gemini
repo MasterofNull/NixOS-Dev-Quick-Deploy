@@ -370,52 +370,43 @@ PYEOF
     cat "$output_file"
 }
 
-cmd_delegate() {
-    local prompt="$1" mode="${2:-yolo}" model_flag="${3:-}" wait_mode="${4:-false}" role="${5:-implement}"
-
-    require_gemini
-    ensure_gemini_rg
-    ensure_dirs
-
-    local id; id="$(task_id)"
-    # A2A safeguards: authorize the mode, scan the outbound prompt, check the dispatch budget.
-    check_prompt_size "$prompt"  # before the gates: the secret scan passes the prompt via env (same limit)
-    policy_gate_action gemini "$mode" "$id"
-    guard_outbound_prompt "$prompt" "$id"
-    budget_gate_dispatch gemini
-    egress_gate_eval gemini "${GEMINI_API_HOST:-}"
-    local output_file="$OUTPUTS_DIR/${id}.log"
-    local rel_output=".agents/delegation/outputs/${id}.log"
-
-    # Prepend the canonical harness grounding SSOT (config/local-agent-grounding.md)
-    # so gemini receives the SAME facts as local/codex/antigravity.
-    local grounding; grounding="$(harness_grounding gemini 2>/dev/null || true)"
-
-    local findings_path="$DELEGATION_DIR/findings/${id}.jsonl"
-    local ledger_path="$DELEGATION_DIR/ledger/${id}.jsonl"
-    local findings_block=""
-    if [[ -f "$SCRIPT_DIR/aq-ledger" ]]; then
-        findings_block="=== DURABLE FINDINGS CHECKPOINT ===
-ledger_path: ${ledger_path} | findings_path: ${findings_path}
-Append verified facts as you go (root_cause, fix+commit_sha, test pass/fail, fact — no speculation):
-scripts/ai/aq-ledger finding --id ${id} --kind <root_cause|fix|test|fact> --fact \"<verified fact>\"
-
-"
+resolve_context_profile() {
+    local requested="${1:-auto}" role="${2:-implement}" prompt="${3:-}" mode="${4:-plan}"
+    case "$requested" in
+        full|lean) echo "$requested"; return 0 ;;
+    esac
+    # Never auto-downgrade write modes (yolo/auto_edit) to lean: full harness constraints apply.
+    if [[ "$mode" != "plan" ]]; then
+        echo full
+        return 0
     fi
+    local threshold="${DELEGATE_GEMINI_LEAN_PROMPT_CHARS:-1800}"
+    if [[ "$role" == *review* || "${#prompt}" -lt "$threshold" ]]; then
+        echo lean
+    else
+        echo full
+    fi
+}
 
-    # Phase 33.5: prepend role tag and mandatory harness constraints to prompt.
-    # CRITICAL: These rules are non-negotiable and override any conflicting instruction.
-    local full_prompt="${grounding:+$grounding
-
-}[ROLE: ${role}]
-
-=== HARNESS CONSTRAINTS (NON-NEGOTIABLE — read GEMINI.md for full contract) ===
+build_gemini_prompt() {
+    local profile="$1" role="$2" findings_block="$3" prompt="$4"
+    if [[ "$profile" == "lean" ]]; then
+        local header="=== HARNESS CONSTRAINTS (lean profile; zero-token cache & lean-ctx active) ===
+1. SCOPE LOCK: edit only stated surfaces; no unsolicited refactors/cleanups.
+2. TOKEN EFFICIENCY: use lean-ctx (ctx_read/ctx_search/ctx_shell) & AIDB/MemoryBroker (:8003) before raw full-file reads.
+3. NO COMMIT / NO DELETE: DO NOT commit (orchestrator reviews and commits); archive instead of rm/rmdir; never skip git hooks.
+4. PORTS & HARDWARE: ports SSOT nix/modules/core/options.nix; GPU layers <= 12."
+        printf '%s\n\n[ROLE: %s]\n\n%s%s' "$header" "$role" "$findings_block" "$prompt"
+        return 0
+    fi
+    local grounding; grounding="$(harness_grounding gemini 2>/dev/null || true)"
+    printf '%s[ROLE: %s]\n\n=== HARNESS CONSTRAINTS (NON-NEGOTIABLE — read GEMINI.md for full contract) ===
 1. SCOPE LOCK: Work ONLY on what the task requests. No unsolicited refactors, cleanups, or
    adjacent features. One slice, one concern. If in doubt about scope, STOP and report.
 2. PRD GATE: Write a brief plan (problem/goal/files/validation) to .agent/collaboration/PULSE.log
    BEFORE editing any file. Format: [ISO-timestamp] [gemini] [plan]: <scope> — <approach>
 3. PORT POLICY: NEVER hardcode ports or URLs. Source of truth: nix/modules/core/options.nix.
-   Python reads from env vars; shell uses \${PORT:-default}. Known ports: llama=8080,
+   Python reads from env vars; shell uses ${PORT:-default}. Known ports: llama=8080,
    embed=8081, aidb=8002, coordinator=8003, switchboard=8085, dashboard=8889.
 4. HARDWARE: GPU layers ceiling = 12 (Renoir APU). enable_thinking: false in ALL llama.cpp
    requests. Never suggest n_gpu_layers > 12.
@@ -434,13 +425,49 @@ scripts/ai/aq-ledger finding --id ${id} --kind <root_cause|fix|test|fact> --fact
     aq-tool <pkg> [args...] (pinned nixpkgs). Query AIDB (error-solutions) or aq-hints if ambiguous.
 === END CONSTRAINTS ===
 
-${findings_block}${prompt}"
+%s%s' "${grounding:+$grounding
+
+}" "$role" "$findings_block" "$prompt"
+}
+
+cmd_delegate() {
+    local prompt="$1" mode="${2:-yolo}" model_flag="${3:-}" wait_mode="${4:-false}" role="${5:-implement}" context_profile="${6:-auto}"
+
+    require_gemini
+    ensure_gemini_rg
+    ensure_dirs
+
+    local id; id="$(task_id)"
+    # A2A safeguards: authorize the mode, scan the outbound prompt, check the dispatch budget.
+    check_prompt_size "$prompt"  # before the gates: the secret scan passes the prompt via env (same limit)
+    policy_gate_action gemini "$mode" "$id"
+    guard_outbound_prompt "$prompt" "$id"
+    budget_gate_dispatch gemini
+    egress_gate_eval gemini "${GEMINI_API_HOST:-}"
+    local output_file="$OUTPUTS_DIR/${id}.log"
+    local rel_output=".agents/delegation/outputs/${id}.log"
+
+    local findings_path="$DELEGATION_DIR/findings/${id}.jsonl"
+    local ledger_path="$DELEGATION_DIR/ledger/${id}.jsonl"
+    local findings_block=""
+    if [[ -f "$SCRIPT_DIR/aq-ledger" ]]; then
+        findings_block="=== DURABLE FINDINGS CHECKPOINT ===
+ledger_path: ${ledger_path} | findings_path: ${findings_path}
+Append verified facts as you go (root_cause, fix+commit_sha, test pass/fail, fact — no speculation):
+scripts/ai/aq-ledger finding --id ${id} --kind <root_cause|fix|test|fact> --fact \"<verified fact>\"
+
+"
+    fi
+
+    local eff_profile; eff_profile="$(resolve_context_profile "$context_profile" "$role" "$prompt" "$mode")"
+    local full_prompt; full_prompt="$(build_gemini_prompt "$eff_profile" "$role" "$findings_block" "$prompt"; printf x)"; full_prompt="${full_prompt%x}"
 
     check_prompt_size "$full_prompt"
 
     info "Delegating task: $id"
     info "Approval mode:   $mode"
     info "Role:            $role"
+    info "Context profile: $eff_profile (wrapper-injected $(( ${#full_prompt} - ${#prompt} )) bytes, ~$(( (${#full_prompt} - ${#prompt}) / 4 )) tokens)"
     info "Output file:     $output_file"
 
     # Build command — use -p for headless (NOT 'gemini print ...')
@@ -563,6 +590,8 @@ PROMPT_FILE=""
 MODE="plan"; MODE_EXPLICIT=false   # safe default; resolved after parsing (see the "" case below)
 MODEL=""
 ROLE="implement"; ROLE_EXPLICIT=false
+CONTEXT_PROFILE="auto"
+PRINT_PROMPT=false
 WAIT=false
 SUBCMD=""
 SUBCMD_ARG=""
@@ -574,6 +603,8 @@ while [[ $# -gt 0 ]]; do
         --mode)      MODE="$2"; MODE_EXPLICIT=true; shift 2 ;;
         --model)     MODEL="$2";        shift 2 ;;
         --role)      ROLE="$2"; ROLE_EXPLICIT=true; shift 2 ;;
+        --context-profile) CONTEXT_PROFILE="$2"; shift 2 ;;
+        --print-prompt) PRINT_PROMPT=true; shift ;;
         --wait)      WAIT=true;         shift   ;;
         --check)     SUBCMD="check";    SUBCMD_ARG="$2"; shift 2 ;;
         --status)    SUBCMD="status";   SUBCMD_ARG="$2"; shift 2 ;;
@@ -600,6 +631,11 @@ case "$ROLE" in
     *) die "Invalid --role '$ROLE'. Valid: orchestrator | architect | implementer | reviewer" ;;
 esac
 
+case "$CONTEXT_PROFILE" in
+    auto|full|lean) ;;
+    *) die "Invalid --context-profile '$CONTEXT_PROFILE'. Valid: auto | full | lean" ;;
+esac
+
 case "${SUBCMD:-}" in
     list)   ensure_dirs; cmd_list ;;
     status) ensure_dirs; cmd_status "$SUBCMD_ARG" ;;
@@ -615,6 +651,7 @@ case "${SUBCMD:-}" in
                 || die "Brief failed lint (see FAIL lines above): $PROMPT_FILE"
         fi
         [[ -n "$PROMPT" ]] || die "Provide --prompt TEXT or --prompt-file FILE (or --help)"
+        check_prompt_size "$PROMPT"
         case "$ROLE" in reviewer|review) _role_is_review=true ;; *) _role_is_review=false ;; esac
         if [[ "$_role_is_review" == "true" && "$MODE" != "plan" ]]; then
             die "Refusing --mode $MODE with --role $ROLE: a reviewer must not hold write, edit or shell approval. Use --mode plan (read-only)."
@@ -631,6 +668,22 @@ case "${SUBCMD:-}" in
             fi
             info "Approval mode defaulted to '$MODE' (role=$ROLE, explicit role: $ROLE_EXPLICIT)"
         fi
-        cmd_delegate "$PROMPT" "$MODE" "$MODEL" "$WAIT" "$ROLE"
+        # Zero-token pre-flight brief linter (parity with delegate-to-codex/claude; opt-out AQ_BRIEF_LINT=0 or DELEGATE_BRIEF_LINT=0)
+        if [[ "${AQ_BRIEF_LINT:-${DELEGATE_BRIEF_LINT:-1}}" != "0" && -f "${SCRIPT_DIR}/lib/brief_lint.py" ]]; then
+            _lint_mode="full-auto"
+            case "$MODE" in
+                plan) _lint_mode="plan" ;;
+            esac
+            printf '%s' "$PROMPT" | python3 "${SCRIPT_DIR}/lib/brief_lint.py" --mode "$_lint_mode" \
+                --repo-root "${AQ_DELEGATE_CWD:-$REPO_ROOT}" || exit 2
+        fi
+        if [[ "$PRINT_PROMPT" == "true" ]]; then
+            _pp="$(resolve_context_profile "$CONTEXT_PROFILE" "$ROLE" "$PROMPT" "$MODE")"
+            _fp="$(build_gemini_prompt "$_pp" "$ROLE" "" "$PROMPT"; printf x)"; _fp="${_fp%x}"
+            printf '%s\n' "$_fp"
+            printf 'profile=%s injected_bytes=%d est_tokens=%d\n' "$_pp" "$(( ${#_fp} - ${#PROMPT} ))" "$(( (${#_fp} - ${#PROMPT}) / 4 ))" >&2
+            exit 0
+        fi
+        cmd_delegate "$PROMPT" "$MODE" "$MODEL" "$WAIT" "$ROLE" "$CONTEXT_PROFILE"
         ;;
 esac

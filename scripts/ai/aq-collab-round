@@ -362,7 +362,7 @@ def _dispatch_process(agent: str, prompt_file: Path, local_timeout: int) -> str:
             cdx_pf = prompt_file.parent / ".round-prompt-codex.txt"
             use_pf = cdx_pf if cdx_pf.exists() else prompt_file
             cmd = ["bash", str(SCRIPTS / "delegate-to-codex"), "--role", "reviewer", "--mode", "safe",
-                   "--last-message",
+                   "--shared", "--last-message",
                    "--prompt-file", str(use_pf)]
             env = os.environ
         elif agent == "gemini":

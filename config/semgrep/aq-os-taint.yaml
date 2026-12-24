@@ -87,6 +87,8 @@ rules:
       owasp: "A04:2021 - Insecure Design"
     patterns:
       - pattern-inside: |
+          try:
+              ...
           except Exception as $E:
               ...
       - pattern: 'return {"error": str($E)}'

@@ -93,7 +93,9 @@ class ClaudeDispatchPayloadSafetyTest(unittest.TestCase):
         task_id = self.run_background(binary, "--role", "review", "--model-tier", "flagship", "--prompt", prompt)
         row = self.completed_row(task_id, "done")
         argv = json.loads(argv_log.read_text(encoding="utf-8"))
-        self.assertEqual(argv[argv.index("-p") + 1], f"[ROLE: review]\n\n{prompt}")
+        prompt_arg = argv[argv.index("-p") + 1]
+        self.assertIn("HARNESS CONSTRAINTS (lean profile", prompt_arg)
+        self.assertTrue(prompt_arg.endswith(f"[ROLE: review]\n\n{prompt}"), prompt_arg)
         self.assertEqual(argv[argv.index("--model") + 1], "claude-fable-5-1")
         self.assertFalse(self.marker.exists())
         self.assertEqual(row["role"], "review")

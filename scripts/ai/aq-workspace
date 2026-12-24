@@ -75,13 +75,16 @@ Usage:
   aq-workspace repl               Open Coordinator & Steering REPL directly
   aq-workspace fleet              Open Sub-Agent Fleet Matrix monitor
   aq-workspace status             Show live AI stack & telemetry status
+  aq-workspace panel              Agents & models HUD (aq-agent-panel)
   aq-workspace tools              List declared tools & readiness via aq-capabilities
   aq-workspace plan               Show live program progress rollup via aq-pm-tracker
   aq-workspace factory [args]     Run SOTA 20-Layer Factory QA suite (aq-factory-qa)
   aq-workspace run [track]        Trigger durable factory run (software | game | security) via Temporal+NATS
   aq-workspace gamedev [args]     Verify Game-Dev Cell (Godot 4 headless, glslc SPIR-V, Vulkan ICD)
   aq-workspace fabric [sub]       Inspect or probe distributed GPU/builder fabric (hyperd <-> hptower)
+  aq-workspace defense [sub]      Active defense telemetry (SSH tarpit, canary vault, passive RDAP attribution)
   aq-workspace viame [sub]        Run sandboxed VIAME marine animal detection, tracking & measurement
+  aq-workspace kiro [sub]         Manage sandboxed KiroCrew persistent gateway (status|pull|start|stop|token|mcp-bridge)
   aq-workspace proof [args]       Run Layer 12 formal proof checkers (Z3 / Lean 4 / TLA+)
   aq-workspace warp [sync|open]   Sync factory.yaml workflows to Warp (or open warp-terminal)
   aq-workspace security [sub]     Run live security audits (kernel | net | arena | artex | all)
@@ -92,6 +95,8 @@ Usage:
   aq-workspace bench [args]       Run local model A/B benchmark (aq-model-ab-bench)
   aq-workspace review [args]      Mint sanctioned peer-review receipt (aq-review-mint)
   aq-workspace halt [args]        Emergency factory halt / lease revocation control (aq-halt)
+  aq-workspace oracle [args]      Run live behavioral probes on the running stack (aq-live-oracle; --json)
+  aq-workspace yield [args]       Measured per-lane/model pass rate, tokens and yield (aq-yield-report; --json)
   aq-workspace qa [phase]         Run aq-qa live integration suite (default: phase 74)
   aq-workspace compact [agent]    Read-only session size diagnostics
   aq-workspace reap               Reap detached/orphaned background agent daemons & monitors
@@ -152,6 +157,9 @@ case "${1:-}" in
     echo "aq-workspace antigravity is retired (no IDE lane); use: aq-workspace gemini" >&2
     exit 2
     ;;
+  panel|hud)
+    exec python3 "${SCRIPT_DIR}/aq-agent-panel" "${@:2}"
+    ;;
   status)
     exec python3 "${SCRIPT_DIR}/aq-cockpit-monitor" --once
     ;;
@@ -182,8 +190,14 @@ case "${1:-}" in
   fabric)
     exec "${SCRIPT_DIR}/aq-fabric" "${@:2}"
     ;;
+  defense|tarpit|canary)
+    exec "${SCRIPT_DIR}/aq-threat-attrib" "${@:2}"
+    ;;
   viame)
     exec "${SCRIPT_DIR}/aq-viame" "${@:2}"
+    ;;
+  kiro|kirocrew)
+    exec "${SCRIPT_DIR}/aq-kirocrew" "${@:2}"
     ;;
   proof|proofs)
     exec "${SCRIPT_DIR}/aq-proof-check" "${@:2}"
@@ -251,6 +265,12 @@ case "${1:-}" in
     ;;
   qa)
     exec env PYTHONPATH="${REPO_ROOT}/scripts/testing${PYTHONPATH:+:${PYTHONPATH}}" python3 -m harness_qa.main "${2:-74}" "${@:3}"
+    ;;
+  oracle|live-oracle)
+    exec python3 "${REPO_ROOT}/scripts/testing/aq-live-oracle" "${@:2}"
+    ;;
+  yield|yields)
+    exec python3 "${SCRIPT_DIR}/aq-yield-report" "${@:2}"
     ;;
   compact|autocompact)
     exec python3 "${SCRIPT_DIR}/aq-session-compact" "${@:2}"

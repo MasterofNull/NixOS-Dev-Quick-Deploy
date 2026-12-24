@@ -179,7 +179,7 @@ class ServiceManager:
         allowed_actions = {"start": "start", "stop": "stop", "restart": "restart"}
         if action not in allowed_actions:
             raise ValueError("Unsupported systemd action")
-        if not unit.endswith(".service") or len(unit) > 128 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]*", unit[:-8]):
+        if not unit.endswith(".service") or len(unit) > 128 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]*", unit[: -len(".service")]):
             raise ValueError("Invalid systemd unit name")
         for service_id in get_monitored_units(include_dashboard=True):
             approved_unit = self._to_unit(service_id)
