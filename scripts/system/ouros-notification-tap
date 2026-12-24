@@ -63,15 +63,9 @@ def is_benign_notification(source: str, msg: str) -> bool:
     return False
 
 
-def _ends_with_unescaped_quote(text: str) -> bool:
-    if not text.endswith('"'):
-        return False
-    backslashes = 0
-    idx = len(text) - 2
-    while idx >= 0 and text[idx] == "\\":
-        backslashes += 1
-        idx -= 1
-    return (backslashes % 2) == 0
+def _ends_with_quote(text: str) -> bool:
+    """dbus-monitor prints raw string contents without backslash escaping."""
+    return text.endswith('"')
 
 
 class NotifyStreamParser:
@@ -129,7 +123,7 @@ class NotifyStreamParser:
 
         # Never treat lines inside a quoted multiline string or nested array as a new D-Bus header.
         if self.active and self.in_string:
-            if _ends_with_unescaped_quote(line):
+            if _ends_with_quote(line):
                 self.str_buf.append(line[:-1])
                 self.top_strings.append("\n".join(self.str_buf))
                 self.str_buf = []
@@ -181,7 +175,7 @@ class NotifyStreamParser:
 
         if line.startswith('   string "'):
             rest = line[len('   string "') :]
-            if _ends_with_unescaped_quote(rest):
+            if _ends_with_quote(rest):
                 self.top_strings.append(rest[:-1])
             else:
                 self.in_string = True

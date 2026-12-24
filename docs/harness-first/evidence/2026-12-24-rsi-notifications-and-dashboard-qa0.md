@@ -1,29 +1,45 @@
-# Evidence: RSI HUD Notification Reload Noise Filter & Dashboard `aq-qa 0` Fixes
+# Harness-First Evidence: RSI HUD Notification Reload Noise Filter, Desktop Tap & Dashboard QA 0 Fixes
 
-- **Date:** 2026-12-24
-- **Branch:** `fix/rsi-notifications-and-dashboard-qa0`
-- **RSI Incidents:** `0722664d`, `a6fcb614`, dashboard-api `aq-qa 0` failures (`0.10.28`, `0.10.40`, `0.10.51`–`0.10.54`)
+## Objective
+Resolve live RSI incidents (`0722664d`, `a6fcb614`) and `command-center-dashboard-api` `aq-qa 0` failures (`0.10.28`, `0.10.40`, `0.10.51`–`0.10.54`) at their root causes:
+1. Filter harmless `nixos-rebuild switch` reload warnings (`dbus-broker-launch: Ignoring duplicate name` and `gnome-keyring-daemon: already registered`) in `scripts/system/ouros-quickshell-telemetry` while preserving all real alerts (`health-spider`, `sudo`, `systemd`, security).
+2. Raise notification history caps (`NOTIFICATIONS_MAX_ITEMS=250`, `NOTIFICATIONS_MAX_DISMISSED=500`) and add passive D-Bus eavesdropper `scripts/system/ouros-notification-tap` (`systemd.user.services.ouros-notification-tap`) so desktop `org.freedesktop.Notifications.Notify` popups persist to `~/.local/state/ouros/notifications-history.json` without claiming the bus name, serialized via `fcntl.flock` + `0600` atomic writes.
+3. Add `cryptography` to `dashboardPython` and `"/dev/shm"` to `ReadWritePaths` in `nix/modules/services/command-center-dashboard.nix`, and update `command-center-dashboard-api` AppArmor rules in `nix/modules/services/mcp-servers.nix` to `/dev/shm/ r,`, `owner /dev/shm/** rwk,`, and `owner /dev/shm/sem.* rwlk,` (granting `link(2)` for glibc `sem_open` without weakening `ProtectSystem` or `NoNewPrivileges`).
+4. Replace hardcoded `href="http://127.0.0.1:3000"` on `#obsEmbedOpenExternal` in `dashboard.html` with `href="#"` (dynamically set by `assets/dashboard.js`) so QA `0.10.40` (`test-dashboard-program-progress.py --static-only`) passes without weakening assertions.
 
-## Root Causes & Fixes
+## Workflow/Session IDs
+- Branch: `fix/rsi-notifications-and-dashboard-qa0`
+- PR: `#1028`
+- Author lane: `gemini`
+- Independent reviewer lane: `claude` (`claude-20261224-102139-pbl12f`, `claude-20261224-103203-earhes`, `claude-20261224-103329-0ghdf9`)
 
-1. **HUD Notification Reload Spam, Retention Cap & Desktop Popup Tap (`scripts/system/ouros-quickshell-telemetry`, `scripts/system/ouros-notification-tap`, `nix/modules/core/ouros-branding.nix`, `nix/home/base.nix`):**
-   - **Root cause:** (a) Every `nixos-rebuild switch` causes `dbus-broker-launch` to log 20+ harmless `"Ignoring duplicate name '...' in service file '/nix/store/..."` warnings and `gnome-keyring-daemon` to log `"asked to register item /org/freedesktop/secrets/..., but it's already registered"`, flooding the Quickshell HUD Notifications History; (b) `NOTIFICATIONS_MAX_ITEMS` was capped at `50` (`dismissed_ids` at `200`), allowing bursts to evict real alerts; (c) desktop popups sent over `org.freedesktop.Notifications.Notify` (e.g. `notify-send` and app toasts) were never persisted to `~/.local/state/ouros/notifications-history.json` because telemetry only scraped `aq-alerts` and `journalctl --user`.
-   - **Fix:** Added `_is_benign_journal_notification(source, msg)` with source-scoped regex patterns for those two reload warnings (preserving all real `dbus-broker-launch`/`gnome-keyring-daemon` errors and never filtering `health-spider`, `sudo`, `systemd`, or security alerts) in both `_collect_journal_notifications()` and `_load_notifications_state()`. Raised `NOTIFICATIONS_MAX_ITEMS` to `250` and `NOTIFICATIONS_MAX_DISMISSED` to `500`. Added passive D-Bus eavesdropper `scripts/system/ouros-notification-tap` (`dbus-monitor --session "eavesdrop=true,type='method_call',interface='org.freedesktop.Notifications',member='Notify'"`, never claiming `org.freedesktop.Notifications`), packaged it in `nix/modules/core/ouros-branding.nix`, and enabled `systemd.user.services.ouros-notification-tap` in `nix/home/base.nix`.
-   - **Test:** Added `scripts/testing/test-hud-notification-noise-filter.py` (covering noise filtering, 250/500 caps, and `dbus-monitor` `Notify` stream parsing into `notifications-history.json`) and registered it in `config/ci-checks.json`.
+## Delegation Decision
+- Implemented in isolated worktree `/tmp/wt-rsi-notifications-and-qa-fixes` branched from `origin/main` (Rules 17/18/20); independently reviewed by Claude (`delegate-to-claude --role review --model-tier balanced`) across initial and post-fix passes.
 
-2. **Dashboard `aq-qa 0` `ModuleNotFoundError: No module named 'cryptography'` (`0.10.51`–`0.10.54`) & `_multiprocessing.SemLock: PermissionError` (`0.10.28`):**
-   - **Root cause:** `dashboardPython` in `nix/modules/services/command-center-dashboard.nix` omitted `cryptography`, and `ProtectSystem = "strict"` without `"/dev/shm"` in `ReadWritePaths` combined with the narrow `/dev/shm/sem.* rwk,` AppArmor rule in `nix/modules/services/mcp-servers.nix` prevented glibc `sem_open` / Python `multiprocessing.SemLock` from creating temporary semaphore files in `/dev/shm/`.
-   - **Fix:** Added `cryptography` to `dashboardPython`, added `"/dev/shm"` to `ReadWritePaths`, and widened the AppArmor rule in `command-center-dashboard-api` to `/dev/shm/ rw,` + `/dev/shm/** rwk,` without weakening `ProtectSystem` or `NoNewPrivileges`.
+## Commands Executed
+- `python3 -m py_compile scripts/system/ouros-quickshell-telemetry scripts/system/ouros-notification-tap scripts/testing/test-hud-notification-noise-filter.py`
+- `python3 scripts/testing/test-hud-notification-noise-filter.py`
+- `python3 scripts/testing/test-dashboard-program-progress.py --static-only`
+- `bash scripts/governance/tier0.d/check-ci-test-coverage.sh`
+- `bash scripts/governance/tier0.d/check-activation-manifest.sh`
+- `bash scripts/governance/tier0.d/check-suspend-resume-contract.sh`
+- `scripts/testing/check-harness-first-static-gates.sh`
+- `nix fmt -- --fail-on-change`
+- `nix eval --raw "path:${PWD}#nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel.drvPath"`
 
-3. **QA `0.10.40` (`test-dashboard-program-progress.py --static-only`):**
-   - **Root cause:** `test_malformed_shallow_probe_fails_closed` passes, while `StaticContractTests.test_tracker_is_self_contained_except_same_origin_api` failed because `dashboard.html:5248` contained a hardcoded `href="http://127.0.0.1:3000"` on `#obsEmbedOpenExternal` (which `assets/dashboard.js` overwrites dynamically via `switchObsEmbeddedTarget()`).
-   - **Fix:** Changed `#obsEmbedOpenExternal` default attribute in `dashboard.html` to `href="#"` (matching `src="about:blank"` on `#obsEmbeddedFrame`), keeping all test assertions intact.
+## Validation Evidence
+- `test-hud-notification-noise-filter.py`: 12/12 OK — covers reload noise filtering, alert preservation (`health-spider`, `sudo`, `systemd`, `aq-active-defense`), 250/500 caps, idle-stream immediate persistence on top-level `int32`, multiline bodies containing `error:`/`signal`/`method call`, and trailing-backslash bodies.
+- `test-dashboard-program-progress.py --static-only`: 33/33 OK (including `test_tracker_is_self_contained_except_same_origin_api` and `test_malformed_shallow_probe_fails_closed`).
+- `check-ci-test-coverage.sh`: PASS (940 tests: 852 declared, 88 exempt).
+- `check-activation-manifest.sh` & `check-suspend-resume-contract.sh`: PASS with `ouros-notification-tap` registered.
+- `check-harness-first-static-gates.sh`: PASS.
+- `nix fmt -- --fail-on-change` & `nix eval` (`hyperd-ai-dev` toplevel drvPath): PASS.
 
-## Verification
+## Rollback Plan
+- `git revert` of the squash commit cleanly reverts the telemetry filter, removes `ouros-notification-tap` and its user unit/manifest entries, restores `command-center-dashboard.nix`, `mcp-servers.nix`, and `dashboard.html`, and removes the new unit test.
 
-- `python3 scripts/testing/test-hud-notification-noise-filter.py` — PASS
-- `python3 scripts/testing/test-dashboard-program-progress.py --static-only` — PASS
-- `python3 -m py_compile scripts/system/ouros-quickshell-telemetry scripts/testing/test-hud-notification-noise-filter.py` — PASS
-- `scripts/governance/tier0.d/check-ci-test-coverage.sh` — PASS
-- `nix fmt -- --fail-on-change` — PASS
-- `nix eval --raw "path:${PWD}#nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel.drvPath"` — PASS
+## Residual Risk
+- Low: `ouros-notification-tap` parses `dbus-monitor` text output; a multiline body line ending in a literal `"` can truncate the body (title and subsequent notifications remain intact). Live `notify-send` end-to-end verification and `command-center-dashboard-api` `aq-qa 0` live verification will run after the next `nixos-rebuild switch`.
+
+## Hint Feedback
+- `config/harness-first-policy.json` required evidence sections applied and verified via `scripts/testing/check-harness-first-static-gates.sh`.

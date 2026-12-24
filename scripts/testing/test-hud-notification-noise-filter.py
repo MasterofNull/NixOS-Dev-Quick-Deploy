@@ -281,6 +281,38 @@ class NotificationTapTests(unittest.TestCase):
         self.assertIn("error: connection refused", saved["items"][0]["body"])
         self.assertIn("signal SIGTERM received", saved["items"][0]["body"])
 
+    def test_trailing_backslash_body_does_not_swallow_next_notification(self) -> None:
+        stream = [
+            "method call time=1766590400.000 sender=:1.51 -> destination=org.freedesktop.Notifications serial=12 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify\n",
+            '   string "notify-send"\n',
+            "   uint32 0\n",
+            '   string ""\n',
+            '   string "FIRST"\n',
+            '   string "path C:\\"\n',
+            "   array [\n",
+            "   ]\n",
+            "   array [\n",
+            "   ]\n",
+            "   int32 -1\n",
+            "method call time=1766590401.000 sender=:1.52 -> destination=org.freedesktop.Notifications serial=13 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify\n",
+            '   string "notify-send"\n',
+            "   uint32 0\n",
+            '   string ""\n',
+            '   string "SECOND"\n',
+            '   string "after backslash"\n',
+            "   array [\n",
+            "   ]\n",
+            "   array [\n",
+            "   ]\n",
+            "   int32 -1\n",
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            state_file = Path(td) / "notifications-history.json"
+            count = self.tap.process_monitor_stream(stream, state_file=state_file)
+            self.assertEqual(count, 2)
+            saved = json.loads(state_file.read_text(encoding="utf-8"))
+        self.assertEqual([it["title"] for it in saved["items"]], ["SECOND", "FIRST"])
+
 
 if __name__ == "__main__":
     unittest.main()
