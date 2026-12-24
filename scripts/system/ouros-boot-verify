@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+"""ouros-boot-verify — Atomic A/B post-boot health verification for Ouros OS.
+
+Zero-overhead on normal boots: if `<state_dir>/pending.json` does not exist,
+exits 0 immediately without running probes or mutating state.
+
+When `pending.json` exists (written by `ouros-update --boot-verify`):
+  - Runs core health probes (dashboard, hybrid-coordinator, llama-cpp) or an
+    optional `ouros-vet` command override.
+  - On PASS: writes `<state_dir>/verified.json` (`status: "healthy"`), removes
+    `pending.json`, and exits 0.
+  - On FAIL: writes `<state_dir>/failed.json` (`status: "failed"`) with the
+    exact rollback generation command, emits a `high` alert to `aq-alerts`
+    (via `attention_queue.push`) and publishes a CloudEvents 1.0 alert onto
+    NATS `ouros.events.alert.high`, removes `pending.json`, and exits 1.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+DEFAULT_STATE_DIR = Path("/var/lib/ouros-boot-verify")
+DEFAULT_DASHBOARD_URL = "http://127.0.0.1:8889"
+DEFAULT_COORDINATOR_URL = "http://127.0.0.1:8003"
+DEFAULT_LLAMA_URL = "http://127.0.0.1:8080"
+DEFAULT_TIMEOUT_S = 5.0
+
+
+def _ensure_lib_on_path() -> None:
+    here = Path(__file__).resolve().parent
+    candidates = [
+        here / "lib",
+        here.parent / "ai" / "lib",
+        here.parents[1] / "scripts" / "ai" / "lib" if len(here.parents) > 1 else None,
+    ]
+    repo_root = os.environ.get("REPO_ROOT", "").strip()
+    if repo_root:
+        candidates.append(Path(repo_root) / "scripts" / "ai" / "lib")
+    for cand in candidates:
+        if cand is not None and cand.is_dir() and str(cand) not in sys.path:
+            sys.path.insert(0, str(cand))
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, sort_keys=False)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+def _http_probe(name: str, url: str, timeout: float) -> dict[str, Any]:
+    started = time.monotonic()
+    if not url.startswith(("http://", "https://")):
+        return {"name": name, "ok": False, "status_code": 0, "ms": 0, "detail": f"invalid url: {url}"}
+    req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")  # noqa: S310
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            body = resp.read(65536).decode("utf-8", "replace")
+            ms = int((time.monotonic() - started) * 1000)
+            ok = 200 <= resp.status < 300
+            detail = f"HTTP {resp.status}"
+            if ok and body.strip().startswith("{"):
+                with contextlib.suppress(ValueError):
+                    parsed = json.loads(body)
+                    if isinstance(parsed, dict) and "status" in parsed:
+                        st = str(parsed.get("status", "")).lower()
+                        if st in {"error", "unhealthy", "down", "failed"}:
+                            ok = False
+                        detail = f"HTTP {resp.status} status={st}"
+            return {"name": name, "ok": ok, "status_code": resp.status, "ms": ms, "detail": detail}
+    except urllib.error.HTTPError as exc:
+        ms = int((time.monotonic() - started) * 1000)
+        return {"name": name, "ok": False, "status_code": exc.code, "ms": ms, "detail": f"HTTP {exc.code}"}
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        ms = int((time.monotonic() - started) * 1000)
+        return {"name": name, "ok": False, "status_code": 0, "ms": ms, "detail": f"{type(exc).__name__}: {exc}"}
+
+
+def run_core_probes(
+    *,
+    dashboard_url: str,
+    coordinator_url: str,
+    llama_url: str,
+    timeout: float,
+    ouros_vet_bin: str | None = None,
+) -> list[dict[str, Any]]:
+    """Run core post-boot health probes (or delegate to `ouros-vet --skip-browser --json`)."""
+    if ouros_vet_bin:
+        started = time.monotonic()
+        try:
+            proc = subprocess.run(
+                [
+                    ouros_vet_bin,
+                    "--skip-browser",
+                    "--json",
+                    "--dashboard-url",
+                    dashboard_url,
+                    "--coordinator-url",
+                    coordinator_url,
+                    "--llama-url",
+                    llama_url,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=max(30.0, timeout * 6),
+                check=False,
+            )
+            ms = int((time.monotonic() - started) * 1000)
+            if proc.stdout.strip():
+                with contextlib.suppress(ValueError):
+                    data = json.loads(proc.stdout)
+                    if isinstance(data, dict) and isinstance(data.get("checks"), list):
+                        return [
+                            {
+                                "name": str(c.get("name", "ouros-vet")),
+                                "ok": bool(c.get("ok")),
+                                "status_code": 200 if c.get("ok") else 500,
+                                "ms": int(c.get("ms", 0)),
+                                "detail": str(c.get("detail", "")),
+                            }
+                            for c in data["checks"]
+                            if isinstance(c, dict)
+                        ]
+            return [
+                {
+                    "name": "ouros-vet",
+                    "ok": proc.returncode == 0,
+                    "status_code": 200 if proc.returncode == 0 else 500,
+                    "ms": ms,
+                    "detail": (proc.stderr.strip() or proc.stdout.strip() or f"rc={proc.returncode}")[:240],
+                }
+            ]
+        except (OSError, subprocess.SubprocessError) as exc:
+            ms = int((time.monotonic() - started) * 1000)
+            return [{"name": "ouros-vet", "ok": False, "status_code": 0, "ms": ms, "detail": str(exc)}]
+
+    targets = [
+        ("dashboard", f"{dashboard_url.rstrip('/')}/api/health"),
+        ("hybrid-coordinator", f"{coordinator_url.rstrip('/')}/health"),
+        ("llama-cpp", f"{llama_url.rstrip('/')}/health"),
+    ]
+    return [_http_probe(name, url, timeout) for name, url in targets]
+
+
+def _resolve_rollback_command(pending: dict[str, Any]) -> str:
+    explicit = str(pending.get("rollback_command") or "").strip()
+    if explicit:
+        return explicit
+    prev = str(pending.get("previous_system") or "").strip()
+    if prev:
+        return f"sudo {prev}/bin/switch-to-configuration switch"
+    return "sudo nixos-rebuild switch --rollback"
+
+
+def _emit_failure_alerts(
+    *,
+    failed_record: dict[str, Any],
+    attention_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Emit a `high` alert to `aq-alerts` (attention_queue) and NATS `ouros.events.alert.high`."""
+    _ensure_lib_on_path()
+    rollback_cmd = str(failed_record.get("rollback_command") or "sudo nixos-rebuild switch --rollback")
+    failed_names = ", ".join(failed_record.get("failed_checks") or ["unknown"])
+    title = "Boot verification failed — rollback advised"
+    detail = (
+        f"Post-boot verification failed on {failed_names}. "
+        f"Target={failed_record.get('target_system') or 'unknown'}; "
+        f"Previous={failed_record.get('previous_system') or 'unknown'}."
+    )
+
+    alert_id: str | None = None
+    aq_ok = False
+    aq_err: str | None = None
+    try:
+        if attention_dir is not None:
+            os.environ["ATTENTION_QUEUE_DIR"] = str(attention_dir)
+        import importlib
+
+        import attention_queue  # type: ignore[import-not-found]
+
+        if attention_dir is not None:
+            attention_queue = importlib.reload(attention_queue)
+        alert_id = attention_queue.push(
+            source="ouros-boot-verify",
+            severity="high",
+            autonomy_boundary="human_gate",
+            title=title,
+            detail=detail,
+            proposed_action=f"Roll back to previous generation: {rollback_cmd}",
+            payload={
+                "previous_system": failed_record.get("previous_system"),
+                "target_system": failed_record.get("target_system"),
+                "failed_checks": failed_record.get("failed_checks"),
+                "rollback_command": rollback_cmd,
+            },
+            dedup_key="ouros-boot-verify:boot-failed",
+            why="New NixOS boot generation failed core health verification after reboot.",
+            next_step="Run the rollback command to restore the previous known-good generation.",
+            command=rollback_cmd,
+        )
+        aq_ok = True
+    except Exception as exc:
+        aq_err = f"{type(exc).__name__}: {exc}"
+
+    nats_ok = False
+    try:
+        import nats_events  # type: ignore[import-not-found]
+
+        nats_ok = bool(
+            nats_events.publish_alert_event(
+                "high",
+                "raised",
+                {
+                    "title": title,
+                    "detail": detail,
+                    "rollback_command": rollback_cmd,
+                    "previous_system": failed_record.get("previous_system"),
+                    "target_system": failed_record.get("target_system"),
+                    "failed_checks": failed_record.get("failed_checks"),
+                    "alert_id": alert_id,
+                },
+                source="ouros-boot-verify",
+            )
+        )
+    except Exception:
+        nats_ok = False
+
+    return {
+        "attention_queue_ok": aq_ok,
+        "attention_alert_id": alert_id,
+        "attention_queue_error": aq_err,
+        "nats_published": nats_ok,
+        "nats_subject": "ouros.events.alert.high",
+    }
+
+
+def _read_status(state_dir: Path) -> dict[str, Any]:
+    for state_name, fname in (("pending", "pending.json"), ("failed", "failed.json"), ("healthy", "verified.json")):
+        fpath = state_dir / fname
+        if fpath.is_file():
+            try:
+                data = json.loads(fpath.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                data = {"error": str(exc)}
+            return {"state": state_name, "marker": str(fpath), "record": data}
+    return {"state": "idle", "marker": None, "record": None}
+
+
+def verify_boot(
+    *,
+    state_dir: Path,
+    dashboard_url: str = DEFAULT_DASHBOARD_URL,
+    coordinator_url: str = DEFAULT_COORDINATOR_URL,
+    llama_url: str = DEFAULT_LLAMA_URL,
+    timeout: float = DEFAULT_TIMEOUT_S,
+    ouros_vet_bin: str | None = None,
+    attention_dir: Path | None = None,
+) -> tuple[int, dict[str, Any]]:
+    pending_path = state_dir / "pending.json"
+    if not pending_path.is_file():
+        return 0, {"status": "noop", "detail": "no pending boot verification marker", "state_dir": str(state_dir)}
+
+    try:
+        pending = json.loads(pending_path.read_text(encoding="utf-8"))
+        if not isinstance(pending, dict):
+            raise ValueError("pending.json root must be a JSON object")
+    except (OSError, ValueError) as exc:
+        pending = {"parse_error": str(exc)}
+
+    booted_system = ""
+    with contextlib.suppress(OSError):
+        booted_system = os.path.realpath("/run/booted-system") if Path("/run/booted-system").exists() else ""
+
+    if "parse_error" in pending:
+        checks = [{"name": "pending-marker", "ok": False, "status_code": 0, "ms": 0, "detail": pending["parse_error"]}]
+    else:
+        checks = run_core_probes(
+            dashboard_url=dashboard_url,
+            coordinator_url=coordinator_url,
+            llama_url=llama_url,
+            timeout=timeout,
+            ouros_vet_bin=ouros_vet_bin,
+        )
+
+    failed_checks = [str(c["name"]) for c in checks if not c.get("ok")]
+    all_ok = len(checks) > 0 and not failed_checks
+    rollback_cmd = _resolve_rollback_command(pending)
+
+    if all_ok:
+        verified_record: dict[str, Any] = {
+            "schema_version": 1,
+            "status": "healthy",
+            "verified_at": _utc_now(),
+            "booted_system": booted_system,
+            "previous_system": pending.get("previous_system", ""),
+            "target_system": pending.get("target_system", ""),
+            "flake_target": pending.get("flake_target", ""),
+            "checks": checks,
+        }
+        _atomic_write_json(state_dir / "verified.json", verified_record)
+        with contextlib.suppress(OSError):
+            pending_path.unlink()
+        with contextlib.suppress(OSError):
+            (state_dir / "failed.json").unlink()
+        return 0, verified_record
+
+    failed_record: dict[str, Any] = {
+        "schema_version": 1,
+        "status": "failed",
+        "failed_at": _utc_now(),
+        "booted_system": booted_system,
+        "previous_system": pending.get("previous_system", ""),
+        "target_system": pending.get("target_system", ""),
+        "flake_target": pending.get("flake_target", ""),
+        "rollback_command": rollback_cmd,
+        "failed_checks": failed_checks,
+        "checks": checks,
+    }
+    alert_info = _emit_failure_alerts(failed_record=failed_record, attention_dir=attention_dir)
+    failed_record["alerts"] = alert_info
+    _atomic_write_json(state_dir / "failed.json", failed_record)
+    with contextlib.suppress(OSError):
+        pending_path.unlink()
+    return 1, failed_record
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="ouros-boot-verify",
+        description="Atomic A/B post-boot health verification for Ouros OS.",
+    )
+    parser.add_argument(
+        "--state-dir",
+        type=Path,
+        default=Path(os.environ.get("OUROS_BOOT_VERIFY_DIR", str(DEFAULT_STATE_DIR))),
+        help=f"Boot verification state directory (default: {DEFAULT_STATE_DIR})",
+    )
+    parser.add_argument(
+        "--dashboard-url",
+        default=os.environ.get("OUROS_DASHBOARD_URL", DEFAULT_DASHBOARD_URL),
+        help=f"Dashboard base URL (default: {DEFAULT_DASHBOARD_URL})",
+    )
+    parser.add_argument(
+        "--coordinator-url",
+        default=os.environ.get("OUROS_COORDINATOR_URL", DEFAULT_COORDINATOR_URL),
+        help=f"Hybrid coordinator base URL (default: {DEFAULT_COORDINATOR_URL})",
+    )
+    parser.add_argument(
+        "--llama-url",
+        default=os.environ.get("OUROS_LLAMA_URL", DEFAULT_LLAMA_URL),
+        help=f"llama-server base URL (default: {DEFAULT_LLAMA_URL})",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT_S,
+        help=f"Per-probe HTTP timeout in seconds (default: {DEFAULT_TIMEOUT_S})",
+    )
+    parser.add_argument(
+        "--ouros-vet-bin",
+        default=os.environ.get("OUROS_BOOT_VERIFY_VET_BIN", "").strip() or None,
+        help="Optional path to ouros-vet binary to delegate quick verification (--skip-browser --json).",
+    )
+    parser.add_argument(
+        "--attention-dir",
+        type=Path,
+        default=None,
+        help="Optional override for attention queue directory (testing).",
+    )
+    parser.add_argument("--status", action="store_true", help="Show current boot verification state without mutating.")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+    args = parser.parse_args(argv)
+
+    if args.status:
+        info = _read_status(args.state_dir)
+        if args.as_json:
+            print(json.dumps(info, indent=2))
+        else:
+            print(f"ouros-boot-verify state={info['state']} marker={info['marker'] or 'none'}")
+        return 0
+
+    rc, report = verify_boot(
+        state_dir=args.state_dir,
+        dashboard_url=args.dashboard_url,
+        coordinator_url=args.coordinator_url,
+        llama_url=args.llama_url,
+        timeout=args.timeout,
+        ouros_vet_bin=args.ouros_vet_bin,
+        attention_dir=args.attention_dir,
+    )
+    if args.as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        st = report.get("status", "unknown")
+        if st == "noop":
+            print("ouros-boot-verify: no pending boot verification marker (idle)")
+        elif st == "healthy":
+            print(f"ouros-boot-verify: PASS ({len(report.get('checks', []))} checks healthy)")
+        else:
+            print(
+                f"ouros-boot-verify: FAIL (failed={','.join(report.get('failed_checks', []))}) "
+                f"rollback={report.get('rollback_command', '')}"
+            )
+    return rc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

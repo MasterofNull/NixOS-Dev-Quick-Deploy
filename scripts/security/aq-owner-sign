@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""aq-owner-sign — Cryptographic FIDO2 / Ed25519 owner sign-off CLI.
+
+Uses upstream OpenSSH `ssh-keygen -Y sign` and `ssh-keygen -Y verify` (zero
+bespoke cryptography) supporting both hardware FIDO2/WebAuthn security keys
+(`sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`) and
+standard Ed25519 keys (`ssh-ed25519`).
+
+Subcommands:
+  sign    Sign a payload file with an owner SSH/FIDO2 key
+  verify  Fail-closed signature verification against an allowed_signers file
+  status  Report configured FIDO2 / Ed25519 owner signers
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+DEFAULT_NAMESPACE = "ouros-owner-approval"
+SUPPORTED_KEY_TYPES = frozenset(
+    {
+        "sk-ssh-ed25519@openssh.com",
+        "sk-ecdsa-sha2-nistp256@openssh.com",
+        "ssh-ed25519",
+    }
+)
+FIDO2_KEY_TYPES = frozenset(
+    {
+        "sk-ssh-ed25519@openssh.com",
+        "sk-ecdsa-sha2-nistp256@openssh.com",
+    }
+)
+
+
+def default_allowed_signers_path() -> Path:
+    env_path = os.environ.get("OUROS_ALLOWED_SIGNERS", "").strip()
+    if env_path:
+        return Path(env_path).expanduser()
+    xdg_cfg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg_cfg).expanduser() if xdg_cfg else (Path.home() / ".config")
+    return base / "ouros" / "allowed_signers"
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _detect_key_type(key_path: Path) -> str:
+    candidates = [key_path]
+    if not str(key_path).endswith(".pub"):
+        candidates.insert(0, Path(f"{key_path}.pub"))
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        with contextlib.suppress(OSError):
+            first = cand.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+            if first:
+                tok = first[0].strip().split()[0]
+                if tok in SUPPORTED_KEY_TYPES:
+                    return tok
+    return "unknown"
+
+
+def parse_allowed_signers(path: Path) -> list[dict[str, Any]]:
+    """Parse OpenSSH allowed_signers lines into structured signer records."""
+    if not path.is_file():
+        return []
+    signers: list[dict[str, Any]] = []
+    for lineno, raw in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        principals = [p.strip() for p in parts[0].split(",") if p.strip()]
+        # Optional options field (e.g., namespaces="...") may appear before key type
+        key_type = ""
+        for tok in parts[1:]:
+            if tok in SUPPORTED_KEY_TYPES or tok.startswith(("ssh-", "sk-ssh-", "sk-ecdsa-", "ecdsa-sha2-")):
+                key_type = tok
+                break
+        if not principals or not key_type:
+            continue
+        signers.append(
+            {
+                "line": lineno,
+                "principals": principals,
+                "key_type": key_type,
+                "hardware_fido2": key_type in FIDO2_KEY_TYPES,
+                "supported": key_type in SUPPORTED_KEY_TYPES,
+            }
+        )
+    return signers
+
+
+def sign_payload(
+    *,
+    payload_file: Path,
+    key_file: Path,
+    namespace: str = DEFAULT_NAMESPACE,
+    sig_file: Path | None = None,
+) -> dict[str, Any]:
+    if not shutil.which("ssh-keygen"):
+        raise FileNotFoundError("ssh-keygen not found on PATH")
+    if not payload_file.is_file():
+        raise FileNotFoundError(f"payload file not found: {payload_file}")
+    if payload_file.stat().st_size == 0:
+        raise ValueError(f"payload file is empty: {payload_file}")
+    if not key_file.is_file():
+        raise FileNotFoundError(f"key file not found: {key_file}")
+    ns = str(namespace or "").strip()
+    if not ns or any(ch.isspace() for ch in ns):
+        raise ValueError(f"invalid signing namespace: {namespace!r}")
+
+    target_sig = sig_file if sig_file is not None else Path(f"{payload_file}.sig")
+    with tempfile.TemporaryDirectory(prefix="aq-owner-sign-") as tmpdir:
+        tmp_payload = Path(tmpdir) / "payload"
+        shutil.copyfile(payload_file, tmp_payload)
+        proc = subprocess.run(
+            ["ssh-keygen", "-Y", "sign", "-f", str(key_file), "-n", ns, str(tmp_payload)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        generated_sig = Path(f"{tmp_payload}.sig")
+        if proc.returncode != 0 or not generated_sig.is_file():
+            err = (proc.stderr.strip() or proc.stdout.strip() or f"ssh-keygen exited {proc.returncode}")
+            raise RuntimeError(f"ssh-keygen -Y sign failed: {err}")
+        target_sig.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(generated_sig, target_sig)
+        os.chmod(target_sig, 0o644)
+
+    key_type = _detect_key_type(key_file)
+    return {
+        "ok": True,
+        "payload_file": str(payload_file),
+        "sig_file": str(target_sig),
+        "namespace": ns,
+        "payload_sha256": _sha256_file(payload_file),
+        "sig_sha256": _sha256_file(target_sig),
+        "signer_key_type": key_type,
+        "hardware_fido2": key_type in FIDO2_KEY_TYPES,
+    }
+
+
+def verify_payload(
+    *,
+    payload_file: Path,
+    sig_file: Path,
+    allowed_signers: Path,
+    namespace: str = DEFAULT_NAMESPACE,
+    identity: str | None = None,
+) -> dict[str, Any]:
+    """Fail-closed verification using `ssh-keygen -Y find-principals` + `-Y verify`."""
+    if not shutil.which("ssh-keygen"):
+        return {"ok": False, "error": "ssh-keygen not found on PATH"}
+    if not payload_file.is_file() or payload_file.stat().st_size == 0:
+        return {"ok": False, "error": f"payload file missing or empty: {payload_file}"}
+    if not sig_file.is_file() or sig_file.stat().st_size == 0:
+        return {"ok": False, "error": f"signature file missing or empty: {sig_file}"}
+    if not allowed_signers.is_file():
+        return {"ok": False, "error": f"allowed_signers file not found: {allowed_signers}"}
+    ns = str(namespace or "").strip()
+    if not ns or any(ch.isspace() for ch in ns):
+        return {"ok": False, "error": f"invalid signing namespace: {namespace!r}"}
+
+    signers = parse_allowed_signers(allowed_signers)
+    if not signers:
+        return {"ok": False, "error": f"no valid signers configured in {allowed_signers}"}
+
+    find_proc = subprocess.run(
+        ["ssh-keygen", "-Y", "find-principals", "-f", str(allowed_signers), "-s", str(sig_file)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if find_proc.returncode != 0:
+        err = find_proc.stderr.strip() or find_proc.stdout.strip() or "signer key not in allowed_signers"
+        return {"ok": False, "error": f"untrusted signer: {err}"}
+
+    matched_principals = [line.strip() for line in find_proc.stdout.splitlines() if line.strip()]
+    if not matched_principals:
+        return {"ok": False, "error": "no matching principal found in allowed_signers"}
+
+    if identity:
+        if identity not in matched_principals:
+            return {
+                "ok": False,
+                "error": f"requested identity {identity!r} does not match signature principals {matched_principals}",
+            }
+        principal = identity
+    else:
+        principal = matched_principals[0]
+
+    with payload_file.open("rb") as payload_fh:
+        verify_proc = subprocess.run(
+            [
+                "ssh-keygen",
+                "-Y",
+                "verify",
+                "-f",
+                str(allowed_signers),
+                "-I",
+                principal,
+                "-n",
+                ns,
+                "-s",
+                str(sig_file),
+            ],
+            stdin=payload_fh,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    if verify_proc.returncode != 0:
+        err_text = (verify_proc.stderr or verify_proc.stdout or b"").decode("utf-8", "replace").strip()
+        return {"ok": False, "error": f"signature verification failed: {err_text or f'rc={verify_proc.returncode}'}"}
+
+    key_type = "unknown"
+    for entry in signers:
+        if principal in entry["principals"]:
+            key_type = str(entry["key_type"])
+            break
+
+    return {
+        "ok": True,
+        "principal": principal,
+        "namespace": ns,
+        "payload_file": str(payload_file),
+        "sig_file": str(sig_file),
+        "allowed_signers": str(allowed_signers),
+        "payload_sha256": _sha256_file(payload_file),
+        "sig_sha256": _sha256_file(sig_file),
+        "signer_key_type": key_type,
+        "hardware_fido2": key_type in FIDO2_KEY_TYPES,
+    }
+
+
+def get_status(allowed_signers: Path) -> dict[str, Any]:
+    signers = parse_allowed_signers(allowed_signers)
+    fido2_count = sum(1 for s in signers if s["hardware_fido2"])
+    ed25519_count = sum(1 for s in signers if s["key_type"] == "ssh-ed25519")
+    return {
+        "configured": len(signers) > 0,
+        "ssh_keygen_available": bool(shutil.which("ssh-keygen")),
+        "allowed_signers_path": str(allowed_signers),
+        "allowed_signers_exists": allowed_signers.is_file(),
+        "signer_count": len(signers),
+        "fido2_signer_count": fido2_count,
+        "ed25519_signer_count": ed25519_count,
+        "signers": signers,
+    }
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-owner-sign",
+        description="Cryptographic FIDO2 / Ed25519 owner sign-off via OpenSSH ssh-keygen -Y.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_sign = sub.add_parser("sign", help="Sign a payload file with an owner SSH/FIDO2 key.")
+    p_sign.add_argument("--payload-file", required=True, type=Path, help="Path to payload file to sign.")
+    p_sign.add_argument("--key", required=True, type=Path, help="Path to private key (or FIDO2 key handle).")
+    p_sign.add_argument("--namespace", default=DEFAULT_NAMESPACE, help=f"Signing namespace (default: {DEFAULT_NAMESPACE}).")
+    p_sign.add_argument("--sig-file", type=Path, default=None, help="Output signature path (default: <payload-file>.sig).")
+    p_sign.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_verify = sub.add_parser("verify", help="Verify a detached signature fail-closed against allowed_signers.")
+    p_verify.add_argument("--payload-file", required=True, type=Path, help="Path to signed payload file.")
+    p_verify.add_argument("--sig-file", required=True, type=Path, help="Path to detached .sig file.")
+    p_verify.add_argument(
+        "--allowed-signers",
+        type=Path,
+        default=default_allowed_signers_path(),
+        help="Path to OpenSSH allowed_signers file (default: ~/.config/ouros/allowed_signers).",
+    )
+    p_verify.add_argument("--namespace", default=DEFAULT_NAMESPACE, help=f"Signing namespace (default: {DEFAULT_NAMESPACE}).")
+    p_verify.add_argument("--identity", default=None, help="Optional required signer principal/identity.")
+    p_verify.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_status = sub.add_parser("status", help="Report configured FIDO2 / Ed25519 owner signers.")
+    p_status.add_argument(
+        "--allowed-signers",
+        type=Path,
+        default=default_allowed_signers_path(),
+        help="Path to OpenSSH allowed_signers file (default: ~/.config/ouros/allowed_signers).",
+    )
+    p_status.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "sign":
+        try:
+            res = sign_payload(
+                payload_file=args.payload_file,
+                key_file=args.key,
+                namespace=args.namespace,
+                sig_file=args.sig_file,
+            )
+        except Exception as exc:
+            if args.as_json:
+                print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            else:
+                print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(
+                f"Signed {res['payload_file']} -> {res['sig_file']} "
+                f"(key_type={res['signer_key_type']} sig_sha256={res['sig_sha256'][:16]}...)"
+            )
+        return 0
+
+    if args.command == "verify":
+        res = verify_payload(
+            payload_file=args.payload_file,
+            sig_file=args.sig_file,
+            allowed_signers=args.allowed_signers,
+            namespace=args.namespace,
+            identity=args.identity,
+        )
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+        elif res["ok"]:
+            print(
+                f"VERIFIED principal={res['principal']} key_type={res['signer_key_type']} "
+                f"fido2={res['hardware_fido2']} sig_sha256={res['sig_sha256'][:16]}..."
+            )
+        else:
+            print(f"VERIFY FAILED: {res['error']}", file=sys.stderr)
+        return 0 if res["ok"] else 1
+
+    if args.command == "status":
+        res = get_status(args.allowed_signers)
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            state = "configured" if res["configured"] else "unconfigured"
+            print(
+                f"aq-owner-sign: {state} ({res['signer_count']} signer(s): "
+                f"{res['fido2_signer_count']} FIDO2, {res['ed25519_signer_count']} Ed25519) "
+                f"path={res['allowed_signers_path']}"
+            )
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

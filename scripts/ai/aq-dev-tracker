@@ -68,6 +68,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_accept.add_argument("item", help="Item ID inside tracker.json.")
     p_accept.add_argument("--by", required=True, help="Accepting actor (must be an authorized owner, e.g. hyperd).")
     p_accept.add_argument("--note", default="", help="Optional acceptance note.")
+    p_accept.add_argument("--sig-file", default=None, help="Optional detached OpenSSH/FIDO2 .sig file from aq-owner-sign.")
+    p_accept.add_argument("--payload-file", default=None, help="Optional signed payload file (defaults to plan tracker.json).")
+    p_accept.add_argument("--allowed-signers", default=None, help="Optional allowed_signers file override.")
+    p_accept.add_argument("--sig-namespace", default="ouros-owner-approval", help="Signing namespace (default: ouros-owner-approval).")
     p_accept.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
 
     p_archive = sub.add_parser("archive", help="Archive a plan via OpenSpec lifecycle (never deletes).")
@@ -139,6 +143,10 @@ def main(argv: list[str] | None = None) -> int:
                 owner=args.by,
                 note=args.note,
                 door="terminal",
+                sig_file=args.sig_file,
+                payload_file=args.payload_file,
+                allowed_signers=args.allowed_signers,
+                sig_namespace=args.sig_namespace,
                 repo_root=repo_root,
                 cache_db_path=cache_db,
             )
