@@ -81,7 +81,7 @@ class WorktreeGcTest(unittest.TestCase):
         old_env = {"GIT_AUTHOR_DATE": old_date, "GIT_COMMITTER_DATE": old_date}
 
         (self.repo / "README.md").write_text("base\n", encoding="utf-8")
-        (self.repo / ".gitignore").write_text(".env\n.pytest_cache/\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text(".env\n.pytest_cache/\n__pycache__/\n", encoding="utf-8")
         _git(self.repo, "add", "README.md", ".gitignore")
         _git(self.repo, "commit", "-m", "init", env=old_env)
         _git(self.repo, "push", "-u", "origin", "main")
@@ -141,11 +141,13 @@ class WorktreeGcTest(unittest.TestCase):
         (self.wt_ignored_env / ".env").write_text("SECRET=keep\n", encoding="utf-8")
         _set_old_mtime(self.wt_ignored_env, age_days=15)
 
-        # 9. Clean, old, merged worktree with ONLY allowlisted .pytest_cache -> MUST be removed
+        # 9. Clean, old, merged worktree with ONLY allowlisted cache dirs (root + nested) -> MUST be removed
         self.wt_clean_cache = self.tmpdir / "wt-clean-cache"
         _git(self.repo, "worktree", "add", "-b", "feat/clean-cache", str(self.wt_clean_cache), "main")
         (self.wt_clean_cache / ".pytest_cache").mkdir()
         (self.wt_clean_cache / ".pytest_cache" / "v").write_text("ok\n", encoding="utf-8")
+        (self.wt_clean_cache / "lib" / "__pycache__").mkdir(parents=True)
+        (self.wt_clean_cache / "lib" / "__pycache__" / "m.pyc").write_bytes(b"pyc")
         _set_old_mtime(self.wt_clean_cache, age_days=15)
 
         # 10. Reused branch name with NEW unmerged commit (stub gh returns older headRefOid) -> MUST NEVER be removed
@@ -428,6 +430,10 @@ class OncalldRetentionTest(unittest.TestCase):
         self.assertTrue(fb_res.get("skipped"))
         self.assertEqual(fb_res.get("reason"), "storage_fallback_memory")
         self.assertTrue(protected_wt.exists(), "Fallback mode must never prune worktrees")
+
+        # 3. Declarative guard: oncalld.nix tmpfiles rule on worktreesDir must NOT carry an age field.
+        oncalld_nix = (REPO_ROOT / "nix" / "modules" / "services" / "oncalld.nix").read_text(encoding="utf-8")
+        self.assertIn("\"d '${cfg.worktreesDir}' 0750 hyperd users - -\"", oncalld_nix)
 
 
 if __name__ == "__main__":

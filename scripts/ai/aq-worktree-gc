@@ -39,12 +39,12 @@ from typing import Any
 
 PROTECTED_BRANCHES = frozenset({"main", "master", "live-test-all"})
 _SYSTEM_TMP_ROOT = Path(os.sep, "tmp").resolve()
-IGNORED_CACHE_PREFIXES = (
-    ".pytest_cache/",
-    "__pycache__/",
-    ".ruff_cache/",
-    ".mypy_cache/",
-)
+IGNORED_CACHE_DIRS = frozenset({
+    ".pytest_cache",
+    "__pycache__",
+    ".ruff_cache",
+    ".mypy_cache",
+})
 
 
 @dataclass
@@ -242,7 +242,8 @@ def _worktree_dirty_reason(wt_path: Path) -> str | None:
             continue
         if line.startswith("!! "):
             rel = line[3:].strip()
-            if not any(rel == p.rstrip("/") or rel.startswith(p) for p in IGNORED_CACHE_PREFIXES):
+            parts = Path(rel).parts
+            if not any(part in IGNORED_CACHE_DIRS for part in parts):
                 has_ignored = True
         else:
             return "dirty"
