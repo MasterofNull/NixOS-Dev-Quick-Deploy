@@ -9930,3 +9930,10 @@ File: scripts/ai/lib/worktree-isolation.sh; scripts/automation/prsi-orchestrator
   Severity: high
   Action: Use models--owner--repo with find -L and cp -L in check_hf_cache/copy_from_hf_cache, and download to disk-backed /var/tmp instead of RAM-capped /tmp tmpfs
   File: nixos-quick-deploy.sh
+
+## [OPEN] AUTO-REMEDIATE-QA-SANDBOX — aq-qa 0.10.44 cannot pass inside ai-auto-remediate.service (2026-12-23)
+- Root cause (fixed in this slice, needs rebuild): the unit `path` had bare python3 (no cryptography) and no bwrap/git.
+- Root cause (open): the unit's RestrictNamespaces=yes, ProtectKernelTunables=yes and RestrictAddressFamilies each independently give `denied:confinement-unavailable`; ProtectControlGroups=yes gives `quarantined:tree-not-proven-absent` (emulated with systemd-run --user).
+- Also unexplained: earlier health-monitor failures of 0.10.44; its sandbox passes under emulation. The check detail now names the failing assertion.
+- Severity: Medium (recurring false FAIL). Action: owner decides between relaxing that unit's hardening and removing the nested phase-0 run from auto-remediate.
+- File: nix/modules/services/mcp-servers.nix ~2196

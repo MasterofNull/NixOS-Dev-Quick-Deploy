@@ -14,6 +14,9 @@
 #   --role ROLE        Role: plan|implement|review|research  [default: implement]
 #   --model-tier TIER  Resolve Anthropic tier via config/model-coordinator.json
 #                      flagship|flagship_fallback|balanced|fast|creative
+#   --context-profile P Injected context: auto|full|lean [default: auto = lean for
+#                      review and short briefs; saves ~2.7K tokens/call]
+#   --print-prompt     Print constructed prompt and exit (zero API tokens)
 #   --wait             Block until task completes (default: background)
 #   --force-budget     Bypass the daily dispatch cap and parallel-slot limit once
 #   --budget-check-only  Check cap + slot availability for --role, then exit (0 ok, 3 refused)
@@ -440,8 +443,37 @@ PYEOF
     cat "$output_file"
 }
 
+resolve_context_profile() {
+    local requested="${1:-auto}" role="${2:-implement}" prompt="${3:-}"
+    case "$requested" in
+        full|lean) echo "$requested"; return 0 ;;
+    esac
+    local threshold="${DELEGATE_CLAUDE_LEAN_PROMPT_CHARS:-1800}"
+    if [[ "$role" == *review* || "${#prompt}" -lt "$threshold" ]]; then
+        echo lean
+    else
+        echo full
+    fi
+}
+
+build_claude_prompt() {
+    local profile="$1" role="$2" findings_block="$3" prompt="$4"
+    local header=""
+    if [[ "$profile" == "lean" ]]; then
+        header="=== HARNESS CONSTRAINTS (lean profile; zero-token cache & lean-ctx active) ===
+1. SCOPE LOCK: edit only stated surfaces; no unsolicited refactors/cleanups.
+2. TOKEN EFFICIENCY: use lean-ctx (ctx_read/ctx_search/ctx_shell) & AIDB/MemoryBroker (:8003) before raw full-file reads.
+3. NO DELETE: archive instead of rm/rmdir. Never skip git hooks. Report exact commands + outputs."
+    else
+        header="$(harness_grounding claude 2>/dev/null || true)"
+    fi
+    printf '%s[ROLE: %s]\n\n%s%s' "${header:+$header
+
+}" "$role" "$findings_block" "$prompt"
+}
+
 cmd_delegate() {
-    local prompt="$1" wait_mode="${2:-false}" role="${3:-implement}" model_tier="${4:-}" force_budget="${5:-false}"
+    local prompt="$1" wait_mode="${2:-false}" role="${3:-implement}" model_tier="${4:-}" force_budget="${5:-false}" context_profile="${6:-auto}"
 
     require_claude
     ensure_dirs
@@ -452,10 +484,11 @@ cmd_delegate() {
     local output_file="$OUTPUTS_DIR/${id}.log"
     local rel_output=".agents/delegation/outputs/${id}.log"
 
-    # Prepend the canonical harness grounding SSOT (config/local-agent-grounding.md)
-    # so a headless Claude delegation gets the same facts even outside the repo's
-    # CLAUDE.md scope, then the role tag.
-    local grounding; grounding="$(harness_grounding claude 2>/dev/null || true)"
+    # Rule 17: default implement/rsi dispatches to balanced tier (claude-sonnet-5-6)
+    # when --model-tier is omitted so implementers never inherit an unresolved flagship default.
+    if [[ -z "$model_tier" && ( "$role" == "implement" || "$role" == "rsi" ) && -f "$REPO_ROOT/config/model-coordinator.json" ]]; then
+        model_tier="balanced"
+    fi
     local resolved_model=""
     if [[ -n "$model_tier" ]]; then
         resolved_model="$(resolve_model_tier "$model_tier")" || die "Unable to resolve Claude model tier '$model_tier'"
@@ -473,15 +506,12 @@ scripts/ai/aq-ledger finding --id ${id} --kind <root_cause|fix|test|fact> --fact
 "
     fi
 
-    # Phase 33.5: prepend role tag so Claude knows its specialization
-    local full_prompt="${grounding:+$grounding
-
-}[ROLE: ${role}]
-
-${findings_block}${prompt}"
+    local eff_profile; eff_profile="$(resolve_context_profile "$context_profile" "$role" "$prompt")"
+    local full_prompt; full_prompt="$(build_claude_prompt "$eff_profile" "$role" "$findings_block" "$prompt"; printf x)"; full_prompt="${full_prompt%x}"
 
     info "Delegating task: $id"
     info "Role:            $role"
+    info "Context profile: $eff_profile (wrapper-injected $(( ${#full_prompt} - ${#prompt} )) bytes, ~$(( (${#full_prompt} - ${#prompt}) / 4 )) tokens)"
     if [[ -n "$resolved_model" ]]; then
         info "Model tier:      $model_tier -> $resolved_model"
     else
@@ -604,6 +634,8 @@ PROMPT=""
 PROMPT_FILE=""
 ROLE="implement"
 MODEL_TIER=""
+CONTEXT_PROFILE="auto"
+PRINT_PROMPT=false
 WAIT=false
 FORCE_BUDGET=false
 SUBCMD=""
@@ -615,6 +647,8 @@ while [[ $# -gt 0 ]]; do
         --prompt-file) PROMPT_FILE="$2"; shift 2 ;;
         --role)        ROLE="$2";        shift 2 ;;
         --model-tier)  MODEL_TIER="$2";  shift 2 ;;
+        --context-profile) CONTEXT_PROFILE="$2"; shift 2 ;;
+        --print-prompt) PRINT_PROMPT=true; shift ;;
         --wait)        WAIT=true;        shift   ;;
         --force-budget) FORCE_BUDGET=true; shift  ;;
         --budget-check-only) SUBCMD="budget"; shift ;;
@@ -636,6 +670,11 @@ case "$MODEL_TIER" in
     *) die "Invalid --model-tier '$MODEL_TIER'. Valid: flagship | flagship_fallback | balanced | fast | creative" ;;
 esac
 
+case "$CONTEXT_PROFILE" in
+    auto|full|lean) ;;
+    *) die "Invalid --context-profile '$CONTEXT_PROFILE'. Valid: auto | full | lean" ;;
+esac
+
 case "${SUBCMD:-}" in
     list)   ensure_dirs; cmd_list ;;
     status) ensure_dirs; cmd_status "$SUBCMD_ARG" ;;
@@ -648,6 +687,22 @@ case "${SUBCMD:-}" in
             PROMPT="$(cat "$PROMPT_FILE")"
         fi
         [[ -n "$PROMPT" ]] || die "Provide --prompt TEXT or --prompt-file FILE (or --help)"
-        cmd_delegate "$PROMPT" "$WAIT" "$ROLE" "$MODEL_TIER" "$FORCE_BUDGET"
+        # Zero-token pre-flight brief linter (parity with delegate-to-codex; opt-out AQ_BRIEF_LINT=0 or DELEGATE_BRIEF_LINT=0)
+        if [[ "${AQ_BRIEF_LINT:-${DELEGATE_BRIEF_LINT:-1}}" != "0" && -f "${SCRIPT_DIR}/lib/brief_lint.py" ]]; then
+            _lint_mode="full-auto"
+            case "$ROLE" in
+                *review*|plan|research) _lint_mode="plan" ;;
+            esac
+            printf '%s' "$PROMPT" | python3 "${SCRIPT_DIR}/lib/brief_lint.py" --mode "$_lint_mode" \
+                --repo-root "${AQ_DELEGATE_CWD:-$REPO_ROOT}" || exit 2
+        fi
+        if [[ "$PRINT_PROMPT" == "true" ]]; then
+            _pp="$(resolve_context_profile "$CONTEXT_PROFILE" "$ROLE" "$PROMPT")"
+            _fp="$(build_claude_prompt "$_pp" "$ROLE" "" "$PROMPT"; printf x)"; _fp="${_fp%x}"
+            printf '%s\n' "$_fp"
+            printf 'profile=%s injected_bytes=%d est_tokens=%d\n' "$_pp" "$(( ${#_fp} - ${#PROMPT} ))" "$(( (${#_fp} - ${#PROMPT}) / 4 ))" >&2
+            exit 0
+        fi
+        cmd_delegate "$PROMPT" "$WAIT" "$ROLE" "$MODEL_TIER" "$FORCE_BUDGET" "$CONTEXT_PROFILE"
         ;;
 esac
