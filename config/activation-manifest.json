@@ -463,6 +463,53 @@
           "ref": "aq-threat-attrib"
         }
       ]
+    },
+    {
+      "feature": "Ouros passive D-Bus desktop notification history tap (ouros-notification-tap)",
+      "entrypoint": "scripts/system/ouros-notification-tap",
+      "live_caller": "nix/home/base.nix",
+      "enable": null,
+      "health_signal": "scripts/system/ouros-notification-tap:process_monitor_stream",
+      "state": "on: systemd.user.services.ouros-notification-tap runs passively alongside graphical-session.target, eavesdropping on org.freedesktop.Notifications.Notify via dbus-monitor without claiming the bus name and persisting alerts to ~/.local/state/ouros/notifications-history.json for ouros-quickshell-telemetry.",
+      "observed_by": "systemctl --user status ouros-notification-tap; scripts/testing/test-hud-notification-noise-filter.py",
+      "consumers": [
+        {
+          "path": "nix/home/base.nix",
+          "kind": "unit",
+          "ref": "ouros-notification-tap"
+        },
+        {
+          "path": "scripts/system/ouros-quickshell-telemetry",
+          "kind": "caller",
+          "ref": "notifications-history.json"
+        }
+      ]
+    },
+    {
+      "feature": "Safe git worktree & merged branch garbage collector (aq-worktree-gc / ai-worktree-gc.timer)",
+      "entrypoint": "scripts/ai/aq-worktree-gc",
+      "live_caller": "nix/modules/roles/ai-stack.nix",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-worktree-gc:run_worktree_gc",
+      "state": "live: packaged in ouros-branding.nix and scheduled weekly at idle priority via ai-worktree-gc.timer.",
+      "observed_by": "systemctl status ai-worktree-gc.timer; aq-worktree-gc --dry-run --json",
+      "consumers": [
+        {
+          "path": "nix/modules/roles/ai-stack.nix",
+          "kind": "timer",
+          "ref": "ai-worktree-gc"
+        },
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-worktree-gc"
+        },
+        {
+          "path": "scripts/testing/test-sprawl-hygiene.py",
+          "kind": "test-only",
+          "ref": "aq-worktree-gc"
+        }
+      ]
     }
   ]
 }

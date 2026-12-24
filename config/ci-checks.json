@@ -897,9 +897,12 @@
         "scripts/testing/test-agent-status-reporting.py",
         "scripts/testing/test-agent-surface-parity.py",
         "scripts/testing/test-agent-unbacked-write-guard.py",
+        "scripts/ai/aq-worktree-gc",
+        "scripts/ai/lib/oncalld_engine.py",
         "scripts/testing/test-agent-budget-phase.py",
         "scripts/testing/test-agent-work-durability.py",
-        "scripts/testing/test-agentic-routing-plan.py"
+        "scripts/testing/test-agentic-routing-plan.py",
+        "scripts/testing/test-sprawl-hygiene.py"
       ],
       "needs": [
         "python3",
@@ -941,7 +944,8 @@
         "scripts/testing/test-agent-surface-parity.py",
         "scripts/testing/test-agent-unbacked-write-guard.py",
         "scripts/testing/test-agent-work-durability.py",
-        "scripts/testing/test-agentic-routing-plan.py"
+        "scripts/testing/test-agentic-routing-plan.py",
+        "scripts/testing/test-sprawl-hygiene.py"
       ]
     },
     {
@@ -1717,6 +1721,7 @@
         "scripts/testing/test-active-wiring-contract.py",
         "scripts/testing/test-alert-to-drop.py",
         "scripts/testing/test-anti-pattern-guards.py",
+        "scripts/testing/test-hud-notification-noise-filter.py",
         "scripts/testing/test-opa-policy.py",
         "scripts/testing/test-athena-patterns.py",
         "scripts/testing/test-bitemporal-memory.py",
@@ -1762,6 +1767,7 @@
         "scripts/testing/test-analysis-only-stagnation-mode.py",
         "scripts/testing/test-anti-fabrication-lint.py",
         "scripts/testing/test-anti-pattern-guards.py",
+        "scripts/testing/test-hud-notification-noise-filter.py",
         "scripts/testing/test-opa-policy.py",
         "scripts/testing/test-api-auth-hardening-smoke.py",
         "scripts/testing/test-api-client-gen.py",

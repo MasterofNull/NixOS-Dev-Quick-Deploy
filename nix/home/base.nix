@@ -48,6 +48,11 @@ let
     substituteInPlace $out/bin/ouros-quickshell-telemetry \
       --replace-fail "#!/usr/bin/env python3" "#!${pkgs.python3}/bin/python3"
   '';
+  ourosNotificationTap = pkgs.runCommand "ouros-notification-tap" {} ''
+    install -Dm755 ${../../scripts/system/ouros-notification-tap} $out/bin/ouros-notification-tap
+    substituteInPlace $out/bin/ouros-notification-tap \
+      --replace-fail "#!/usr/bin/env python3" "#!${pkgs.python3}/bin/python3"
+  '';
   aqTopbarTrayTypelibPath = lib.makeSearchPath "lib/girepository-1.0" [
     pkgs.gtk3.out
     pkgs.libayatana-appindicator.out
@@ -257,10 +262,11 @@ let
   # Continue CLI — declarative npm packaging
   continueCli = pkgs.callPackage ../pkgs/continue-cli.nix {};
 
+  continueVersion = "1.3.38";
   continueMutableVsix = pkgs.fetchurl {
-    url = "https://open-vsx.org/api/Continue/continue/${vscodeLinuxTarget}/1.3.38/file/Continue.continue-1.3.38@${vscodeLinuxTarget}.vsix";
+    url = "https://open-vsx.org/api/Continue/continue/${vscodeLinuxTarget}/${continueVersion}/file/Continue.continue-${continueVersion}@${vscodeLinuxTarget}.vsix";
     sha256 = continueVsixHashByTarget.${vscodeLinuxTarget};
-    name = "Continue.continue-1.3.38-${vscodeLinuxTarget}.vsix";
+    name = "Continue.continue-${continueVersion}-${vscodeLinuxTarget}.vsix";
   };
 
   cyberpunkThemeArchive =
@@ -416,13 +422,10 @@ let
       "ozone-platform" = "x11";
     });
   vscodeMutableRuntimeExtensions = [
-    # Qwen updates its writable runtime tree in-place. Keep it mutable so we
-    # do not pin a stale immutable version that recreates .obsolete markers.
+    # Qwen updates its writable runtime tree in-place and is not in nixpkgs.
+    # Keep it opt-in (AQ_VSCODIUM_INSTALL_MARKETPLACE=1) so home-manager switch
+    # never blocks or times out on network marketplace installs.
     "qwenlm.qwen-code-vscode-ide-companion"
-    "ms-python.debugpy"
-    "ms-toolsai.jupyter"
-    "ms-toolsai.jupyter-keymap"
-    "ms-toolsai.jupyter-renderers"
   ];
 
   # Guard helper — silently skips an extension when its scope or name is
@@ -3118,6 +3121,21 @@ in {
     Install.WantedBy = ["graphical-session.target"];
   };
 
+  systemd.user.services.ouros-notification-tap = {
+    Unit = {
+      Description = "Ouros Passive D-Bus Desktop Notification History Tap";
+      After = ["graphical-session.target"];
+      PartOf = ["graphical-session.target"];
+    };
+    Service = {
+      Environment = ["DBUS_MONITOR_BIN=${pkgs.dbus}/bin/dbus-monitor"];
+      ExecStart = "${ourosNotificationTap}/bin/ouros-notification-tap";
+      Restart = "on-failure";
+      RestartSec = 3;
+    };
+    Install.WantedBy = ["graphical-session.target"];
+  };
+
   systemd.user.services.ouros-waybar = {
     Unit = {
       Description = "Ouros Omarchy-Parity Waybar Top HUD (fallback via ouros-hud-switch waybar)";
@@ -3651,6 +3669,10 @@ in {
         ++ vsExt "ms-python" "python" # Python language support
         ++ vsExt "ms-python" "black-formatter" # Python formatter
         ++ vsExt "ms-python" "vscode-pylance" # Python language server (bundles Pyright internally)
+        ++ vsExt "ms-python" "debugpy" # Python debugger (declarative)
+        ++ vsExt "ms-toolsai" "jupyter" # Jupyter notebooks (declarative)
+        ++ vsExt "ms-toolsai" "jupyter-keymap" # Jupyter keymaps (declarative)
+        ++ vsExt "ms-toolsai" "jupyter-renderers" # Jupyter renderers (declarative)
         # Bare ms-pyright.pyright removed — Pylance already includes Pyright's
         # type checker; running both causes duplicate diagnostics and conflicts.
         # ── Go ─────────────────────────────────────────────────────────────
@@ -4034,21 +4056,29 @@ in {
           # Clear stale Continue quarantine markers from earlier immutable installs.
           rm -rf "$ext_root"/continue.continue-*.disabled 2>/dev/null || true
           # Continue mutates files under its own extension dir; install a pinned
-          # writable VSIX copy instead of immutable Nix-store linkage.
-          echo "[vscodium] Installing Continue extension..."
-          if (set -o pipefail; env -u NIXOS_OZONE_WL ${pkgs.coreutils}/bin/timeout 120 "$_codium" --install-extension ${continueMutableVsix} --force 2>&1 | tail -3); then
-            echo "[vscodium] Continue extension installed"
-          else
-            echo "[vscodium] Skipped continue.continue (timeout or failure); install later: codium --install-extension continue.continue --force" >&2
-          fi
-          for ext_id in ${lib.concatStringsSep " " vscodeMutableRuntimeExtensions}; do
-            alias_path="$ext_root/$ext_id"
-            if [ -L "$alias_path" ]; then
-              rm -f "$alias_path"
+          # writable VSIX copy from the local Nix store only when missing (or forced).
+          if [[ "''${AQ_VSCODIUM_FORCE_CONTINUE:-0}" == "1" ]] || ! compgen -G "$ext_root/continue.continue-${continueVersion}*" >/dev/null 2>&1; then
+            echo "[vscodium] Installing Continue extension from pinned store VSIX..."
+            if (set -o pipefail; env -u NIXOS_OZONE_WL ${pkgs.coreutils}/bin/timeout 60 "$_codium" --install-extension ${continueMutableVsix} --force 2>&1 | tail -3); then
+              echo "[vscodium] Continue extension installed"
+            else
+              echo "[vscodium] Skipped continue.continue (timeout or failure); install later: codium --install-extension ${continueMutableVsix} --force" >&2
             fi
-            env -u NIXOS_OZONE_WL ${pkgs.coreutils}/bin/timeout 120 "$_codium" --install-extension "$ext_id" --force 2>/dev/null ||
-              echo "[vscodium] Skipped $ext_id (timeout or failure); install later: codium --install-extension $ext_id --force" >&2 || true
-          done
+          fi
+          # Optional network marketplace extensions are strictly opt-in so
+          # home-manager switch never blocks or times out on Open VSX.
+          if [[ "''${AQ_VSCODIUM_INSTALL_MARKETPLACE:-0}" == "1" ]]; then
+            for ext_id in ${lib.concatStringsSep " " vscodeMutableRuntimeExtensions}; do
+              alias_path="$ext_root/$ext_id"
+              if [ -L "$alias_path" ]; then
+                rm -f "$alias_path"
+              fi
+              env -u NIXOS_OZONE_WL ${pkgs.coreutils}/bin/timeout 60 "$_codium" --install-extension "$ext_id" --force 2>/dev/null ||
+                echo "[vscodium] Skipped $ext_id (timeout or failure); install later: codium --install-extension $ext_id --force" >&2 || true
+            done
+          else
+            echo "[vscodium] Skipping optional marketplace extensions (set AQ_VSCODIUM_INSTALL_MARKETPLACE=1 to install)"
+          fi
           obsolete="$ext_root/.obsolete"
           if [ -f "$obsolete" ] && command -v python3 >/dev/null 2>&1; then
             python3 -c 'import json,pathlib,sys; p=pathlib.Path(sys.argv[1]); prefixes=("continue.","qwenlm.qwen-code-vscode-ide-companion-","openai.chatgpt-","anthropic.claude-code-"); data=json.loads(p.read_text(encoding="utf-8")); changed=False
