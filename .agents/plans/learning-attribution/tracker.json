@@ -27,6 +27,14 @@
         "commit_match": [
           "learning attribution",
           "outcome attribution"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/extensions/interaction_tracker.py",
+          "pattern": "def build_learning_lineage_event"
+        },
+        "tests": [
+          "scripts/testing/test-learning-attribution-and-experience.py",
+          "ai-stack/mcp-servers/hybrid-coordinator/tests/test_interaction_tracker_attribution.py"
         ]
       }
     },
@@ -42,6 +50,14 @@
         "test_match": [
           "learning attribution",
           "interaction tracker"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py",
+          "pattern": "def evaluate_learning_sink_gate"
+        },
+        "tests": [
+          "scripts/testing/test-learning-attribution-and-experience.py",
+          "ai-stack/mcp-servers/hybrid-coordinator/tests/test_interaction_tracker_attribution.py"
         ]
       }
     },
@@ -57,6 +73,14 @@
         "validation_commands": [
           "pytest focused interaction tracker tests",
           "python -m py_compile edited modules"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py",
+          "pattern": "def build_openlineage_learning_event"
+        },
+        "tests": [
+          "scripts/testing/test-learning-attribution-and-experience.py",
+          "ai-stack/mcp-servers/hybrid-coordinator/tests/test_interaction_tracker_attribution.py"
         ]
       }
     }

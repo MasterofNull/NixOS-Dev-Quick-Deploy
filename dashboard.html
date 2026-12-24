@@ -1081,7 +1081,161 @@
 
     .link-line {
       stroke: rgba(0, 217, 255, .35);
-      stroke-width: 1.5
+      stroke-width: 1.5;
+      transition: stroke .25s ease, stroke-width .25s ease;
+    }
+
+    @keyframes topoEdgeFlow {
+      to {
+        stroke-dashoffset: -24;
+      }
+    }
+
+    @keyframes topoNodePulseEmerald {
+      0%, 100% {
+        filter: drop-shadow(0 0 4px rgba(16, 185, 129, .75));
+      }
+      50% {
+        filter: drop-shadow(0 0 13px rgba(52, 211, 153, 1));
+      }
+    }
+
+    @keyframes topoNodePulseGold {
+      0%, 100% {
+        filter: drop-shadow(0 0 4px rgba(245, 158, 11, .8));
+      }
+      50% {
+        filter: drop-shadow(0 0 14px rgba(251, 191, 36, 1));
+      }
+    }
+
+    .topo-node-active-emerald circle,
+    .topo-node-active-emerald rect,
+    .topo-node-active-emerald polygon,
+    .topo-node-active-emerald path {
+      stroke: #34d399 !important;
+      stroke-width: 2.6px !important;
+      animation: topoNodePulseEmerald 1.6s ease-in-out infinite;
+    }
+
+    .topo-node-active-gold circle,
+    .topo-node-active-gold rect,
+    .topo-node-active-gold polygon,
+    .topo-node-active-gold path {
+      stroke: #fbbf24 !important;
+      stroke-width: 2.8px !important;
+      animation: topoNodePulseGold 1.3s ease-in-out infinite;
+    }
+
+    .topo-edge-active,
+    .dag-edge-active {
+      stroke: #34d399 !important;
+      stroke-width: 2.5px !important;
+      stroke-dasharray: 8 4 !important;
+      animation: topoEdgeFlow .9s linear infinite;
+    }
+
+    .topo-edge-active.gold,
+    .dag-edge-active.gold {
+      stroke: #fbbf24 !important;
+    }
+
+    .topo-node-status {
+      font-size: 7.5px;
+      font-family: var(--font);
+      pointer-events: none;
+    }
+
+    .d3-live-badge {
+      position: absolute;
+      top: .6rem;
+      left: .6rem;
+      font-size: .56rem;
+      letter-spacing: .08em;
+      background: rgba(0, 0, 0, .72);
+      border: 1px solid rgba(52, 211, 153, .35);
+      color: var(--fg2);
+      padding: .2rem .55rem;
+      border-radius: 3px;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    /* SUBSYSTEM TRAFFIC MATRIX */
+    .subsystem-matrix-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+      gap: .4rem;
+    }
+
+    .subsystem-tile {
+      display: flex;
+      flex-direction: column;
+      gap: .28rem;
+      padding: .45rem .55rem;
+      border-radius: var(--r);
+      background: rgba(8, 12, 18, .78);
+      border: 1px solid var(--border);
+    }
+
+    .subsystem-tile.is-idle {
+      border-color: rgba(251, 191, 36, .32);
+    }
+
+    .subsystem-tile.is-down {
+      border-color: rgba(248, 113, 113, .42);
+    }
+
+    .subsystem-tile-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: .4rem;
+    }
+
+    .subsystem-unit-name {
+      font-size: .64rem;
+      font-weight: 600;
+      color: var(--fg);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .subsystem-pill {
+      font-size: .52rem;
+      font-weight: 700;
+      letter-spacing: .04em;
+      padding: .08rem .32rem;
+      border-radius: 2px;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+
+    .subsystem-pill-active {
+      color: #34d399;
+      background: rgba(52, 211, 153, .12);
+      border: 1px solid rgba(52, 211, 153, .45);
+    }
+
+    .subsystem-pill-idle {
+      color: #fbbf24;
+      background: rgba(251, 191, 36, .12);
+      border: 1px solid rgba(251, 191, 36, .45);
+    }
+
+    .subsystem-pill-down {
+      color: #f87171;
+      background: rgba(248, 113, 113, .12);
+      border: 1px solid rgba(248, 113, 113, .45);
+    }
+
+    .subsystem-meta {
+      display: flex;
+      justify-content: space-between;
+      gap: .4rem;
+      font-size: .56rem;
+      color: var(--fg2);
     }
 
     /* LOG PANEL */
@@ -2184,6 +2338,157 @@
     @media (max-width: 500px) {
       .subsystem-vitals-grid { grid-template-columns: 1fr; }
     }
+
+    /* ── Unified Live Workflow Trace & Inline Tempo Span Waterfall ── */
+    .wf-trace-split {
+      display: grid;
+      grid-template-columns: minmax(250px, 340px) 1fr;
+      gap: 0.7rem;
+      margin-bottom: 0.75rem;
+    }
+    @media (max-width: 980px) {
+      .wf-trace-split { grid-template-columns: 1fr; }
+    }
+    .wf-run-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+      max-height: 22rem;
+      overflow-y: auto;
+      padding-right: 0.15rem;
+    }
+    .wf-run-item {
+      background: var(--bg2);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 0.45rem 0.55rem;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      text-align: left;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .wf-run-item:hover {
+      border-color: rgba(56, 189, 248, 0.55);
+      background: rgba(56, 189, 248, 0.06);
+    }
+    .wf-run-item.selected {
+      border-color: var(--cyan);
+      background: rgba(56, 189, 248, 0.12);
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.28);
+    }
+    .wf-canvas-box {
+      background: var(--bg2);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 0.65rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+    }
+    .wf-stage-pipeline {
+      display: flex;
+      align-items: stretch;
+      gap: 0.3rem;
+      overflow-x: auto;
+      padding: 0.35rem 0.1rem;
+    }
+    .wf-stage-card {
+      flex: 1 1 120px;
+      min-width: 112px;
+      background: rgba(0, 0, 0, 0.32);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 0.5rem 0.55rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      position: relative;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+    }
+    .wf-stage-card.stage-active,
+    .wf-stage-card.stage-completed {
+      border-color: rgba(52, 211, 153, 0.6);
+      box-shadow: 0 0 10px rgba(52, 211, 153, 0.12);
+    }
+    .wf-stage-card.stage-active {
+      border-color: var(--cyan);
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.22);
+    }
+    .wf-stage-card.stage-slow {
+      border-color: var(--yel);
+      box-shadow: 0 0 12px rgba(251, 191, 36, 0.2);
+    }
+    .wf-stage-card.stage-error {
+      border-color: var(--red);
+      box-shadow: 0 0 12px rgba(248, 113, 113, 0.25);
+    }
+    .wf-stage-card.stage-idle {
+      opacity: 0.55;
+    }
+    .wf-stage-arrow {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--fg3);
+      font-family: var(--hud);
+      font-size: 0.78rem;
+      padding: 0 0.05rem;
+      user-select: none;
+    }
+    .wf-stage-arrow.arrow-hot {
+      color: var(--cyan);
+      animation: wfFlowPulse 1.4s ease-in-out infinite;
+    }
+    @keyframes wfFlowPulse {
+      0%, 100% { opacity: 0.45; transform: translateX(0); }
+      50% { opacity: 1; transform: translateX(2px); }
+    }
+    .wf-waterfall-wrap {
+      background: var(--bg2);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 0.6rem;
+    }
+    .wf-waterfall-row {
+      display: grid;
+      grid-template-columns: minmax(210px, 38%) 1fr 68px;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.3rem 0.35rem;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+      cursor: pointer;
+      transition: background 0.12s ease;
+    }
+    .wf-waterfall-row:hover {
+      background: rgba(56, 189, 248, 0.08);
+    }
+    .wf-waterfall-track {
+      position: relative;
+      height: 16px;
+      background: rgba(255, 255, 255, 0.04);
+      border-radius: 3px;
+      overflow: hidden;
+    }
+    .wf-waterfall-bar {
+      position: absolute;
+      top: 2px;
+      bottom: 2px;
+      border-radius: 2px;
+      min-width: 3px;
+    }
+    .wf-attr-drawer {
+      background: rgba(0, 0, 0, 0.32);
+      border-left: 2px solid var(--cyan);
+      margin: 0.15rem 0 0.35rem 0.6rem;
+      padding: 0.4rem 0.6rem;
+      border-radius: 0 3px 3px 0;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 0.25rem 0.75rem;
+      font-size: 0.54rem;
+    }
   </style>
 </head>
 
@@ -2834,7 +3139,7 @@
               <details class="telemetry-info-expander">
                 <summary class="info-toggle">ℹ️ Plane Architecture</summary>
                 <div class="info-content">
-                  Sovereign on-metal inference powered by Qwen3-35B on AMD APU, seamlessly orchestrated with remote reasoning flagships (Claude 3.7 / Fable-5, Codex / GPT-4o, Gemini 2.5) via Switchboard dynamic dispatch.
+                  Sovereign on-metal inference powered by Qwen3-35B on AMD APU, seamlessly orchestrated with remote reasoning flagships (Claude 5.6 / Fable-5, Codex / GPT-4o, Gemini 4) via Switchboard dynamic dispatch.
                 </div>
               </details>
             </div>
@@ -3313,7 +3618,7 @@
       <details class="telemetry-info-expander">
         <summary class="info-toggle">ℹ️ Architecture Blueprint &amp; Dynamic Routing Spec</summary>
         <div class="info-content">
-          Switchboard evaluates incoming prompt token length, complexity, and domain tags. Local APU handles tier-1 &amp; tier-2 tasks (coding, refactoring, linting, tests). Complex architectural reviews, consensus arbitrations, and open research fan out to remote flagships (Claude 3.7 / Fable-5, Codex / GPT-4o, Gemini 2.5) via session-authenticated drop zones and collaboration queues.
+          Switchboard evaluates incoming prompt token length, complexity, and domain tags. Local APU handles tier-1 &amp; tier-2 tasks (coding, refactoring, linting, tests). Complex architectural reviews, consensus arbitrations, and open research fan out to remote flagships (Claude 5.6 / Fable-5, Codex / GPT-4o, Gemini 4) via session-authenticated drop zones and collaboration queues.
         </div>
       </details>
     </div>
@@ -3834,12 +4139,12 @@
         </div>
         <div class="subsystem-vital-tile">
           <span class="subsystem-vital-label">AppArmor Confinement</span>
-          <span class="subsystem-vital-value" style="color:var(--cyan)" id="secHeroApparmor">17 PROFILES</span>
+          <span class="subsystem-vital-value" style="color:var(--cyan)" id="secHeroApparmor">--</span>
           <span class="subsystem-vital-delta delta-pos">Strict DAC &amp; MAC Enforced</span>
         </div>
         <div class="subsystem-vital-tile">
           <span class="subsystem-vital-label">OWASP Agentic Vulnerabilities</span>
-          <span class="subsystem-vital-value" style="color:var(--grn)" id="secHeroVulns">0 CRITICAL</span>
+          <span class="subsystem-vital-value" style="color:var(--grn)" id="secHeroVulns">--</span>
           <span class="subsystem-vital-delta">Zero Injection / Zero Leaks</span>
         </div>
         <div class="subsystem-vital-tile">
@@ -3865,6 +4170,13 @@
           <p class="secrets-access-intro">Checking whether your protected accounts and service access are ready…</p>
         </div>
       </section>
+      <div class="card" id="section-active-defense">
+        <div class="card-hd"><span class="card-title">Active Defense &amp; Deception</span><span class="card-badge badge-info"
+            id="activeDefenseBadge">--</span></div>
+        <div id="activeDefenseDetails">
+          <div style="color:var(--fg3);font-size:.6rem">Loading...</div>
+        </div>
+      </div>
       <div class="card">
         <div class="card-hd"><span class="card-title">Firewall Status</span><span class="card-badge badge-ok"
             id="fwBadge">--</span></div>
@@ -3874,7 +4186,7 @@
       </div>
       <div class="card">
         <div class="card-hd"><span class="card-title">Security Monitor</span><span
-            class="card-badge badge-ok">scanning</span></div>
+            class="card-badge badge-info" id="secMonitorBadge">--</span></div>
         <div id="secMonitor">
           <div style="color:var(--fg3);font-size:.6rem">Loading...</div>
         </div>
@@ -4338,18 +4650,18 @@
         </div>
         <div class="subsystem-vital-tile">
           <span class="subsystem-vital-label">Active Anomalies</span>
-          <span class="subsystem-vital-value" style="color:var(--cyan)" id="spiderHeroAnomalies">0 DETECTED</span>
-          <span class="subsystem-vital-delta delta-pos">Zero Regression Drift</span>
+          <span class="subsystem-vital-value" style="color:var(--cyan)" id="spiderHeroAnomalies">--</span>
+          <span class="subsystem-vital-delta" id="spiderHeroAnomalyDelta">Awaiting spider telemetry</span>
         </div>
         <div class="subsystem-vital-tile">
           <span class="subsystem-vital-label">Autonomous Healing</span>
-          <span class="subsystem-vital-value" style="color:var(--grn)">PRSI ACTIVE</span>
+          <span class="subsystem-vital-value" style="color:var(--grn)" id="spiderHeroHealing">PRSI ACTIVE</span>
           <span class="subsystem-vital-delta">Closed-Loop Self-Healing</span>
         </div>
         <div class="subsystem-vital-tile">
-          <span class="subsystem-vital-label">Spider Sweep Cadence</span>
-          <span class="subsystem-vital-value" style="color:var(--cyan)">60s SWEEPS</span>
-          <span class="subsystem-vital-delta delta-pos">Continuous Watch</span>
+          <span class="subsystem-vital-label">Last Spider Run</span>
+          <span class="subsystem-vital-value" style="color:var(--cyan)" id="spiderHeroLastRun">--</span>
+          <span class="subsystem-vital-delta" id="spiderHeroCycleMeta">Awaiting sweep telemetry</span>
         </div>
       </div>
       <details class="telemetry-info-expander">
@@ -4364,7 +4676,10 @@
       <div class="card full">
         <div class="card-hd">
           <span class="card-title">Autonomous Anomaly History</span>
-          <span class="card-badge badge-info" id="anomaly-count">--</span>
+          <div style="display:flex;align-items:center;gap:.4rem">
+            <span class="card-badge badge-info" id="spiderLastRunBadge">--</span>
+            <span class="card-badge badge-info" id="anomaly-count">--</span>
+          </div>
         </div>
         <div id="anomaly-list" class="check-list" style="max-height:500px"></div>
       </div>
@@ -4448,7 +4763,7 @@
         <div class="steering-dispatch-bar">
           <select class="dispatch-select" id="dispatch-agent-select">
             <option value="local">󰚩 Local Qwen3-35B (APU :8080)</option>
-            <option value="claude">󰚩 Claude 3.7 / Fable-5 (Switchboard :8085)</option>
+            <option value="claude">󰚩 Claude 5.6 / Fable-5 (Switchboard :8085)</option>
             <option value="codex">󰚩 OpenAI Codex / GPT-4o (Hybrid :8003)</option>
             <option value="gemini">󰚩 Gemini headless CLI (delegate-to-gemini)</option>
             <option value="all">󰚩 @All Broadcast</option>
@@ -4482,7 +4797,7 @@
               </td>
               <td><span class="card-badge badge-ok">RUNNING</span></td>
               <td style="color:var(--fg);">Active system telemetry monitoring &amp; interactive coordinator</td>
-              <td style="font-family:var(--font); color:var(--fg2);">1.4k + 620</td>
+              <td style="font-family:var(--font); color:var(--fg2);">--</td>
               <td>
                 <div class="steering-actions">
                   <button class="ctrl-btn btn-steer" onclick="steerAgentUI('lane-local-qwen')" title="Direct prompt">[STEER]</button>
@@ -4494,7 +4809,7 @@
             </tr>
             <tr id="row-lane-remote-claude">
               <td>
-                <div style="font-weight:700; color:var(--mag);">󰚩 Claude 3.7</div>
+                <div style="font-weight:700; color:var(--mag);">󰚩 Claude 5.6</div>
                 <div style="font-size:.52rem; color:var(--fg3);">Fable-5 :8085 · architect</div>
               </td>
               <td><span class="card-badge badge-info">STANDBY</span></td>
@@ -4528,7 +4843,7 @@
             </tr>
             <tr id="row-lane-remote-gemini">
               <td>
-                <div style="font-weight:700; color:#bd93f9;">󰚩 Gemini 2.5</div>
+                <div style="font-weight:700; color:#bd93f9;">󰚩 Gemini 4</div>
                 <div style="font-size:.52rem; color:var(--fg3);">Switchboard :8085 · researcher</div>
               </td>
               <td><span class="card-badge badge-info">STANDBY</span></td>
@@ -4643,6 +4958,7 @@
           style="font-size:.6rem;color:var(--fg3);padding:.25rem .5rem;text-transform:uppercase;letter-spacing:.08em">
           Service Topology</div>
         <div class="d3-panel" id="topoCanvas" style="height:calc(50vh - 110px);min-height:300px">
+          <div class="d3-live-badge" id="topoLiveBadge">STREAM: CONNECTING</div>
           <div class="d3-hud" id="topoHud">OSI_MAPPING: READY</div>
         </div>
       </div>
@@ -4668,6 +4984,15 @@
           <span class="card-badge badge-info" id="vectorPostureBadge">--</span>
         </div>
         <div id="vectorPostureDetails">
+          <div style="color:var(--fg3);font-size:.6rem">Loading...</div>
+        </div>
+      </div>
+      <div class="card" id="subsystemsMatrixCard">
+        <div class="card-hd">
+          <span class="card-title">SUBSYSTEM TRAFFIC &amp; ACTIVE WIRING MATRIX</span>
+          <span class="card-badge badge-info" id="subsystemsSummaryBadge">--</span>
+        </div>
+        <div class="subsystem-matrix-grid" id="subsystemsMatrixGrid">
           <div style="color:var(--fg3);font-size:.6rem">Loading...</div>
         </div>
       </div>
@@ -4714,7 +5039,46 @@
       </div>
     </div>
 
+    <!-- Unified Live Workflow Trace Canvas + Inline Tempo Span Waterfall -->
+    <div class="card full" id="section-live-workflow-trace" style="margin-bottom:.8rem">
+      <div class="card-hd">
+        <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">
+          <span class="card-title">Unified Live Workflow Trace &amp; Span Waterfall</span>
+          <span class="card-badge badge-info" id="wfTraceLivePill">Tempo + NATS Live</span>
+          <span id="wfTraceNatsCounters" style="font-size:.54rem;color:var(--fg3);font-family:var(--hud)">NATS in: -- · out: --</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap">
+          <button class="mini-btn" onclick="loadLiveWorkflowTraces()" style="font-size:.54rem;padding:.15rem .45rem">Refresh</button>
+          <button class="mini-btn" id="wfTraceAutoBtn" onclick="toggleWfTraceAutoRefresh()" style="font-size:.54rem;padding:.15rem .45rem">—</button>
+        </div>
+      </div>
+
+      <div class="wf-trace-split">
+        <!-- Left: Clickable Live/Recent Workflow Runs -->
+        <div style="display:flex;flex-direction:column;gap:.4rem">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span style="font-size:.56rem;font-weight:700;color:var(--fg1);letter-spacing:.05em">LIVE / RECENT WORKFLOW RUNS</span>
+            <span id="wfTraceRunCount" style="font-size:.52rem;color:var(--fg3);font-family:var(--hud)">—</span>
+          </div>
+          <div class="wf-run-list" id="wfTraceRunList">
+            <div style="color:var(--fg3);font-size:.58rem;padding:.4rem">Loading live workflow traces from Tempo + NATS...</div>
+          </div>
+        </div>
+
+        <!-- Right: Interactive Stage Pipeline Canvas -->
+        <div class="wf-canvas-box" id="wfTraceCanvas">
+          <div style="color:var(--fg3);font-size:.58rem">Select a live workflow run to illuminate pipeline stages and timings.</div>
+        </div>
+      </div>
+
+      <!-- Bottom: Inline Tempo Span Waterfall -->
+      <div class="wf-waterfall-wrap" id="wfSpanWaterfall">
+        <div style="color:var(--fg3);font-size:.58rem">Select a workflow run above to inspect its inline Tempo span waterfall.</div>
+      </div>
+    </div>
+
     <div class="d3-panel" id="logicCanvas" style="overflow:auto">
+      <div class="d3-live-badge" id="logicLiveBadge">STREAM: CONNECTING</div>
       <div class="d3-hud" id="logicHud">REQUEST_FLOW: READY</div>
     </div>
   </div>
@@ -4812,6 +5176,82 @@
     </div>
 
     <div class="panel-grid g2">
+
+      <!-- SOTA Observability & Live Trace Console — full width -->
+      <div class="card full" id="section-sota-observability">
+        <div class="card-hd">
+          <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">
+            <span class="card-title">SOTA Observability &amp; Live Trace Console</span>
+            <span style="font-size:.54rem;color:var(--cyan);border:1px solid var(--cyan);padding:.1rem .3rem;border-radius:2px">OTEL · TEMPO · TEMPORAL</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:.45rem;flex-wrap:wrap">
+            <span class="card-badge badge-info" id="obsStackBadge">PROBING...</span>
+            <button class="mini-btn" onclick="loadSotaObservability()" style="font-size:.54rem;padding:.15rem .45rem">Refresh</button>
+            <button class="mini-btn" id="obsEmbedToggleBtn" onclick="toggleObsEmbeddedConsole()" style="font-size:.54rem;padding:.15rem .45rem">Show Embedded Console</button>
+          </div>
+        </div>
+        <div style="font-size:.54rem;color:var(--fg3);margin-bottom:.65rem">
+          2-click live trace &amp; workflow navigation across Grafana, Tempo, Temporal Web UI, OTel Collector, LiteLLM, and NATS JetStream.
+        </div>
+
+        <!-- Live Service Stack Pills -->
+        <div id="obsStackPills" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:.45rem;margin-bottom:.75rem">
+          <div style="color:var(--fg3);font-size:.58rem">Probing observability stack...</div>
+        </div>
+
+        <!-- Recent Distributed Traces (Tempo) -->
+        <div style="background:var(--bg2);border:1px solid var(--border);border-radius:4px;padding:.55rem">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.45rem;gap:.5rem;flex-wrap:wrap">
+            <span style="font-size:.6rem;font-weight:700;color:var(--fg0);letter-spacing:.05em">RECENT DISTRIBUTED TRACES (TEMPO)</span>
+            <span class="card-badge badge-info" id="obsTracesBadge">LOADING</span>
+          </div>
+          <div style="overflow-x:auto;max-height:17rem;overflow-y:auto">
+            <table style="width:100%;border-collapse:collapse;font-size:.58rem">
+              <thead>
+                <tr style="text-align:left;color:var(--fg3);border-bottom:1px solid var(--border)">
+                  <th style="padding:.3rem .4rem">Service</th>
+                  <th style="padding:.3rem .4rem">Operation</th>
+                  <th style="padding:.3rem .4rem">Duration</th>
+                  <th style="padding:.3rem .4rem">Trace ID</th>
+                  <th style="padding:.3rem .4rem;text-align:right">Inspect</th>
+                </tr>
+              </thead>
+              <tbody id="obsTracesTableBody">
+                <tr>
+                  <td colspan="5" style="padding:.5rem .4rem;color:var(--fg3)">Loading recent traces from Tempo...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Inline Tempo Span Waterfall Drawer (Observe tab) -->
+        <div id="obsSpanWaterfallDrawer" class="wf-waterfall-wrap" style="display:none;margin-top:.75rem">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.45rem;gap:.45rem;flex-wrap:wrap">
+            <span style="font-size:.6rem;font-weight:700;color:var(--cyan);letter-spacing:.05em">INLINE TEMPO SPAN WATERFALL</span>
+            <button class="mini-btn" onclick="closeObsWaterfallDrawer()" style="font-size:.54rem;padding:.15rem .45rem">Close</button>
+          </div>
+          <div id="obsSpanWaterfallBody">
+            <div style="color:var(--fg3);font-size:.58rem">Select a trace to inspect its span waterfall.</div>
+          </div>
+        </div>
+
+        <!-- Optional Toggleable Embedded Console (collapsed by default) -->
+        <div id="obsEmbeddedConsoleWrap" style="display:none;margin-top:.75rem;background:var(--bg2);border:1px solid var(--border);border-radius:4px;padding:.55rem">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.45rem;gap:.45rem;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap">
+              <span style="font-size:.6rem;font-weight:700;color:var(--cyan);letter-spacing:.05em">EMBEDDED CONSOLE</span>
+              <button class="mini-btn" id="obsEmbedBtnGrafana" onclick="switchObsEmbeddedTarget('grafana')" style="font-size:.54rem;padding:.15rem .45rem">—</button>
+              <button class="mini-btn" id="obsEmbedBtnTemporal" onclick="switchObsEmbeddedTarget('temporal_ui')" style="font-size:.54rem;padding:.15rem .45rem">—</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:.4rem">
+              <a id="obsEmbedOpenExternal" href="http://127.0.0.1:3000" target="_blank" rel="noopener noreferrer" class="mini-btn" style="font-size:.54rem;padding:.15rem .45rem;text-decoration:none">Open in New Tab ↗</a>
+              <button class="mini-btn" onclick="toggleObsEmbeddedConsole(false)" style="font-size:.54rem;padding:.15rem .45rem">Collapse</button>
+            </div>
+          </div>
+          <iframe id="obsEmbeddedFrame" title="Embedded Observability Console" src="about:blank" style="width:100%;height:420px;border:1px solid var(--border);border-radius:4px;background:var(--bg0)"></iframe>
+        </div>
+      </div>
 
       <!-- Local Inference Queue -->
       <div class="card" id="section-local-agent-monitor">

@@ -856,6 +856,19 @@ def _add_a2a_agent_card_proof(card: Dict[str, Any]) -> Dict[str, Any]:
     return signed
 
 
+def _sanitize_public_url(raw_url: str) -> str:
+    """Strip any embedded credentials/query/fragment before exposing a URL in public discovery."""
+    parsed = urlsplit((raw_url or "").strip())
+    if not parsed.scheme or not parsed.hostname:
+        return ""
+    host = parsed.hostname
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parsed.port}" if parsed.port else host
+    path = parsed.path.rstrip("/")
+    return urlunsplit((parsed.scheme, netloc, path, "", "")).rstrip("/")
+
+
 def _build_a2a_agent_card(base_url: str) -> Dict[str, Any]:
     parsed = urlsplit(base_url.rstrip("/"))
     hostname = parsed.hostname or ""
@@ -866,13 +879,29 @@ def _build_a2a_agent_card(base_url: str) -> Dict[str, Any]:
         origin = urlunsplit((parsed.scheme or "http", host, "", "", "")).rstrip("/")
     else:
         origin = base_url.rstrip("/")
+
+    litellm_port = os.getenv("LITELLM_PORT", "4000").strip() or "4000"
+    otlp_port = os.getenv("OTLP_HTTP_PORT", "4318").strip() or "4318"
+    tempo_port = os.getenv("TEMPO_PORT", "3200").strip() or "3200"
+    litellm_endpoint = _sanitize_public_url(
+        os.getenv("LITELLM_URL") or f"http://127.0.0.1:{litellm_port}"
+    )
+    otlp_endpoint = _sanitize_public_url(
+        os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT") or f"http://127.0.0.1:{otlp_port}/v1/traces"
+    )
+    tempo_endpoint = _sanitize_public_url(
+        os.getenv("TEMPO_URL") or f"http://127.0.0.1:{tempo_port}"
+    )
+
     card = {
         "protocolVersion": "0.3.0",
-        "name": "NixOS Dev Quick Deploy Hybrid Coordinator",
+        "name": "Ouros Hybrid Coordinator",
         "description": (
-            "A2A compatibility surface for the hybrid coordinator. "
-            "It exposes guarded workflow planning and task execution over JSON-RPC."
+            "A2A compatibility surface for the Ouros multi-model hybrid coordinator. "
+            "It exposes RAG query, frontier research, code review, security audit, and "
+            "guarded durable workflow execution over JSON-RPC."
         ),
+        "url": f"{origin}/",
         "endpoint": f"{origin}/",
         "preferredTransport": "JSONRPC",
         "version": _service_version,
@@ -897,7 +926,45 @@ def _build_a2a_agent_card(base_url: str) -> Dict[str, Any]:
                 },
             }
         ],
+        "lanes": ["claude", "gemini", "codex", "local-qwen"],
+        "routing_gateway": "litellm",
+        "tracing": "otel-genai",
         "skills": [
+            {
+                "id": "rag-query",
+                "name": "Hybrid RAG Query",
+                "description": "Queries AIDB, Qdrant, and local knowledge collections with hybrid dense+sparse retrieval.",
+                "tags": ["rag", "retrieval", "aidb", "qdrant"],
+                "examples": ["Retrieve prior error solutions and best practices for hybrid-coordinator routing."],
+            },
+            {
+                "id": "frontier-research",
+                "name": "Frontier Research",
+                "description": "Runs bounded multi-source technical research and synthesis across local and frontier lanes.",
+                "tags": ["research", "synthesis", "multi-model"],
+                "examples": ["Compare upstream release notes and migration impact for a dependency upgrade."],
+            },
+            {
+                "id": "code-review",
+                "name": "Code Review",
+                "description": "Performs independent diff review, regression checks, and acceptance-gate verification.",
+                "tags": ["review", "quality", "verification"],
+                "examples": ["Review a worktree patch against slice acceptance criteria and return a pass/fail verdict."],
+            },
+            {
+                "id": "security-audit",
+                "name": "Security Audit",
+                "description": "Audits code, endpoints, and NixOS service configs against OWASP and hardening baselines.",
+                "tags": ["security", "owasp", "hardening", "audit"],
+                "examples": ["Audit a new HTTP endpoint for auth bypass, secret leakage, and injection risks."],
+            },
+            {
+                "id": "durable-workflow",
+                "name": "Durable Workflow",
+                "description": "Executes checkpointed multi-step agent workflows with replayable state transition history.",
+                "tags": ["workflow", "durable", "checkpoint", "orchestration"],
+                "examples": ["Run a multi-slice plan with resumable checkpoints and evidence capture."],
+            },
             {
                 "id": "workflow-orchestration",
                 "name": "Workflow Orchestration",
@@ -917,6 +984,9 @@ def _build_a2a_agent_card(base_url: str) -> Dict[str, Any]:
             "rpc": f"{origin}/",
             "taskEvents": f"{origin}/a2a/tasks/{{taskId}}/events",
             "taskSend": f"{origin}/a2a/tasks/send",
+            "routingGateway": litellm_endpoint,
+            "otlp": otlp_endpoint,
+            "tempo": tempo_endpoint,
         },
     }
     return _add_a2a_agent_card_proof(card)

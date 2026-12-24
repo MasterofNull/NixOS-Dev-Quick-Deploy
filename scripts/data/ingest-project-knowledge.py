@@ -265,7 +265,10 @@ def _post_document(
     """
     content, redacted_names = _pre_redact(content)
     if redacted_names:
-        print(f"  [redact] {relative_path}: {','.join(redacted_names)}", file=sys.stderr)
+        print(
+            f"  [redact] {relative_path}: {len(redacted_names)} sensitive pattern(s) redacted",
+            file=sys.stderr,
+        )
 
     payload = {
         "content": content,

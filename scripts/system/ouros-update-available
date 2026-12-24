@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# ouros-update-available — Check if Ouros repo has upstream updates and show an actionable notification.
+set -euo pipefail
+
+REPO_DIR="${OUROS_REPO_DIR:-$HOME/Documents/NixOS-Dev-Quick-Deploy}"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/ouros"
+STATUS_FILE="$CACHE_DIR/update-status.json"
+NOTIFY="${OUROS_UPDATE_NOTIFY:-1}"
+
+mkdir -p "$CACHE_DIR"
+
+if ! git -C "$REPO_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+  printf '{"available":false,"reason":"no-git-repo"}\n' > "$STATUS_FILE"
+  exit 0
+fi
+
+git -C "$REPO_DIR" fetch --quiet origin main 2>/dev/null || true
+behind=$(git -C "$REPO_DIR" rev-list --count HEAD..origin/main 2>/dev/null || echo 0)
+head_sha=$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")
+origin_sha=$(git -C "$REPO_DIR" rev-parse --short origin/main 2>/dev/null || echo "unknown")
+ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+if (( behind > 0 )); then
+  printf '{"available":true,"behind":%d,"head":"%s","origin":"%s","checked_at":"%s"}\n' \
+    "$behind" "$head_sha" "$origin_sha" "$ts" > "$STATUS_FILE"
+  if [[ "$NOTIFY" -eq 1 ]] && command -v notify-send >/dev/null 2>&1; then
+    action=$(timeout 300 notify-send \
+      --app-name="Ouros" \
+      --icon="/etc/ouros/emblem.png" \
+      --action="update=Update Now" \
+      --action="dismiss=Later" \
+      "Ouros Update Available" \
+      "$behind new commit(s) ready ($head_sha → $origin_sha). Click Update Now to launch ouros-update." \
+      2>/dev/null || true)
+    if [[ "$action" == "update" ]]; then
+      if command -v systemd-run >/dev/null 2>&1; then
+        systemd-run --user --collect --quiet cosmic-term -e ouros-update || true
+      else
+        nohup cosmic-term -e ouros-update >/dev/null 2>&1 &
+      fi
+    fi
+  fi
+else
+  printf '{"available":false,"behind":0,"head":"%s","origin":"%s","checked_at":"%s"}\n' \
+    "$head_sha" "$origin_sha" "$ts" > "$STATUS_FILE"
+fi

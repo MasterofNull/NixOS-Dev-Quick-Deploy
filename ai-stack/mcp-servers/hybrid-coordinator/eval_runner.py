@@ -37,6 +37,7 @@ import logging
 import os
 import random
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -106,6 +107,27 @@ _REPO_ROOT = Path(os.getenv(
     str(Path(__file__).parent.parent.parent.parent),
 ))
 _AQ_QA_SCRIPT = _REPO_ROOT / "scripts" / "ai" / "aq-qa"
+
+
+def _resolve_aq_qa() -> Optional[Path]:
+    """Locate aq-qa whether running from a repo checkout or a Nix store closure."""
+    env_bin = os.getenv("AQ_QA_BIN", "").strip()
+    if env_bin:
+        p = Path(env_bin)
+        if p.exists():
+            return p
+    if _AQ_QA_SCRIPT.exists():
+        return _AQ_QA_SCRIPT
+    which_bin = shutil.which("aq-qa")
+    if which_bin:
+        return Path(which_bin)
+    for fallback in (
+        Path("/run/current-system/sw/bin/aq-qa"),
+        Path("/etc/profiles/per-user/hyperd/bin/aq-qa"),
+    ):
+        if fallback.exists():
+            return fallback
+    return None
 
 _pg: Optional[Any] = None
 _schema_ready: bool = False
@@ -421,14 +443,16 @@ async def _fetch_ragas_by_model(window: int = 100) -> Dict[str, Any]:
 
 async def _run_aq_qa() -> Dict[str, Any]:
     """Run aq-qa 0 as subprocess; parse passed/failed counts."""
-    if not _AQ_QA_SCRIPT.exists():
+    aq_qa_bin = _resolve_aq_qa()
+    if aq_qa_bin is None:
         return {"passed": 0, "failed": 0, "total": 0, "error": "aq-qa not found"}
+    run_cwd = str(_REPO_ROOT) if _REPO_ROOT.exists() else None
     try:
         proc = await asyncio.create_subprocess_exec(
-            str(_AQ_QA_SCRIPT), "0",
+            str(aq_qa_bin), "0",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            cwd=str(_REPO_ROOT),
+            cwd=run_cwd,
         )
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120.0)
         output = stdout.decode("utf-8", errors="replace")

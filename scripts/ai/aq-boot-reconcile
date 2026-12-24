@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""
+scripts/ai/aq-boot-reconcile
+
+Temporal-pattern boot-resume reconciliation, coordinator-state durability check,
+and verified zstd journal retention wrapper over scripts/ai/lib/durable_step_journal.py.
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo, sys as _aqs
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+_LIB_DIR = Path(__file__).resolve().parent / "lib"
+if str(_LIB_DIR) not in sys.path:
+    sys.path.insert(0, str(_LIB_DIR))
+
+from durable_step_journal import (  # noqa: E402
+    archive_old_journals_zstd,
+    default_coordinator_state_dir,
+    default_journal_dir,
+    reconcile_boot_journals,
+)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="aq-boot-reconcile",
+        description="Reconcile durable step journals and coordinator run state after reboot/restart, and run zstd retention.",
+    )
+    parser.add_argument("--reconcile", action="store_true", help="Reconcile interrupted/phantom running workflows.")
+    parser.add_argument("--retention", action="store_true", help="Archive aged completed journals with verified zstd.")
+    parser.add_argument("--coordinator-state-check", action="store_true", help="Verify durable non-tmpfs coordinator state directory.")
+    parser.add_argument("--journal-dir", default=None, help="Override step-journal directory.")
+    parser.add_argument("--coordinator-state-dir", default=None, help="Override coordinator state directory.")
+    parser.add_argument("--archive-dir", default=None, help="Override zstd archive destination directory.")
+    parser.add_argument("--max-age-days", type=float, default=7.0, help="Retention age threshold in days (default: 7).")
+    parser.add_argument("--dry-run", action="store_true", help="Report retention candidates without writing/removing.")
+    parser.add_argument("--json", action="store_true", help="Emit structured JSON output.")
+    args = parser.parse_args(argv)
+    if not (args.reconcile or args.retention or args.coordinator_state_check):
+        args.reconcile = True
+        args.coordinator_state_check = True
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    report: dict[str, object] = {"ok": True}
+
+    if args.coordinator_state_check:
+        try:
+            cdir = default_coordinator_state_dir(args.coordinator_state_dir)
+            report["coordinator_state"] = {"ok": True, "path": str(cdir)}
+        except ValueError as exc:
+            report["coordinator_state"] = {"ok": False, "error": str(exc)}
+            report["ok"] = False
+
+    if args.reconcile:
+        jdir = Path(args.journal_dir) if args.journal_dir else default_journal_dir()
+        cdir_arg = Path(args.coordinator_state_dir) if args.coordinator_state_dir else None
+        report["reconcile"] = reconcile_boot_journals(
+            journal_dir=jdir,
+            coordinator_state_dir=cdir_arg,
+        )
+
+    if args.retention:
+        jdir = Path(args.journal_dir) if args.journal_dir else default_journal_dir()
+        adir = Path(args.archive_dir) if args.archive_dir else None
+        report["retention"] = archive_old_journals_zstd(
+            journal_dir=jdir,
+            archive_dir=adir,
+            max_age_days=args.max_age_days,
+            dry_run=args.dry_run,
+        )
+
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print(f"aq-boot-reconcile ok={report['ok']}")
+        if "coordinator_state" in report:
+            print(f"  coordinator_state: {report['coordinator_state']}")
+        if "reconcile" in report:
+            rec = report["reconcile"]
+            print(f"  reconcile: {rec}")
+        if "retention" in report:
+            print(f"  retention: {report['retention']}")
+
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

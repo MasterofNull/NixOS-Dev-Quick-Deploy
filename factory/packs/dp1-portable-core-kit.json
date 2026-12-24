@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0.0",
+  "pack_id": "dp1-portable-core-kit",
+  "name": "DP1 — Portable Core Factory Kit (factory-pack-core)",
+  "status": "active",
+  "entry_manifest": "factory/factory.yaml",
+  "upstream_tools": [
+    "warpdotdev/open-factory-spec",
+    "copier",
+    "semgrep",
+    "opa-conftest"
+  ],
+  "isolation_mode": "portable-host",
+  "parity_test": "scripts/testing/test-factory-domain-packs.py",
+  "layers": [
+    "factory/factory.yaml",
+    "contracts/factory-domain-pack-v1.json",
+    "crates/contract-validator",
+    "config/semgrep/aq-os-taint.yaml",
+    "scripts/ai/aq-factory"
+  ],
+  "prerequisites": []
+}

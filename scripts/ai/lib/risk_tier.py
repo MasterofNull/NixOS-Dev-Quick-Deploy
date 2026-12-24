@@ -16,11 +16,29 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 POLICY_PATH = ROOT / "config/factory/risk-tier-policy.json"
+MODEL_COORDINATOR_PATH = ROOT / "config/model-coordinator.json"
 PRSI_PATH = ROOT / "scripts/automation/prsi-orchestrator.py"
 
 
-def load_policy(path: Path = POLICY_PATH) -> dict:
-    return json.loads(Path(path).read_text())
+class PolicyError(RuntimeError):
+    """Raised when risk-tier policy or required rubric is missing or corrupt (fail-closed)."""
+
+
+def load_policy(path: Path = POLICY_PATH, *, strict: bool = False) -> dict:
+    p = Path(path)
+    if not p.exists():
+        raise PolicyError(f"risk-tier policy missing: {p}")
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise PolicyError(f"risk-tier policy corrupt ({p}): {exc}") from exc
+    if not isinstance(data, dict) or "tier_order" not in data or "tiers" not in data or "rules" not in data:
+        raise PolicyError(f"risk-tier policy missing required keys: {p}")
+    if strict:
+        rubric_rel = data.get("rubric")
+        if not rubric_rel or not (ROOT / rubric_rel).exists():
+            raise PolicyError(f"required rubric missing: {rubric_rel}")
+    return data
 
 
 def _prsi_baseline(kind: str) -> str:
@@ -92,3 +110,124 @@ def classify(paths, diff_stats=None, claimed=None, policy=None) -> dict:
             policy_out["rubric_checklist"] = []
     return {"tier": tier, "tags": sorted(tags), "reasons": reasons, "policy": policy_out,
             "mode": pol.get("mode", "report-only")}
+
+
+_VALID_PASS_DISPOSITIONS = frozenset({"PASS", "APPROVED", "PASS_WITH_FOLLOWUPS"})
+
+_TIER_TO_LITELLM_GROUP = {
+    "low": "local-fast",
+    "medium": "local-coder",
+    "high": "remote-balanced",
+    "core": "remote-review",
+}
+
+
+def validate_multi_review_receipts(
+    tier: str,
+    receipts: list[dict],
+    *,
+    author_lane: str,
+    subject_sha: str,
+    policy: dict | None = None,
+) -> dict:
+    """Validate structured multi-review receipts against tier requirements (S2).
+
+    Rejects duplicate reviewers, stale subject SHAs, author-conflicting lanes,
+    and non-PASS dispositions. Never allows a PR to satisfy core with <2 valid
+    independent reviewers.
+    """
+    pol = policy or load_policy(strict=True)
+    if tier not in pol["tiers"]:
+        raise PolicyError(f"unknown risk tier: {tier!r}")
+    tier_cfg = pol["tiers"][tier]
+    required = int(tier_cfg.get("min_reviewers", 0))
+    need_independent = bool(tier_cfg.get("independent_reviewer_required", False))
+
+    errors: list[str] = []
+    seen_reviewers: set[str] = set()
+    valid_reviewers: list[str] = []
+    author_norm = (author_lane or "").strip().lower()
+
+    for idx, rec in enumerate(receipts or []):
+        if not isinstance(rec, dict):
+            errors.append(f"receipt[{idx}]: malformed non-dict receipt")
+            continue
+        reviewer_lane = str(rec.get("reviewer_lane") or "").strip().lower()
+        reviewer_id = str(rec.get("reviewer_id") or f"{reviewer_lane}:{rec.get('reviewer_model', '')}").strip().lower()
+        rec_sha = str(rec.get("subject_sha") or "").strip()
+        disp = str(rec.get("disposition") or "").strip().upper()
+
+        if not reviewer_lane:
+            errors.append(f"receipt[{idx}]: missing reviewer_lane")
+            continue
+        if rec_sha != subject_sha:
+            errors.append(f"receipt[{idx}]: stale subject_sha {rec_sha!r} != {subject_sha!r}")
+            continue
+        if need_independent and author_norm and reviewer_lane == author_norm:
+            errors.append(f"receipt[{idx}]: author-conflicting lane {reviewer_lane!r}")
+            continue
+        if disp not in _VALID_PASS_DISPOSITIONS:
+            errors.append(f"receipt[{idx}]: non-passing disposition {disp!r}")
+            continue
+        if reviewer_id in seen_reviewers:
+            errors.append(f"receipt[{idx}]: duplicate reviewer {reviewer_id!r}")
+            continue
+        seen_reviewers.add(reviewer_id)
+        valid_reviewers.append(reviewer_id)
+
+    ok = len(valid_reviewers) >= required
+    if not ok:
+        errors.append(f"insufficient valid receipts for tier={tier}: got {len(valid_reviewers)}, need {required}")
+    return {
+        "ok": ok,
+        "tier": tier,
+        "required": required,
+        "valid_count": len(valid_reviewers),
+        "valid_reviewers": valid_reviewers,
+        "errors": errors,
+    }
+
+
+def build_work_class_record(
+    paths: list[str],
+    *,
+    role: str = "implementer",
+    complexity: str = "medium",
+    modality: str = "code",
+    diff_stats: dict | None = None,
+    claimed: str | None = None,
+    policy: dict | None = None,
+) -> dict:
+    """Build the unified versioned work-class record driving routing & review gates (S2/S3)."""
+    pol = policy or load_policy(strict=True)
+    if not paths:
+        raise PolicyError("empty scope: paths must be non-empty for work-class classification")
+    result = classify(paths, diff_stats=diff_stats, claimed=claimed, policy=pol)
+    tier = result["tier"]
+    tier_policy = result["policy"]
+
+    coordinator_models: list[str] = []
+    if MODEL_COORDINATOR_PATH.exists():
+        try:
+            mc = json.loads(MODEL_COORDINATOR_PATH.read_text(encoding="utf-8"))
+            lanes = mc.get("lanes") or {}
+            if isinstance(lanes, dict):
+                coordinator_models = sorted(lanes.keys())
+        except (OSError, ValueError):
+            pass
+
+    return {
+        "schema_version": "1.0",
+        "policy_version": str(pol.get("version", "1.0")),
+        "risk": tier,
+        "complexity": complexity,
+        "role": role,
+        "modality": modality,
+        "tags": result["tags"],
+        "reasons": result["reasons"],
+        "min_reviewers": int(tier_policy.get("min_reviewers", 0)),
+        "independent_reviewer_required": bool(tier_policy.get("independent_reviewer_required", False)),
+        "lock": tier_policy.get("lock", "none"),
+        "litellm_model_group": _TIER_TO_LITELLM_GROUP.get(tier, "local-coder"),
+        "available_coordinator_lanes": coordinator_models,
+    }

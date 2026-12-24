@@ -29,17 +29,16 @@ let
   cosmicThemeDarkPalette = builtins.readFile (../../../templates + "/Royal Wine-inner.ron");
 
   # XDG portal backend selection.
-  # xdg-desktop-portal-gnome requires gnome-shell running — do NOT add it when
-  # a non-GNOME DE is active (NIX-ISSUE-013).  Use COSMIC or Hyprland portal
-  # when available; fall back to GNOME portal only on older/GNOME-only systems.
+  # services.desktopManager.cosmic.enable and programs.hyprland.enable already
+  # register xdg-desktop-portal-cosmic / xdg-desktop-portal-hyprland upstream;
+  # adding them manually here creates duplicate D-Bus service files
+  # (dbus-broker-launch: "Ignoring duplicate name"). Only add GNOME portal as a
+  # fallback when neither COSMIC nor Hyprland is active (NIX-ISSUE-013).
   hasCosmicPortal = builtins.hasAttr "xdg-desktop-portal-cosmic" pkgs;
-  hasHyprlandPortal = builtins.hasAttr "xdg-desktop-portal-hyprland" pkgs;
   hasGnomePortal = builtins.hasAttr "xdg-desktop-portal-gnome" pkgs;
 
   extraPortals =
-    lib.optional hasCosmicPortal pkgs.xdg-desktop-portal-cosmic
-    ++ lib.optional hasHyprlandPortal pkgs.xdg-desktop-portal-hyprland
-    ++ lib.optional (!hasCosmicPortal && hasGnomePortal)
+    lib.optional (!config.services.desktopManager.cosmic.enable && !config.programs.hyprland.enable && !hasCosmicPortal && hasGnomePortal)
     pkgs.xdg-desktop-portal-gnome;
 in {
   config = lib.mkIf desktopEnabled {
@@ -57,8 +56,10 @@ in {
     services.displayManager.cosmic-greeter.enable = lib.mkDefault true;
     services.displayManager.defaultSession = lib.mkDefault "cosmic";
 
-    # Hyprland is available alongside COSMIC for users who prefer a tiling WM.
-    programs.hyprland.enable = lib.mkDefault true;
+    # Hyprland is opt-in per host (COSMIC is the primary desktop; enabling
+    # Hyprland by default pulls xdg-desktop-portal-hyprland into COSMIC sessions
+    # and causes duplicate D-Bus portal registrations).
+    programs.hyprland.enable = lib.mkDefault false;
 
     # Auto-login: off by default. Override in per-host default.nix:
     #   services.displayManager.autoLogin = { enable = true; user = "alice"; };
@@ -147,7 +148,13 @@ in {
       enable = lib.mkDefault true;
       powerOnBoot = lib.mkDefault true;
     };
-    services.blueman.enable = lib.mkDefault true;
+    # COSMIC ships native CosmicAppletBluetooth (+ bluetui for power users);
+    # keep blueman off on COSMIC so it does not spawn duplicate tray icons.
+    services.blueman.enable = lib.mkDefault (!(config.services.desktopManager.cosmic.enable or false));
+
+    # Qt6 apps & qt6ct expect QT_QPA_PLATFORMTHEME=qt6ct (COSMIC/NixOS qt.nix
+    # defaults to qt5ct, causing qt6ct to warn "The application is not configured correctly").
+    environment.variables.QT_QPA_PLATFORMTHEME = lib.mkForce "qt6ct";
 
     # ---- GNOME keyring (secrets / SSH key unlock) -------------------------
     # gnome-keyring unlocks SSH keys and stores secrets (GPG, passwords).

@@ -41,6 +41,11 @@ SOURCE_TRUST_RESULTS = Counter(
     "Source trust result annotations and scoring errors",
     ["class", "flagged", "mode"],
 )
+TOPIC_DRIFT_EVENTS = Counter(
+    "hybrid_topic_drift_events_total",
+    "Topic drift turn and nudge telemetry events",
+    ["event", "mode"],
+)
 DISCOVERY_DECISIONS = Counter(
     "hybrid_capability_discovery_decisions_total",
     "Hybrid capability discovery decisions",

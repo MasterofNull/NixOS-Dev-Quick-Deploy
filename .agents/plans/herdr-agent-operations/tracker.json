@@ -59,7 +59,14 @@
         "commit_match": [
           "correct Herdr license provenance"
         ],
-        "freeze_record": ".agents/plans/herdr-agent-operations/H0-INTAKE-REPORT.md"
+        "freeze_record": ".agents/plans/herdr-agent-operations/H0-INTAKE-REPORT.md",
+        "wired_caller": {
+          "file": "scripts/ai/aq-agent-panel",
+          "pattern": "aq-agent-panel"
+        },
+        "tests": [
+          "scripts/testing/test-herdr-intake-contract.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -85,7 +92,14 @@
         ],
         "physical_commit": "ea96bcbfc05fca32d164137fd2cef261f5c68acc",
         "acceptance_status": "accepted",
-        "correction_design": ".agents/plans/herdr-agent-operations/H1-CORRECTION-DESIGN-20260815.md"
+        "correction_design": ".agents/plans/herdr-agent-operations/H1-CORRECTION-DESIGN-20260815.md",
+        "wired_caller": {
+          "file": "scripts/ai/aq-agent-panel",
+          "pattern": "aq-agent-panel"
+        },
+        "tests": [
+          "scripts/testing/test-herdr-h1-contract.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -107,6 +121,14 @@
       "detection": {
         "commit_match": [
           "H2 monitored presentation projection"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-agent-panel",
+          "pattern": "aq-agent-panel"
+        },
+        "tests": [
+          "scripts/testing/test-herdr-presentation-projection.py",
+          "scripts/testing/test-aq-agent-panel.py"
         ]
       },
       "acceptance": {
@@ -127,7 +149,14 @@
         "h2-presentation"
       ],
       "detection": {
-        "blocker_note": "requires active dispatch broker/TEG and execution-cell boundary"
+        "blocker_note": "requires active dispatch broker/TEG and execution-cell boundary",
+        "wired_caller": {
+          "file": "scripts/security/aq-bwrap-sandbox",
+          "pattern": "bwrap"
+        },
+        "tests": [
+          "scripts/testing/test-herdr-h3-execution-boundary.py"
+        ]
       },
       "acceptance": {
         "status": "pending",
@@ -149,7 +178,14 @@
         "h3-execution"
       ],
       "detection": {
-        "blocker_note": "no cutover before H3 acceptance and rebuild checkpoint"
+        "blocker_note": "no cutover before H3 acceptance and rebuild checkpoint",
+        "wired_caller": {
+          "file": "scripts/ai/aq-agent-panel",
+          "pattern": "aq-agent-panel"
+        },
+        "tests": [
+          "scripts/testing/test-herdr-h4-cutover.py"
+        ]
       },
       "acceptance": {
         "status": "pending",

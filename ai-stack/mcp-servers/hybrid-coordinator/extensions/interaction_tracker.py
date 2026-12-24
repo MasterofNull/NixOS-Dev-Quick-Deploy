@@ -120,6 +120,25 @@ def _learning_sink_policy(interaction: Dict[str, Any]) -> Dict[str, bool]:
     return {"positive": positive, "negative": negative, "learning_eligible": positive or negative}
 
 
+def build_learning_lineage_event(interaction: Dict[str, Any], *, verified: bool = True, poisoned: bool = False) -> Dict[str, Any]:
+    """Emit an OpenLineage + OTel GenAI attribution event for an interaction record (LA-2/LA-3)."""
+    from telemetry.otel_genai import build_openlineage_learning_event
+
+    return build_openlineage_learning_event(
+        run_id=str(interaction.get("interaction_id") or interaction.get("id") or uuid4()),
+        job_name="hybrid_coordinator.interaction_tracker",
+        model=str(interaction.get("model_used") or interaction.get("model") or "local-default"),
+        model_version=str(interaction.get("model_version") or "unknown"),
+        role=str(interaction.get("agent_type") or "agent"),
+        outcome=str(interaction.get("outcome") or "unknown"),
+        attribution=interaction.get("attribution"),
+        attribution_supplied=interaction.get("attribution_supplied") is True,
+        user_feedback=int(interaction.get("user_feedback") or 0),
+        verified=verified,
+        poisoned=poisoned,
+    )
+
+
 def estimate_reusability(query: str) -> float:
     """Estimate how likely this query pattern will recur."""
     reusable_keywords = ["how to", "best practice", "configure", "setup", "install"]

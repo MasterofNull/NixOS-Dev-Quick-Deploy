@@ -39,6 +39,13 @@
       "detection": {
         "commit_match": [
           "FA-1 backlog + aq-frontier CLI"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/roles/ai-stack.nix",
+          "pattern": "frontier"
+        },
+        "tests": [
+          "scripts/testing/test-frontier-backlog.py"
         ]
       },
       "acceptance": {
@@ -62,6 +69,14 @@
       "detection": {
         "commit_match": [
           "source-quality metrics + reference library (FA-1b)"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-research",
+          "pattern": "aq-research"
+        },
+        "tests": [
+          "scripts/testing/test-frontier-sources.py",
+          "scripts/testing/test-aq-research-v2.py"
         ]
       },
       "acceptance": {
@@ -85,6 +100,13 @@
       "detection": {
         "commit_match": [
           "FA-1c relevance scoring + concept coverage"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/roles/ai-stack.nix",
+          "pattern": "frontier"
+        },
+        "tests": [
+          "scripts/testing/test-frontier-relevance.py"
         ]
       },
       "acceptance": {
@@ -108,6 +130,13 @@
       "detection": {
         "commit_match": [
           "FA-2 on-demand context provider"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/roles/ai-stack.nix",
+          "pattern": "frontier"
+        },
+        "tests": [
+          "scripts/testing/test-frontier-context.py"
         ]
       },
       "acceptance": {
@@ -132,6 +161,14 @@
         "commit_match": [
           "FA-3 auto-fold + FA-4 scan-topic refresh + FA-5 parity sweep",
           "FA-3 orphan-fold"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/roles/ai-stack.nix",
+          "pattern": "frontier"
+        },
+        "tests": [
+          "scripts/testing/test-frontier-fold.py",
+          "scripts/testing/test-check-frontier-fold.py"
         ]
       },
       "notes": "tier0.d check that binds scheduled->slice mapping is deferred; current tests validate idempotence + fail-closed logic",
@@ -156,6 +193,13 @@
       "detection": {
         "commit_match": [
           "FA-3 auto-fold + FA-4 scan-topic refresh + FA-5 parity sweep"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/roles/ai-stack.nix",
+          "pattern": "frontier"
+        },
+        "tests": [
+          "scripts/testing/test-frontier-scan-topic.py"
         ]
       },
       "notes": "scan-topic command live and dogfooded (observability gap closure); no formal test suite; systemd timer NOT YET SCHEDULED (deferred to FA-4 owner decision)",
@@ -181,6 +225,13 @@
         "commit_match": [
           "FA-3 auto-fold + FA-4 scan-topic refresh + FA-5 parity sweep",
           "FA-5 tests"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/roles/ai-stack.nix",
+          "pattern": "frontier"
+        },
+        "tests": [
+          "scripts/testing/test-frontier-parity.py"
         ]
       },
       "notes": "parity command live; no formal test suite; manual run validates 3 gaps + suggestions; optional timer NOT YET scheduled",
@@ -207,7 +258,14 @@
           "FE-1 process-reward steering",
           "prm-steering"
         ],
-        "freeze_record": "docs/harness-first/evidence/2026-10-08-fe1-prm-steering.md"
+        "freeze_record": "docs/harness-first/evidence/2026-10-08-fe1-prm-steering.md",
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/http_server_impl.py",
+          "pattern": "prm|verify|query"
+        },
+        "tests": [
+          "scripts/testing/test-prm-steering.py"
+        ]
       },
       "status": "shipped",
       "acceptance": {
@@ -234,7 +292,14 @@
           "Frontier FE-2b GEPA build-time prompt compile",
           "FE-2b"
         ],
-        "test_gate": "scripts/testing/test-gepa-prompt-compile.py"
+        "test_gate": "scripts/testing/test-gepa-prompt-compile.py",
+        "wired_caller": {
+          "file": "scripts/ai/aq-research",
+          "pattern": "aq-research"
+        },
+        "tests": [
+          "scripts/testing/test-gepa-prompt-compile.py"
+        ]
       },
       "acceptance": {
         "status": "pending",
@@ -256,7 +321,15 @@
       "editorial_note": "FE-8 approved; target plan: aqos-foundation-c (surfaced there via the context seam)",
       "notes": "BACKLOG status=in_review (Codex concern: likely redundant with bwrap + AppArmor + namespace isolation); deferred until security-critical activations begin; existing controls provide defense-in-depth",
       "detection": {
-        "blocker_note": "DEFERRED post-SOTA — owner directive 2026-10-07 (security/containment after MVP baseline)"
+        "command": "scripts/security/aq-bwrap-sandbox",
+        "wired_caller": {
+          "file": "scripts/security/aq-bwrap-sandbox",
+          "pattern": "bwrap"
+        },
+        "tests": [
+          "scripts/testing/test-wave4c-security.py",
+          "scripts/testing/test-foundation-c-confinement.py"
+        ]
       },
       "acceptance": {
         "status": "pending",

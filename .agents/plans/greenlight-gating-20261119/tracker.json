@@ -36,6 +36,14 @@
       "detection": {
         "commit_match": [
           "G0-MERGE-FRESHNESS "
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-land",
+          "pattern": "update_if_behind"
+        },
+        "command": "scripts/ai/aq-land",
+        "tests": [
+          "scripts/testing/test-greenlight-gating.py"
         ]
       }
     },
@@ -50,6 +58,15 @@
       "detection": {
         "commit_match": [
           "G1-GREENLIGHT "
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-greenlight",
+          "pattern": "greenlight\\.run"
+        },
+        "command": "scripts/ai/aq-greenlight",
+        "tests": [
+          "scripts/testing/test-aq-greenlight.py",
+          "scripts/testing/test-greenlight-gating.py"
         ]
       }
     },
@@ -66,6 +83,13 @@
       "detection": {
         "commit_match": [
           "G2-HOOK-TRUST "
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/lib/greenlight.py",
+          "pattern": "def check_commit_index"
+        },
+        "tests": [
+          "scripts/testing/test-aq-greenlight.py"
         ]
       }
     },
@@ -82,6 +106,14 @@
       "detection": {
         "commit_match": [
           "G3-LAND-MODES "
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-land",
+          "pattern": "--flood-reason"
+        },
+        "command": "scripts/ai/aq-land",
+        "tests": [
+          "scripts/testing/test-greenlight-gating.py"
         ]
       }
     },
@@ -96,6 +128,14 @@
       "detection": {
         "commit_match": [
           "G4-LOCAL-CI-PARITY "
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-greenlight",
+          "pattern": "--ci-parity"
+        },
+        "command": "scripts/ai/aq-greenlight",
+        "tests": [
+          "scripts/testing/test-greenlight-gating.py"
         ]
       }
     }

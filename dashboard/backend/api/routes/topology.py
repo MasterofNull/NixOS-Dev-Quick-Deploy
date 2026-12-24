@@ -8,10 +8,11 @@ POST /api/logic/search    — semantic search for logic patterns in AIDB
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
 from fastapi import APIRouter, HTTPException
@@ -34,15 +35,17 @@ def _aidb_api_key() -> str:
         return os.environ.get("AIDB_API_KEY", "")
 
 
-async def _check_service(session: aiohttp.ClientSession, full_url: str) -> str:
-    """Return 'up', 'down', or 'degraded' for a service health check."""
+async def _check_service(session: aiohttp.ClientSession, full_url: str) -> Tuple[str, Optional[float]]:
+    """Return (status, latency_ms) for a service health check."""
+    t0 = time.monotonic()
     try:
         async with session.get(full_url, timeout=aiohttp.ClientTimeout(total=2)) as r:
+            latency_ms = round((time.monotonic() - t0) * 1000.0, 1)
             if r.status == 200:
-                return "up"
-            return "degraded"
+                return "up", latency_ms
+            return "degraded", latency_ms
     except Exception:
-        return "down"
+        return "down", None
 
 
 # ---------------------------------------------------------------------------
@@ -90,26 +93,31 @@ _SERVICE_URL_MAP = {
 
 @router.get("/topology")
 async def get_topology() -> Dict[str, Any]:
-    """Return live service topology with health status."""
+    """Return live service topology with health status and per-node latency."""
     connector = aiohttp.TCPConnector(limit=10)
     async with aiohttp.ClientSession(connector=connector) as session:
-        nodes = []
-        for svc in _SERVICES:
+        async def _probe_node(svc: Dict[str, Any]) -> Dict[str, Any]:
             url = _SERVICE_URL_MAP.get(svc["id"], "")
             # Dashboard serves its health check at /api/health, others typically at /health
             health_path = "/api/health" if svc["id"] == "dashboard" else "/health"
-            status = await _check_service(session, f"{url.rstrip('/')}{health_path}") if url else "unknown"
-            nodes.append({
-                "id":     svc["id"],
-                "port":   svc["port"],
-                "role":   svc["role"],
-                "label":  svc["label"],
+            if url:
+                status, latency_ms = await _check_service(session, f"{url.rstrip('/')}{health_path}")
+            else:
+                status, latency_ms = "unknown", None
+            return {
+                "id": svc["id"],
+                "port": svc["port"],
+                "role": svc["role"],
+                "label": svc["label"],
                 "status": status,
-                "url":    url,
-            })
+                "latency_ms": latency_ms,
+                "url": url,
+            }
+
+        nodes = await asyncio.gather(*(_probe_node(svc) for svc in _SERVICES))
 
     return {
-        "nodes":        nodes,
+        "nodes":        list(nodes),
         "edges":        _EDGES,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }

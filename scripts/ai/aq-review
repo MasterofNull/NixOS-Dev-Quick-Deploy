@@ -127,7 +127,12 @@ def main() -> int:
     if "--candidate-id" in sys.argv[1:] or (len(sys.argv) > 1 and sys.argv[1] in ("list",) and len(sys.argv) == 2):
         return _candidate_review(sys.argv[1:])
 
-    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+    if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
+        print("Usage: aq-review <alert-id>")
+        print("       aq-review --candidate-id <ID> --action <action>  (Phase 150 candidate review)")
+        return 0
+
+    if len(sys.argv) < 2:
         print("Usage: aq-review <alert-id>")
         print("       aq-review --candidate-id <ID> --action <action>  (Phase 150 candidate review)")
         return 1

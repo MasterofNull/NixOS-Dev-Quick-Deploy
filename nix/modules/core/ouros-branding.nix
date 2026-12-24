@@ -1,0 +1,173 @@
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}: let
+  cfg = config.mySystem.branding;
+  emblem256 = ../../../assets/branding/ouros/ouros-emblem-256.png;
+  emblem128 = ../../../assets/branding/ouros/ouros-emblem-128.png;
+  bannerTxt = ../../../assets/branding/ouros/ouros-banner.txt;
+  sprite56 = ../../../assets/branding/ouros/ouros-sprite-56.rgb;
+
+  ourosPlymouthTheme = pkgs.stdenvNoCC.mkDerivation {
+    pname = "ouros-plymouth-theme";
+    version = "1.0.0";
+    dontUnpack = true;
+    installPhase = ''
+      mkdir -p "$out/share/plymouth/themes/ouros"
+      cp ${emblem256} "$out/share/plymouth/themes/ouros/logo.png"
+
+      cat > "$out/share/plymouth/themes/ouros/ouros.plymouth" <<EOF
+      [Plymouth Theme]
+      Name=Ouros
+      Description=Ouros Ouroboros Boot Splash
+      ModuleName=script
+
+      [script]
+      ImageDir=$out/share/plymouth/themes/ouros
+      ScriptFile=$out/share/plymouth/themes/ouros/ouros.script
+      EOF
+
+      cat > "$out/share/plymouth/themes/ouros/ouros.script" <<'SCRIPT'
+      Window.SetBackgroundTopColor(0.051, 0.063, 0.071);
+      Window.SetBackgroundBottomColor(0.051, 0.063, 0.071);
+
+      logo.image = Image("logo.png");
+      logo.sprite = Sprite(logo.image);
+      logo.sprite.SetX(Window.GetWidth() / 2 - logo.image.GetWidth() / 2);
+      logo.sprite.SetY(Window.GetHeight() / 2 - logo.image.GetHeight() / 2 - 24);
+      logo.sprite.SetOpacity(1);
+
+      title.image = Image.Text("OUROS", 0.96, 0.79, 0.40, 1, "Sans Bold 16");
+      title.sprite = Sprite(title.image);
+      title.sprite.SetX(Window.GetWidth() / 2 - title.image.GetWidth() / 2);
+      title.sprite.SetY(Window.GetHeight() / 2 + logo.image.GetHeight() / 2 - 4);
+
+      status.sprite = Sprite();
+      status.sprite.SetPosition(Window.GetWidth() / 2, Window.GetHeight() / 2 + logo.image.GetHeight() / 2 + 34, 10);
+
+      progress = 0;
+      fun refresh_callback() {
+        progress = progress + 1;
+        pulse = 0.85 + 0.15 * Math.Sin(progress * 0.08);
+        logo.sprite.SetOpacity(pulse);
+      }
+      Plymouth.SetRefreshFunction(refresh_callback);
+
+      fun message_callback(text) {
+        img = Image.Text(text, 0.20, 0.83, 0.60, 1, "Sans 11");
+        status.sprite.SetImage(img);
+        status.sprite.SetX(Window.GetWidth() / 2 - img.GetWidth() / 2);
+      }
+      Plymouth.SetMessageFunction(message_callback);
+
+      fun display_password_callback(prompt, bullets) {
+        dots = "";
+        for (i = 0; i < bullets; i++) dots = dots + "•";
+        img = Image.Text(prompt + "  " + dots, 0.88, 0.91, 0.98, 1, "Sans 12");
+        status.sprite.SetImage(img);
+        status.sprite.SetX(Window.GetWidth() / 2 - img.GetWidth() / 2);
+      }
+      Plymouth.SetDisplayPasswordFunction(display_password_callback);
+
+      fun display_normal_callback() {
+        status.sprite.SetImage(Image.Text("", 1, 1, 1, 0, "Sans 11"));
+      }
+      Plymouth.SetDisplayNormalFunction(display_normal_callback);
+      SCRIPT
+    '';
+  };
+
+  ourosAssetsPkg = pkgs.stdenvNoCC.mkDerivation {
+    pname = "ouros-branding-assets";
+    version = "1.0.0";
+    dontUnpack = true;
+    installPhase = ''
+      mkdir -p "$out/bin" \
+               "$out/share/icons/hicolor/256x256/apps" \
+               "$out/share/icons/hicolor/128x128/apps" \
+               "$out/share/pixmaps" \
+               "$out/share/ouros"
+      cp ${emblem256} "$out/share/icons/hicolor/256x256/apps/ouros.png"
+      cp ${emblem128} "$out/share/icons/hicolor/128x128/apps/ouros.png"
+      cp ${emblem256} "$out/share/pixmaps/ouros.png"
+      cp ${bannerTxt} "$out/share/ouros/banner.txt"
+      cp ${sprite56} "$out/share/ouros/sprite-56.rgb"
+      install -m 0755 ${../../../scripts/system/ouros-update} "$out/bin/ouros-update"
+      install -m 0755 ${../../../scripts/system/ouros-update-available} "$out/bin/ouros-update-available"
+      install -m 0755 ${../../../scripts/system/ouros-menu} "$out/bin/ouros-menu"
+      install -m 0755 ${../../../scripts/system/ouros-keybindings} "$out/bin/ouros-keybindings"
+      install -m 0755 ${../../../scripts/system/ouros-screensaver} "$out/bin/ouros-screensaver"
+      install -m 0755 ${../../../scripts/system/ouros-spinner} "$out/bin/ouros-spinner"
+      install -m 0755 ${../../../scripts/system/ouros-dns} "$out/bin/ouros-dns"
+      install -m 0755 ${../../../scripts/system/ouros-power} "$out/bin/ouros-power"
+      install -m 0755 ${../../../scripts/system/ouros-init} "$out/bin/ouros-init"
+      install -m 0755 ${../../../scripts/system/ouros-doctor} "$out/bin/ouros-doctor"
+      install -m 0755 ${../../../scripts/system/ouros-setup} "$out/bin/ouros-setup"
+      install -m 0755 ${../../../scripts/system/ouros-waybar-weather} "$out/bin/ouros-waybar-weather"
+      install -m 0755 ${../../../scripts/system/ouros-quickshell-telemetry} "$out/bin/ouros-quickshell-telemetry"
+      install -m 0755 ${../../../scripts/system/ouros-hud-switch} "$out/bin/ouros-hud-switch"
+      install -m 0755 ${../../../scripts/ai/aq-research} "$out/bin/aq-research"
+      install -m 0755 ${../../../scripts/ai/aq-skill-audit} "$out/bin/aq-skill-audit"
+      install -m 0755 ${../../../scripts/security/aq-bwrap-sandbox} "$out/bin/aq-bwrap-sandbox"
+      install -m 0755 ${../../../scripts/governance/aq-guard-fast} "$out/bin/aq-guard-fast"
+      install -m 0755 ${../../../scripts/testing/ouros-vet} "$out/bin/ouros-vet"
+      install -m 0755 ${../../../scripts/testing/aq-live-oracle} "$out/bin/aq-live-oracle"
+      install -m 0755 ${../../../scripts/ai/aq-alert-to-drop} "$out/bin/aq-alert-to-drop"
+      install -m 0755 ${../../../scripts/ai/aq-boot-reconcile} "$out/bin/aq-boot-reconcile"
+      install -m 0755 ${../../../scripts/security/aq-advisory-sync} "$out/bin/aq-advisory-sync"
+      install -m 0755 ${../../../scripts/security/aq-foundation-c-audit} "$out/bin/aq-foundation-c-audit"
+    '';
+  };
+in {
+  options.mySystem.branding = {
+    enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Enable Ouros OS branding (Ouroboros Plymouth boot splash, OS identity, icons, and TUI banner).";
+    };
+
+    plymouth = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Enable the Ouros Ouroboros Plymouth graphical boot splash (press Esc during boot for verbose logs).";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    system.nixos.distroName = lib.mkDefault "Ouros";
+
+    environment.etc."ouros/banner.txt".source = bannerTxt;
+    environment.etc."ouros/emblem.png".source = emblem256;
+    environment.etc."ouros/sprite-56.rgb".source = sprite56;
+
+    environment.systemPackages = [
+      ourosAssetsPkg
+      pkgs.adwaita-icon-theme
+      pkgs.brightnessctl
+      pkgs.nvd
+      pkgs.nix-output-monitor
+      pkgs.vhs
+      pkgs.grim
+    ];
+
+    boot = lib.mkIf cfg.plymouth {
+      plymouth = {
+        enable = lib.mkDefault true;
+        theme = lib.mkDefault "ouros";
+        themePackages = [ourosPlymouthTheme];
+        logo = lib.mkDefault emblem128;
+      };
+      consoleLogLevel = lib.mkDefault 3;
+      kernelParams = [
+        "quiet"
+        "splash"
+        "udev.log_level=3"
+        "systemd.show_status=false"
+        "rd.systemd.show_status=false"
+        "plymouth.use-simpledrm"
+      ];
+    };
+  };
+}

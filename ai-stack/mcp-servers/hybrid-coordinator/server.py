@@ -322,20 +322,23 @@ def record_telemetry_event(event_type: str, payload: Dict[str, Any]) -> None:
     if not TELEMETRY_ENABLED:
         return
 
-    payload = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "event": event_type,
-        "event_type": event_type,
-        **payload,
-    }
-    payload = scrub_telemetry_payload(payload)
+    scrubbed_event = scrub_telemetry_payload(
+        {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event": event_type,
+            "event_type": event_type,
+            **payload,
+        }
+    )
+    serialized_line = json.dumps(scrubbed_event, sort_keys=True) + "\n"
     os.makedirs(os.path.dirname(TELEMETRY_PATH), exist_ok=True)
 
-    # P2-REL-003: Write with file locking to prevent corruption
-    with open(TELEMETRY_PATH, "a", encoding="utf-8") as handle:
+    # P2-REL-003: Write with file locking and restrictive permissions (0o600)
+    fd = os.open(TELEMETRY_PATH, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as handle:
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            handle.write(json.dumps(payload) + "\n")
+            handle.write(serialized_line)
             handle.flush()
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)

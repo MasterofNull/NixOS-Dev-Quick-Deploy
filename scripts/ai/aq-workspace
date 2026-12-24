@@ -75,7 +75,13 @@ Usage:
   aq-workspace repl               Open Coordinator & Steering REPL directly
   aq-workspace fleet              Open Sub-Agent Fleet Matrix monitor
   aq-workspace status             Show live AI stack & telemetry status
-  aq-workspace panel              Agents & models HUD (aq-agent-panel)
+  aq-workspace panel              Agents & models panel (aq-agent-panel)
+  aq-workspace hud [args]         Switch the Ouros HUD (ouros-hud-switch)
+  aq-workspace research [args]    Run research workflow (aq-research)
+  aq-workspace skills [args]      Audit skills (aq-skill-audit)
+  aq-workspace sandbox [args]     Run a command in the bubblewrap sandbox (aq-bwrap-sandbox)
+  aq-workspace traces [sub]       Tempo traces: search [limit] | get <trace-id> | open (Command Center #logic/#observe)
+  aq-workspace litellm [sub]      LiteLLM gateway (:4000): health | models
   aq-workspace tools              List declared tools & readiness via aq-capabilities
   aq-workspace plan               Show live program progress rollup via aq-pm-tracker
   aq-workspace factory [args]     Run SOTA 20-Layer Factory QA suite (aq-factory-qa)
@@ -90,8 +96,8 @@ Usage:
   aq-workspace security [sub]     Run live security audits (kernel | net | arena | artex | all)
   aq-workspace container [sub]    Manage Incus Linux containers, rootless Podman, or aq-container-run
   aq-workspace openclaw [args]    Interact with sandboxed OpenClaw gateway (:18789)
-  aq-workspace temporal [args]    Interact with local Temporal workflow server (:7233)
-  aq-workspace evals [args]       Run promptfoo evaluation suite against local switchboard
+  aq-workspace temporal [args]    Interact with local Temporal workflow server (:7233 gRPC, UI :8233)
+  aq-workspace evals [args]       Run promptfoo evaluation suite (routes via LiteLLM :4000 / local switchboard :8085)
   aq-workspace bench [args]       Run local model A/B benchmark (aq-model-ab-bench)
   aq-workspace review [args]      Mint sanctioned peer-review receipt (aq-review-mint)
   aq-workspace halt [args]        Emergency factory halt / lease revocation control (aq-halt)
@@ -115,11 +121,18 @@ Floating Panes Navigation (Zellij):
   Alt + f                         Toggle fullscreen on active pane
   Ctrl + q                        Detach safely from workspace session (leaves agents running!)
 
+Routing & Data Flows:
+  Direct OAuth lanes              Claude / Gemini / Codex CLIs authenticate via OAuth/IDE sessions (no API keys)
+  Local lane                      Qwen via llama.cpp :8080 / Switchboard :8085
+  LiteLLM gateway                 :4000 (provider routing/fallback; check: aq-workspace litellm)
+  OTel GenAI telemetry            OTLP gRPC :4317 / HTTP :4318 -> Tempo :3200 (aq-workspace traces)
+  Durable workflows               Temporal :7233 (UI :8233) + NATS :4222 event bus
+
 Supported Models in Windows:
   local                           Local Qwen on the APU (llama.cpp :8080 / Switchboard :8085)
-  claude                          Claude (CLI) (Switchboard :8085 Anthropic)
-  codex                           Codex (CLI) (Coordinator :8003 OpenAI)
-  gemini                          Gemini (CLI) (~/.local/bin/gemini)
+  claude                          Claude (CLI) (direct OAuth lane; Switchboard :8085 / LiteLLM :4000)
+  codex                           Codex (CLI) (direct OAuth lane; Coordinator :8003)
+  gemini                          Gemini (CLI) (direct OAuth lane; ~/.local/bin/gemini)
   deepseek                        DeepSeek V3 / R1 (Switchboard :8085 DeepSeek)
   mistral                         Mistral Large / Codestral (Switchboard :8085 Mistral)
   <any-model-name>                Any arbitrary model or switchboard profile!
@@ -157,8 +170,11 @@ case "${1:-}" in
     echo "aq-workspace antigravity is retired (no IDE lane); use: aq-workspace gemini" >&2
     exit 2
     ;;
-  panel|hud)
+  panel)
     exec python3 "${SCRIPT_DIR}/aq-agent-panel" "${@:2}"
+    ;;
+  hud)
+    exec "${REPO_ROOT}/scripts/system/ouros-hud-switch" "${@:2}"
     ;;
   status)
     exec python3 "${SCRIPT_DIR}/aq-cockpit-monitor" --once
@@ -249,7 +265,64 @@ case "${1:-}" in
     exec openclaw "${@:2}"
     ;;
   temporal)
-    exec temporal "${@:2}" --address 127.0.0.1:7233
+    exec temporal "${@:2}" --address "127.0.0.1:${TEMPORAL_PORT:-7233}"
+    ;;
+  research)
+    exec "${SCRIPT_DIR}/aq-research" "${@:2}"
+    ;;
+  skills|skill-audit)
+    exec "${SCRIPT_DIR}/aq-skill-audit" "${@:2}"
+    ;;
+  sandbox)
+    exec "${REPO_ROOT}/scripts/security/aq-bwrap-sandbox" "${@:2}"
+    ;;
+  traces)
+    TEMPO_URL="${TEMPO_URL:-http://127.0.0.1:${TEMPO_PORT:-3200}}"
+    DASH_URL="${DASHBOARD_URL:-http://127.0.0.1:${DASHBOARD_PORT:-8889}}"
+    case "${2:-search}" in
+      open)
+        # Command Center observability view (#logic/#observe)
+        exec xdg-open "${DASH_URL}/#logic/#observe"
+        ;;
+      search)
+        curl -fsS --max-time 10 "${TEMPO_URL}/api/search?limit=${3:-20}" \
+          || { echo "Tempo unreachable at ${TEMPO_URL}" >&2; exit 1; }
+        echo
+        exit 0
+        ;;
+      get)
+        [[ -n "${3:-}" ]] || { echo "Usage: aq-workspace traces get <trace-id>" >&2; exit 2; }
+        curl -fsS --max-time 10 "${TEMPO_URL}/api/traces/${3}" \
+          || { echo "Tempo unreachable at ${TEMPO_URL}" >&2; exit 1; }
+        echo
+        exit 0
+        ;;
+      *)
+        echo "Usage: aq-workspace traces [search [limit]|get <trace-id>|open]" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  litellm)
+    LITELLM_URL="${LITELLM_URL:-http://127.0.0.1:${LITELLM_PORT:-4000}}"
+    case "${2:-health}" in
+      health)
+        curl -fsS --max-time 10 "${LITELLM_URL}/health/liveliness" \
+          || { echo "LiteLLM unreachable at ${LITELLM_URL}" >&2; exit 1; }
+        echo
+        exit 0
+        ;;
+      models)
+        curl -fsS --max-time 10 ${LITELLM_API_KEY:+-H "Authorization: Bearer ${LITELLM_API_KEY}"} "${LITELLM_URL}/v1/models" \
+          || { echo "LiteLLM unreachable at ${LITELLM_URL}" >&2; exit 1; }
+        echo
+        exit 0
+        ;;
+      *)
+        echo "Usage: aq-workspace litellm [health|models]" >&2
+        exit 2
+        ;;
+    esac
     ;;
   evals|promptfoo)
     exec promptfoo eval -c "${REPO_ROOT}/config/promptfoo/aq-eval.yaml" -j 1 "${@:2}"

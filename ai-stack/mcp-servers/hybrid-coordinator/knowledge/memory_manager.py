@@ -79,37 +79,44 @@ class MemoryLatencyMetrics:
 _memory_metrics = MemoryLatencyMetrics()
 
 
-def _coerce_temporal_epoch(value: Any, *, default: int = 0) -> int:
-    """Normalize memory temporal fields to epoch seconds.
-
-    MemoryBroker writes ISO-8601 timestamps, while older direct memory writes
-    used integer epochs. Recall filtering must accept both shapes; otherwise
-    broker-written memories can become unretrievable or raise type errors during
-    `valid_from` / `valid_until` comparisons.
-    """
-    if value in (None, "", False):
-        return default
-    if isinstance(value, bool):
+def _coerce_temporal_float(value: Any, *, default: float = 0.0) -> float:
+    """Normalize memory temporal fields to epoch seconds with sub-second precision."""
+    if value in (None, "", False) or isinstance(value, bool):
         return default
     if isinstance(value, (int, float)):
-        return int(value)
+        return float(value)
     if isinstance(value, str):
         stripped = value.strip()
         if not stripped:
             return default
         try:
-            return int(float(stripped))
+            return float(stripped)
         except ValueError:
             pass
         try:
             parsed = datetime.fromisoformat(stripped.replace("Z", "+00:00"))
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=timezone.utc)
-            return int(parsed.timestamp())
+            return parsed.timestamp()
         except ValueError:
-            logger.debug("Ignoring unparsable memory temporal field: %r", value)
+            logger.debug(
+                "Ignoring unparsable memory temporal field (type=%s, len=%d)",
+                type(value).__name__,
+                len(stripped),
+            )
             return default
     return default
+
+
+def _coerce_temporal_epoch(value: Any, *, default: int = 0) -> int:
+    """Normalize memory temporal fields to integer epoch seconds.
+
+    MemoryBroker writes ISO-8601 timestamps, while older direct memory writes
+    used integer epochs. Recall filtering must accept both shapes; otherwise
+    broker-written memories can become unretrievable or raise type errors during
+    `valid_from` / `valid_until` comparisons.
+    """
+    return int(_coerce_temporal_float(value, default=float(default)))
 
 
 def normalize_memory_type(memory_type: str) -> str:
@@ -160,7 +167,12 @@ def _sanitize_memory_text(value: Optional[str], *, field_name: str, max_chars: i
         return ""
     redacted, detected = redact_secrets(text)
     if detected:
-        logger.warning("memory_secret_redacted field=%s secret_types=%s", field_name, ",".join(detected))
+        logger.warning(
+            "memory_secret_redacted field=%s redacted=%s count=%d",
+            field_name,
+            True,
+            len(detected),
+        )
     return redacted[:max_chars]
 
 
@@ -409,6 +421,160 @@ async def _persist_agent_memory(
         logger.error(f"Background memory persist failed for {memory_id}: {exc}")
 
 
+def _build_memory_row(
+    payload: Dict[str, Any],
+    *,
+    point_id: Any,
+    score: Any,
+    sources: Any,
+    valid_from: int,
+    valid_until: int,
+) -> Dict[str, Any]:
+    """Normalize a Qdrant memory point payload into the standard recall row dict."""
+    return {
+        "memory_id": payload.get("memory_id") or point_id,
+        "memory_type": payload.get("memory_type"),
+        "summary": payload.get("summary"),
+        "content": payload.get("content"),
+        "score": score,
+        "sources": sources,
+        "source": payload.get("source"),
+        "source_agent": payload.get("source_agent") or payload.get("agent_id"),
+        "event_time": payload.get("event_time"),
+        "ingestion_time": payload.get("ingestion_time"),
+        "valid_from": valid_from,
+        "valid_until": valid_until,
+        "supersedes": payload.get("supersedes"),
+        "superseded_by": payload.get("superseded_by"),
+        "schema_version": payload.get("schema_version") or payload.get("memory_schema_version"),
+        # Preserve sanitized payload metadata for MemoryBroker consumers
+        # such as /api/memory/facts scope filtering and supersession.
+        "metadata": payload,
+        "context": payload,
+    }
+
+
+def _scroll_memory_points(collection: str, *, scope: Optional[str] = None) -> List[Any]:
+    """Scroll all points in a memory collection synchronously (called via to_thread)."""
+    scroll_filter = None
+    if scope:
+        try:
+            from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+            scroll_filter = Filter(
+                must=[FieldCondition(key="scope", match=MatchValue(value=scope))]
+            )
+        except Exception:
+            scroll_filter = None
+
+    points: List[Any] = []
+    offset: Any = None
+    for _ in range(200):  # bounded guard (100k points max)
+        batch, next_offset = _qdrant.scroll(
+            collection_name=collection,
+            scroll_filter=scroll_filter,
+            limit=500,
+            offset=offset,
+            with_payload=True,
+            with_vectors=False,
+        )
+        if not batch:
+            break
+        points.extend(batch)
+        if next_offset is None:
+            break
+        offset = next_offset
+    return points
+
+
+async def list_agent_memories(
+    memory_type: str = "semantic",
+    *,
+    scope: Optional[str] = None,
+    limit: Optional[int] = None,
+    valid_at: Optional[datetime] = None,
+    include_expired: bool = False,
+) -> Dict[str, Any]:
+    """List active memories deterministically newest-first without a search query."""
+    start_time = time.time()
+
+    if not Config.AI_MEMORY_ENABLED:
+        return {"status": "disabled", "results": []}
+
+    normalized_type = normalize_memory_type(memory_type)
+    collection = _memory_collections.get(normalized_type)
+    if not collection or _qdrant is None:
+        return {"status": "ok", "results": []}
+
+    limit_value = max(1, int(limit or Config.AI_MEMORY_MAX_RECALL_ITEMS))
+    scope_filter = str(scope or "").strip() or None
+
+    points = await asyncio.to_thread(_scroll_memory_points, collection, scope=scope_filter)
+
+    superseded_ids: set[str] = set()
+    raw_points: List[tuple[Any, Dict[str, Any]]] = []
+    for pt in points:
+        payload = getattr(pt, "payload", None) or {}
+        if not isinstance(payload, dict):
+            continue
+        sid = payload.get("supersedes")
+        if sid:
+            superseded_ids.add(str(sid))
+        raw_points.append((getattr(pt, "id", None), payload))
+
+    now_ts = int(time.time())
+    filter_ts = int(valid_at.timestamp()) if isinstance(valid_at, datetime) else now_ts
+    candidates: List[tuple[tuple[float, float, float, float, float, str], Dict[str, Any]]] = []
+
+    for pt_id, payload in raw_points:
+        mem_id = str(payload.get("memory_id") or pt_id or "")
+        if mem_id and mem_id in superseded_ids:
+            continue
+        if scope_filter and str(payload.get("scope") or "") != scope_filter:
+            continue
+
+        vf = _coerce_temporal_epoch(payload.get("valid_from", 0), default=0)
+        vu = _coerce_temporal_epoch(payload.get("valid_until", 0), default=0)
+        if valid_at is not None:
+            if vf > 0 and filter_ts < vf:
+                continue
+            if vu > 0 and filter_ts >= vu:
+                continue
+        elif not include_expired:
+            if vu > 0 and now_ts >= vu:
+                continue
+
+        ingestion_ts = _coerce_temporal_float(payload.get("ingestion_time"), default=0.0)
+        ts_val = _coerce_temporal_float(payload.get("timestamp"), default=0.0)
+        vf_val = _coerce_temporal_float(payload.get("valid_from"), default=0.0)
+        event_ts = _coerce_temporal_float(payload.get("event_time"), default=0.0)
+        primary_ts = max(ingestion_ts, ts_val, vf_val)
+        sort_key = (primary_ts, ingestion_ts, ts_val, vf_val, event_ts, mem_id)
+
+        row = _build_memory_row(
+            payload,
+            point_id=pt_id,
+            score=None,
+            sources=["scroll"],
+            valid_from=vf,
+            valid_until=vu,
+        )
+        candidates.append((sort_key, row))
+
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    memory_rows = [row for _, row in candidates[:limit_value]]
+
+    elapsed_ms = (time.time() - start_time) * 1000
+    _memory_metrics.recall_latencies.append(elapsed_ms)
+
+    return {
+        "status": "ok",
+        "mode": "chronological",
+        "results": memory_rows,
+        "latency_ms": round(elapsed_ms, 1),
+    }
+
+
 async def recall_agent_memory(
     query: str,
     memory_types: Optional[List[str]] = None,
@@ -521,27 +687,14 @@ async def recall_agent_memory(
             continue # Expired
             
         memory_rows.append(
-            {
-                "memory_id": payload.get("memory_id") or item.get("id"),
-                "memory_type": payload.get("memory_type"),
-                "summary": payload.get("summary"),
-                "content": payload.get("content"),
-                "score": item.get("score"),
-                "sources": item.get("sources"),
-                "source": payload.get("source"),
-                "source_agent": payload.get("source_agent") or payload.get("agent_id"),
-                "event_time": payload.get("event_time"),
-                "ingestion_time": payload.get("ingestion_time"),
-                "valid_from": vf,
-                "valid_until": vu,
-                "supersedes": payload.get("supersedes"),
-                "superseded_by": payload.get("superseded_by"),
-                "schema_version": payload.get("schema_version") or payload.get("memory_schema_version"),
-                # Preserve sanitized payload metadata for MemoryBroker consumers
-                # such as /api/memory/facts scope filtering and supersession.
-                "metadata": payload,
-                "context": payload,
-            }
+            _build_memory_row(
+                payload,
+                point_id=item.get("id"),
+                score=item.get("score"),
+                sources=item.get("sources"),
+                valid_from=vf,
+                valid_until=vu,
+            )
         )
         if len(memory_rows) >= limit_value:
             break

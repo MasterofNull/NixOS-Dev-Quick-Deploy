@@ -42,8 +42,12 @@ Usage:
 """
 
 import os
+import re
+import secrets
+import socket
 from dataclasses import dataclass
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 # Compact role-authority blocks injected into the system prompt when task.role is set.
 # ~25-35 tokens each. Only injected when role is explicitly assigned — never for EMBEDDED.
@@ -459,3 +463,168 @@ def render_review_verdict(text: str) -> str | None:
     if disp not in REVIEW_VERDICT_SCHEMA["properties"]["disposition"]["enum"]:
         return None
     return f"{notes}\n\nReviewed-head-sha: {sha}\nReview-Disposition: {disp}\n"
+
+
+# ---------------------------------------------------------------------------
+# Unified LiteLLM Routing + W3C Traceparent Propagation (Consolidation Slice 1)
+# ---------------------------------------------------------------------------
+
+_TRACE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+_PARENT_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+_TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSY_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def _default_litellm_url() -> str:
+    port = os.environ.get("LITELLM_PORT", "4000").strip() or "4000"
+    return (os.environ.get("LITELLM_URL") or f"http://127.0.0.1:{port}").strip().rstrip("/")
+
+
+def _default_llama_url() -> str:
+    port = os.environ.get("LLAMA_PORT", "8080").strip() or "8080"
+    return (
+        os.environ.get("LLAMA_URL")
+        or os.environ.get("LLAMA_CPP_BASE_URL")
+        or f"http://127.0.0.1:{port}"
+    ).strip().rstrip("/")
+
+
+def _is_endpoint_reachable(url: str, timeout: float = 0.5) -> bool:
+    """Fast loopback TCP probe to verify endpoint availability before routing."""
+    try:
+        parsed = urlparse(url)
+        host = parsed.hostname
+        if not host:
+            return False
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
+def resolve_llm_endpoint(
+    *,
+    use_litellm: bool | None = None,
+    litellm_url: str | None = None,
+    llama_url: str | None = None,
+    check_reachable: bool = True,
+    timeout: float = 0.5,
+) -> str:
+    """Resolve the active LLM base URL, preferring LiteLLM with safe llama.cpp fallback.
+
+    Resolution order:
+    1. If `USE_LITELLM_ROUTING` (or `use_litellm`) is explicitly false -> `LLAMA_URL`.
+    2. If `USE_LITELLM_ROUTING` is true, or `LITELLM_URL` is configured, or the
+       default loopback LiteLLM endpoint is reachable -> `LITELLM_URL` (provided it
+       is reachable when `check_reachable=True`).
+    3. Otherwise -> safe automatic fallback to `LLAMA_URL` (`LLAMA_CPP_BASE_URL`).
+    """
+    fallback = (llama_url or _default_llama_url()).strip().rstrip("/")
+    env_flag = os.environ.get("USE_LITELLM_ROUTING")
+
+    if use_litellm is not None:
+        prefer_litellm = bool(use_litellm)
+    elif env_flag is not None and env_flag.strip() != "":
+        normalized = env_flag.strip().lower()
+        if normalized in _FALSY_VALUES:
+            prefer_litellm = False
+        elif normalized in _TRUTHY_VALUES:
+            prefer_litellm = True
+        else:
+            prefer_litellm = False
+    else:
+        prefer_litellm = bool(litellm_url or os.environ.get("LITELLM_URL")) or (
+            check_reachable and _is_endpoint_reachable(_default_litellm_url(), timeout=timeout)
+        )
+
+    if not prefer_litellm:
+        return fallback
+
+    candidate = (litellm_url or _default_litellm_url()).strip().rstrip("/")
+    if not candidate:
+        return fallback
+    if check_reachable and not _is_endpoint_reachable(candidate, timeout=timeout):
+        return fallback
+    return candidate
+
+
+def _normalize_hex_id(value: str | None, pattern: re.Pattern[str], num_bytes: int) -> str:
+    if value:
+        cleaned = value.strip().lower().replace("-", "")
+        if pattern.match(cleaned) and int(cleaned, 16) != 0:
+            return cleaned
+    return secrets.token_hex(num_bytes)
+
+
+def build_trace_headers(
+    trace_id: str | None = None,
+    *,
+    parent_id: str | None = None,
+    caller: str | None = None,
+    sampled: bool = True,
+    extra_headers: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Build W3C `traceparent` and `X-Ouros-Caller` headers for LLM requests.
+
+    Ensures every LLM call carries a valid W3C trace context
+    (`00-<32hex>-<16hex>-01`) so Tempo correlates downstream spans.
+    """
+    tid = _normalize_hex_id(trace_id, _TRACE_ID_RE, 16)
+    pid = _normalize_hex_id(parent_id, _PARENT_ID_RE, 8)
+    flags = "01" if sampled else "00"
+    caller_name = (
+        caller
+        or os.environ.get("OUROS_CALLER")
+        or os.environ.get("OTEL_SERVICE_NAME")
+        or "ouros-llm-client"
+    ).strip() or "ouros-llm-client"
+
+    headers: dict[str, str] = dict(extra_headers or {})
+    headers["traceparent"] = f"00-{tid}-{pid}-{flags}"
+    headers["X-Ouros-Caller"] = caller_name
+    return headers
+
+
+# ---------------------------------------------------------------------------
+# OpenTelemetry GenAI Semantic Conventions (Wave 4D)
+# ---------------------------------------------------------------------------
+
+
+def build_genai_span_attributes(
+    *,
+    system: str = "litellm",
+    model: str = "local-default",
+    agent_name: str = "ouros",
+    conversation_id: str = "",
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    operation: str = "chat",
+) -> dict[str, Any]:
+    """Build OpenTelemetry ``gen_ai.*`` semantic-convention span attributes.
+
+    Conforms to OpenTelemetry GenAI Semantic Conventions:
+      - ``gen_ai.system``
+      - ``gen_ai.operation.name``
+      - ``gen_ai.request.model``
+      - ``gen_ai.agent.name`` (included when non-empty)
+      - ``gen_ai.conversation.id`` (included when non-empty)
+      - ``gen_ai.usage.input_tokens`` (included when not None)
+      - ``gen_ai.usage.output_tokens`` (included when not None)
+    """
+    attrs: dict[str, Any] = {
+        "gen_ai.system": (system or "").strip() or "litellm",
+        "gen_ai.operation.name": (operation or "").strip() or "chat",
+        "gen_ai.request.model": (model or "").strip() or "local-default",
+    }
+    clean_agent = (agent_name or "").strip()
+    if clean_agent:
+        attrs["gen_ai.agent.name"] = clean_agent
+    clean_conv = (conversation_id or "").strip()
+    if clean_conv:
+        attrs["gen_ai.conversation.id"] = clean_conv
+    if input_tokens is not None:
+        attrs["gen_ai.usage.input_tokens"] = int(input_tokens)
+    if output_tokens is not None:
+        attrs["gen_ai.usage.output_tokens"] = int(output_tokens)
+    return attrs

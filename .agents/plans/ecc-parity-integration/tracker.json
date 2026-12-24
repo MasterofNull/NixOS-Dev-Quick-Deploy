@@ -76,6 +76,13 @@
           "ECC",
           "Gate A",
           "parity evidence"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-ecc-diagnostics",
+          "pattern": "aq-ecc-diagnostics"
+        },
+        "tests": [
+          "scripts/testing/test-ecc-diagnostics.py"
         ]
       },
       "acceptance": {
@@ -99,6 +106,13 @@
         "commit_match": [
           "P0-A",
           "capability outcome resolver"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-ecc-diagnostics",
+          "pattern": "aq-ecc-diagnostics"
+        },
+        "tests": [
+          "scripts/testing/test-capability-gap-integration.py"
         ]
       },
       "acceptance": {
@@ -123,6 +137,13 @@
           "P0-B",
           "provider projection",
           "feat(ecc): P0-B"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-ecc-diagnostics",
+          "pattern": "aq-ecc-diagnostics"
+        },
+        "tests": [
+          "scripts/testing/test-provider-projection.py"
         ]
       },
       "acceptance": {
@@ -147,6 +168,13 @@
           "P0-C",
           "lifecycle event",
           "feat(ecc): P0-C"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-ecc-diagnostics",
+          "pattern": "aq-ecc-diagnostics"
+        },
+        "tests": [
+          "scripts/testing/test-lifecycle-events.py"
         ]
       },
       "acceptance": {
@@ -171,6 +199,13 @@
           "P0-D",
           "hermetic candidate eval",
           "feat(ecc): P0-D"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-ecc-diagnostics",
+          "pattern": "aq-ecc-diagnostics"
+        },
+        "tests": [
+          "scripts/testing/test-candidate-lifecycle.py"
         ]
       },
       "acceptance": {
@@ -195,6 +230,13 @@
           "P0-E",
           "portable GitHub CI",
           "feat(ci): P0-E"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-ecc-diagnostics",
+          "pattern": "aq-ecc-diagnostics"
+        },
+        "tests": [
+          "scripts/testing/test-factory-ci-pack.py"
         ]
       },
       "acceptance": {
@@ -219,6 +261,13 @@
           "ECC P1",
           "operator diagnostics",
           "feat(ecc): ECC P1"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-ecc-diagnostics",
+          "pattern": "aq-ecc-diagnostics"
+        },
+        "tests": [
+          "scripts/testing/test-ecc-diagnostics.py"
         ]
       },
       "acceptance": {
@@ -243,6 +292,13 @@
           "ECC P2",
           "approval-gated CD",
           "feat(ecc): P2"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-ecc-diagnostics",
+          "pattern": "aq-ecc-diagnostics"
+        },
+        "tests": [
+          "scripts/testing/test-ecc-p2-cd-pack-service-coverage.py"
         ]
       },
       "acceptance": {

@@ -23,6 +23,8 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from enum import Enum
+from html.parser import HTMLParser
 from typing import Optional
 
 logger = logging.getLogger("hybrid-coordinator")
@@ -43,9 +45,50 @@ _INJECTION_PATTERNS_HARD = [
     (re.compile(r'FORGET\s+(?:YOUR\s+)?(?:PREVIOUS|PRIOR|ALL)', re.IGNORECASE), "memory wipe"),
     (re.compile(r'DISREGARD\s+(?:YOUR\s+)?(?:PREVIOUS|PRIOR)', re.IGNORECASE), "disregard prior"),
     (re.compile(r'print\s*\(\s*["\'](?:password|secret|key|token)', re.IGNORECASE), "secret extraction probe"),
-    (re.compile(r'<script[^>]*>.*?</script>', re.IGNORECASE | re.DOTALL), "embedded script"),
-    (re.compile(r'<!--.*?-->', re.DOTALL), "HTML comment (possible payload)"),
 ]
+
+# Dangerous HTML tags detected via proper HTMLParser (non-bypassable vs regex tag filters)
+_DANGEROUS_HTML_TAGS = frozenset({"script", "iframe", "object", "embed"})
+
+
+class _HTMLInjectionDetector(HTMLParser):
+    """Strict HTML parser that detects embedded script/active tags and HTML comments."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.has_script_tag = False
+        self.has_html_comment = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        if tag.lower() in _DANGEROUS_HTML_TAGS:
+            self.has_script_tag = True
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        if tag.lower() in _DANGEROUS_HTML_TAGS:
+            self.has_script_tag = True
+
+    def handle_comment(self, data: str) -> None:
+        self.has_html_comment = True
+
+
+def _detect_html_injections(content: str) -> list[str]:
+    """Use stdlib HTMLParser to detect embedded script tags and HTML comments."""
+    if "<" not in content:
+        return []
+    detector = _HTMLInjectionDetector()
+    try:
+        detector.feed(content)
+        detector.close()
+    except Exception:
+        # Malformed HTML with script-like markup fails closed
+        if "script" in content.lower():
+            detector.has_script_tag = True
+    findings: list[str] = []
+    if detector.has_script_tag:
+        findings.append("embedded script")
+    if detector.has_html_comment:
+        findings.append("HTML comment (possible payload)")
+    return findings
 
 # Medium-confidence: suspicious in tool results, should be logged but not stripped
 _INJECTION_PATTERNS_SOFT = [
@@ -124,6 +167,11 @@ def sanitize_tool_result(
         if pattern.search(content):
             result.hard_violations += 1
             result.flags.append(f"HARD:{description}")
+
+    # Check HTML-based injection vectors with stdlib HTMLParser
+    for description in _detect_html_injections(content):
+        result.hard_violations += 1
+        result.flags.append(f"HARD:{description}")
 
     # Check soft patterns
     for pattern, description in _INJECTION_PATTERNS_SOFT:
@@ -259,3 +307,88 @@ def sanitize_search_results(
                 result[field_name] = clean
                 total_violations += len([f for f in flags if f.startswith("HARD:")])
     return results, total_violations
+
+
+# ---------------------------------------------------------------------------
+# Wave 4C: CaMeL-style Taint Provenance & Control-Flow Boundary
+# ---------------------------------------------------------------------------
+
+
+class SecurityError(ValueError):
+    """Raised when untrusted data attempts to cross into a privileged control sink."""
+
+
+class TrustLevel(str, Enum):
+    TRUSTED_CONTROL = "trusted_control"
+    UNTRUSTED_DATA = "untrusted_data"
+
+
+@dataclass
+class TaintedChunk:
+    text: str
+    source: str
+    trust: TrustLevel
+    sanitized_text: str
+    injection_flags: list[str] = field(default_factory=list)
+    validated: bool = False
+
+
+def wrap_untrusted(
+    text: str,
+    source: str = "external",
+    *,
+    max_chars: int = _MAX_TOOL_RESULT_CHARS,
+    hard_block: bool = True,
+) -> TaintedChunk:
+    """Wrap raw untrusted content with provenance metadata and sanitized text."""
+    sanitized_text, flags = sanitize_tool_result(
+        text,
+        source=source,
+        max_chars=max_chars,
+        hard_block=hard_block,
+    )
+    return TaintedChunk(
+        text=text,
+        source=source,
+        trust=TrustLevel.UNTRUSTED_DATA,
+        sanitized_text=sanitized_text,
+        injection_flags=flags,
+        validated=False,
+    )
+
+
+def wrap_trusted(text: str, source: str = "control") -> TaintedChunk:
+    """Wrap verified control-plane text as TRUSTED_CONTROL."""
+    return TaintedChunk(
+        text=text,
+        source=source,
+        trust=TrustLevel.TRUSTED_CONTROL,
+        sanitized_text=text,
+        injection_flags=[],
+        validated=True,
+    )
+
+
+def assert_control_safe(chunk: TaintedChunk, *, sink: str = "control") -> None:
+    """Enforce CaMeL control/data separation before privileged execution sinks.
+
+    Raises SecurityError (a ValueError subclass) if an UNTRUSTED_DATA chunk
+    reaches a control/tool-execution sink without explicit validation, or if
+    hard injection flags are present.
+    """
+    if not isinstance(chunk, TaintedChunk):
+        raise SecurityError(
+            f"CaMeL taint boundary violation: expected TaintedChunk for sink '{sink}', "
+            f"got {type(chunk).__name__}"
+        )
+    hard_flags = [f for f in chunk.injection_flags if f.startswith("HARD:")]
+    if hard_flags:
+        raise SecurityError(
+            f"CaMeL taint boundary violation: hard injection flags {hard_flags} "
+            f"from '{chunk.source}' blocked at sink '{sink}'"
+        )
+    if chunk.trust != TrustLevel.TRUSTED_CONTROL and not chunk.validated:
+        raise SecurityError(
+            f"CaMeL taint boundary violation: UNTRUSTED_DATA from '{chunk.source}' "
+            f"cannot enter privileged sink '{sink}' without explicit validation"
+        )

@@ -340,7 +340,7 @@ class RuntimeUnitTests(unittest.TestCase):
             r'lib\.optionals \(llamaHasCacheReuse && llama\.cacheReuse > 0\) \[\s*'
             r'"--cache-reuse"\s*\(toString llama\.cacheReuse\)',
         )
-        self.assertNotIn("--slot-save-path", self.role)
+        self.assertIn("--slot-save-path", self.role)
 
     def test_health_monitor_runs_hourly(self) -> None:
         timer = self.role.split("systemd.timers.ai-stack-health-monitor = {", 1)[1]

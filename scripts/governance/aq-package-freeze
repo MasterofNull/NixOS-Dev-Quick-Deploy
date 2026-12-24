@@ -137,6 +137,10 @@ def cmd_verify(descriptor: Path, quiet: bool = False) -> int:
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) >= 2 and argv[1] in {"-h", "--help"}:
+        print(__doc__)
+        print("usage: aq-package-freeze {freeze|verify} <PACKAGE-ROOT.json>")
+        return 0
     if len(argv) != 3 or argv[1] not in {"freeze", "verify"}:
         print(__doc__, file=sys.stderr)
         print("usage: aq-package-freeze {freeze|verify} <PACKAGE-ROOT.json>", file=sys.stderr)

@@ -61,7 +61,12 @@ try:
     from llm_config import (  # type: ignore
         REVIEW_VERDICT_SCHEMA, attach_json_schema, render_review_verdict,
     )
+    try:
+        from llm_config import resolve_llm_endpoint as _resolve_llm_endpoint  # type: ignore
+    except ImportError:
+        _resolve_llm_endpoint = None  # type: ignore[assignment]
 except ImportError:
+    _resolve_llm_endpoint = None  # type: ignore[assignment]
     # shared module unreachable (test environments): reviewer output stays free text
     REVIEW_VERDICT_SCHEMA = None  # type: ignore
 
@@ -1335,16 +1340,151 @@ def _detect_code_lang(prompt: str) -> str:
     return ""
 
 
-def _embedded_assist_prefetch(prompt: str, switchboard_url: str, timeout: float = 8.0) -> str:
+_FALSY_ROUTING_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def _default_switchboard_url() -> str:
+    port = os.environ.get("SWITCHBOARD_PORT", "8085").strip() or "8085"
+    return (os.environ.get("SWITCHBOARD_URL") or f"http://127.0.0.1:{port}").strip().rstrip("/")
+
+
+def _default_litellm_url() -> str:
+    port = os.environ.get("LITELLM_PORT", "4000").strip() or "4000"
+    return (os.environ.get("LITELLM_URL") or f"http://127.0.0.1:{port}").strip().rstrip("/")
+
+
+def _is_tcp_reachable(url: str, timeout: float = 0.5) -> bool:
+    try:
+        parsed = urllib.request.urlparse(url)
+        host = parsed.hostname
+        if not host:
+            return False
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
+def resolve_switchboard_or_litellm_url(
+    *,
+    switchboard_url: Optional[str] = None,
+    litellm_url: Optional[str] = None,
+    check_reachable: bool = True,
+    timeout: float = 0.5,
+) -> str:
+    """Resolve the active assist gateway URL, preferring LiteLLM with switchboard fallback.
+
+    Prefers ``LITELLM_URL`` (env-configured or default loopback ``:4000``) whenever
+    ``USE_LITELLM_ROUTING`` is not explicitly falsy (``0``/``false``/``no``/``off``)
+    and the LiteLLM endpoint is reachable, falling back transparently to
+    ``SWITCHBOARD_URL`` (``:8085``) so zero existing callers break.
+    """
+    fallback = (switchboard_url or _default_switchboard_url()).strip().rstrip("/")
+    env_flag = os.environ.get("USE_LITELLM_ROUTING")
+    if env_flag is not None and env_flag.strip().lower() in _FALSY_ROUTING_VALUES:
+        return fallback
+
+    candidate = (litellm_url or _default_litellm_url()).strip().rstrip("/")
+    if not candidate:
+        return fallback
+
+    if _resolve_llm_endpoint is not None:
+        return _resolve_llm_endpoint(
+            use_litellm=True,
+            litellm_url=candidate,
+            llama_url=fallback,
+            check_reachable=check_reachable,
+            timeout=timeout,
+        )
+
+    if check_reachable and not _is_tcp_reachable(candidate, timeout=timeout):
+        return fallback
+    return candidate
+
+
+def select_available_dispatch_model(
+    candidates: list[str],
+    *,
+    litellm_url: Optional[str] = None,
+    forbidden: Optional[set[str]] = None,
+    timeout: float = 1.0,
+    probe_remote: bool = True,
+) -> tuple[Optional[str], list[dict]]:
+    """Per-model availability admission via LiteLLM Router (Rule 18)."""
+    try:
+        from model_availability import ModelAvailabilityRouter
+    except ImportError:
+        return (candidates[0] if candidates else None), []
+    router = ModelAvailabilityRouter(litellm_url=litellm_url or _default_litellm_url())
+    selected, checks = router.select_available_model(
+        candidates, forbidden=forbidden, timeout=timeout, probe_remote=probe_remote
+    )
+    return selected, [c.to_dict() for c in checks]
+
+
+def resolve_dispatch_route_plan(
+    task_class: str,
+    candidates: list[str],
+    *,
+    litellm_url: Optional[str] = None,
+    forbidden: Optional[set[str]] = None,
+    timeout: float = 1.0,
+    probe_remote: bool = True,
+) -> dict:
+    """Single routing-owner admission plan backed by LiteLLM Router (S3/S4)."""
+    from model_availability import ModelAvailabilityRouter
+
+    router = ModelAvailabilityRouter(litellm_url=litellm_url or _default_litellm_url())
+    return router.resolve_route_plan(
+        task_class, candidates, forbidden=forbidden, timeout=timeout, probe_remote=probe_remote
+    )
+
+
+def classify_work_class(
+    paths: list[str],
+    *,
+    role: str = "implementer",
+    complexity: str = "medium",
+    modality: str = "code",
+    diff_stats: Optional[dict] = None,
+    claimed: Optional[str] = None,
+    check_reachable: bool = False,
+) -> dict:
+    """Build a versioned work-class record wired to LiteLLM Router / switchboard (agentic-routing S2/S3)."""
+    from risk_tier import build_work_class_record
+
+    record = build_work_class_record(
+        paths,
+        role=role,
+        complexity=complexity,
+        modality=modality,
+        diff_stats=diff_stats,
+        claimed=claimed,
+    )
+    record["routing_endpoint"] = resolve_switchboard_or_litellm_url(check_reachable=check_reachable)
+    return record
+
+
+def _embedded_assist_prefetch(
+    prompt: str,
+    switchboard_url: Optional[str] = None,
+    timeout: float = 8.0,
+) -> str:
     """Query embedded-assist for relevant skill/pattern context before main inference.
 
-    Makes a compact call to the switchboard with the embedded-assist profile.
+    Prefers LiteLLM when reachable and falls back transparently to switchboard.
     Returns a formatted context block, or "" on any failure (never blocks main task).
 
     Called automatically when mode="direct" to inject coding pattern context.
     Short timeout (8s) — if the model is busy, we skip and proceed without.
     """
-    if not switchboard_url:
+    primary_url = (
+        resolve_switchboard_or_litellm_url()
+        if switchboard_url is None
+        else switchboard_url.strip().rstrip("/")
+    )
+    if not primary_url:
         return ""
     lang = _detect_code_lang(prompt)
     prompt_lower = prompt[:300].lower()
@@ -1369,46 +1509,57 @@ def _embedded_assist_prefetch(prompt: str, switchboard_url: str, timeout: float 
     # Send stream=True explicitly so is_stream is set before the override, ensuring a
     # proper SSE response that we can parse line-by-line (not truncated 2-chunk SSE).
     payload = {
+        "model": os.environ.get("EMBEDDED_ASSIST_MODEL", "embedded-assist"),
         "messages": [{"role": "user", "content": query}],
         "max_tokens": 120,
         "stream": True,
         "chat_template_kwargs": {"enable_thinking": False},
         "frequency_penalty": 0.0,
     }
-    try:
-        req = urllib.request.Request(
-            f"{switchboard_url}/v1/chat/completions",
-            data=json.dumps(payload).encode(),
-            headers={
-                "Content-Type": "application/json",
-                "X-AI-Profile": "embedded-assist",
-                "X-AI-Route": "local",
-            },
-            method="POST",
-        )
-        chunks: list[str] = []
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            for raw_line in resp:
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line.startswith("data: "):
-                    continue
-                data_str = line[6:]
-                if data_str == "[DONE]":
-                    break
-                try:
-                    chunk = json.loads(data_str)
-                    delta = (chunk.get("choices") or [{}])[0].get("delta", {})
-                    content = delta.get("content", "")
-                    if content:
-                        chunks.append(content)
-                except (json.JSONDecodeError, KeyError, IndexError):
-                    continue
-        text = "".join(chunks).strip()
-        if not text:
-            return ""
-        return f"[embedded-assist context]\n{text}\n[/embedded-assist context]\n\n"
-    except Exception:
-        return ""
+    fallback_url = _default_switchboard_url()
+    candidates = [primary_url]
+    if fallback_url and fallback_url != primary_url:
+        candidates.append(fallback_url)
+
+    for target_url in candidates:
+        headers = {
+            "Content-Type": "application/json",
+            "X-AI-Profile": "embedded-assist",
+            "X-AI-Route": "local",
+        }
+        litellm_key = os.environ.get("LITELLM_API_KEY", "").strip()
+        if litellm_key and target_url != fallback_url:
+            headers["Authorization"] = f"Bearer {litellm_key}"
+        try:
+            req = urllib.request.Request(
+                f"{target_url}/v1/chat/completions",
+                data=json.dumps(payload).encode(),
+                headers=headers,
+                method="POST",
+            )
+            chunks: list[str] = []
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("data: "):
+                        continue
+                    data_str = line[6:]
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data_str)
+                        delta = (chunk.get("choices") or [{}])[0].get("delta", {})
+                        content = delta.get("content", "")
+                        if content:
+                            chunks.append(content)
+                    except (json.JSONDecodeError, KeyError, IndexError):
+                        continue
+            text = "".join(chunks).strip()
+            if text:
+                return f"[embedded-assist context]\n{text}\n[/embedded-assist context]\n\n"
+        except Exception:
+            continue
+    return ""
 
 
 # ── local context supply chain (Slice 0.1) ───────────────────────────────────
@@ -1754,11 +1905,10 @@ def dispatch_task(
         prompt = _apply_context_assembler(prompt, task_id, output_file)
 
     # Embedded-assist pre-context for direct/coding tasks.
-    # Makes a short embedded-assist call to inject relevant skill/pattern context
-    # before the main inference. Skips gracefully if switchboard is unavailable.
-    swb_url = os.environ.get("SWITCHBOARD_URL", "http://127.0.0.1:8085")
+    # Prefers LiteLLM when reachable and falls back transparently to switchboard.
     if config.mode == "direct":
-        ea_context = _embedded_assist_prefetch(prompt, swb_url)
+        ea_url = resolve_switchboard_or_litellm_url()
+        ea_context = _embedded_assist_prefetch(prompt, ea_url)
         if ea_context:
             prompt = ea_context + prompt
 

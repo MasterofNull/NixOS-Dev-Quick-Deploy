@@ -37,6 +37,13 @@
       "detection": {
         "commit_match": [
           "fix\\(routing\\): .*routing_decisions"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-decide",
+          "pattern": "aq-decide"
+        },
+        "tests": [
+          "scripts/testing/test-aq-decide-shadow-incumbent.py"
         ]
       },
       "status": "SHIPPED",
@@ -60,6 +67,13 @@
       "detection": {
         "commit_match": [
           "feat\\(aq-decide\\): .*(library|DEC-S1)"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-decide",
+          "pattern": "aq-decide"
+        },
+        "tests": [
+          "scripts/testing/test-aq-decide-shadow-incumbent.py"
         ]
       },
       "status": "SHIPPED",
@@ -83,6 +97,13 @@
       "detection": {
         "commit_match": [
           "feat\\(aq-decide\\): .*(nix|DEC-S2)"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-decide",
+          "pattern": "aq-decide"
+        },
+        "tests": [
+          "scripts/testing/test-aq-decide-shadow-incumbent.py"
         ]
       },
       "status": "SHIPPED",
@@ -107,6 +128,13 @@
       "detection": {
         "commit_match": [
           "feat\\(aq-decide\\): .*(shadow|DEC-S3)"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-decide",
+          "pattern": "aq-decide"
+        },
+        "tests": [
+          "scripts/testing/test-aq-decide-shadow-incumbent.py"
         ]
       },
       "status": "SHIPPED",
@@ -130,6 +158,13 @@
       "detection": {
         "commit_match": [
           "feat\\(aq-decide\\): .*(egress|DEC-S4)"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-decide",
+          "pattern": "aq-decide"
+        },
+        "tests": [
+          "scripts/testing/test-aq-decide-shadow-incumbent.py"
         ]
       },
       "status": "SHIPPED",
@@ -154,6 +189,13 @@
       "detection": {
         "commit_match": [
           "feat\\(aq-decide\\): .*DEC-S5"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-decide",
+          "pattern": "aq-decide"
+        },
+        "tests": [
+          "scripts/testing/test-aq-decide-s5-s6.py"
         ]
       },
       "status": "SHIPPED",
@@ -177,6 +219,13 @@
       "detection": {
         "commit_match": [
           "feat\\(aq-decide\\): .*DEC-S6"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-decide",
+          "pattern": "aq-decide"
+        },
+        "tests": [
+          "scripts/testing/test-aq-decide-s5-s6.py"
         ]
       },
       "status": "SHIPPED",
@@ -200,6 +249,13 @@
       "detection": {
         "commit_match": [
           "feat\\(aq-decide\\): .*DEC-S7"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-decide",
+          "pattern": "aq-decide"
+        },
+        "tests": [
+          "scripts/testing/test-aq-decide-s7.py"
         ]
       },
       "status": "SHIPPED",
@@ -224,6 +280,13 @@
       "detection": {
         "commit_match": [
           "feat\\(aq-decide\\): .*DEC-S8"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-decide",
+          "pattern": "aq-decide"
+        },
+        "tests": [
+          "scripts/testing/test-aq-decide-s8.py"
         ]
       },
       "status": "SHIPPED",
@@ -247,6 +310,13 @@
       "detection": {
         "commit_match": [
           "feat\\(aq-decide\\): .*DEC-S9"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-decide",
+          "pattern": "aq-decide"
+        },
+        "tests": [
+          "scripts/testing/test-aq-decide-s9-s10.py"
         ]
       },
       "status": "SHIPPED",
@@ -270,6 +340,13 @@
       "detection": {
         "commit_match": [
           "feat\\(aq-decide\\): .*DEC-S10"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-decide",
+          "pattern": "aq-decide"
+        },
+        "tests": [
+          "scripts/testing/test-aq-decide-s9-s10.py"
         ]
       },
       "status": "SHIPPED",

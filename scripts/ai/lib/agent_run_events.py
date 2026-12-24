@@ -337,16 +337,33 @@ def write_latest_projection(event: dict[str, Any], root: Path | None = None) -> 
     truth. Existing dashboards and CLIs can read it for low-latency status.
     """
     validate_event(event)
-    path = latest_projection_path(str(event["run_id"]), root)
+    clean_payload, extra_redacted = redact_payload(event.get("payload") if isinstance(event.get("payload"), dict) else None)
+    redaction_meta = dict(event.get("redaction") or {})
+    existing_fields = list(redaction_meta.get("secret_fields") or [])
+    for field_path in extra_redacted:
+        if field_path not in existing_fields:
+            existing_fields.append(field_path)
+    safe_event = {
+        **event,
+        "payload": clean_payload,
+        "redaction": {
+            "payload_redacted": bool(redaction_meta.get("payload_redacted") or existing_fields),
+            "secret_fields": existing_fields,
+        },
+    }
+    path = latest_projection_path(str(safe_event["run_id"]), root)
     projection = {
         "schema_version": f"{SCHEMA_VERSION}.latest",
-        "run_id": event["run_id"],
+        "run_id": safe_event["run_id"],
         "updated_at": now_iso(),
-        "latest_event": event,
+        "latest_event": safe_event,
     }
+    serialized = json.dumps(projection, sort_keys=True)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(projection, sort_keys=True), encoding="utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(serialized)
     tmp.replace(path)
     return path
 

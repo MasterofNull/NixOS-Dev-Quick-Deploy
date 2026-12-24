@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# ouros-power — Ouros power profile, thermal, battery & llama-server memory telemetry (Q-17).
+set -euo pipefail
+
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+  C_RESET=$'\033[0m'
+  C_BOLD=$'\033[1m'
+  C_GOLD=$'\033[38;2;246;201;103m'
+  C_BORDER=$'\033[38;2;224;175;104m'
+  C_EMERALD=$'\033[38;2;52;211;153m'
+  C_SLATE=$'\033[38;2;130;140;165m'
+  C_OBSIDIAN_BG=$'\033[48;2;13;16;18m'
+  C_ROSE=$'\033[38;2;247;118;142m'
+else
+  C_RESET='' C_BOLD='' C_GOLD='' C_BORDER='' C_EMERALD='' C_SLATE='' C_OBSIDIAN_BG='' C_ROSE=''
+fi
+
+usage() {
+  cat <<'EOF'
+Usage: ouros-power [COMMAND]
+
+Ouros power profile switcher and hardware/AI memory telemetry.
+
+Commands:
+  status        Show power profile, CPU governor, thermals, AC/battery, and llama-server memory (default)
+  performance   Switch power profile to performance
+  balanced      Switch power profile to balanced
+  power-saver   Switch power profile to power-saver
+  -h, --help    Show this help and exit
+EOF
+}
+
+cmd="${1:-status}"
+case "$cmd" in
+  -h|--help|help)
+    usage
+    exit 0
+    ;;
+esac
+
+_fmt_kb() {
+  local kb="${1:-0}"
+  awk -v kb="$kb" 'BEGIN {
+    if (kb >= 1048576) printf "%.2f GiB", kb / 1048576;
+    else if (kb >= 1024) printf "%.1f MiB", kb / 1024;
+    else printf "%d KiB", kb;
+  }'
+}
+
+_read_governor() {
+  local gov_file="/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+  if [[ -r "$gov_file" ]]; then
+    cat "$gov_file"
+  else
+    printf 'unavailable'
+  fi
+}
+
+_read_thermals() {
+  if command -v sensors >/dev/null 2>&1; then
+    local out
+    out="$(sensors 2>/dev/null | awk -F: '/Core 0|Package id|Tctl|temp1/ {gsub(/^[ \t]+/, "", $2); print $1 ": " $2}' | head -n 4 | paste -sd ', ' - || true)"
+    if [[ -n "$out" ]]; then
+      printf '%s' "$out"
+      return
+    fi
+  fi
+
+  local zones=() z type_f temp_f ztype raw_t c_temp
+  for z in /sys/class/thermal/thermal_zone*; do
+    [[ -d "$z" ]] || continue
+    temp_f="$z/temp"
+    type_f="$z/type"
+    [[ -r "$temp_f" ]] || continue
+    raw_t="$(cat "$temp_f" 2>/dev/null || echo 0)"
+    ztype="$(cat "$type_f" 2>/dev/null || basename "$z")"
+    if [[ "$raw_t" =~ ^[0-9]+$ && "$raw_t" -gt 0 ]]; then
+      c_temp="$(awk -v t="$raw_t" 'BEGIN { printf "%.1f°C", t / 1000.0 }')"
+      zones+=("${ztype}: ${c_temp}")
+    fi
+  done
+  if [[ ${#zones[@]} -gt 0 ]]; then
+    local IFS=', '
+    printf '%s' "${zones[*]:0:4}"
+  else
+    printf 'unavailable'
+  fi
+}
+
+_read_power_supply() {
+  local ac_state="unknown" bat_info="" ps
+  for ps in /sys/class/power_supply/*; do
+    [[ -d "$ps" ]] || continue
+    local name
+    name="$(basename "$ps")"
+    if [[ "$name" == AC* || "$name" == ADP* ]] && [[ -r "$ps/online" ]]; then
+      if [[ "$(cat "$ps/online")" == "1" ]]; then
+        ac_state="AC online"
+      else
+        ac_state="On battery"
+      fi
+    elif [[ "$name" == BAT* ]] && [[ -r "$ps/capacity" ]]; then
+      local cap status
+      cap="$(cat "$ps/capacity" 2>/dev/null || echo '?')"
+      status="$(cat "$ps/status" 2>/dev/null || echo '?')"
+      bat_info="${bat_info:+${bat_info}, }${name}: ${cap}% (${status})"
+    fi
+  done
+  if [[ -n "$bat_info" ]]; then
+    printf '%s · %s' "$ac_state" "$bat_info"
+  else
+    printf '%s (desktop/no battery)' "$ac_state"
+  fi
+}
+
+_show_llama_memory() {
+  local pids=()
+  mapfile -t pids < <(pgrep -x llama-server 2>/dev/null || true)
+  if [[ ${#pids[@]} -eq 0 ]]; then
+    printf '%s│%s %-16s %snone running%s\n' "$C_BORDER" "$C_RESET" "llama-server:" "$C_SLATE" "$C_RESET"
+    return
+  fi
+
+  local pid port rss_kb swap_kb idx=0
+  for pid in "${pids[@]}"; do
+    [[ -r "/proc/$pid/status" ]] || continue
+    rss_kb="$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status" 2>/dev/null || echo 0)"
+    swap_kb="$(awk '/^VmSwap:/ {print $2}' "/proc/$pid/status" 2>/dev/null || echo 0)"
+    port="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | sed -n 's/.*--port \([0-9]*\).*/\1/p' || true)"
+    local label="llama-server:"
+    [[ $idx -gt 0 ]] && label=""
+    local swap_color="$C_EMERALD"
+    (( swap_kb > 2097152 )) && swap_color="$C_GOLD"
+    (( swap_kb > 6291456 )) && swap_color="$C_ROSE"
+    printf '%s│%s %-16s pid %-7s %sRSS %s%s · %sVmSwap %s%s%s\n' \
+      "$C_BORDER" "$C_RESET" "$label" "$pid${port:+ (:$port)}" \
+      "$C_EMERALD" "$(_fmt_kb "$rss_kb")" "$C_RESET" \
+      "$swap_color" "$(_fmt_kb "$swap_kb")" "$C_RESET" ""
+    idx=$((idx + 1))
+  done
+}
+
+show_status() {
+  printf '%s%s%s ◆ OUROS POWER %s %sHardware & Inference Telemetry%s\n' \
+    "$C_OBSIDIAN_BG" "$C_GOLD" "$C_BOLD" "$C_RESET" "$C_SLATE" "$C_RESET"
+
+  local profile="unavailable (powerprofilesctl not installed)"
+  local avail=""
+  if command -v powerprofilesctl >/dev/null 2>&1; then
+    profile="$(powerprofilesctl get 2>/dev/null || echo 'unavailable')"
+    avail="$(powerprofilesctl list 2>/dev/null | awk '/^\*? *[a-z-]+:$/ {gsub(/[* :]/, ""); printf "%s ", $0}' || true)"
+  fi
+
+  local prof_color="$C_EMERALD"
+  case "$profile" in
+    performance) prof_color="$C_GOLD" ;;
+    power-saver) prof_color="$C_EMERALD" ;;
+    unavailable*) prof_color="$C_SLATE" ;;
+  esac
+
+  local gov thermals power_state
+  gov="$(_read_governor)"
+  thermals="$(_read_thermals)"
+  power_state="$(_read_power_supply)"
+
+  printf '%s┌────────────────────────────────────────────────────────────────────┐%s\n' "$C_BORDER" "$C_RESET"
+  printf '%s│%s %-16s %s%s%s%s\n' \
+    "$C_BORDER" "$C_RESET" "Power Profile:" "$prof_color" "$profile" "$C_RESET" \
+    "${avail:+  ${C_SLATE}(${avail%% })${C_RESET}}"
+  printf '%s│%s %-16s %s%s%s\n' "$C_BORDER" "$C_RESET" "CPU Governor:" "$C_GOLD" "$gov" "$C_RESET"
+  printf '%s│%s %-16s %s\n' "$C_BORDER" "$C_RESET" "Thermals:" "$thermals"
+  printf '%s│%s %-16s %s\n' "$C_BORDER" "$C_RESET" "AC / Battery:" "$power_state"
+  _show_llama_memory
+  printf '%s└────────────────────────────────────────────────────────────────────┘%s\n' "$C_BORDER" "$C_RESET"
+}
+
+set_profile() {
+  local target="$1"
+  if ! command -v powerprofilesctl >/dev/null 2>&1; then
+    printf '%s[WARN]%s powerprofilesctl is not available on this host; cannot set profile "%s".\n' \
+      "$C_GOLD" "$C_RESET" "$target" >&2
+    show_status
+    exit 1
+  fi
+  if ! powerprofilesctl set "$target"; then
+    printf '%s[FAIL]%s Failed to switch power profile to "%s".\n' "$C_ROSE" "$C_RESET" "$target" >&2
+    exit 1
+  fi
+  printf '%s✓%s Power profile set to %s%s%s\n' "$C_EMERALD" "$C_RESET" "$C_GOLD" "$target" "$C_RESET"
+  show_status
+}
+
+case "$cmd" in
+  status)
+    show_status
+    ;;
+  performance|balanced|power-saver)
+    set_profile "$cmd"
+    ;;
+  *)
+    printf '%sUnknown command:%s %s\n\n' "$C_ROSE" "$C_RESET" "$cmd" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

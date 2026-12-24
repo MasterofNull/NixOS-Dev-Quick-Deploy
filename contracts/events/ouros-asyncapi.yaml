@@ -1,0 +1,148 @@
+asyncapi: "3.0.0"
+id: "urn:ouros:events:live-spine"
+info:
+  title: Ouros Live Event Spine
+  version: 1.0.0
+  description: >
+    CloudEvents 1.0 telemetry events published onto the local ai-nats NATS bus
+    by Ouros security, vetting, research, and agent orchestration components.
+defaultContentType: application/cloudevents+json
+servers:
+  ai-nats:
+    host: 127.0.0.1:4222
+    protocol: nats
+    description: Local ai-nats server on loopback (monitoring on 127.0.0.1:8222)
+channels:
+  ourosDefenseSweep:
+    address: ouros.defense.sweep
+    description: Active-defense sweep summary emitted by aq-active-defense-monitor.
+    messages:
+      defenseSweep:
+        $ref: "#/components/messages/DefenseSweepEvent"
+  ourosVetResult:
+    address: ouros.vet.result
+    description: Live system vetting summary emitted by ouros-vet.
+    messages:
+      vetResult:
+        $ref: "#/components/messages/VetResultEvent"
+  ourosResearchFinding:
+    address: ouros.research.finding
+    description: Prior-art and frontier research run summary emitted by aq-research.
+    messages:
+      researchFinding:
+        $ref: "#/components/messages/ResearchFindingEvent"
+  ourosAgentIteration:
+    address: ouros.agent.iteration
+    description: Agent iteration completion event emitted by ralph-wiggum orchestrator.
+    messages:
+      agentIteration:
+        $ref: "#/components/messages/AgentIterationEvent"
+  ourosSystemPing:
+    address: ouros.system.ping
+    description: Synthetic liveness ping/probe event for NATS CloudEvents verification.
+    messages:
+      systemPing:
+        $ref: "#/components/messages/SystemPingEvent"
+operations:
+  publishDefenseSweep:
+    action: send
+    channel:
+      $ref: "#/channels/ourosDefenseSweep"
+  publishVetResult:
+    action: send
+    channel:
+      $ref: "#/channels/ourosVetResult"
+  publishResearchFinding:
+    action: send
+    channel:
+      $ref: "#/channels/ourosResearchFinding"
+  publishAgentIteration:
+    action: send
+    channel:
+      $ref: "#/channels/ourosAgentIteration"
+  publishSystemPing:
+    action: send
+    channel:
+      $ref: "#/channels/ourosSystemPing"
+components:
+  schemas:
+    CloudEventEnvelope:
+      type: object
+      required:
+        - specversion
+        - id
+        - source
+        - type
+        - time
+        - datacontenttype
+        - data
+      properties:
+        specversion:
+          type: string
+          const: "1.0"
+        id:
+          type: string
+          format: uuid
+        source:
+          type: string
+        type:
+          type: string
+        time:
+          type: string
+          format: date-time
+        datacontenttype:
+          type: string
+          const: application/json
+        data:
+          type: object
+  messages:
+    DefenseSweepEvent:
+      name: DefenseSweepEvent
+      contentType: application/cloudevents+json
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/CloudEventEnvelope"
+          - type: object
+            properties:
+              type:
+                const: ouros.defense.sweep
+    VetResultEvent:
+      name: VetResultEvent
+      contentType: application/cloudevents+json
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/CloudEventEnvelope"
+          - type: object
+            properties:
+              type:
+                const: ouros.vet.result
+    ResearchFindingEvent:
+      name: ResearchFindingEvent
+      contentType: application/cloudevents+json
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/CloudEventEnvelope"
+          - type: object
+            properties:
+              type:
+                const: ouros.research.finding
+    AgentIterationEvent:
+      name: AgentIterationEvent
+      contentType: application/cloudevents+json
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/CloudEventEnvelope"
+          - type: object
+            properties:
+              type:
+                const: ouros.agent.iteration
+    SystemPingEvent:
+      name: SystemPingEvent
+      contentType: application/cloudevents+json
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/CloudEventEnvelope"
+          - type: object
+            properties:
+              type:
+                const: ouros.system.ping

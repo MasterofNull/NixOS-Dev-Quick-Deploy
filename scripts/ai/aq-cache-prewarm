@@ -3,6 +3,20 @@
 # aq-cache-prewarm — prefer bounded report-driven RAG prewarm and fall back to broad routing seeds.
 set -euo pipefail
 
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  cat <<'EOF'
+Usage: aq-cache-prewarm [-h|--help]
+Prefer bounded report-driven RAG prewarm and fall back to broad routing seeds.
+
+Environment:
+  AQ_REPORT_PATH                 Path to latest-aq-report.json
+  AI_CACHE_PREWARM_QUERY_COUNT   Fallback seed query count (default: 8)
+  AQ_CACHE_PREWARM_MAX_PROMPTS   Max prompts to replay from report (default: 2)
+  AQ_CACHE_PREWARM_REPLAY_COUNT  Replay count per prompt (default: 1)
+EOF
+  exit 0
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 

@@ -1,10 +1,10 @@
 {
   "plan": {
     "id": "factory-gate-templates",
-    "title": "Factory Gate/Check Template Reproduction \u2014 greenfield + brownfield injection",
+    "title": "Factory Gate/Check Template Reproduction — greenfield + brownfield injection",
     "prd_ref": ".agent/PROJECT-FACTORY-GATE-TEMPLATES-PRD.md",
     "owner": "hyperd",
-    "goal": "Codify our gates/checks/discipline as a stack-adaptable template bundle and have the greenfield + brownfield workflows install + activate it into every project the factory works on \u2014 a true software factory stamps its quality apparatus into its output.",
+    "goal": "Codify our gates/checks/discipline as a stack-adaptable template bundle and have the greenfield + brownfield workflows install + activate it into every project the factory works on — a true software factory stamps its quality apparatus into its output.",
     "success_criteria": [
       "A new (greenfield) target repo, after factory start, has WORKING git hooks + a tier0-style gate that blocks a bad commit + a projected PM tracker + trunk protection + agent scaffolding, adapted to its stack",
       "An existing (brownfield) repo gains the same, installed NON-DESTRUCTIVELY (merge-not-clobber, confirm-before-replace, Rule-12 backups)",
@@ -71,6 +71,13 @@
           "factory-gate-bundle",
           "FT-1",
           "gate bundle"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aqd",
+          "pattern": "factory-gate-status"
+        },
+        "tests": [
+          "scripts/testing/test-factory-gate-install.py"
         ]
       },
       "acceptance": {
@@ -95,6 +102,13 @@
         "commit_match": [
           "FT-2",
           "stack adapter"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aqd",
+          "pattern": "factory-gate"
+        },
+        "tests": [
+          "scripts/testing/test-factory-gate-capability-manifest.py"
         ]
       },
       "acceptance": {
@@ -120,6 +134,13 @@
         "commit_match": [
           "FT-3",
           "greenfield inject"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aqd",
+          "pattern": "factory-gate"
+        },
+        "tests": [
+          "scripts/testing/test-factory-gate-install.py"
         ]
       },
       "acceptance": {
@@ -145,6 +166,13 @@
         "commit_match": [
           "FT-4",
           "brownfield retrofit"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aqd",
+          "pattern": "factory-gate"
+        },
+        "tests": [
+          "scripts/testing/test-factory-gate-retrofit.py"
         ]
       },
       "acceptance": {
@@ -170,6 +198,13 @@
         "commit_match": [
           "FT-5",
           "factory-start gate precondition"
+        ],
+        "wired_caller": {
+          "file": "AGENTS.md",
+          "pattern": "factory-gate-preflight"
+        },
+        "tests": [
+          "scripts/testing/test-factory-gate-readiness.py"
         ]
       },
       "acceptance": {
@@ -195,6 +230,13 @@
           "FT-6",
           "risk-tier",
           "risk-tiered gate"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aqd",
+          "pattern": "factory-gate"
+        },
+        "tests": [
+          "scripts/testing/test-factory-gate-readiness.py"
         ]
       },
       "acceptance": {
@@ -220,6 +262,14 @@
           "FT-7",
           "all-agent enforcement",
           "cross-lane"
+        ],
+        "wired_caller": {
+          "file": "AGENTS.md",
+          "pattern": "FACTORY GATE"
+        },
+        "tests": [
+          "scripts/testing/test-agent-instruction-parity.py",
+          "scripts/testing/test-factory-gate-readiness.py"
         ]
       },
       "acceptance": {

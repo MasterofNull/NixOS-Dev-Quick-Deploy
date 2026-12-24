@@ -32,6 +32,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -48,11 +49,12 @@ if str(_LIB) not in sys.path:
     sys.path.insert(0, str(_LIB))
 
 try:
-    from attention_queue import get_pending, push, resolve
+    from attention_queue import auto_resolve_by_source, get_pending, push, resolve
 except ImportError:
     def push(*args, **kwargs): return None
     def get_pending(*args, **kwargs): return []
     def resolve(*args, **kwargs): return False
+    def auto_resolve_by_source(*args, **kwargs): return 0
 
 try:
     from rsi_lifecycle import failure as rsi_failure, resolve_cleared as rsi_resolve_cleared
@@ -87,6 +89,8 @@ _QA_HARNESS_PATH = Path(os.environ.get(
 _LOOP_STALE_H = float(os.environ.get("HS_LOOP_STALE_HOURS", "48"))
 _CORRECTION_BACKLOG_MAX = int(os.environ.get("HS_CORRECTION_BACKLOG_MAX", "25"))
 _LOOP_REGRESSION_DROP = float(os.environ.get("HS_LOOP_REGRESSION_DROP", "0.10"))
+_REBUILD_SYSTEM_PATH = "/run/current-system"
+_REBUILD_GRACE_SECONDS = float(os.environ.get("HS_REBUILD_GRACE_SECONDS", "60"))
 COORDINATOR_URL = os.environ.get("HYBRID_COORDINATOR_URL", "http://127.0.0.1:8003")
 EMBED_URL       = os.environ.get("LLAMA_EMBED_URL",        "http://127.0.0.1:8081")
 LLAMA_URL       = os.environ.get("LLAMA_CPP_BASE_URL",     f"http://127.0.0.1:{os.environ.get('LLAMA_PORT','8080')}")
@@ -147,6 +151,55 @@ ZONES: Dict[str, Dict[str, Any]] = {
 }
 
 # ── Sync helpers (run in thread via asyncio.to_thread) ─────────────────────────
+
+def _in_rebuild_grace_window(
+    grace_seconds: float = _REBUILD_GRACE_SECONDS,
+    system_path: str = _REBUILD_SYSTEM_PATH,
+) -> Tuple[bool, float]:
+    """Return (in_grace, age_seconds) based on /run/current-system symlink mtime.
+
+    Uses os.lstat (not os.stat) because /run/current-system points into /nix/store
+    whose targets carry normalized mtime=1 (1970-01-01). When nixos-rebuild switch
+    runs, the symlink itself is atomically replaced and its lstat mtime updates.
+    """
+    try:
+        mtime = os.lstat(system_path).st_mtime
+        age = max(0.0, time.time() - mtime)
+        return (age < float(grace_seconds), round(age, 2))
+    except OSError:
+        return (False, float("inf"))
+
+
+def _trigger_alert_to_drop() -> None:
+    """Best-effort invoke `aq-alert-to-drop --once` (5s timeout, fail-safe)."""
+    try:
+        cmd: Optional[List[str]] = None
+        on_path = shutil.which("aq-alert-to-drop")
+        if on_path:
+            cmd = [on_path, "--once"]
+        else:
+            sibling = _HERE / "aq-alert-to-drop"
+            if sibling.is_file():
+                cmd = [str(sibling), "--once"] if os.access(sibling, os.X_OK) else [sys.executable, str(sibling), "--once"]
+        if not cmd:
+            return
+        subprocess.run(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+    except Exception as e:
+        logger.debug(f"aq-alert-to-drop invocation skipped/failed: {e}")
+
+
+def _push_alert(*args, **kwargs):
+    """Push alert to ATTENTION.json and best-effort flush via aq-alert-to-drop --once."""
+    res = push(*args, **kwargs)
+    _trigger_alert_to_drop()
+    return res
+
 
 def _http_check(url: str, timeout: int = 5) -> Tuple[bool, Optional[float]]:
     """Returns (ok, latency_ms). ok=False on error or HTTP>=500."""
@@ -1057,6 +1110,15 @@ class HealthSpider:
             for prod in ("health-spider:http-failure", "health-spider:service-down"):
                 await self._auto_resolve(prod, lambda i, p=svc_path: i.get("path") == p,
                                          f"http:{zone}", observed)
+            if os.environ.get("RSI_AUTO_RESOLVE") != "0":
+                healed = await asyncio.to_thread(
+                    auto_resolve_by_source,
+                    "health-spider",
+                    title_substr=f"zone {zone}",
+                    reason="auto-healed: probe healthy",
+                )
+                if healed:
+                    logger.info(f"[{zone}] auto-resolved {healed} alert(s) (probe healthy)")
         else:
             logger.warning(f"[{zone}] HTTP FAILED {cfg['url']}")
             # 2. Service check only on HTTP failure (saves bandwidth)
@@ -1092,6 +1154,15 @@ class HealthSpider:
                 )
                 if recovered:
                     logger.info(f"[{zone}] resolved {recovered} recovered alert(s) for probe {probe['name']}")
+                if os.environ.get("RSI_AUTO_RESOLVE") != "0":
+                    healed = await asyncio.to_thread(
+                        auto_resolve_by_source,
+                        "health-spider",
+                        title_substr=f"Dashboard probe degraded: {probe['name']}",
+                        reason="auto-healed: probe healthy",
+                    )
+                    if healed:
+                        logger.info(f"[{zone}] auto-resolved {healed} alert(s) for probe {probe['name']}")
                 prod = "health-spider:osi-layered" if probe["name"] == "osi-layered" else f"health-spider:dashboard-{probe['name']}"
                 await self._auto_resolve(prod, lambda i: True, f"probe:{probe['name']}", observed)
                 continue
@@ -1137,6 +1208,13 @@ class HealthSpider:
 
         elif atype == "service_down":
             svc = anomaly.get("service", zone)
+            in_grace, sys_age = _in_rebuild_grace_window()
+            if in_grace:
+                logger.info(
+                    f"[{zone}] Suppressing service_down alert for {svc} during post-rebuild grace window "
+                    f"(system age {sys_age:.1f}s < {_REBUILD_GRACE_SECONDS:.0f}s)"
+                )
+                return False
             try:
                 rsi_failure(
                     agent="health-spider",
@@ -1152,7 +1230,8 @@ class HealthSpider:
                 logger.debug(f"rsi failure recording error: {e}")
             # human_gate, severity=high
             try:
-                push(
+                await asyncio.to_thread(
+                    _push_alert,
                     source="health-spider",
                     severity="high",
                     autonomy_boundary="human_gate",
@@ -1205,7 +1284,8 @@ class HealthSpider:
                 logger.debug(f"rsi failure recording error: {e}")
             # human_gate, severity=high (Service down from user perspective)
             try:
-                push(
+                await asyncio.to_thread(
+                    _push_alert,
                     source="health-spider",
                     severity="high",
                     autonomy_boundary="human_gate",
@@ -1240,6 +1320,14 @@ class HealthSpider:
         elif atype == "dashboard_degraded":
             probe = anomaly.get("probe", "unknown")
             reason = anomaly.get("reason", "unknown")
+            if probe in ("osi-layered", "aggregate"):
+                in_grace, sys_age = _in_rebuild_grace_window()
+                if in_grace:
+                    logger.info(
+                        f"[{zone}] Suppressing {probe} alert during post-rebuild grace window "
+                        f"(system age {sys_age:.1f}s < {_REBUILD_GRACE_SECONDS:.0f}s; reason={reason})"
+                    )
+                    return False
             is_osi = probe == "osi-layered"
             try:
                 rsi_failure(
@@ -1255,7 +1343,8 @@ class HealthSpider:
             except Exception as e:
                 logger.debug(f"rsi failure recording error: {e}")
             try:
-                push(
+                await asyncio.to_thread(
+                    _push_alert,
                     source="health-spider",
                     severity="medium",
                     autonomy_boundary="human_gate",
@@ -1303,7 +1392,8 @@ class HealthSpider:
             except Exception as e:
                 logger.debug(f"rsi failure recording error: {e}")
             try:
-                push(
+                await asyncio.to_thread(
+                    _push_alert,
                     source="health-spider",
                     severity="high",
                     autonomy_boundary="human_gate",
@@ -1343,7 +1433,8 @@ class HealthSpider:
             # (restart llama-cpp) needs privilege, so route to the human gate with the concrete action.
             detail = anomaly.get("detail", atype)
             try:
-                push(
+                await asyncio.to_thread(
+                    _push_alert,
                     source="health-spider",
                     severity="high",
                     autonomy_boundary="human_gate",
@@ -1387,7 +1478,8 @@ class HealthSpider:
                 "loop_eval_regression": "Inspect the latest training-loop scores and hold LoRA promotion until the regression is explained.",
             }.get(atype, "Inspect the closed local-improvement loop telemetry.")
             try:
-                push(
+                await asyncio.to_thread(
+                    _push_alert,
                     source="health-spider",
                     severity=severity,
                     autonomy_boundary="notify",
@@ -1413,7 +1505,8 @@ class HealthSpider:
             logger.warning(f"[owner-acceptance] {anomaly.get('detail')}")
             if atype == "owner_acceptance_unbacked_rising":
                 try:
-                    push(
+                    await asyncio.to_thread(
+                        _push_alert,
                         source="health-spider",
                         severity="high",
                         autonomy_boundary="human_gate",
@@ -1446,7 +1539,8 @@ class HealthSpider:
                                          "Rebuild: sudo nixos-rebuild switch --flake .#hyperd-ai-dev",
             }.get(atype, "Inspect the capability enforcement configuration.")
             try:
-                push(
+                await asyncio.to_thread(
+                    _push_alert,
                     source="health-spider",
                     severity="high",
                     autonomy_boundary="human_gate",
@@ -1496,7 +1590,8 @@ class HealthSpider:
                 # rebuild_required after fix is staged (even if not committed yet,
                 # as nixos-rebuild will pick up the local file changes if run)
                 try:
-                    push(
+                    await asyncio.to_thread(
+                        _push_alert,
                         source="health-spider",
                         severity="medium",
                         autonomy_boundary="rebuild_required",
@@ -1558,6 +1653,15 @@ class HealthSpider:
                 "health-spider:systemd-failed-units",
                 lambda i: bool(_systemd_incident_units(i)) and not (_systemd_incident_units(i) & still_failed),
                 "systemd:failed-units", observed)
+            if not failed_units and os.environ.get("RSI_AUTO_RESOLVE") != "0":
+                healed = await asyncio.to_thread(
+                    auto_resolve_by_source,
+                    "health-spider",
+                    title_substr="Systemd failed units",
+                    reason="auto-healed: probe healthy",
+                )
+                if healed:
+                    logger.info(f"[systemd] auto-resolved {healed} failed-unit alert(s) (probe healthy)")
         if failed_units:
             logger.warning(f"[systemd] {len(failed_units)} failed unit(s): {', '.join(u['unit'] for u in failed_units[:8])}")
             anomaly = {

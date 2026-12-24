@@ -785,6 +785,8 @@ class ContinuousLearningPipeline:
                 if not first_cycle:
                     if awatch is not None and self.watch_enabled:
                         await self._wait_for_telemetry_change(self.processing_interval_seconds)
+                        # Cooldown prevents tight self-trigger loops when telemetry files update rapidly.
+                        await asyncio.sleep(15)
                     else:
                         await asyncio.sleep(self.processing_interval_seconds)
                 first_cycle = False

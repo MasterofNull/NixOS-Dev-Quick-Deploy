@@ -30,6 +30,13 @@
       "detection": {
         "commit_match": [
           "feat(network-profile-interoperability): pure resolver contract and closed schemas (slice N0)"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/core/network.nix",
+          "pattern": "networkPolicyObservability"
+        },
+        "tests": [
+          "scripts/testing/test-network-dns-policy.py"
         ]
       },
       "acceptance": {
@@ -52,6 +59,13 @@
       "detection": {
         "commit_match": [
           "feat(network-profile-interoperability): passive projection and service coverage (slice N1)"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/core/network.nix",
+          "pattern": "networkPolicyObservability"
+        },
+        "tests": [
+          "scripts/testing/test-network-policy-packaging.sh"
         ]
       },
       "acceptance": {
@@ -74,6 +88,14 @@
       "detection": {
         "commit_match": [
           "feat(network): implement network profile interoperability slice N2 with watchdog and trust replace"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/core/network.nix",
+          "pattern": "networkPolicyObservability"
+        },
+        "tests": [
+          "scripts/testing/test-network-dns-policy.py",
+          "scripts/testing/test-network-policy-packaging.sh"
         ]
       },
       "acceptance": {
@@ -96,6 +118,13 @@
       "detection": {
         "commit_match": [
           "fix(network): close N2 activation bypass"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/core/network.nix",
+          "pattern": "networkPolicyObservability"
+        },
+        "tests": [
+          "scripts/testing/test-network-policy-packaging.sh"
         ]
       },
       "acceptance": {

@@ -121,9 +121,12 @@
       ],
       "detection": {
         "wired_caller": {
-          "file": "scripts/ai/delegate-to-codex",
-          "pattern": "experience_emit"
-        }
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py",
+          "pattern": "def emit_experience_yield_span"
+        },
+        "tests": [
+          "scripts/testing/test-learning-attribution-and-experience.py"
+        ]
       }
     },
     {
@@ -138,9 +141,12 @@
       ],
       "detection": {
         "wired_caller": {
-          "file": "scripts/ai/lib/outcome_receipt.py",
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py",
           "pattern": "author_run_ids"
-        }
+        },
+        "tests": [
+          "scripts/testing/test-learning-attribution-and-experience.py"
+        ]
       }
     },
     {
@@ -156,9 +162,12 @@
       ],
       "detection": {
         "wired_caller": {
-          "file": "scripts/ai/aq-report",
-          "pattern": "experience_cards"
-        }
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py",
+          "pattern": "def compute_experience_yield_card"
+        },
+        "tests": [
+          "scripts/testing/test-learning-attribution-and-experience.py"
+        ]
       }
     },
     {

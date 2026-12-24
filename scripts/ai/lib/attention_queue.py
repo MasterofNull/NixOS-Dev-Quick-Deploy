@@ -552,6 +552,73 @@ def is_snoozed(alert: dict) -> bool:
 
 # ── public API ────────────────────────────────────────────────────────────────
 
+def _publish_human_gate_event(alert: dict) -> None:
+    """Best-effort publish of ouros.alert.human_gate CloudEvent onto ai-nats."""
+    try:
+        if str(_HERE) not in sys.path:
+            sys.path.insert(0, str(_HERE))
+        import nats_events  # type: ignore
+
+        nats_events.publish(
+            "ouros.alert.human_gate",
+            {
+                "id": alert.get("id", ""),
+                "source": alert.get("source", ""),
+                "severity": alert.get("severity", ""),
+                "autonomy_boundary": alert.get("autonomy_boundary", ""),
+                "title": alert.get("title", ""),
+                "proposed_action": alert.get("proposed_action", ""),
+                "created_at": alert.get("created_at", ""),
+            },
+            source=f"attention-queue:{alert.get('source', 'unknown')}",
+        )
+    except Exception:
+        pass
+
+
+def _notify_critical_desktop(alert: dict) -> None:
+    """Best-effort non-blocking desktop alert for new high/critical human_gate alerts."""
+    if os.environ.get("OUROS_ALERT_NOTIFY") == "0":
+        return
+    if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+        return
+    notify_bin = shutil.which("notify-send")
+    if not notify_bin:
+        return
+    try:
+        sev = str(alert.get("severity") or "high").upper()
+        summary = f"[{sev}] {redact(str(alert.get('title') or 'Attention required'))[:100]}"
+        parts = []
+        src = str(alert.get("source") or "").strip()
+        if src:
+            parts.append(f"Source: {src}")
+        detail = redact(str(alert.get("detail") or "")).strip()
+        if detail:
+            parts.append(detail.splitlines()[0][:160])
+        action = redact(str(alert.get("proposed_action") or "")).strip()
+        if action:
+            parts.append(f"Action: {action[:140]}")
+        aid = str(alert.get("id") or "")
+        if aid:
+            parts.append(f"ID: {aid}")
+        body = "\n".join(parts)[:400]
+        subprocess.Popen(
+            [
+                notify_bin,
+                "--urgency=critical",
+                "--app-name=Ouros",
+                summary,
+                body,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception:
+        pass
+
+
 def push(
     source: str,
     severity: str,
@@ -621,7 +688,7 @@ def push(
 
     _ensure_dirs()
     dedup = _identity(source, title, dedup_key)
-    notify_alert, escalated = None, False
+    notify_alert, escalated, is_new_alert = None, False, False
 
     with open(_QUEUE_FILE, "a+", encoding="utf-8") as fh:
         if not _acquire_lock(fh, exclusive=True, operation="push"):
@@ -674,9 +741,13 @@ def push(
                 _save_queue(fh, updated)
                 _write_mirror_snapshot(updated["alerts"])
                 notify_alert = alert
+                is_new_alert = True
         finally:
             fcntl.flock(fh, fcntl.LOCK_UN)
 
+    if is_new_alert and autonomy_boundary == "human_gate" and severity in ("high", "critical"):
+        _publish_human_gate_event(notify_alert)
+        _notify_critical_desktop(notify_alert)
     _maybe_notify(notify_alert, escalated)
     return alert_id
 
@@ -764,6 +835,36 @@ def resolve(alert_id: str, new_status: str, resolved_by: str = "human") -> bool:
 
     _append_archive(resolved_alert)
     return True
+
+
+def auto_resolve_by_source(
+    source: str,
+    *,
+    title_substr: str = "",
+    reason: str = "auto-healed",
+) -> int:
+    """Resolve pending alerts matching source (and optional title_substr, case-insensitive).
+
+    Uses resolve(..., resolved_by="auto-heal") and returns the count resolved.
+    Never touches active-defense* or canary* alerts.
+    """
+    src = (source or "").strip()
+    src_l = src.lower()
+    if not src or "active-defense" in src_l or src_l.startswith("canary"):
+        return 0
+    needle = (title_substr or "").strip().lower()
+    _ = reason
+    resolved_count = 0
+    for alert in get_pending(source_filter=src):
+        alert_src = str(alert.get("source") or "").lower()
+        if "active-defense" in alert_src or alert_src.startswith("canary"):
+            continue
+        if needle and needle not in str(alert.get("title") or "").lower():
+            continue
+        aid = alert.get("id")
+        if aid and resolve(aid, "dismissed", resolved_by="auto-heal"):
+            resolved_count += 1
+    return resolved_count
 
 
 def claim_for_execution(alert_id: str, actor: str = "unknown") -> tuple:

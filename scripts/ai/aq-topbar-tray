@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""aq-topbar-tray — COSMIC top-bar StatusNotifierItem (SNI) AI, Defense, Net & BT dropdown.
+
+Displays live local AI model / Active Defense / pending alert status in COSMIC's
+top-bar StatusArea and opens an Omarchy-inspired developer quick-launch menu
+with expanded Network/Wi-Fi, Bluetooth, and Active Defense submenus.
+
+Usage:
+  aq-topbar-tray                run top-bar tray applet (GTK3 + AyatanaAppIndicator3)
+  aq-topbar-tray --status-once  print JSON status snapshot and exit (headless/test)
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo, sys as _aqs
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = Path(os.environ.get("AQ_REPO_ROOT") or str(HERE.parent.parent))
+SCRIPTS_AI = REPO / "scripts" / "ai" if (REPO / "scripts" / "ai").is_dir() else HERE
+DASH_URL = os.environ.get("DASHBOARD_URL") or "http://127.0.0.1:{}".format(
+    os.environ.get("DASHBOARD_PORT", "8889")
+)
+HTTP_TIMEOUT = float(os.environ.get("AQ_TOPBAR_TIMEOUT", "2"))
+REFRESH_SEC = max(5, int(os.environ.get("AQ_TOPBAR_REFRESH_SEC", "15")))
+
+
+def _http_json(path: str):
+    try:
+        with urllib.request.urlopen(DASH_URL + path, timeout=HTTP_TIMEOUT) as r:  # noqa: S310
+            return json.load(r)
+    except Exception:
+        return None
+
+
+def _cmd_out(argv: list[str], timeout: float = 2.0) -> str:
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def fetch_network_details() -> dict:
+    info: dict = {"device": "--", "ssid": "--", "ip": "--", "gateway": "--", "dns": "--", "signal": "--"}
+    dev_line = _cmd_out(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev", "status"])
+    for ln in dev_line.splitlines():
+        parts = ln.split(":")
+        if len(parts) >= 4 and parts[2] == "connected" and parts[1] in ("wifi", "ethernet"):
+            info["device"] = parts[0]
+            info["ssid"] = parts[3] or parts[1]
+            break
+    if info["device"] != "--":
+        details = _cmd_out(["nmcli", "-t", "-f", "IP4.ADDRESS,IP4.GATEWAY,IP4.DNS", "dev", "show", info["device"]])
+        for ln in details.splitlines():
+            if ln.startswith("IP4.ADDRESS[1]:"):
+                info["ip"] = ln.split(":", 1)[1].strip()
+            elif ln.startswith("IP4.GATEWAY:"):
+                info["gateway"] = ln.split(":", 1)[1].strip() or "--"
+            elif ln.startswith("IP4.DNS[1]:"):
+                info["dns"] = ln.split(":", 1)[1].strip() or "--"
+        wifi = _cmd_out(["nmcli", "-t", "-f", "ACTIVE,SIGNAL,RATE", "dev", "wifi"])
+        for ln in wifi.splitlines():
+            if ln.startswith("yes:"):
+                p = ln.split(":")
+                if len(p) >= 3:
+                    info["signal"] = f"{p[1]}% ({p[2]})"
+                break
+    return info
+
+
+def fetch_bluetooth_details() -> dict:
+    info: dict = {"powered": "unknown", "discoverable": "unknown", "connected": []}
+    show = _cmd_out(["bluetoothctl", "show"])
+    for ln in show.splitlines():
+        s = ln.strip()
+        if s.startswith("Powered:"):
+            info["powered"] = s.split(":", 1)[1].strip()
+        elif s.startswith("Discoverable:"):
+            info["discoverable"] = s.split(":", 1)[1].strip()
+    devs = _cmd_out(["bluetoothctl", "devices", "Connected"])
+    for ln in devs.splitlines():
+        parts = ln.strip().split(" ", 2)
+        if len(parts) >= 3:
+            info["connected"].append(parts[2])
+    return info
+
+
+def fetch_defense_details() -> dict:
+    attrib = SCRIPTS_AI / "aq-threat-attrib"
+    if attrib.exists():
+        raw = _cmd_out(["python3", str(attrib), "status", "--json"], timeout=3.0)
+        if raw:
+            try:
+                return json.loads(raw)
+            except Exception:
+                pass
+    return {}
+
+
+def fetch_status() -> dict:
+    active_data = _http_json("/api/models/active")
+    model = None
+    if isinstance(active_data, dict):
+        act = active_data.get("active")
+        if isinstance(act, dict):
+            model = act.get("id") or act.get("name")
+        elif isinstance(act, str):
+            model = act
+    dashboard_up = active_data is not None or _http_json("/api/health") is not None
+
+    alerts = None
+    try:
+        lib_dir = str(SCRIPTS_AI / "lib")
+        if lib_dir not in sys.path:
+            sys.path.insert(0, lib_dir)
+        from attention_queue import get_pending  # type: ignore
+        alerts = len(get_pending())
+    except Exception:
+        alerts = None
+
+    defense = fetch_defense_details()
+    tarpit_conns = (defense.get("ssh_tarpit") or {}).get("total_connections")
+    canary_armed = (defense.get("canary_vault") or {}).get("auditd_active")
+
+    if isinstance(alerts, int) and alerts > 0:
+        label = f"AI: {alerts} alert{'s' if alerts != 1 else ''}"
+    elif model:
+        short = model if len(model) <= 22 else model[:19] + "..."
+        label = f"AI: {short}"
+    elif dashboard_up:
+        label = "AI: ready"
+    else:
+        label = "AI: offline"
+
+    return {
+        "dashboard_up": dashboard_up,
+        "active_model": model,
+        "alerts_pending": alerts,
+        "tarpit_connections": tarpit_conns,
+        "canary_armed": canary_armed,
+        "network": fetch_network_details(),
+        "bluetooth": fetch_bluetooth_details(),
+        "label": label,
+        "dashboard_url": DASH_URL,
+    }
+
+
+def _spawn(argv: list[str]) -> None:
+    try:
+        subprocess.Popen(argv, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
+def _term_cmd(cmd: list[str]) -> list[str]:
+    term = shutil.which("cosmic-term") or shutil.which("alacritty") or shutil.which("kitty") or "xterm"
+    return [term, "-e", *cmd]
+
+
+def run_tray() -> int:
+    import gi  # type: ignore[import-not-found]
+    gi.require_version("Gtk", "3.0")
+    try:
+        gi.require_version("AyatanaAppIndicator3", "0.1")
+        from gi.repository import AyatanaAppIndicator3 as AppIndicator  # type: ignore
+    except Exception:
+        gi.require_version("AppIndicator3", "0.1")
+        from gi.repository import AppIndicator3 as AppIndicator  # type: ignore
+    from gi.repository import GLib, Gtk  # type: ignore
+
+    ind = AppIndicator.Indicator.new(
+        "aq-os-topbar-tray",
+        "utilities-system-monitor",
+        AppIndicator.IndicatorCategory.APPLICATION_STATUS,
+    )
+    ind.set_status(AppIndicator.IndicatorStatus.ACTIVE)
+
+    menu = Gtk.Menu()
+    model_item = Gtk.MenuItem(label="Model: loading...")
+    model_item.set_sensitive(False)
+    alerts_item = Gtk.MenuItem(label="Alerts: --")
+    alerts_item.set_sensitive(False)
+    defense_item = Gtk.MenuItem(label="Defense: loading...")
+    defense_item.set_sensitive(False)
+    menu.append(model_item)
+    menu.append(alerts_item)
+    menu.append(defense_item)
+    menu.append(Gtk.SeparatorMenuItem())
+
+    # Expanded Network / Wi-Fi developer submenu
+    net_root = Gtk.MenuItem(label="Network / Wi-Fi")
+    net_sub = Gtk.Menu()
+    net_link = Gtk.MenuItem(label="Link: --")
+    net_link.set_sensitive(False)
+    net_ip = Gtk.MenuItem(label="IP / GW: --")
+    net_ip.set_sensitive(False)
+    net_dns = Gtk.MenuItem(label="DNS / Signal: --")
+    net_dns.set_sensitive(False)
+    net_sub.append(net_link)
+    net_sub.append(net_ip)
+    net_sub.append(net_dns)
+    net_sub.append(Gtk.SeparatorMenuItem())
+    for title, argv in [
+        ("Open Network TUI (nmtui)", _term_cmd(["nmtui"])),
+        ("Rescan Wi-Fi Networks", ["nmcli", "dev", "wifi", "rescan"]),
+        ("Listening Ports & Sockets (ss)", _term_cmd(["bash", "-lc", "ss -tulnp; echo; read -n1 -r -p 'Press any key...'"])),
+        ("DNS & Route Table", _term_cmd(["bash", "-lc", "ip -br a; echo; ip r; echo; resolvectl status 2>/dev/null | head -n 25; echo; read -n1 -r -p 'Press any key...'"])),
+    ]:
+        it = Gtk.MenuItem(label=title)
+        it.connect("activate", lambda _w, cmd=argv: _spawn(cmd))
+        net_sub.append(it)
+    net_root.set_submenu(net_sub)
+    menu.append(net_root)
+
+    # Expanded Bluetooth developer submenu
+    bt_root = Gtk.MenuItem(label="Bluetooth")
+    bt_sub = Gtk.Menu()
+    bt_state = Gtk.MenuItem(label="Adapter: --")
+    bt_state.set_sensitive(False)
+    bt_conn = Gtk.MenuItem(label="Connected: none")
+    bt_conn.set_sensitive(False)
+    bt_sub.append(bt_state)
+    bt_sub.append(bt_conn)
+    bt_sub.append(Gtk.SeparatorMenuItem())
+    for title, argv in [
+        ("Open Bluetooth TUI (bluetui)", _term_cmd(["bluetui"])),
+        ("Bluetooth Power On", ["bluetoothctl", "power", "on"]),
+        ("Bluetooth Power Off", ["bluetoothctl", "power", "off"]),
+        ("Discoverable On (2 min)", ["bash", "-lc", "bluetoothctl discoverable-timeout 120 && bluetoothctl discoverable on"]),
+        ("Bluetoothctl Console", _term_cmd(["bluetoothctl"])),
+    ]:
+        it = Gtk.MenuItem(label=title)
+        it.connect("activate", lambda _w, cmd=argv: _spawn(cmd))
+        bt_sub.append(it)
+    bt_root.set_submenu(bt_sub)
+    menu.append(bt_root)
+    menu.append(Gtk.SeparatorMenuItem())
+
+    panel_bin = shutil.which("aq-agent-panel") or str(SCRIPTS_AI / "aq-agent-panel")
+    oracle_bin = shutil.which("aq-live-oracle") or str(REPO / "scripts" / "testing" / "aq-live-oracle")
+    attrib_bin = str(SCRIPTS_AI / "aq-threat-attrib")
+
+    actions: list[tuple[str, list[str]]] = [
+        ("Open AI Command Center Dashboard", ["xdg-open", DASH_URL]),
+        ("Agents & Models HUD (aq-agent-panel)", _term_cmd([panel_bin])),
+        ("Active Defense & Honeypot Status", _term_cmd(["bash", "-lc", f"python3 {attrib_bin} status --json; echo; aq-alerts; echo; read -n1 -r -p 'Press any key...'"])),
+        ("System Monitor (btop)", _term_cmd(["btop"])),
+        ("Git TUI (lazygit)", _term_cmd(["lazygit"])),
+        ("Containers (lazydocker)", _term_cmd(["lazydocker"])),
+        ("Audio Mixer (pulsemixer)", _term_cmd(["pulsemixer"])),
+        ("Run Live Oracle Check", _term_cmd(["bash", "-lc", f"{oracle_bin}; echo; read -n1 -r -p 'Press any key...'"])),
+    ]
+    for title, argv in actions:
+        item = Gtk.MenuItem(label=title)
+        item.connect("activate", lambda _w, cmd=argv: _spawn(cmd))
+        menu.append(item)
+
+    menu.append(Gtk.SeparatorMenuItem())
+
+    def _refresh(_w=None) -> bool:
+        st = fetch_status()
+        ind.set_label(st["label"], "AI: qwen3.6-35b-mtp")
+        model_item.set_label(f"Model: {st['active_model'] or ('online' if st['dashboard_up'] else 'offline')}")
+        alerts_item.set_label(f"Alerts pending: {st['alerts_pending'] if st['alerts_pending'] is not None else '--'}")
+        tarp = st.get("tarpit_connections")
+        can = "armed" if st.get("canary_armed") else "--"
+        defense_item.set_label(f"Defense: tarpit={tarp if tarp is not None else '--'}  canary={can}")
+        n = st.get("network") or {}
+        net_link.set_label(f"Link: {n.get('device', '--')} ({n.get('ssid', '--')})")
+        net_ip.set_label(f"IP: {n.get('ip', '--')}  GW: {n.get('gateway', '--')}")
+        net_dns.set_label(f"DNS: {n.get('dns', '--')}  Sig: {n.get('signal', '--')}")
+        b = st.get("bluetooth") or {}
+        bt_state.set_label(f"Adapter: power={b.get('powered', '--')}  disc={b.get('discoverable', '--')}")
+        conns = b.get("connected") or []
+        bt_conn.set_label("Connected: " + (", ".join(conns[:3]) if conns else "none"))
+        return True
+
+    refresh_item = Gtk.MenuItem(label="Refresh Status")
+    refresh_item.connect("activate", _refresh)
+    menu.append(refresh_item)
+
+    quit_item = Gtk.MenuItem(label="Quit")
+    quit_item.connect("activate", lambda _w: Gtk.main_quit())
+    menu.append(quit_item)
+
+    menu.show_all()
+    ind.set_menu(menu)
+    _refresh()
+    GLib.timeout_add_seconds(REFRESH_SEC, _refresh)
+    Gtk.main()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--status-once", action="store_true", help="Print JSON status snapshot and exit")
+    args = ap.parse_args(argv)
+    if args.status_once:
+        print(json.dumps(fetch_status(), indent=2))
+        return 0
+    return run_tray()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

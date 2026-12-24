@@ -1,7 +1,7 @@
 {
   "plan": {
     "id": "approval-control-plane",
-    "title": "Approval Control Plane \u2014 beginner-friendly human-in-the-loop",
+    "title": "Approval Control Plane — beginner-friendly human-in-the-loop",
     "prd_ref": ".agent/PROJECT-APPROVAL-CONTROL-PLANE-PRD.md",
     "owner": "hyperd",
     "goal": "The human authorizes plain-language decisions with one tap; the system's automations do ALL the cryptography, invisibly. Replaces expert SOPS/age/Ed25519/offline-signing friction with a beginner-safe control surface.",
@@ -35,7 +35,7 @@
     {
       "id": "harden",
       "name": "Harden + activate (deferred)",
-      "goal": "confined services, real WebAuthn/owner keys, real effects \u2014 owner-gated",
+      "goal": "confined services, real WebAuthn/owner keys, real effects — owner-gated",
       "order": 4
     }
   ],
@@ -54,7 +54,14 @@
           "ratify Approval Control Plane PRD",
           "Approval Control Plane PRD R2"
         ],
-        "freeze_record": ".agent/PROJECT-APPROVAL-CONTROL-PLANE-PRD.md"
+        "freeze_record": ".agent/PROJECT-APPROVAL-CONTROL-PLANE-PRD.md",
+        "wired_caller": {
+          "file": "dashboard/backend/api/main.py",
+          "pattern": "approval"
+        },
+        "tests": [
+          "scripts/testing/test-approval-request.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -81,7 +88,14 @@
           "ACP-P3 design",
           "P1b + P4 refinement designs"
         ],
-        "freeze_record": ".agents/plans/approval-control-plane/ACP-P1-DESIGN-20260816.md"
+        "freeze_record": ".agents/plans/approval-control-plane/ACP-P1-DESIGN-20260816.md",
+        "wired_caller": {
+          "file": "dashboard/backend/api/main.py",
+          "pattern": "approval"
+        },
+        "tests": [
+          "scripts/testing/test-approval-request.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -92,7 +106,7 @@
     },
     {
       "id": "p0",
-      "name": "P0 \u2014 approval-request record + audited executor",
+      "name": "P0 — approval-request record + audited executor",
       "phase": "build",
       "kind": "slice",
       "goal": "closed 3-layer record, canonical hash binds request_id, privacy boundary, bounded action, state machine",
@@ -105,7 +119,14 @@
         "commit_match": [
           "ACP-P0"
         ],
-        "freeze_record": ".agents/plans/approval-control-plane/ACP-P0-DESIGN-20260816.md"
+        "freeze_record": ".agents/plans/approval-control-plane/ACP-P0-DESIGN-20260816.md",
+        "wired_caller": {
+          "file": "dashboard/backend/api/main.py",
+          "pattern": "approval"
+        },
+        "tests": [
+          "scripts/testing/test-approval-request.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -116,7 +137,7 @@
     },
     {
       "id": "p1",
-      "name": "P1 \u2014 WebAuthn signing service core",
+      "name": "P1 — WebAuthn signing service core",
       "phase": "build",
       "kind": "slice",
       "goal": "fetch-by-id + recompute (WYSIWYS), single-use + executed-id ledgers, verify_execution_authorization, no software-auth in prod",
@@ -129,7 +150,14 @@
         "commit_match": [
           "ACP-P1 build"
         ],
-        "freeze_record": ".agents/plans/approval-control-plane/ACP-P1-BUILD-20260816.md"
+        "freeze_record": ".agents/plans/approval-control-plane/ACP-P1-BUILD-20260816.md",
+        "wired_caller": {
+          "file": "dashboard/backend/api/main.py",
+          "pattern": "approval"
+        },
+        "tests": [
+          "scripts/testing/test-approval-signer.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -140,7 +168,7 @@
     },
     {
       "id": "p2",
-      "name": "P2 \u2014 approval surface (route + accessible view)",
+      "name": "P2 — approval surface (route + accessible view)",
       "phase": "build",
       "kind": "slice",
       "goal": "Layer-1-only cards, approve->signer (no bytes/keys), CSP/kiosk, live-sync-disable, a11y",
@@ -153,7 +181,14 @@
         "commit_match": [
           "ACP-P2 build"
         ],
-        "freeze_record": ".agents/plans/approval-control-plane/ACP-P2-BUILD-20260817.md"
+        "freeze_record": ".agents/plans/approval-control-plane/ACP-P2-BUILD-20260817.md",
+        "wired_caller": {
+          "file": "dashboard/backend/api/main.py",
+          "pattern": "approval"
+        },
+        "tests": [
+          "scripts/testing/test-approval-surface.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -164,7 +199,7 @@
     },
     {
       "id": "p3",
-      "name": "P3 \u2014 runbook automation engine",
+      "name": "P3 — runbook automation engine",
       "phase": "build",
       "kind": "slice",
       "goal": "idempotent/resumable audited executor, atom pre-check, scope-bound, authorized-once, no-shell, declarative coupling + 5 runbooks",
@@ -177,7 +212,14 @@
         "commit_match": [
           "ACP-P3 build"
         ],
-        "freeze_record": ".agents/plans/approval-control-plane/ACP-P3-BUILD-20260817.md"
+        "freeze_record": ".agents/plans/approval-control-plane/ACP-P3-BUILD-20260817.md",
+        "wired_caller": {
+          "file": "dashboard/backend/api/main.py",
+          "pattern": "approval"
+        },
+        "tests": [
+          "scripts/testing/test-approval-runbook-engine.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -188,7 +230,7 @@
     },
     {
       "id": "p1b",
-      "name": "P1b \u2014 lost-authenticator recovery",
+      "name": "P1b — lost-authenticator recovery",
       "phase": "build",
       "kind": "slice",
       "goal": "multi-authenticator allowlist (primary+backup), no-empty-allowlist, console-gated recovery, no stored secret",
@@ -202,7 +244,14 @@
           "ACP-P1b recovery",
           "P1b recovery"
         ],
-        "freeze_record": ".agents/plans/approval-control-plane/ACP-P1b-BUILD-20260817.md"
+        "freeze_record": ".agents/plans/approval-control-plane/ACP-P1b-BUILD-20260817.md",
+        "wired_caller": {
+          "file": "dashboard/backend/api/main.py",
+          "pattern": "approval"
+        },
+        "tests": [
+          "scripts/testing/test-approval-recovery.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -213,7 +262,7 @@
     },
     {
       "id": "p4",
-      "name": "P4 \u2014 headless/rescue aq-approve CLI",
+      "name": "P4 — headless/rescue aq-approve CLI",
       "phase": "build",
       "kind": "slice",
       "goal": "FIDO2 hidraw CLI reusing the identical signer path, no passphrase/key-file downgrade, software-auth test-only",
@@ -227,7 +276,14 @@
           "P4 headless CLI",
           "aq-approve-headless"
         ],
-        "freeze_record": ".agents/plans/approval-control-plane/ACP-P4-BUILD-20260817.md"
+        "freeze_record": ".agents/plans/approval-control-plane/ACP-P4-BUILD-20260817.md",
+        "wired_caller": {
+          "file": "scripts/ai/aq-approve",
+          "pattern": "aq-approve"
+        },
+        "tests": [
+          "scripts/testing/test-aq-approve-headless.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -238,7 +294,7 @@
     },
     {
       "id": "deploy-ui",
-      "name": "Deploy \u2014 wire the surface into the live dashboard (dev-mode)",
+      "name": "Deploy — wire the surface into the live dashboard (dev-mode)",
       "phase": "deploy",
       "kind": "task",
       "goal": "approvals router + /approve view registered in the dashboard app; fixture store/signer (crypto deferred); real effects stubbed",
@@ -255,7 +311,14 @@
           "register the approval surface router"
         ],
         "blocker_note": "needs a dashboard service restart to serve /approve live",
-        "freeze_record": ".agents/plans/approval-control-plane/ACP-DEPLOY-20260817.md"
+        "freeze_record": ".agents/plans/approval-control-plane/ACP-DEPLOY-20260817.md",
+        "wired_caller": {
+          "file": "dashboard/backend/api/main.py",
+          "pattern": "ACP deployment"
+        },
+        "tests": [
+          "scripts/testing/test-dashboard-approval-inbox.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -266,7 +329,7 @@
     },
     {
       "id": "harden",
-      "name": "Harden + activate \u2014 confined services, real WebAuthn/owner keys, real effects",
+      "name": "Harden + activate — confined services, real WebAuthn/owner keys, real effects",
       "phase": "harden",
       "kind": "task",
       "goal": "confined signer/store services, declarative FIDO2 udev, real key + credential enrollment, real runbook atoms",

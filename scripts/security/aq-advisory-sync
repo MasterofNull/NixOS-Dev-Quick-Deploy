@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""aq-advisory-sync — CycloneDX 1.5 VEX advisory aggregator for OSV-Scanner & Vulnix.
+
+Implements security-advisory-catalog-20261209 (SAC-S1..S4) on top of upstream
+SOTA vulnerability tools rather than a bespoke CVE database:
+- Ingests upstream `osv-scanner --format=json` and `vulnix --json` outputs.
+- Emits and validates standards-compliant CycloneDX 1.5 VEX JSON documents.
+- Tags every entry with controlled origins from `config/advisory-origins.json`
+  and deterministic SHA-256 provenance digests.
+- Feeds default OFF (fail-closed): live scanning only runs when `--run-live`
+  is explicitly passed.
+- Supports VEX triage state overrides (`--triage ID=STATE`) and revocable
+  lesson/advisory promotion (`--revoke ID`).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts" / "ai" / "lib"))
+try:
+    from advisory_origins import load_origins  # type: ignore[import-not-found]
+except ImportError:
+    def load_origins() -> dict[str, bool]:  # type: ignore[misc]
+        return {"osv": False, "nixos-security": False, "internal-scan": False}
+
+
+CYCLONEDX_SPEC_VERSION = "1.5"
+VEX_STATES = frozenset({"in_triage", "exploitable", "resolved", "not_affected", "false_positive"})
+
+
+def _sha256_json(obj: Any) -> str:
+    raw = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def parse_osv_scanner_json(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Normalize upstream `osv-scanner --format=json` results into advisory records."""
+    records: list[dict[str, Any]] = []
+    for result in payload.get("results") or []:
+        source_path = ((result.get("source") or {}).get("path") or "").strip()
+        for pkg_entry in result.get("packages") or []:
+            pkg_info = pkg_entry.get("package") or {}
+            pkg_name = str(pkg_info.get("name") or "unknown")
+            pkg_version = str(pkg_info.get("version") or "")
+            ecosystem = str(pkg_info.get("ecosystem") or "")
+            for vuln in pkg_entry.get("vulnerabilities") or []:
+                vuln_id = str(vuln.get("id") or "").strip()
+                if not vuln_id:
+                    continue
+                aliases = [str(a) for a in (vuln.get("aliases") or []) if isinstance(a, str)]
+                summary = str(vuln.get("summary") or vuln.get("details") or "")[:240]
+                severity = "unknown"
+                db_sev = (vuln.get("database_specific") or {}).get("severity")
+                if isinstance(db_sev, str) and db_sev.strip():
+                    severity = db_sev.strip().lower()
+                records.append({
+                    "id": vuln_id,
+                    "aliases": aliases,
+                    "origin": "osv",
+                    "package": pkg_name,
+                    "version": pkg_version,
+                    "ecosystem": ecosystem,
+                    "locator": source_path or "flake.lock",
+                    "severity": severity,
+                    "summary": summary,
+                    "state": "in_triage",
+                    "digest": _sha256_json(vuln),
+                })
+    return records
+
+
+def parse_vulnix_json(payload: Any) -> list[dict[str, Any]]:
+    """Normalize upstream `vulnix --json` output (list of derivation objects)."""
+    records: list[dict[str, Any]] = []
+    entries = payload if isinstance(payload, list) else payload.get("derivations") or []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        pname = str(entry.get("pname") or entry.get("name") or "unknown")
+        version = str(entry.get("version") or "")
+        derivation = str(entry.get("derivation") or "")
+        cves = entry.get("affected_by") or entry.get("cves") or []
+        for cve in cves:
+            cve_id = str(cve).strip()
+            if not cve_id:
+                continue
+            records.append({
+                "id": cve_id,
+                "aliases": [],
+                "origin": "nixos-security",
+                "package": pname,
+                "version": version,
+                "ecosystem": "NixOS",
+                "locator": derivation or pname,
+                "severity": "unknown",
+                "summary": f"Nix derivation {pname} {version} affected by {cve_id}".strip(),
+                "state": "in_triage",
+                "digest": _sha256_json({"derivation": derivation, "pname": pname, "cve": cve_id}),
+            })
+    return records
+
+
+def deduplicate_advisories(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge duplicate (id, package, origin) advisories deterministically."""
+    merged: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for rec in records:
+        key = (str(rec["id"]), str(rec.get("package", "")), str(rec.get("origin", "")))
+        if key not in merged:
+            merged[key] = dict(rec)
+    return [merged[k] for k in sorted(merged)]
+
+
+def apply_triage_and_revocations(
+    records: list[dict[str, Any]],
+    *,
+    triage: dict[str, str] | None = None,
+    revoked_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Apply VEX triage states and revocations cleanly."""
+    triage_map = triage or {}
+    revoked = revoked_ids or set()
+    updated: list[dict[str, Any]] = []
+    for rec in records:
+        item = dict(rec)
+        vid = str(item["id"])
+        if vid in triage_map:
+            state = triage_map[vid]
+            if state not in VEX_STATES:
+                raise ValueError(f"Unsupported VEX state {state!r} for {vid}")
+            item["state"] = state
+        if vid in revoked:
+            item["revoked"] = True
+            item["state"] = "false_positive"
+        else:
+            item["revoked"] = bool(item.get("revoked", False))
+        updated.append(item)
+    return updated
+
+
+def build_cyclonedx_vex(
+    records: list[dict[str, Any]],
+    *,
+    origins: dict[str, bool] | None = None,
+    tool_version: str = "1.0.0",
+) -> dict[str, Any]:
+    """Build a CycloneDX 1.5 VEX JSON document from normalized advisory records."""
+    allowed_origins = origins if origins is not None else load_origins()
+    now = _utc_now()
+    vulns: list[dict[str, Any]] = []
+    for rec in records:
+        origin = str(rec.get("origin") or "internal-scan")
+        if origin not in allowed_origins:
+            raise ValueError(f"Advisory origin {origin!r} not in config/advisory-origins.json")
+        state = str(rec.get("state") or "in_triage")
+        if state not in VEX_STATES:
+            raise ValueError(f"Invalid VEX analysis state: {state!r}")
+        pkg = str(rec.get("package") or "unknown")
+        ver = str(rec.get("version") or "")
+        ref = f"pkg:{(rec.get('ecosystem') or 'generic').lower()}/{pkg}" + (f"@{ver}" if ver else "")
+        vuln_obj: dict[str, Any] = {
+            "id": str(rec["id"]),
+            "source": {"name": origin},
+            "description": str(rec.get("summary") or ""),
+            "ratings": [{"severity": str(rec.get("severity") or "unknown")}],
+            "affects": [{"ref": ref}],
+            "analysis": {
+                "state": state,
+                "detail": "Revoked via aq-advisory-sync" if rec.get("revoked") else f"Origin={origin}",
+            },
+            "properties": [
+                {"name": "aq:origin", "value": origin},
+                {"name": "aq:digest", "value": str(rec.get("digest") or "")},
+                {"name": "aq:locator", "value": str(rec.get("locator") or "")},
+                {"name": "aq:revoked", "value": "true" if rec.get("revoked") else "false"},
+            ],
+        }
+        if rec.get("aliases"):
+            vuln_obj["references"] = [{"id": a} for a in rec["aliases"]]
+        vulns.append(vuln_obj)
+
+    return {
+        "bomFormat": "CycloneDX",
+        "specVersion": CYCLONEDX_SPEC_VERSION,
+        "serialNumber": f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, _sha256_json(vulns))}",
+        "version": 1,
+        "metadata": {
+            "timestamp": now,
+            "tools": [
+                {"vendor": "Ouros", "name": "aq-advisory-sync", "version": tool_version},
+                {"vendor": "Google", "name": "osv-scanner", "version": "upstream"},
+                {"vendor": "FlyingCircus", "name": "vulnix", "version": "upstream"},
+            ],
+        },
+        "vulnerabilities": vulns,
+    }
+
+
+def validate_cyclonedx_vex(doc: dict[str, Any]) -> list[str]:
+    """Validate required CycloneDX 1.5 VEX structural invariants."""
+    errors: list[str] = []
+    if doc.get("bomFormat") != "CycloneDX":
+        errors.append("bomFormat must be 'CycloneDX'")
+    if doc.get("specVersion") != CYCLONEDX_SPEC_VERSION:
+        errors.append(f"specVersion must be {CYCLONEDX_SPEC_VERSION!r}")
+    if not isinstance(doc.get("serialNumber"), str) or not doc["serialNumber"].startswith("urn:uuid:"):
+        errors.append("serialNumber must be a urn:uuid string")
+    vulns = doc.get("vulnerabilities")
+    if not isinstance(vulns, list):
+        errors.append("vulnerabilities must be a list")
+        return errors
+    for idx, vuln in enumerate(vulns):
+        if not isinstance(vuln, dict) or not vuln.get("id"):
+            errors.append(f"vulnerabilities[{idx}] missing id")
+            continue
+        analysis = vuln.get("analysis")
+        if not isinstance(analysis, dict) or analysis.get("state") not in VEX_STATES:
+            errors.append(f"vulnerabilities[{idx}] has invalid analysis.state")
+        props = {p.get("name"): p.get("value") for p in (vuln.get("properties") or []) if isinstance(p, dict)}
+        if not props.get("aq:origin") or not props.get("aq:digest"):
+            errors.append(f"vulnerabilities[{idx}] missing aq:origin or aq:digest provenance property")
+    return errors
+
+
+def _run_live_scanners(repo_root: Path) -> list[dict[str, Any]]:
+    """Run upstream osv-scanner / vulnix if present on PATH (only when --run-live is set)."""
+    collected: list[dict[str, Any]] = []
+    osv_bin = shutil.which("osv-scanner")
+    if osv_bin:
+        proc = subprocess.run(
+            [osv_bin, "scan", "--format=json", str(repo_root)],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+        if proc.stdout.strip():
+            try:
+                collected.extend(parse_osv_scanner_json(json.loads(proc.stdout)))
+            except ValueError:
+                pass
+    vulnix_bin = shutil.which("vulnix")
+    if vulnix_bin and Path("/run/current-system").exists():
+        proc = subprocess.run(
+            [vulnix_bin, "--json", "/run/current-system"],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+        if proc.stdout.strip():
+            try:
+                collected.extend(parse_vulnix_json(json.loads(proc.stdout)))
+            except ValueError:
+                pass
+    return collected
+
+
+def render_summary_md(doc: dict[str, Any]) -> str:
+    vulns = doc.get("vulnerabilities") or []
+    by_state: dict[str, int] = {}
+    for v in vulns:
+        st = (v.get("analysis") or {}).get("state", "unknown")
+        by_state[st] = by_state.get(st, 0) + 1
+    lines = [
+        "### CycloneDX 1.5 VEX Advisory Summary",
+        "",
+        f"- **Total advisories:** {len(vulns)}",
+        f"- **Spec version:** CycloneDX {doc.get('specVersion')}",
+    ]
+    if by_state:
+        counts = ", ".join(f"`{k}`: {v}" for k, v in sorted(by_state.items()))
+        lines.append(f"- **By VEX state:** {counts}")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--osv-json", type=Path, help="Path to upstream `osv-scanner --format=json` output")
+    ap.add_argument("--vulnix-json", type=Path, help="Path to upstream `vulnix --json` output")
+    ap.add_argument("--run-live", action="store_true", help="Invoke installed osv-scanner / vulnix live (default off)")
+    ap.add_argument("--triage", action="append", default=[], metavar="ID=STATE",
+                    help="Set VEX state for an advisory ID")
+    ap.add_argument("--revoke", action="append", default=[], metavar="ID",
+                    help="Revoke a promoted advisory/lesson ID")
+    ap.add_argument("--vex-out", type=Path, help="Write validated CycloneDX 1.5 VEX JSON to this path")
+    ap.add_argument("--summary-md", type=Path, help="Write Markdown VEX summary to this path")
+    ap.add_argument("--json", action="store_true", help="Print JSON execution summary")
+    args = ap.parse_args(argv)
+
+    records: list[dict[str, Any]] = []
+    if args.osv_json:
+        records.extend(parse_osv_scanner_json(json.loads(args.osv_json.read_text(encoding="utf-8"))))
+    if args.vulnix_json:
+        records.extend(parse_vulnix_json(json.loads(args.vulnix_json.read_text(encoding="utf-8"))))
+    if args.run_live:
+        records.extend(_run_live_scanners(REPO))
+
+    triage_map: dict[str, str] = {}
+    for entry in args.triage:
+        vid, sep, state = entry.partition("=")
+        if not sep or not vid.strip() or not state.strip():
+            raise SystemExit(f"aq-advisory-sync: invalid --triage value {entry!r} (expected ID=STATE)")
+        triage_map[vid.strip()] = state.strip()
+
+    deduped = deduplicate_advisories(records)
+    triaged = apply_triage_and_revocations(deduped, triage=triage_map, revoked_ids=set(args.revoke))
+    origins = load_origins()
+    vex_doc = build_cyclonedx_vex(triaged, origins=origins)
+    errors = validate_cyclonedx_vex(vex_doc)
+    if errors:
+        print("aq-advisory-sync: VEX validation failed: " + "; ".join(errors), file=sys.stderr)
+        return 1
+
+    if args.vex_out:
+        args.vex_out.parent.mkdir(parents=True, exist_ok=True)
+        args.vex_out.write_text(json.dumps(vex_doc, indent=2) + "\n", encoding="utf-8")
+    if args.summary_md:
+        args.summary_md.parent.mkdir(parents=True, exist_ok=True)
+        args.summary_md.write_text(render_summary_md(vex_doc), encoding="utf-8")
+
+    by_source: dict[str, int] = {}
+    by_state: dict[str, int] = {}
+    for v in vex_doc["vulnerabilities"]:
+        src = (v.get("source") or {}).get("name", "unknown")
+        st = (v.get("analysis") or {}).get("state", "unknown")
+        by_source[src] = by_source.get(src, 0) + 1
+        by_state[st] = by_state.get(st, 0) + 1
+
+    summary = {
+        "total_vulnerabilities": len(vex_doc["vulnerabilities"]),
+        "by_source": by_source,
+        "by_state": by_state,
+        "vex_valid": True,
+        "origins_verified": True,
+    }
+    if args.json:
+        print(json.dumps(summary))
+    else:
+        print(f"aq-advisory-sync: {summary['total_vulnerabilities']} advisories (CycloneDX {CYCLONEDX_SPEC_VERSION} VEX valid)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

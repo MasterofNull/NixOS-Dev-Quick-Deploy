@@ -1,0 +1,355 @@
+#!/usr/bin/env bash
+# ouros-doctor — One-command Ouros system & AI stack diagnostic (Q-20).
+set -euo pipefail
+
+JSON_MODE=0
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      cat <<'EOF'
+Usage: ouros-doctor [--json] [-h|--help]
+
+One-command Ouros system and AI stack diagnostic.
+Checks NixOS generation, disk space, llama-server VmSwap & /health,
+AI Command Center, Hybrid Coordinator, AIDB, PipeWire audio, DNS/DoT,
+Active Defense monitor, and aq-alerts count.
+
+Options:
+  --json       Output structured JSON report
+  -h, --help   Show this help and exit
+EOF
+      exit 0
+      ;;
+    --json)
+      JSON_MODE=1
+      ;;
+    *)
+      printf 'Unknown option: %s\n' "$arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ -t 1 && -z "${NO_COLOR:-}" && "$JSON_MODE" -eq 0 ]]; then
+  C_RESET=$'\033[0m'
+  C_BOLD=$'\033[1m'
+  C_GOLD=$'\033[38;2;246;201;103m'
+  C_BORDER=$'\033[38;2;224;175;104m'
+  C_EMERALD=$'\033[38;2;52;211;153m'
+  C_SLATE=$'\033[38;2;130;140;165m'
+  C_OBSIDIAN_BG=$'\033[48;2;13;16;18m'
+  C_ROSE=$'\033[38;2;247;118;142m'
+else
+  C_RESET='' C_BOLD='' C_GOLD='' C_BORDER='' C_EMERALD='' C_SLATE='' C_OBSIDIAN_BG='' C_ROSE=''
+fi
+
+_find_repo_root() {
+  local self_path dir
+  self_path="$(readlink -f "${BASH_SOURCE[0]}")"
+  for dir in "${OUROS_REPO_DIR:-}" "$(cd "$(dirname "$self_path")/../.." && pwd)" "$HOME/Documents/NixOS-Dev-Quick-Deploy"; do
+    if [[ -n "$dir" && -f "$dir/config/service-endpoints.sh" ]]; then
+      printf '%s' "$dir"
+      return 0
+    fi
+  done
+  return 1
+}
+
+REPO_ROOT="$(_find_repo_root || true)"
+if [[ -n "$REPO_ROOT" ]]; then
+  # shellcheck disable=SC1091
+  source "${REPO_ROOT}/config/service-endpoints.sh"
+fi
+
+declare -a CHECK_NAMES=()
+declare -a CHECK_STATUSES=()
+declare -a CHECK_DETAILS=()
+PASS_CNT=0
+WARN_CNT=0
+FAIL_CNT=0
+
+_record() {
+  local name="$1" status="$2" detail="$3"
+  CHECK_NAMES+=("$name")
+  CHECK_STATUSES+=("$status")
+  CHECK_DETAILS+=("$detail")
+  case "$status" in
+    PASS) PASS_CNT=$((PASS_CNT + 1)) ;;
+    WARN) WARN_CNT=$((WARN_CNT + 1)) ;;
+    FAIL) FAIL_CNT=$((FAIL_CNT + 1)) ;;
+  esac
+}
+
+# 1. NixOS / Ouros generation
+_check_generation() {
+  local ver="unknown" gen="?"
+  [[ -r /run/current-system/nixos-version ]] && ver="$(cat /run/current-system/nixos-version 2>/dev/null || echo unknown)"
+  if [[ -L /nix/var/nix/profiles/system ]]; then
+    gen="$(readlink /nix/var/nix/profiles/system | sed -n 's/.*system-\([0-9]*\)-link/\1/p')"
+  fi
+  if [[ "$ver" != "unknown" ]]; then
+    _record "NixOS Generation" "PASS" "gen ${gen:-?} | ${ver}"
+  else
+    _record "NixOS Generation" "WARN" "non-NixOS or missing /run/current-system"
+  fi
+}
+
+# 2. Disk free space
+_check_disk() {
+  local avail_kb avail_gb pct
+  avail_kb="$(df -Pk / | awk 'NR==2 {print $4}')"
+  pct="$(df -Pk / | awk 'NR==2 {print $5}')"
+  avail_gb=$((avail_kb / 1024 / 1024))
+  if (( avail_gb >= 15 )); then
+    _record "Disk Space (/)" "PASS" "${avail_gb} GiB free (${pct} used)"
+  elif (( avail_gb >= 5 )); then
+    _record "Disk Space (/)" "WARN" "${avail_gb} GiB free (${pct} used - low)"
+  else
+    _record "Disk Space (/)" "FAIL" "${avail_gb} GiB free (${pct} used - critical)"
+  fi
+}
+
+# 3. llama-server VmSwap & /health
+_check_llama() {
+  local url="${LLAMA_HEALTH_URL:-}"
+  if [[ -z "$url" ]]; then
+    _record "llama-server" "WARN" "LLAMA_HEALTH_URL unset (config/service-endpoints.sh missing)"
+    return
+  fi
+  local body="" healthy=0
+  if body="$(curl -sf --max-time 2 "$url" 2>/dev/null)"; then
+    healthy=1
+  fi
+
+  local pids=() max_swap_kb=0 total_rss_kb=0 pid rss_kb swap_kb
+  mapfile -t pids < <(pgrep -x llama-server 2>/dev/null || true)
+  for pid in "${pids[@]}"; do
+    [[ -r "/proc/$pid/status" ]] || continue
+    rss_kb="$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status" 2>/dev/null || echo 0)"
+    swap_kb="$(awk '/^VmSwap:/ {print $2}' "/proc/$pid/status" 2>/dev/null || echo 0)"
+    total_rss_kb=$((total_rss_kb + rss_kb))
+    (( swap_kb > max_swap_kb )) && max_swap_kb=$swap_kb
+  done
+  local rss_gb swap_gb
+  rss_gb="$(awk -v k="$total_rss_kb" 'BEGIN {printf "%.2f GiB", k/1048576}')"
+  swap_gb="$(awk -v k="$max_swap_kb" 'BEGIN {printf "%.2f GiB", k/1048576}')"
+
+  if [[ "$healthy" -eq 1 ]]; then
+    if (( max_swap_kb >= 4194304 )); then
+      _record "llama-server" "WARN" "health ok | RSS ${rss_gb}, VmSwap ${swap_gb} (high swap)"
+    else
+      _record "llama-server" "PASS" "health ok | RSS ${rss_gb}, VmSwap ${swap_gb}"
+    fi
+  else
+    _record "llama-server" "FAIL" "unreachable at ${url} (RSS ${rss_gb}, VmSwap ${swap_gb})"
+  fi
+}
+
+# 4. Generic HTTP JSON health check
+_check_http_service() {
+  local label="$1" url="$2" expect="$3"
+  if [[ -z "$url" ]]; then
+    _record "$label" "WARN" "endpoint URL unset"
+    return
+  fi
+  local body=""
+  if body="$(curl -sf --max-time 2 "$url" 2>/dev/null)"; then
+    if [[ -z "$expect" ]] || grep -qi "$expect" <<< "$body"; then
+      _record "$label" "PASS" "healthy (${url})"
+    else
+      _record "$label" "WARN" "responded without '${expect}' (${url})"
+    fi
+  else
+    _record "$label" "FAIL" "unreachable (${url})"
+  fi
+}
+
+# 5. PipeWire audio
+_check_pipewire() {
+  if command -v wpctl >/dev/null 2>&1; then
+    local out sink
+    out="$(timeout 2 wpctl status 2>/dev/null || true)"
+    if grep -q 'PipeWire' <<< "$out"; then
+      sink="$(printf '%s\n' "$out" | awk -F'[*]' '/Sinks:/{f=1;next} f && /\*/{gsub(/^[ \t0-9.]+/, "", $2); sub(/[ \t]*\[.*/, "", $2); gsub(/[ \t]+$/, "", $2); print $2; exit}')"
+      _record "PipeWire Audio" "PASS" "active${sink:+ | ${sink}}"
+    else
+      _record "PipeWire Audio" "WARN" "wpctl returned no active PipeWire daemon"
+    fi
+  elif command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet pipewire 2>/dev/null; then
+    _record "PipeWire Audio" "PASS" "pipewire.service active"
+  else
+    _record "PipeWire Audio" "FAIL" "PipeWire unavailable"
+  fi
+}
+
+# 6. DNS / DoT status
+_check_dns() {
+  if ! command -v resolvectl >/dev/null 2>&1; then
+    _record "DNS / DoT" "WARN" "resolvectl not available"
+    return
+  fi
+  local iface st servers dot
+  iface="$(ip route show default 2>/dev/null | awk '/default/ {print $5; exit}' || true)"
+  st="$(resolvectl status ${iface:+"$iface"} 2>/dev/null || true)"
+  servers="$(printf '%s\n' "$st" | awk -F': ' '/Current DNS Server:/ {print $2; exit}')"
+  if [[ -z "$servers" ]]; then
+    servers="$(printf '%s\n' "$st" | awk -F': ' '/DNS Servers:/ {print $2; exit}')"
+  fi
+  if grep -qE 'DNSOverTLS=(opportunistic|yes)|\+DNSOverTLS' <<< "$st"; then
+    dot="DoT active"
+    _record "DNS / DoT" "PASS" "${iface:-global} -> ${servers:-?} (${dot})"
+  elif [[ -n "$servers" ]]; then
+    _record "DNS / DoT" "WARN" "${iface:-global} -> ${servers} (DoT off / captive)"
+  else
+    _record "DNS / DoT" "FAIL" "no active DNS servers"
+  fi
+}
+
+# 7. Active Defense monitor snapshot
+_check_active_defense() {
+  local snap="" url="${DASHBOARD_API_URL:-}"
+  if [[ -n "$url" ]]; then
+    snap="$(curl -sf --max-time 2 "${url}/api/security/active-defense" 2>/dev/null || true)"
+  fi
+  if [[ -z "$snap" && -r /var/lib/aq-active-defense/status.json ]]; then
+    snap="$(cat /var/lib/aq-active-defense/status.json 2>/dev/null || true)"
+  fi
+  if [[ -z "$snap" ]]; then
+    _record "Active Defense" "WARN" "snapshot unavailable"
+    return
+  fi
+  local summary
+  summary="$(python3 -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+    tp = d.get("ssh_tarpit", {})
+    cv = d.get("canary_vault", {})
+    t_ok = bool(tp.get("reachable"))
+    v_ok = bool(cv.get("vault_present"))
+    decoys = cv.get("decoy_count", 0)
+    trapped = tp.get("trapped_seconds_total", 0)
+    status = "PASS" if (t_ok and v_ok) else "WARN"
+    print(f"{status}\ttarpit={t_ok} ({trapped:.0f}s trapped) | canary={v_ok} ({decoys} decoys)")
+except Exception as exc:
+    print(f"WARN\tparse error: {exc}")
+' <<< "$snap")"
+  _record "Active Defense" "${summary%%$'\t'*}" "${summary#*$'\t'}"
+}
+
+# 8. aq-alerts count
+_check_alerts() {
+  local bin=""
+  if command -v aq-alerts >/dev/null 2>&1; then
+    bin="aq-alerts"
+  elif [[ -n "$REPO_ROOT" && -x "${REPO_ROOT}/scripts/ai/aq-alerts" ]]; then
+    bin="${REPO_ROOT}/scripts/ai/aq-alerts"
+  fi
+  if [[ -z "$bin" ]]; then
+    _record "aq-alerts" "WARN" "aq-alerts binary not found"
+    return
+  fi
+  local cnt
+  cnt="$("$bin" --count 2>/dev/null || true)"
+  cnt="${cnt//[^0-9]/}"
+  cnt="${cnt:-0}"
+  if (( cnt == 0 )); then
+    _record "aq-alerts" "PASS" "0 pending alerts"
+  else
+    _record "aq-alerts" "WARN" "${cnt} pending alert(s) - run 'aq-alerts'"
+  fi
+}
+
+_check_generation
+_check_disk
+_check_llama
+_check_http_service "AI Command Center" "${DASHBOARD_API_URL:+${DASHBOARD_API_URL}/api/health}" "healthy"
+_check_http_service "Hybrid Coordinator" "${HYBRID_HEALTH_URL:-}" "healthy"
+_check_http_service "AIDB Service" "${AIDB_HEALTH_URL:-}" "ok"
+_check_pipewire
+_check_dns
+_check_active_defense
+_check_alerts
+
+# 9. Subsystem Traffic vs Idle-Heartbeat classification (Rule 23 — kills green /health lie)
+_check_subsystem_traffic() {
+  local active=0 idle=0 down=0 idle_names=()
+  for u in llama-cpp llama-cpp-embed ai-hybrid-coordinator ai-aidb ai-switchboard ai-ralph-wiggum ai-health-spider ai-drop-daemon ai-temporal ai-nats ai-factory-runner ai-litellm ai-openclaw ai-otel-collector ai-tempo ai-ssh-tarpit crowdsec; do
+    local st cpu_ns cpu_s
+    st="$(systemctl is-active "${u}.service" 2>/dev/null || echo inactive)"
+    if [[ "$st" != "active" ]]; then
+      down=$((down + 1))
+      continue
+    fi
+    cpu_ns="$(systemctl show -p CPUUsageNSec --value "${u}.service" 2>/dev/null || echo 0)"
+    [[ "$cpu_ns" =~ ^[0-9]+$ ]] || cpu_ns=0
+    cpu_s=$(( cpu_ns / 1000000000 ))
+    if (( cpu_s >= 60 )) || [[ "$u" == "ai-ssh-tarpit" ]]; then
+      active=$((active + 1))
+    else
+      idle=$((idle + 1))
+      idle_names+=("$u")
+    fi
+  done
+  if (( down > 0 )); then
+    _record "Subsystem Traffic" "WARN" "${active} active · ${idle} idle · ${down} down"
+  elif (( idle > 0 )); then
+    _record "Subsystem Traffic" "WARN" "${active} active · ${idle} idle (${idle_names[0]}..)"
+  else
+    _record "Subsystem Traffic" "PASS" "${active} active · 0 idle · 0 down"
+  fi
+}
+_check_subsystem_traffic
+
+if [[ "$JSON_MODE" -eq 1 ]]; then
+  python3 - "$PASS_CNT" "$WARN_CNT" "$FAIL_CNT" "${CHECK_NAMES[@]}" ":::" "${CHECK_STATUSES[@]}" ":::" "${CHECK_DETAILS[@]}" <<'PY'
+import json, sys
+
+pass_c, warn_c, fail_c = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+rest = sys.argv[4:]
+sep1 = rest.index(":::")
+names = rest[:sep1]
+rest2 = rest[sep1 + 1:]
+sep2 = rest2.index(":::")
+statuses = rest2[:sep2]
+details = rest2[sep2 + 1:]
+
+overall = "FAIL" if fail_c > 0 else ("WARN" if warn_c > 0 else "PASS")
+print(json.dumps({
+    "summary": {"overall": overall, "pass": pass_c, "warn": warn_c, "fail": fail_c},
+    "checks": [
+        {"name": n, "status": s, "detail": d}
+        for n, s, d in zip(names, statuses, details)
+    ],
+}, indent=2))
+PY
+  (( FAIL_CNT == 0 )) && exit 0 || exit 1
+fi
+
+printf '%s%s%s ◆ OUROS DOCTOR %s %sSystem & AI Stack Diagnostic%s\n' \
+  "$C_OBSIDIAN_BG" "$C_GOLD" "$C_BOLD" "$C_RESET" "$C_SLATE" "$C_RESET"
+printf '%s┌──────────────────────┬────────┬────────────────────────────────────────────────────┐%s\n' "$C_BORDER" "$C_RESET"
+printf '%s│%s %-20s %s│%s %-6s %s│%s %-50s %s│%s\n' \
+  "$C_BORDER" "$C_RESET" "CHECK" "$C_BORDER" "$C_RESET" "STATE" "$C_BORDER" "$C_RESET" "DETAILS" "$C_BORDER" "$C_RESET"
+printf '%s├──────────────────────┼────────┼────────────────────────────────────────────────────┤%s\n' "$C_BORDER" "$C_RESET"
+
+for i in "${!CHECK_NAMES[@]}"; do
+  name="${CHECK_NAMES[$i]}"
+  st="${CHECK_STATUSES[$i]}"
+  det="${CHECK_DETAILS[$i]}"
+  sc="$C_EMERALD"
+  [[ "$st" == "WARN" ]] && sc="$C_GOLD"
+  [[ "$st" == "FAIL" ]] && sc="$C_ROSE"
+  printf '%s│%s %-20s %s│%s %s%-6s%s %s│%s %-50s %s│%s\n' \
+    "$C_BORDER" "$C_RESET" "${name:0:20}" \
+    "$C_BORDER" "$C_RESET" "$sc" "$st" "$C_RESET" \
+    "$C_BORDER" "$C_RESET" "${det:0:50}" "$C_BORDER" "$C_RESET"
+done
+
+printf '%s└──────────────────────┴────────┴────────────────────────────────────────────────────┘%s\n' "$C_BORDER" "$C_RESET"
+printf 'Summary: %s%d PASS%s · %s%d WARN%s · %s%d FAIL%s\n' \
+  "$C_EMERALD" "$PASS_CNT" "$C_RESET" \
+  "$C_GOLD" "$WARN_CNT" "$C_RESET" \
+  "$C_ROSE" "$FAIL_CNT" "$C_RESET"
+
+(( FAIL_CNT == 0 )) && exit 0 || exit 1

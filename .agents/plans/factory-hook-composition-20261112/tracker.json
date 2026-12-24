@@ -57,7 +57,14 @@
         "admission"
       ],
       "detection": {
-        "blocker_note": "Deferred beyond the refusal-only admission sub-slice; no implementation or acceptance claimed."
+        "blocker_note": "Deferred beyond the refusal-only admission sub-slice; no implementation or acceptance claimed.",
+        "wired_caller": {
+          "file": ".claude/settings.json",
+          "pattern": "aq-hook-session-start"
+        },
+        "tests": [
+          "scripts/testing/test-aq-hook-session-start.py"
+        ]
       }
     },
     {
@@ -71,7 +78,14 @@
         "prewarm"
       ],
       "detection": {
-        "blocker_note": "Deferred beyond the refusal-only admission sub-slice; no implementation or acceptance claimed."
+        "blocker_note": "Deferred beyond the refusal-only admission sub-slice; no implementation or acceptance claimed.",
+        "wired_caller": {
+          "file": "scripts/governance/tier0.d/check-consumer-sync.sh",
+          "pattern": "consumer"
+        },
+        "tests": [
+          "scripts/testing/test-lane-hook-parity.py"
+        ]
       }
     },
     {
@@ -85,7 +99,14 @@
         "sandbox-catalog"
       ],
       "detection": {
-        "blocker_note": "Deferred beyond the refusal-only admission sub-slice; no implementation or acceptance claimed."
+        "blocker_note": "Deferred beyond the refusal-only admission sub-slice; no implementation or acceptance claimed.",
+        "wired_caller": {
+          "file": ".claude/settings.json",
+          "pattern": "aq-hook-session-start"
+        },
+        "tests": [
+          "scripts/testing/test-factory-hook-composition.py"
+        ]
       }
     },
     {
@@ -99,7 +120,14 @@
         "journal"
       ],
       "detection": {
-        "blocker_note": "Deferred beyond the refusal-only admission sub-slice; no implementation or acceptance claimed."
+        "blocker_note": "Deferred beyond the refusal-only admission sub-slice; no implementation or acceptance claimed.",
+        "wired_caller": {
+          "file": "scripts/governance/tier0.d/check-active-wiring.sh",
+          "pattern": "wiring|active"
+        },
+        "tests": [
+          "scripts/testing/test-active-wiring-contract.py"
+        ]
       }
     },
     {
@@ -113,7 +141,14 @@
         "observer"
       ],
       "detection": {
-        "blocker_note": "Deferred beyond the refusal-only admission sub-slice; no implementation or acceptance claimed."
+        "blocker_note": "Deferred beyond the refusal-only admission sub-slice; no implementation or acceptance claimed.",
+        "wired_caller": {
+          "file": ".claude/settings.json",
+          "pattern": "aq-hook-session-start"
+        },
+        "tests": [
+          "scripts/testing/test-lane-hook-parity.py"
+        ]
       }
     }
   ],

@@ -40,7 +40,21 @@ from fastapi import APIRouter, HTTPException
 
 logger = logging.getLogger(__name__)
 
-_REPO_ROOT = Path(__file__).resolve().parents[4]
+def _resolve_repo_root() -> Path:
+    env_root = os.environ.get("REPO_ROOT", "").strip()
+    if env_root:
+        p = Path(env_root)
+        if p.is_dir():
+            return p
+    prsi = os.environ.get("PRSI_POLICY_FILE", "").strip()
+    if prsi:
+        p = Path(prsi).resolve().parents[1]
+        if p.is_dir():
+            return p
+    return Path(__file__).resolve().parents[4]
+
+
+_REPO_ROOT = _resolve_repo_root()
 _TRACKER_CLI = _REPO_ROOT / "scripts" / "ai" / "aq-pm-tracker"
 _SUBPROCESS_TIMEOUT_SECONDS = 30
 

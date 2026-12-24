@@ -1,0 +1,965 @@
+#!/usr/bin/env python3
+"""ouros-hud-popups — Unified Ouros top-right GTK Layer-Shell dropdowns.
+
+Supports three Waybar-anchored control popups:
+  --mode bluetooth  Bluetooth power, scan, paired device connect/disconnect, bluetui/COSMIC Settings
+  --mode audio      PipeWire volume slider, mute, output sink switcher, mic mute, wiremix
+  --mode power      AC/battery, CPU temp, llama-server RSS/VmSwap, power profiles & session actions
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+CSS = b"""
+window {
+  background-color: #0b1016;
+  color: #e6f4f8;
+  border: 1px solid #22d3ee;
+  border-radius: 10px;
+}
+.title-lbl {
+  font-size: 16px;
+  font-weight: 700;
+  color: #f6c967;
+}
+.sub-lbl {
+  font-size: 11px;
+  color: #22d3ee;
+  letter-spacing: 1px;
+}
+.sec-hdr {
+  font-size: 10px;
+  font-weight: 700;
+  color: #f6c967;
+  letter-spacing: 1.5px;
+  margin-top: 6px;
+  margin-bottom: 2px;
+}
+.metric-key {
+  font-size: 11px;
+  color: #8b95a5;
+}
+.metric-val {
+  font-size: 12px;
+  font-weight: 600;
+  color: #e6f4f8;
+}
+.metric-ok {
+  font-size: 12px;
+  font-weight: 700;
+  color: #34d399;
+}
+.metric-cyan {
+  font-size: 12px;
+  font-weight: 700;
+  color: #22d3ee;
+}
+.metric-warn {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f6c967;
+}
+.metric-bad {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f7768e;
+}
+.card-box {
+  background-color: #111822;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.row-card {
+  background-color: #111822;
+  border: 1px solid #1e293b;
+  border-radius: 7px;
+  padding: 7px 10px;
+}
+button.pill-btn {
+  background-image: none;
+  background-color: #131c26;
+  color: #cce9f5;
+  border: 1px solid #263344;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+button.pill-btn:hover {
+  border-color: #22d3ee;
+  color: #22d3ee;
+}
+button.pill-active {
+  background-image: none;
+  background-color: #0e2a35;
+  color: #22d3ee;
+  border: 1px solid #22d3ee;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 700;
+}
+button.action-btn {
+  background-image: none;
+  background-color: #131c26;
+  color: #e6f4f8;
+  border: 1px solid #263344;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 11px;
+  font-weight: 600;
+}
+button.action-btn:hover {
+  border-color: #f6c967;
+  color: #f6c967;
+}
+button.danger-btn {
+  background-image: none;
+  background-color: #1c151c;
+  color: #e6f4f8;
+  border: 1px solid #3b2633;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 11px;
+  font-weight: 600;
+}
+button.danger-btn:hover {
+  border-color: #f7768e;
+  color: #f7768e;
+}
+scale trough {
+  background-color: #1e293b;
+  border-radius: 4px;
+  min-height: 6px;
+}
+scale highlight {
+  background-color: #22d3ee;
+  border-radius: 4px;
+  min-height: 6px;
+}
+scale slider {
+  background-color: #f6c967;
+  border: 1px solid #0b1016;
+  border-radius: 8px;
+  min-width: 14px;
+  min-height: 14px;
+}
+"""
+
+
+def _run(cmd: list[str], timeout: float = 4.0) -> tuple[int, str, str]:
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+    except Exception as exc:
+        return 1, "", str(exc)
+
+
+def _launch_detached(cmd: list[str]) -> tuple[bool, str]:
+    try:
+        subprocess.Popen(
+            cmd,
+            start_new_session=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _fmt_kb(kb: int) -> str:
+    if kb >= 1048576:
+        return f"{kb / 1048576:.2f} GiB"
+    if kb >= 1024:
+        return f"{kb / 1024:.1f} MiB"
+    return f"{kb} KiB"
+
+
+# ---------------------------------------------------------------------------
+# Bluetooth data probes
+# ---------------------------------------------------------------------------
+
+
+def _probe_bluetooth() -> dict[str, Any]:
+    rc, show_out, show_err = _run(["bluetoothctl", "show"], timeout=3.0)
+    if rc != 0 and not show_out:
+        return {
+            "has_adapter": False,
+            "powered": False,
+            "devices": [],
+            "error": show_err or "No Bluetooth controller",
+        }
+
+    powered = bool(re.search(r"^\s*Powered:\s+yes\b", show_out, re.MULTILINE))
+    _, paired_out, _ = _run(["bluetoothctl", "devices", "Paired"], timeout=3.0)
+    devices: list[dict[str, Any]] = []
+    for ln in paired_out.splitlines():
+        m = re.match(r"^Device\s+([0-9A-Fa-f:]{17})\s+(.+)$", ln.strip())
+        if not m:
+            continue
+        mac, name = m.group(1), m.group(2).strip()
+        _, info_out, _ = _run(["bluetoothctl", "info", mac], timeout=2.5)
+        connected = bool(re.search(r"^\s*Connected:\s+yes\b", info_out, re.MULTILINE))
+        devices.append({"mac": mac, "name": name, "connected": connected})
+
+    devices.sort(key=lambda d: (not d["connected"], d["name"].lower()))
+    return {"has_adapter": True, "powered": powered, "devices": devices, "error": ""}
+
+
+# ---------------------------------------------------------------------------
+# Audio (PipeWire / wpctl) data probes
+# ---------------------------------------------------------------------------
+
+
+def _parse_wpctl_volume(target: str) -> tuple[int, bool, bool]:
+    rc, out, _ = _run(["wpctl", "get-volume", target], timeout=2.5)
+    if rc != 0 or not out:
+        return 0, False, False
+    m = re.search(r"Volume:\s*([0-9]+(?:\.[0-9]+)?)", out)
+    pct = int(round(float(m.group(1)) * 100)) if m else 0
+    muted = "[MUTED]" in out
+    return max(0, min(150, pct)), muted, True
+
+
+def _parse_wpctl_sinks() -> list[dict[str, Any]]:
+    rc, out, _ = _run(["wpctl", "status"], timeout=2.5)
+    if rc != 0 or not out:
+        return []
+
+    sinks: list[dict[str, Any]] = []
+    in_audio = False
+    in_sinks = False
+    for raw in out.splitlines():
+        stripped = raw.strip()
+        if stripped in ("Audio", "Video", "Settings"):
+            in_audio = stripped == "Audio"
+            in_sinks = False
+            continue
+        if not in_audio:
+            continue
+        if re.search(r"\bSinks:\s*$", stripped):
+            in_sinks = True
+            continue
+        if in_sinks and re.search(r"\b(Sources|Filters|Streams|Devices):\s*$", stripped):
+            in_sinks = False
+            continue
+        if in_sinks:
+            cleaned = re.sub(r"^[│├└─\s]+", "", raw)
+            m = re.match(r"^(\*)?\s*(\d+)\.\s+(.+?)(?:\s+\[vol:.*\])?$", cleaned)
+            if m:
+                sinks.append(
+                    {
+                        "default": bool(m.group(1)),
+                        "id": m.group(2),
+                        "name": m.group(3).strip(),
+                    }
+                )
+    return sinks
+
+
+def _probe_audio() -> dict[str, Any]:
+    out_pct, out_muted, out_ok = _parse_wpctl_volume("@DEFAULT_AUDIO_SINK@")
+    mic_pct, mic_muted, mic_ok = _parse_wpctl_volume("@DEFAULT_AUDIO_SOURCE@")
+    sinks = _parse_wpctl_sinks()
+    return {
+        "out_pct": out_pct,
+        "out_muted": out_muted,
+        "out_ok": out_ok,
+        "mic_pct": mic_pct,
+        "mic_muted": mic_muted,
+        "mic_ok": mic_ok,
+        "sinks": sinks,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Power / Hardware / Llama telemetry probes
+# ---------------------------------------------------------------------------
+
+
+def _read_power_supply() -> str:
+    ps_dir = Path("/sys/class/power_supply")
+    if not ps_dir.is_dir():
+        return "AC status unavailable"
+
+    ac_state = "unknown"
+    bats: list[str] = []
+    for ps in sorted(ps_dir.iterdir()):
+        if not ps.is_dir():
+            continue
+        name = ps.name
+        if name.startswith(("AC", "ADP")) and (ps / "online").is_file():
+            try:
+                val = (ps / "online").read_text().strip()
+                ac_state = "AC online" if val == "1" else "On battery"
+            except Exception:
+                pass
+        elif name.startswith("BAT") and (ps / "capacity").is_file():
+            try:
+                cap = (ps / "capacity").read_text().strip()
+                st = (ps / "status").read_text().strip() if (ps / "status").is_file() else "?"
+                bats.append(f"{name}: {cap}% ({st})")
+            except Exception:
+                pass
+
+    if bats:
+        return f"{ac_state} · {', '.join(bats)}"
+    return f"{ac_state} (desktop / no battery)"
+
+
+def _read_cpu_temp() -> str:
+    if shutil.which("sensors"):
+        rc, out, _ = _run(["sensors"], timeout=2.0)
+        if rc == 0 and out:
+            temps: list[str] = []
+            for ln in out.splitlines():
+                if any(k in ln for k in ("Package id", "Tctl", "Core 0", "temp1")):
+                    parts = ln.split(":", 1)
+                    if len(parts) == 2:
+                        val = parts[1].strip().split("(")[0].strip()
+                        temps.append(f"{parts[0].strip()}: {val}")
+                        if len(temps) >= 2:
+                            break
+            if temps:
+                return " · ".join(temps)
+
+    therm_dir = Path("/sys/class/thermal")
+    if therm_dir.is_dir():
+        zones: list[str] = []
+        for z in sorted(therm_dir.glob("thermal_zone*")):
+            t_file = z / "temp"
+            if not t_file.is_file():
+                continue
+            try:
+                raw_t = int(t_file.read_text().strip())
+                if raw_t > 0:
+                    ztype = (z / "type").read_text().strip() if (z / "type").is_file() else z.name
+                    zones.append(f"{ztype}: {raw_t / 1000.0:.1f}°C")
+            except Exception:
+                continue
+            if len(zones) >= 2:
+                break
+        if zones:
+            return " · ".join(zones)
+    return "unavailable"
+
+
+def _read_llama_memory() -> str:
+    rc, out, _ = _run(["pgrep", "-x", "llama-server"], timeout=2.0)
+    if rc != 0 or not out:
+        return "none running"
+
+    items: list[str] = []
+    for pid_s in out.splitlines():
+        pid_s = pid_s.strip()
+        if not pid_s.isdigit():
+            continue
+        status_p = Path(f"/proc/{pid_s}/status")
+        cmd_p = Path(f"/proc/{pid_s}/cmdline")
+        try:
+            st_text = status_p.read_text()
+        except Exception:
+            continue
+        rss_m = re.search(r"^VmRSS:\s+(\d+)\s+kB", st_text, re.MULTILINE)
+        swap_m = re.search(r"^VmSwap:\s+(\d+)\s+kB", st_text, re.MULTILINE)
+        rss_kb = int(rss_m.group(1)) if rss_m else 0
+        swap_kb = int(swap_m.group(1)) if swap_m else 0
+        port = ""
+        try:
+            cmdline = cmd_p.read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+            pm = re.search(r"--port\s+(\d+)", cmdline)
+            if pm:
+                port = f":{pm.group(1)} "
+        except Exception:
+            pass
+        items.append(f"{port}RSS {_fmt_kb(rss_kb)} · VmSwap {_fmt_kb(swap_kb)}")
+    return " | ".join(items) if items else "none running"
+
+
+def _read_power_profile() -> str:
+    if not shutil.which("powerprofilesctl"):
+        return "unavailable"
+    rc, out, _ = _run(["powerprofilesctl", "get"], timeout=2.0)
+    return out if (rc == 0 and out) else "unavailable"
+
+
+def _probe_power() -> dict[str, Any]:
+    return {
+        "supply": _read_power_supply(),
+        "temp": _read_cpu_temp(),
+        "llama": _read_llama_memory(),
+        "profile": _read_power_profile(),
+    }
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ouros-hud-popups",
+        description="Ouros top-right GTK Layer-Shell dropdowns for Waybar (Bluetooth, Audio, Power).",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("bluetooth", "audio", "power"),
+        default="power",
+        help="Dropdown panel mode to display (default: power)",
+    )
+    return parser
+
+
+def _run_gui(mode: str) -> int:
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+    try:
+        gi.require_version("GtkLayerShell", "0.1")
+        from gi.repository import GtkLayerShell  # type: ignore  # noqa: E402
+    except Exception:
+        GtkLayerShell = None
+
+    class OurosHudPopup(Gtk.Window):
+        def __init__(self, active_mode: str) -> None:
+            titles = {
+                "bluetooth": ("Ouros Bluetooth", "PAIRING & ADAPTER CONTROL", 390, 400),
+                "audio": ("Ouros Audio", "PIPEWIRE SINK & MIC CONTROL", 400, 390),
+                "power": ("Ouros Power & System", "TELEMETRY · PROFILES · SESSION", 410, 420),
+            }
+            title_txt, sub_txt, width, height = titles[active_mode]
+            super().__init__(title=title_txt)
+            self.mode = active_mode
+            self.set_default_size(width, height)
+            self.set_resizable(False)
+            self.set_decorated(False)
+            self.set_position(Gtk.WindowPosition.CENTER)
+            self.set_keep_above(True)
+
+            prov = Gtk.CssProvider()
+            prov.load_from_data(CSS)
+            Gtk.StyleContext.add_provider_for_screen(
+                Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+
+            self.connect("key-press-event", self._on_key)
+            self.connect("focus-out-event", lambda *_: Gtk.main_quit())
+            self.connect("destroy", Gtk.main_quit)
+
+            if GtkLayerShell is not None and GtkLayerShell.is_supported():
+                GtkLayerShell.init_for_window(self)
+                GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
+                GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.TOP, True)
+                GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.RIGHT, True)
+                GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, 40)
+                GtkLayerShell.set_margin(self, GtkLayerShell.Edge.RIGHT, 12)
+                GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.ON_DEMAND)
+
+            self._scan_proc: subprocess.Popen[str] | None = None
+            self._updating_slider = False
+            self._last_slider_ts = 0.0
+            self._pending_vol_timer: int | None = None
+
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            root.set_margin_top(14)
+            root.set_margin_bottom(14)
+            root.set_margin_start(16)
+            root.set_margin_end(16)
+            self.add(root)
+
+            # Header
+            hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            tbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            self.hdr_title = Gtk.Label(label=f"◆ {title_txt.upper()}")
+            self.hdr_title.set_xalign(0)
+            self.hdr_title.get_style_context().add_class("title-lbl")
+            self.hdr_sub = Gtk.Label(label=sub_txt)
+            self.hdr_sub.set_xalign(0)
+            self.hdr_sub.get_style_context().add_class("sub-lbl")
+            tbox.pack_start(self.hdr_title, False, False, 0)
+            tbox.pack_start(self.hdr_sub, False, False, 0)
+            hdr.pack_start(tbox, True, True, 0)
+
+            btn_close = Gtk.Button(label="✕")
+            btn_close.get_style_context().add_class("action-btn")
+            btn_close.connect("clicked", lambda *_: self.close())
+            hdr.pack_start(btn_close, False, False, 0)
+            root.pack_start(hdr, False, False, 0)
+
+            self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            root.pack_start(self.body, True, True, 0)
+
+            self.status_lbl = Gtk.Label(label="")
+            self.status_lbl.set_xalign(0)
+            self.status_lbl.set_line_wrap(True)
+            self.status_lbl.get_style_context().add_class("sub-lbl")
+            root.pack_start(self.status_lbl, False, False, 0)
+
+            if active_mode == "bluetooth":
+                self._build_bluetooth()
+            elif active_mode == "audio":
+                self._build_audio()
+            else:
+                self._build_power()
+
+            self.show_all()
+            self._trigger_refresh()
+            GLib.timeout_add_seconds(2, self._trigger_refresh)
+
+        def _on_key(self, _w: Gtk.Widget, ev: Gdk.EventKey) -> bool:
+            if ev.keyval == Gdk.KEY_Escape:
+                self.close()
+                return True
+            return False
+
+        def _set_status(self, msg: str) -> None:
+            self.status_lbl.set_text(msg)
+
+        def _launch(self, cmd: list[str], lbl: str) -> None:
+            ok, err = _launch_detached(cmd)
+            self._set_status(f"Launched {lbl}" if ok else f"Failed {lbl}: {err}")
+
+        # ------------------------------------------------------------------
+        # Bluetooth Mode
+        # ------------------------------------------------------------------
+        def _build_bluetooth(self) -> None:
+            top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            top_row.set_homogeneous(True)
+            self.bt_power_btn = Gtk.Button(label="Power: ...")
+            self.bt_power_btn.get_style_context().add_class("pill-btn")
+            self.bt_power_btn.connect("clicked", self._on_bt_power_toggle)
+            self.bt_powered_state = False
+
+            self.bt_scan_btn = Gtk.Button(label="Scan (6s)")
+            self.bt_scan_btn.get_style_context().add_class("pill-btn")
+            self.bt_scan_btn.connect("clicked", self._on_bt_scan_toggle)
+
+            top_row.pack_start(self.bt_power_btn, True, True, 0)
+            top_row.pack_start(self.bt_scan_btn, True, True, 0)
+            self.body.pack_start(top_row, False, False, 0)
+
+            hdr = Gtk.Label(label="PAIRED DEVICES")
+            hdr.set_xalign(0)
+            hdr.get_style_context().add_class("sec-hdr")
+            self.body.pack_start(hdr, False, False, 0)
+
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            scroll.set_min_content_height(180)
+            scroll.set_max_content_height(240)
+            self.bt_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            scroll.add(self.bt_list_box)
+            self.body.pack_start(scroll, True, True, 0)
+
+            bot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            bot.set_homogeneous(True)
+            b_tui = Gtk.Button(label="Open bluetui")
+            b_tui.get_style_context().add_class("action-btn")
+            b_tui.connect("clicked", lambda *_: self._launch(["cosmic-term", "-e", "bluetui"], "bluetui"))
+            b_set = Gtk.Button(label="COSMIC Settings")
+            b_set.get_style_context().add_class("action-btn")
+            b_set.connect("clicked", lambda *_: self._launch(["cosmic-settings", "bluetooth"], "COSMIC Bluetooth"))
+            bot.pack_start(b_tui, True, True, 0)
+            bot.pack_start(b_set, True, True, 0)
+            self.body.pack_start(bot, False, False, 0)
+
+        def _apply_bt_state(self, data: dict[str, Any]) -> bool:
+            has_adapter = data.get("has_adapter", False)
+            powered = data.get("powered", False)
+            self.bt_powered_state = powered
+            self.bt_power_btn.set_sensitive(has_adapter)
+            self.bt_scan_btn.set_sensitive(has_adapter and powered)
+
+            ctx = self.bt_power_btn.get_style_context()
+            ctx.remove_class("pill-active")
+            ctx.remove_class("pill-btn")
+            if not has_adapter:
+                self.bt_power_btn.set_label("No Adapter")
+                ctx.add_class("pill-btn")
+            elif powered:
+                self.bt_power_btn.set_label("Power: ON")
+                ctx.add_class("pill-active")
+            else:
+                self.bt_power_btn.set_label("Power: OFF")
+                ctx.add_class("pill-btn")
+
+            for child in self.bt_list_box.get_children():
+                self.bt_list_box.remove(child)
+
+            devices = data.get("devices", [])
+            if not has_adapter:
+                lbl = Gtk.Label(label=data.get("error") or "No Bluetooth controller detected")
+                lbl.set_xalign(0)
+                lbl.get_style_context().add_class("metric-key")
+                self.bt_list_box.pack_start(lbl, False, False, 0)
+            elif not devices:
+                lbl = Gtk.Label(label="No paired devices found")
+                lbl.set_xalign(0)
+                lbl.get_style_context().add_class("metric-key")
+                self.bt_list_box.pack_start(lbl, False, False, 0)
+            else:
+                for dev in devices:
+                    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    row.get_style_context().add_class("row-card")
+
+                    info_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+                    name_lbl = Gtk.Label(label=dev["name"])
+                    name_lbl.set_xalign(0)
+                    name_lbl.get_style_context().add_class("metric-val")
+                    st_lbl = Gtk.Label(
+                        label=f"{'Connected' if dev['connected'] else 'Disconnected'} · {dev['mac']}"
+                    )
+                    st_lbl.set_xalign(0)
+                    st_lbl.get_style_context().add_class("metric-cyan" if dev["connected"] else "metric-key")
+                    info_col.pack_start(name_lbl, False, False, 0)
+                    info_col.pack_start(st_lbl, False, False, 0)
+                    row.pack_start(info_col, True, True, 0)
+
+                    act = Gtk.Button(label="Disconnect" if dev["connected"] else "Connect")
+                    act.get_style_context().add_class("pill-active" if dev["connected"] else "pill-btn")
+                    act.connect("clicked", self._on_bt_dev_toggle, dev["mac"], dev["name"], dev["connected"])
+                    row.pack_start(act, False, False, 0)
+                    self.bt_list_box.pack_start(row, False, False, 0)
+
+            self.bt_list_box.show_all()
+            return False
+
+        def _on_bt_power_toggle(self, _btn: Gtk.Button) -> None:
+            target = "off" if self.bt_powered_state else "on"
+            self._set_status(f"Setting Bluetooth power {target}...")
+
+            def _worker() -> None:
+                rc, _, err = _run(["bluetoothctl", "power", target], timeout=4.0)
+                msg = f"✓ Bluetooth power {target}" if rc == 0 else f"Power {target} failed: {err}"
+                GLib.idle_add(self._set_status, msg)
+                self._refresh_sync()
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _on_bt_scan_toggle(self, _btn: Gtk.Button) -> None:
+            if self._scan_proc is not None and self._scan_proc.poll() is None:
+                try:
+                    self._scan_proc.terminate()
+                except Exception:
+                    pass
+                self._set_status("Bluetooth scan stopped")
+                return
+
+            self.bt_scan_btn.set_label("Scanning... (Stop)")
+            self.bt_scan_btn.get_style_context().remove_class("pill-btn")
+            self.bt_scan_btn.get_style_context().add_class("pill-active")
+            self._set_status("Scanning for Bluetooth devices (6s)...")
+
+            def _worker() -> None:
+                try:
+                    proc = subprocess.Popen(
+                        ["bluetoothctl", "--timeout", "6", "scan", "on"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        text=True,
+                    )
+                    self._scan_proc = proc
+                    proc.wait(timeout=8.0)
+                except Exception:
+                    pass
+                finally:
+                    self._scan_proc = None
+
+                def _done() -> bool:
+                    self.bt_scan_btn.set_label("Scan (6s)")
+                    self.bt_scan_btn.get_style_context().remove_class("pill-active")
+                    self.bt_scan_btn.get_style_context().add_class("pill-btn")
+                    self._set_status("✓ Bluetooth scan complete")
+                    return False
+
+                GLib.idle_add(_done)
+                self._refresh_sync()
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _on_bt_dev_toggle(self, btn: Gtk.Button, mac: str, name: str, connected: bool) -> None:
+            action = "disconnect" if connected else "connect"
+            btn.set_sensitive(False)
+            self._set_status(f"{action.capitalize()}ing {name}...")
+
+            def _worker() -> None:
+                rc, out, err = _run(["bluetoothctl", action, mac], timeout=10.0)
+                msg = f"✓ {name} {action}ed" if rc == 0 else f"Failed to {action} {name}: {err or out}"
+                GLib.idle_add(self._set_status, msg)
+                self._refresh_sync()
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        # ------------------------------------------------------------------
+        # Audio Mode
+        # ------------------------------------------------------------------
+        def _build_audio(self) -> None:
+            out_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            out_card.get_style_context().add_class("card-box")
+
+            vol_hdr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            lbl = Gtk.Label(label="OUTPUT VOLUME")
+            lbl.set_xalign(0)
+            lbl.get_style_context().add_class("sec-hdr")
+            self.vol_pct_lbl = Gtk.Label(label="--%")
+            self.vol_pct_lbl.get_style_context().add_class("metric-cyan")
+            self.out_mute_btn = Gtk.Button(label="Mute")
+            self.out_mute_btn.get_style_context().add_class("pill-btn")
+            self.out_mute_btn.connect("clicked", self._on_audio_mute_toggle, "@DEFAULT_AUDIO_SINK@", "Output")
+            vol_hdr_row.pack_start(lbl, True, True, 0)
+            vol_hdr_row.pack_start(self.vol_pct_lbl, False, False, 0)
+            vol_hdr_row.pack_start(self.out_mute_btn, False, False, 0)
+            out_card.pack_start(vol_hdr_row, False, False, 0)
+
+            self.vol_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+            self.vol_scale.set_draw_value(False)
+            self.vol_scale.connect("value-changed", self._on_volume_changed)
+            out_card.pack_start(self.vol_scale, False, False, 0)
+            self.body.pack_start(out_card, False, False, 0)
+
+            sink_hdr = Gtk.Label(label="OUTPUT SINKS")
+            sink_hdr.set_xalign(0)
+            sink_hdr.get_style_context().add_class("sec-hdr")
+            self.body.pack_start(sink_hdr, False, False, 0)
+
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            scroll.set_min_content_height(100)
+            scroll.set_max_content_height(150)
+            self.sinks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+            scroll.add(self.sinks_box)
+            self.body.pack_start(scroll, True, True, 0)
+
+            mic_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            mic_row.get_style_context().add_class("row-card")
+            mic_lbl = Gtk.Label(label="MICROPHONE")
+            mic_lbl.set_xalign(0)
+            mic_lbl.get_style_context().add_class("metric-key")
+            self.mic_val_lbl = Gtk.Label(label="--")
+            self.mic_val_lbl.get_style_context().add_class("metric-val")
+            self.mic_mute_btn = Gtk.Button(label="Mic Mute")
+            self.mic_mute_btn.get_style_context().add_class("pill-btn")
+            self.mic_mute_btn.connect("clicked", self._on_audio_mute_toggle, "@DEFAULT_AUDIO_SOURCE@", "Microphone")
+            mic_row.pack_start(mic_lbl, True, True, 0)
+            mic_row.pack_start(self.mic_val_lbl, False, False, 0)
+            mic_row.pack_start(self.mic_mute_btn, False, False, 0)
+            self.body.pack_start(mic_row, False, False, 0)
+
+            b_wire = Gtk.Button(label="Open wiremix")
+            b_wire.get_style_context().add_class("action-btn")
+            b_wire.connect("clicked", lambda *_: self._launch(["cosmic-term", "-e", "wiremix"], "wiremix"))
+            self.body.pack_start(b_wire, False, False, 0)
+
+        def _apply_audio_state(self, data: dict[str, Any]) -> bool:
+            out_pct = data["out_pct"]
+            out_muted = data["out_muted"]
+            self.vol_pct_lbl.set_text(f"{out_pct}% · MUTED" if out_muted else f"{out_pct}%")
+
+            ctx = self.out_mute_btn.get_style_context()
+            ctx.remove_class("pill-active")
+            ctx.remove_class("pill-btn")
+            self.out_mute_btn.set_label("Unmute" if out_muted else "Mute")
+            ctx.add_class("pill-active" if out_muted else "pill-btn")
+
+            if (time.monotonic() - self._last_slider_ts) > 1.0:
+                self._updating_slider = True
+                self.vol_scale.set_value(min(100, out_pct))
+                self._updating_slider = False
+
+            mic_pct = data["mic_pct"]
+            mic_muted = data["mic_muted"]
+            self.mic_val_lbl.set_text(f"{mic_pct}% {'(MUTED)' if mic_muted else '(LIVE)'}" if data["mic_ok"] else "--")
+            mctx = self.mic_mute_btn.get_style_context()
+            mctx.remove_class("pill-active")
+            mctx.remove_class("pill-btn")
+            self.mic_mute_btn.set_label("Unmute Mic" if mic_muted else "Mute Mic")
+            mctx.add_class("pill-active" if mic_muted else "pill-btn")
+
+            for child in self.sinks_box.get_children():
+                self.sinks_box.remove(child)
+            sinks = data.get("sinks", [])
+            if not sinks:
+                lbl = Gtk.Label(label="No PipeWire output sinks found")
+                lbl.set_xalign(0)
+                lbl.get_style_context().add_class("metric-key")
+                self.sinks_box.pack_start(lbl, False, False, 0)
+            else:
+                for sink in sinks:
+                    prefix = "● " if sink["default"] else "○ "
+                    b = Gtk.Button(label=f"{prefix}{sink['name']}")
+                    b.set_alignment(0.0, 0.5)
+                    b.get_style_context().add_class("pill-active" if sink["default"] else "pill-btn")
+                    b.connect("clicked", self._on_sink_select, sink["id"], sink["name"])
+                    self.sinks_box.pack_start(b, False, False, 0)
+            self.sinks_box.show_all()
+            return False
+
+        def _on_volume_changed(self, scale: Gtk.Scale) -> None:
+            if self._updating_slider:
+                return
+            pct = int(round(scale.get_value()))
+            self._last_slider_ts = time.monotonic()
+            self.vol_pct_lbl.set_text(f"{pct}%")
+            if self._pending_vol_timer is not None:
+                GLib.source_remove(self._pending_vol_timer)
+            self._pending_vol_timer = GLib.timeout_add(60, self._commit_volume, pct)
+
+        def _commit_volume(self, pct: int) -> bool:
+            self._pending_vol_timer = None
+            threading.Thread(
+                target=lambda: _run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{pct}%"], timeout=2.0),
+                daemon=True,
+            ).start()
+            return False
+
+        def _on_audio_mute_toggle(self, _btn: Gtk.Button, target: str, label: str) -> None:
+            def _worker() -> None:
+                rc, _, err = _run(["wpctl", "set-mute", target, "toggle"], timeout=2.5)
+                msg = f"✓ Toggled {label} mute" if rc == 0 else f"Failed {label} mute: {err}"
+                GLib.idle_add(self._set_status, msg)
+                self._refresh_sync()
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _on_sink_select(self, _btn: Gtk.Button, sink_id: str, sink_name: str) -> None:
+            self._set_status(f"Switching sink to {sink_name}...")
+
+            def _worker() -> None:
+                rc, _, err = _run(["wpctl", "set-default", sink_id], timeout=2.5)
+                msg = f"✓ Output: {sink_name}" if rc == 0 else f"Failed switching sink: {err}"
+                GLib.idle_add(self._set_status, msg)
+                self._refresh_sync()
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        # ------------------------------------------------------------------
+        # Power & System Mode
+        # ------------------------------------------------------------------
+        def _build_power(self) -> None:
+            card = Gtk.Grid(column_spacing=14, row_spacing=6)
+            card.get_style_context().add_class("card-box")
+            self.pwr_vals: dict[str, Gtk.Label] = {}
+            rows = [
+                ("supply", "AC / Battery"),
+                ("temp", "CPU Temp"),
+                ("llama", "llama-server"),
+                ("profile", "Active Profile"),
+            ]
+            for idx, (key, title) in enumerate(rows):
+                kl = Gtk.Label(label=f"{title}:")
+                kl.set_xalign(0)
+                kl.get_style_context().add_class("metric-key")
+                vl = Gtk.Label(label="--")
+                vl.set_xalign(0)
+                vl.set_line_wrap(True)
+                vl.get_style_context().add_class("metric-val")
+                card.attach(kl, 0, idx, 1, 1)
+                card.attach(vl, 1, idx, 1, 1)
+                self.pwr_vals[key] = vl
+            self.body.pack_start(card, False, False, 0)
+
+            prof_hdr = Gtk.Label(label="POWER PROFILE")
+            prof_hdr.set_xalign(0)
+            prof_hdr.get_style_context().add_class("sec-hdr")
+            self.body.pack_start(prof_hdr, False, False, 0)
+
+            prow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            prow.set_homogeneous(True)
+            self.prof_btns: dict[str, Gtk.Button] = {}
+            for mode_name, label in (
+                ("performance", "Performance"),
+                ("balanced", "Balanced"),
+                ("power-saver", "Power-Saver"),
+            ):
+                b = Gtk.Button(label=label)
+                b.get_style_context().add_class("pill-btn")
+                b.connect("clicked", self._on_profile_click, mode_name)
+                prow.pack_start(b, True, True, 0)
+                self.prof_btns[mode_name] = b
+            self.body.pack_start(prow, False, False, 0)
+
+            sys_hdr = Gtk.Label(label="SESSION & SYSTEM ACTIONS")
+            sys_hdr.set_xalign(0)
+            sys_hdr.get_style_context().add_class("sec-hdr")
+            self.body.pack_start(sys_hdr, False, False, 0)
+
+            grid = Gtk.Grid(column_spacing=6, row_spacing=6)
+            grid.set_column_homogeneous(True)
+            actions = [
+                ("Update Ouros", ["cosmic-term", "-e", "ouros-update"], False, 0, 0),
+                ("Screensaver", ["cosmic-term", "-e", "ouros-screensaver"], False, 1, 0),
+                ("Doctor", ["cosmic-term", "-e", "bash", "-c", "ouros-doctor; read -n1 -r -p 'Press any key...'"], False, 2, 0),
+                ("Lock", ["loginctl", "lock-session"], False, 0, 1),
+                ("Suspend", ["systemctl", "suspend"], False, 1, 1),
+                ("Reboot", ["systemctl", "reboot"], True, 2, 1),
+                ("Shutdown", ["systemctl", "poweroff"], True, 0, 2),
+            ]
+            for lbl, cmd, danger, col, row in actions:
+                b = Gtk.Button(label=lbl)
+                b.get_style_context().add_class("danger-btn" if danger else "action-btn")
+                b.connect("clicked", lambda _w, c=cmd, l=lbl: self._launch(c, l))
+                grid.attach(b, col, row, 1, 1)
+            self.body.pack_start(grid, False, False, 0)
+
+        def _apply_power_state(self, data: dict[str, Any]) -> bool:
+            self.pwr_vals["supply"].set_text(data["supply"])
+            self.pwr_vals["temp"].set_text(data["temp"])
+            self.pwr_vals["llama"].set_text(data["llama"])
+            active_prof = data["profile"]
+            self.pwr_vals["profile"].set_text(active_prof)
+            for name, btn in self.prof_btns.items():
+                ctx = btn.get_style_context()
+                ctx.remove_class("pill-active")
+                ctx.remove_class("pill-btn")
+                ctx.add_class("pill-active" if name == active_prof else "pill-btn")
+            return False
+
+        def _on_profile_click(self, _btn: Gtk.Button, profile: str) -> None:
+            self._set_status(f"Switching power profile to {profile}...")
+
+            def _worker() -> None:
+                rc, _, err = _run(["ouros-power", profile], timeout=5.0)
+                msg = f"✓ Power profile: {profile}" if rc == 0 else f"Failed setting {profile}: {err}"
+                GLib.idle_add(self._set_status, msg)
+                self._refresh_sync()
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        # ------------------------------------------------------------------
+        # Refresh orchestration
+        # ------------------------------------------------------------------
+        def _refresh_sync(self) -> None:
+            if self.mode == "bluetooth":
+                data = _probe_bluetooth()
+                GLib.idle_add(self._apply_bt_state, data)
+            elif self.mode == "audio":
+                data = _probe_audio()
+                GLib.idle_add(self._apply_audio_state, data)
+            else:
+                data = _probe_power()
+                GLib.idle_add(self._apply_power_state, data)
+
+        def _trigger_refresh(self) -> bool:
+            threading.Thread(target=self._refresh_sync, daemon=True).start()
+            return True
+
+    OurosHudPopup(mode)
+    Gtk.main()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    return _run_gui(args.mode)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

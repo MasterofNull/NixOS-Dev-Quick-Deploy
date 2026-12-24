@@ -17,9 +17,46 @@
   mutableOptimizerDir = cfg.deployment.mutableSpaces.aiStackOptimizerDir;
   mutableLogDir = cfg.deployment.mutableSpaces.aiStackLogDir;
 
+  repoRoot = ../../..;
+  # Scoped source for the dashboard backend/frontend (Wave 4B): excludes
+  # docs/, .agent/, .agents/, nix/, research_notes/, tests/, etc., and stays
+  # decoupled from mcp-servers.nix's repoSource store path.
+  dashboardSrc = lib.fileset.toSource {
+    root = repoRoot;
+    # Strip .pyc/.pyo bytecode so Nix epoch mtimes never cause Python to load stale cached bytecode.
+    fileset =
+      lib.fileset.difference
+      (lib.fileset.unions (
+        [
+          (repoRoot + "/dashboard")
+          (repoRoot + "/dashboard.html")
+          (repoRoot + "/assets")
+          (repoRoot + "/ai-stack")
+          (repoRoot + "/lib")
+          (repoRoot + "/scripts")
+          (repoRoot + "/config")
+        ]
+        ++ lib.optional (builtins.pathExists (repoRoot + "/contracts")) (repoRoot + "/contracts")
+      ))
+      (lib.fileset.fileFilter (f: f.hasExt "pyc" || f.hasExt "pyo") repoRoot);
+  };
   dashboardRoot = "${mcp.repoPath}";
-  dashboardBackendRoot = "${dashboardRoot}/dashboard/backend";
-  dashboardPublicDir = "${dashboardRoot}/dashboard/public";
+  dashboardStoreRoot = pkgs.runCommand "aq-dashboard-src" {} ''
+    mkdir -p "$out"
+    cp -r ${dashboardSrc}/dashboard "$out/dashboard"
+    cp ${dashboardSrc}/dashboard.html "$out/dashboard.html"
+    cp -r ${dashboardSrc}/assets "$out/assets"
+    ln -s ${dashboardSrc}/ai-stack "$out/ai-stack"
+    ln -s ${dashboardSrc}/lib "$out/lib"
+    ln -s ${dashboardSrc}/scripts "$out/scripts"
+    ln -s ${dashboardSrc}/config "$out/config"
+    if [ -d ${dashboardSrc}/contracts ]; then
+      ln -s ${dashboardSrc}/contracts "$out/contracts"
+    fi
+    ln -s ${dashboardRoot}/.agents "$out/.agents"
+  '';
+  dashboardBackendRoot = "${dashboardStoreRoot}/dashboard/backend";
+  dashboardPublicDir = "${dashboardStoreRoot}/dashboard/public";
   credentialStatusPublisher =
     pkgs.writeText "aqos-publish-credential-status.py"
     (builtins.readFile ../../../scripts/security/publish-credential-status.py);
@@ -434,7 +471,7 @@ in {
         NoNewPrivileges = false;
         ProtectSystem = "strict";
         ProtectHome = "read-only";
-        ReadOnlyPaths = [dashboardRoot];
+        ReadOnlyPaths = [dashboardRoot "-/var/lib/aq-active-defense"];
         ReadWritePaths = [
           cc.dataDir
           mutableOptimizerDir
@@ -463,7 +500,10 @@ in {
           DASHBOARD_RATE_LIMIT_SEARCH_RPM = "90";
           DASHBOARD_RATE_LIMIT_OPERATOR_WRITE_RPM = "30";
           DASHBOARD_OPERATOR_AUDIT_LOG_PATH = "${cc.dataDir}/telemetry/operator-audit.jsonl";
+          AQ_AGENT_GUIDANCE_DIR = "${cc.dataDir}/guidance";
+          AQ_ACTIVE_DEFENSE_STATUS_FILE = "/var/lib/aq-active-defense/status.json";
           DASHBOARD_DATA_DIR = "${cc.dataDir}";
+          REPO_ROOT = "${dashboardRoot}";
           DASHBOARD_CONTEXT_DB_PATH = "${cc.dataDir}/telemetry/deployments-context.db";
           MODEL_REGISTRY_PATH = "${cc.dataDir}/model-registry.json";
           MODEL_STAGING_DIR = "${cc.dataDir}/model-downloads";

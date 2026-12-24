@@ -12,6 +12,19 @@
 
 set -euo pipefail
 
+usage() {
+    local code="${1:-1}"
+    echo "Usage: aq-rate <interaction_id|last> <good|bad> [note]"
+    echo "  interaction_id  UUID from a previous query response (or 'last' for most recent)"
+    echo "  good|bad        Thumbs up (1) or thumbs down (-1)"
+    echo "  note            Optional explanation (quoted string)"
+    exit "$code"
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    usage 0
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../../config/service-endpoints.sh
 source "${SCRIPT_DIR}/../../config/service-endpoints.sh"
@@ -26,14 +39,6 @@ if [[ -r "$HYBRID_KEY_FILE" ]]; then
 else
     HYBRID_KEY="${HYBRID_API_KEY:-}"
 fi
-
-usage() {
-    echo "Usage: aq-rate <interaction_id|last> <good|bad> [note]"
-    echo "  interaction_id  UUID from a previous query response (or 'last' for most recent)"
-    echo "  good|bad        Thumbs up (1) or thumbs down (-1)"
-    echo "  note            Optional explanation (quoted string)"
-    exit 1
-}
 
 [[ $# -lt 2 ]] && usage
 

@@ -64,7 +64,10 @@ if sr_match is None:
 sr = sr_match.group(0)
 check('"d /var/lib/llama-cpp/models 0750 root llama -"' in NIX, "model directory must be root-controlled and llama-readable")
 check('StateDirectory = "llama-cpp";' not in NIX, "services must not recursively chown the root-controlled model parent")
-check(NIX.count('StateDirectory = "llama-cpp/runtime";') == 4, "all llama services must use the nested writable runtime state directory")
+check(
+    NIX.count('StateDirectory = "llama-cpp/runtime";') + NIX.count('StateDirectory = ["llama-cpp/runtime"') == 4,
+    "all llama services must use the nested writable runtime state directory",
+)
 check('check_model_directory "$model_dir" yes' in sr, "fetch must validate the destination tree")
 check('trusted_model_file "$model"' in sr and 'cp --reflink=auto -- "$model" "$tmp"' in sr,
       "legacy files must be copied into a fresh inode before being verified")

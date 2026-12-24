@@ -205,20 +205,28 @@ async def handle_enrich_plan(request: Any) -> Any:
                             text=json.dumps({"error": "plan_path required"}))
 
     repo_root = _find_repo_root()
-    plan_path = os.path.join(repo_root, plan_path_rel)
+    base_real = os.path.realpath(repo_root)
+    raw_joined = plan_path_rel if os.path.isabs(plan_path_rel) else os.path.join(base_real, plan_path_rel)
+    target_real = os.path.realpath(raw_joined)
+    if os.path.commonpath([base_real, target_real]) != base_real:
+        return web.Response(
+            status=403,
+            content_type="application/json",
+            text=json.dumps({"error": "plan_path escapes repository root"}),
+        )
 
-    if not os.path.isfile(plan_path):
+    if not os.path.isfile(target_real):
         return web.Response(status=404, content_type="application/json",
                             text=json.dumps({"error": f"plan not found: {plan_path_rel}"}))
 
     try:
-        with open(plan_path) as f:
+        with open(target_real, encoding="utf-8") as f:
             content = f.read()
 
         enriched, annotations = _enrich_plan_content(content)
 
         if write_back:
-            with open(plan_path, "w") as f:
+            with open(target_real, "w", encoding="utf-8") as f:
                 f.write(enriched)
 
         return web.Response(

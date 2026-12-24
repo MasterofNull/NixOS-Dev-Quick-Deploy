@@ -14,6 +14,22 @@
 
 set -euo pipefail
 
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  cat <<'EOF'
+Usage: aq-memory-recall-benchmark [--json] [-h|--help]
+Run 20 probe questions against AIDB semantic + episodic projects (Phase 54.1 memory recall gate).
+
+Options:
+  --json      Output JSON scorecard only (no headers)
+  -h, --help  Show this help message
+
+Environment:
+  Coordinator URL env override (resolved via config/service-endpoints.sh)
+  MIN_RECALL_PASS_RATE    Minimum pass rate threshold (default: 0.85)
+EOF
+  exit 0
+fi
+
 COORDINATOR_URL="${HYBRID_COORDINATOR_URL:-http://127.0.0.1:8003}"
 MIN_PASS_RATE="${MIN_RECALL_PASS_RATE:-0.85}"
 JSON_ONLY=0

@@ -17,7 +17,7 @@ let
     "org.freecad.FreeCAD"
     "org.openscad.OpenSCAD"
     "org.kicad.KiCad"
-    "org.virt_manager.virt-manager"
+    # Deduplicated: virt-manager is declared natively in NixOS virtualization role.
     "org.gnome.Boxes"
     "org.prismlauncher.PrismLauncher"
   ];
@@ -28,7 +28,7 @@ let
       # Keep GPT4All declarative without gating system closure builds on nixpkgs
       # C++/Qt build health.
       "io.gpt4all.gpt4all"
-      "org.jupyter.JupyterLab"
+      # Deduplicated: JupyterLab is declared natively in NixOS/Home Manager.
       "com.getpostman.Postman"
       "rest.insomnia.Insomnia"
       "io.dbeaver.DBeaverCommunity"

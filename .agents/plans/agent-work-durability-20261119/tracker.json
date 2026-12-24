@@ -53,6 +53,13 @@
       "detection": {
         "commit_match": [
           "S0b "
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-boot-reconcile",
+          "pattern": "archive_old_journals_zstd"
+        },
+        "tests": [
+          "scripts/testing/test-agent-work-durability.py"
         ]
       }
     },
@@ -99,6 +106,13 @@
       "detection": {
         "commit_match": [
           "S3-BOOT-RESUME "
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-boot-reconcile",
+          "pattern": "reconcile_boot_journals"
+        },
+        "tests": [
+          "scripts/testing/test-agent-work-durability.py"
         ]
       }
     },
@@ -143,6 +157,13 @@
       "detection": {
         "commit_match": [
           "S6-COORDINATOR-STATE "
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-boot-reconcile",
+          "pattern": "default_coordinator_state_dir"
+        },
+        "tests": [
+          "scripts/testing/test-agent-work-durability.py"
         ]
       }
     },
@@ -160,6 +181,13 @@
       "detection": {
         "commit_match": [
           "S7-COORDINATOR-RECONCILE "
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/lib/durable_step_journal.py",
+          "pattern": "def reconcile_boot_journals"
+        },
+        "tests": [
+          "scripts/testing/test-agent-work-durability.py"
         ]
       }
     },

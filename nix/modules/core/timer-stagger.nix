@@ -186,4 +186,23 @@ in {
       });
     }));
   };
+
+  # Q-07 (User & Active Agent Priority): Every matched background timer service
+  # runs at idle CPU/IO scheduling priority so timed checks never starve
+  # interactive user work or active LLM/agent sessions.
+  # Checks `config.systemd.timers ? ${name}` (one-way: timers never read services),
+  # avoiding option recursion and leaving interactive daemons untouched.
+  options.systemd.services = lib.mkOption {
+    type = lib.types.attrsOf (lib.types.submodule ({name, ...}: {
+      config = lib.mkIf (cfg.enable && matches name && (config.systemd.timers ? ${name})) {
+        serviceConfig = {
+          Nice = lib.mkDefault 19;
+          CPUSchedulingPolicy = lib.mkDefault "idle";
+          IOSchedulingClass = lib.mkDefault "idle";
+          CPUWeight = lib.mkDefault 1;
+          IOWeight = lib.mkDefault 10;
+        };
+      };
+    }));
+  };
 }

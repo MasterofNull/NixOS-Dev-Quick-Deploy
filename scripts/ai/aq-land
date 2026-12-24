@@ -1656,7 +1656,12 @@ class Land:
         self.guard_tree("merge")
         self.guard_pr_head(n, "merge", deadline)
         self.verify_receipt_before_merge(n, head)
-        r = self.gh("pr", "merge", str(n), "--squash", "--match-head-commit", head, check=False)
+        land_mode = getattr(self.a, "mode", "series")
+        use_auto = bool(getattr(self.a, "auto_merge", False)) or land_mode == "flood"
+        merge_args = ["pr", "merge", str(n), "--squash", "--match-head-commit", head]
+        if use_auto:
+            merge_args.append("--auto")
+        r = self.gh(*merge_args, check=False)
         if r.returncode != 0:
             err = (r.stderr or r.stdout).strip()
             if not re.search(r"merge already in progress", err, re.I):
@@ -2179,6 +2184,12 @@ def main():
     ap.add_argument("--allow-docs-only", action="store_true")
     ap.add_argument("--max-updates", type=int, default=env_int("AQ_LAND_MAX_UPDATES", 3),
                     help="max gh pr update-branch rounds when main moves past the PR before merge (env AQ_LAND_MAX_UPDATES)")
+    ap.add_argument("--mode", choices=("series", "flood"), default="series",
+                    help="landing mode: series (default single-queue) or flood (requires --flood-reason; uses gh pr merge --auto)")
+    ap.add_argument("--flood-reason", default="",
+                    help="required non-empty justification when --mode flood is selected")
+    ap.add_argument("--auto-merge", action="store_true",
+                    help="delegate final merge ordering to GitHub native gh pr merge --auto")
     ap.add_argument("--optional-check", action="append", default=[])
     ap.add_argument("--owned", default="")
     ap.add_argument("--retry-reason", default="",
@@ -2188,9 +2199,19 @@ def main():
     ap.add_argument("--enqueue-land", action="store_true",
                     help="repair hand-off: record a land item owned by --author-lane and keep its PR claim; do not land now (aq-land by that lane lands it later)")
     a = ap.parse_args()
+    if a.mode == "flood" and not a.flood_reason.strip():
+        ap.error("--mode flood requires a non-empty --flood-reason")
     stage = "start"
     land = None
+    _queue_lock = None
     try:
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+            from model_availability import DistributedLock
+            if a.mode == "series":
+                _queue_lock = DistributedLock("land-queue:singleton", f"aq-land:{a.author_lane}")
+        except Exception:
+            _queue_lock = None
         land = Land(a)
         return land.go()
     except Stop as e:

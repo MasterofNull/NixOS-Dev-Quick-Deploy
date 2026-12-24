@@ -354,9 +354,9 @@ class ABTestEngine:
         # Assign based on traffic split
         config = self.experiments[experiment_id]
         
-        # Use consistent hashing to ensure same user gets same variant
-        hash_input = f"{experiment_id}_{user_id}".encode()
-        hash_val = int(hashlib.md5(hash_input).hexdigest(), 16)
+        # Use consistent non-cryptographic traffic bucketing via SHA-256
+        hash_input = f"{experiment_id}_{user_id}".encode("utf-8")
+        hash_val = int(hashlib.sha256(hash_input).hexdigest(), 16)
         rand_val = (hash_val % 10000) / 10000.0  # 0.0 to 1.0
         
         variant = "B" if rand_val < config.traffic_split else "A"

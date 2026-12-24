@@ -1,9 +1,12 @@
 import asyncio
 import logging
+import random
+import sys
 import uuid
-from typing import Optional, Dict, Any
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
+from typing import Optional, Dict, Any
 
 import httpx
 
@@ -101,15 +104,50 @@ class RalphOrchestrator:
             # Merge task context with AIDB context
             merged_context = {**(context or {}), **aidb_context, "iteration": iteration}
 
-            # Step 2: Delegate through Hybrid Coordinator when possible.
-            delegate_result = await self.hybrid.delegate_task(
-                task=prompt,
-                profile=_backend_to_profile(backend),
-                prefer_local=True,
-                context=merged_context,
-            )
-            response_text = _extract_delegate_content(delegate_result)
+            # Step 2: Delegate through Hybrid Coordinator with jittered backoff
+            # on transient 503/429 slot saturation before falling back to route_search.
+            delegate_result: Dict[str, Any] = {}
+            response_text = ""
             route = "delegate"
+            max_attempts = 3
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    delegate_result = await self.hybrid.delegate_task(
+                        task=prompt,
+                        profile=_backend_to_profile(backend),
+                        prefer_local=True,
+                        context=merged_context,
+                    )
+                    response_text = _extract_delegate_content(delegate_result)
+                    break
+                except httpx.HTTPStatusError as e:
+                    status = e.response.status_code if e.response is not None else 0
+                    if status in (429, 502, 503, 504) and attempt < max_attempts:
+                        delay = (1.5 * (2 ** (attempt - 1))) + random.uniform(0.1, 0.6)
+                        logger.warning(
+                            "delegate_transient_http_%d attempt=%d/%d backoff=%.2fs",
+                            status, attempt, max_attempts, delay,
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                    if status in (429, 502, 503, 504):
+                        logger.warning(
+                            "delegate_saturated_fallback_route_search status=%d backend=%s",
+                            status, backend,
+                        )
+                        response_text = ""
+                        break
+                    raise
+                except httpx.TimeoutException:
+                    if attempt < max_attempts:
+                        delay = (1.5 * (2 ** (attempt - 1))) + random.uniform(0.1, 0.6)
+                        logger.warning(
+                            "delegate_timeout attempt=%d/%d backoff=%.2fs",
+                            attempt, max_attempts, delay,
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                    raise
 
             # Fall back to retrieval only if delegation produced no usable text.
             if not response_text:
@@ -142,6 +180,28 @@ class RalphOrchestrator:
                     )
                 except Exception as e:
                     logger.debug("telemetry_submit_failed: %s", e)
+
+            try:
+                lib_dir = str(Path(__file__).resolve().parents[3] / "scripts" / "ai" / "lib")
+                if lib_dir not in sys.path:
+                    sys.path.insert(0, lib_dir)
+                import nats_events  # type: ignore
+
+                await asyncio.to_thread(
+                    nats_events.publish,
+                    "ouros.agent.iteration",
+                    {
+                        "backend": backend,
+                        "route": route,
+                        "iteration": iteration,
+                        "completed": bool(response_text),
+                        "prompt_length": len(prompt),
+                        "response_length": len(response_text),
+                    },
+                    "ralph-wiggum",
+                )
+            except Exception:
+                pass
 
             return {
                 "exit_code": 0,

@@ -3,6 +3,19 @@
 # Health-gated llama-cpp resume: after suspend, restart llama-cpp only if it is not
 # actually serving. Ports come from the environment (set by the Nix module).
 set -u
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    cat <<'EOF'
+Usage: aq-llama-resume-gate [-h|--help]
+Health-gated llama-cpp resume: after suspend, restart llama-cpp only if it is not actually serving.
+
+Environment:
+  LLAMA_BASE_URL      Required base URL for llama-cpp (e.g. http://127.0.0.1:8080)
+  RESUME_WAIT_S       Max seconds to wait for health (default: 60)
+  RESUME_POLL_S       Poll interval in seconds (default: 2)
+  RESUME_RESTART_CMD  Restart command on timeout (default: systemctl restart --no-block llama-cpp.service)
+EOF
+    exit 0
+fi
 BASE="${LLAMA_BASE_URL:?LLAMA_BASE_URL required}"
 WAIT_S="${RESUME_WAIT_S:-60}"
 RESTART_CMD="${RESUME_RESTART_CMD:-systemctl restart --no-block llama-cpp.service}"

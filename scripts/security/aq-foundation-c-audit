@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""
+scripts/security/aq-foundation-c-audit
+
+Read-only Foundation C confinement & key-readiness audit leveraging upstream tools:
+- bubblewrap (`scripts/security/aq-bwrap-sandbox` --no-net / --dry-run)
+- Linux Landlock LSM ABI probe (`/sys/kernel/security/lsm` + syscall 444)
+- C2-SCI SOPS key-path & distinct Ed25519 key-family allowlist audit
+- C6 owner public-key allowlist & placeholder-key detection (A1 readiness)
+- C4 declarative `nftables` localhost-isolation ruleset & `--unshare-net` audit
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BWRAP_WRAPPER = REPO_ROOT / "scripts" / "security" / "aq-bwrap-sandbox"
+C2SCI_MODULE = REPO_ROOT / "nix" / "modules" / "services" / "c2-scheduler-context-issuer.nix"
+C6_MODULE = REPO_ROOT / "nix" / "modules" / "services" / "revocation-epoch-authority.nix"
+NFTABLES_MODULE = REPO_ROOT / "nix" / "modules" / "core" / "localhost-isolation.nix"
+C2_KEYS = REPO_ROOT / "config" / "aqos" / "c6-scheduler-signer-keys.json"
+LEASE_KEYS = REPO_ROOT / "config" / "aqos" / "lease-signer-keys.json"
+C6_OWNER_KEYS = REPO_ROOT / "config" / "aqos" / "c6-owner-public-keys.json"
+C2SCI_SOPS_SECRET = Path("/run/secrets/c6-scheduler-context-signing-key")
+
+_SYS_LANDLOCK_CREATE_RULESET = 444  # x86_64 and aarch64 Linux ABI
+_LANDLOCK_CREATE_RULESET_VERSION = 1 << 0
+
+
+def probe_landlock_abi() -> dict[str, Any]:
+    """Read-only probe of Linux kernel Landlock LSM availability and ABI version."""
+    lsm_path = Path("/sys/kernel/security/lsm")
+    lsm_list: list[str] = []
+    if lsm_path.is_file():
+        try:
+            lsm_list = [s.strip() for s in lsm_path.read_text(encoding="ascii").strip().split(",") if s.strip()]
+        except OSError:
+            lsm_list = []
+
+    abi_version: int | None = None
+    if platform.system() == "Linux" and platform.machine() in {"x86_64", "aarch64"}:
+        try:
+            libc = ctypes.CDLL(None, use_errno=True)
+            res = libc.syscall(_SYS_LANDLOCK_CREATE_RULESET, None, 0, _LANDLOCK_CREATE_RULESET_VERSION)
+            if res >= 0:
+                abi_version = int(res)
+        except Exception:
+            abi_version = None
+
+    return {
+        "lsm_enabled": "landlock" in lsm_list or (abi_version is not None and abi_version >= 1),
+        "abi_version": abi_version,
+        "active_lsms": lsm_list,
+    }
+
+
+def probe_bwrap_sandbox(worktree: Path | None = None) -> dict[str, Any]:
+    """Verify aq-bwrap-sandbox dry-run flags and live --no-net confinement when bwrap is installed."""
+    if not BWRAP_WRAPPER.is_file():
+        return {"ok": False, "error": f"missing {BWRAP_WRAPPER}"}
+
+    with tempfile.TemporaryDirectory(prefix="aq-fc-audit-") as tmp:
+        wt = str(worktree or Path(tmp))
+        dry = subprocess.run(
+            [str(BWRAP_WRAPPER), "--worktree", wt, "--no-net", "--dry-run", "--", "true"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        required_flags = ("--unshare-net", "--tmpfs /run/secrets", "--tmpfs /home", "--die-with-parent")
+        missing_flags = [f for f in required_flags if f not in dry.stdout]
+        bwrap_installed = shutil.which("bwrap") is not None
+        live_ok = None
+        if bwrap_installed and dry.returncode == 0:
+            live = subprocess.run(
+                [str(BWRAP_WRAPPER), "--worktree", wt, "--no-net", "--", "sh", "-c", "test ! -e /run/secrets/c6-scheduler-context-signing-key && echo CONFINED_OK"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            live_ok = live.returncode == 0 and "CONFINED_OK" in live.stdout
+
+        return {
+            "ok": dry.returncode == 0 and not missing_flags and (live_ok is not False),
+            "dry_run_ok": dry.returncode == 0,
+            "missing_flags": missing_flags,
+            "bwrap_installed": bwrap_installed,
+            "live_confined_ok": live_ok,
+        }
+
+
+def is_placeholder_key(hex_key: str) -> bool:
+    """Return True if an Ed25519 hex public key is empty, non-64-hex, or all-zeros placeholder."""
+    clean = (hex_key or "").strip().lower()
+    if len(clean) != 64:
+        return True
+    try:
+        return int(clean, 16) == 0
+    except ValueError:
+        return True
+
+
+def audit_c2sci_sops(
+    *,
+    module_path: Path = C2SCI_MODULE,
+    c2_keys_path: Path = C2_KEYS,
+    lease_keys_path: Path = LEASE_KEYS,
+    sops_secret_path: Path = C2SCI_SOPS_SECRET,
+) -> dict[str, Any]:
+    """Audit C2-SCI declarative SOPS key wiring and distinct Ed25519 key families."""
+    mod_text = module_path.read_text(encoding="utf-8") if module_path.is_file() else ""
+    decl_sops = "/run/secrets/c6-scheduler-context-signing-key" in mod_text
+    c2_data = json.loads(c2_keys_path.read_text(encoding="utf-8")) if c2_keys_path.is_file() else {}
+    lease_data = json.loads(lease_keys_path.read_text(encoding="utf-8")) if lease_keys_path.is_file() else {}
+
+    c2_active = [
+        k for k in c2_data.get("keys", [])
+        if k.get("status") == "active" and not is_placeholder_key(k.get("ed25519_public_key", ""))
+    ]
+    lease_active = [
+        k for k in lease_data.get("keys", [])
+        if k.get("status") == "active" and not is_placeholder_key(k.get("ed25519_public_key", ""))
+    ]
+    c2_pubkeys = {k["ed25519_public_key"] for k in c2_active}
+    lease_pubkeys = {k["ed25519_public_key"] for k in lease_active}
+    distinct_families = bool(c2_pubkeys) and bool(lease_pubkeys) and c2_pubkeys.isdisjoint(lease_pubkeys)
+
+    return {
+        "ok": decl_sops and distinct_families,
+        "declarative_sops_wired": decl_sops,
+        "distinct_key_families": distinct_families,
+        "c2sci_active_key_count": len(c2_active),
+        "lease_active_key_count": len(lease_active),
+        "runtime_sops_secret_present": sops_secret_path.exists(),
+    }
+
+
+def audit_c6_owner_keys(
+    *,
+    module_path: Path = C6_MODULE,
+    owner_keys_path: Path = C6_OWNER_KEYS,
+) -> dict[str, Any]:
+    """Audit C6 revocation-epoch authority declarative wiring and A1 owner public-key readiness."""
+    mod_text = module_path.read_text(encoding="utf-8") if module_path.is_file() else ""
+    decl_allowlist = "config/aqos/c6-owner-public-keys.json" in mod_text
+    decl_launch_sock = "launchSocketPath" in mod_text
+
+    owner_data = json.loads(owner_keys_path.read_text(encoding="utf-8")) if owner_keys_path.is_file() else {}
+    keys = owner_data.get("keys", [])
+    active_non_placeholder = [
+        k for k in keys
+        if k.get("status") == "active" and not is_placeholder_key(k.get("ed25519_public_key", ""))
+    ]
+    placeholder_keys = [k.get("key_id") for k in keys if is_placeholder_key(k.get("ed25519_public_key", ""))]
+
+    return {
+        "ok": decl_allowlist and decl_launch_sock and owner_keys_path.is_file(),
+        "declarative_allowlist_wired": decl_allowlist,
+        "declarative_launch_socket_wired": decl_launch_sock,
+        "total_keys": len(keys),
+        "active_owner_keys": len(active_non_placeholder),
+        "placeholder_key_ids": placeholder_keys,
+        "a1_owner_key_ready": len(active_non_placeholder) > 0,
+    }
+
+
+def audit_c4_nftables(module_path: Path = NFTABLES_MODULE) -> dict[str, Any]:
+    """Audit declarative nftables localhost-isolation confinement ruleset."""
+    mod_text = module_path.read_text(encoding="utf-8") if module_path.is_file() else ""
+    checks = {
+        "nftables_enabled": "networking.nftables.enable = true;" in mod_text,
+        "isolation_table": "table inet ai_localhost_isolation" in mod_text,
+        "gid_allowlist_set": "set allowed_service_gids" in mod_text,
+        "reject_unauthorized_gid": "meta skgid != @allowed_service_gids counter reject" in mod_text,
+    }
+    return {
+        "ok": all(checks.values()),
+        "module": str(module_path),
+        "checks": checks,
+    }
+
+
+def run_full_audit() -> dict[str, Any]:
+    bwrap = probe_bwrap_sandbox()
+    landlock = probe_landlock_abi()
+    c2sci = audit_c2sci_sops()
+    c6 = audit_c6_owner_keys()
+    c4 = audit_c4_nftables()
+    return {
+        "ok": bool(bwrap["ok"] and c2sci["ok"] and c6["ok"] and c4["ok"]),
+        "bwrap_sandbox": bwrap,
+        "landlock_kernel": landlock,
+        "c2sci_sops_audit": c2sci,
+        "c6_owner_key_audit": c6,
+        "c4_nftables_audit": c4,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="aq-foundation-c-audit", description="Audit Foundation C confinement & key readiness.")
+    parser.add_argument("--json", action="store_true", help="Output JSON report.")
+    args = parser.parse_args(argv)
+    report = run_full_audit()
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print(f"aq-foundation-c-audit ok={report['ok']}")
+        for key in ("bwrap_sandbox", "landlock_kernel", "c2sci_sops_audit", "c6_owner_key_audit", "c4_nftables_audit"):
+            print(f"  {key}: {report[key]}")
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

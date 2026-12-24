@@ -26,6 +26,14 @@ check_command: python3 scripts/testing/test-feature.py
 token_budget: 15000
 turn_cap: 8
 
+# Active Wiring Contract (Rule 23 — anti-shelfware; no caller = rejected at design gate)
+wiring_contract:
+  producer: <service, script, module, or package being added>
+  active_callers:
+    - <exact existing file/daemon/hotkey/workflow that invokes it in the hot path>
+  integrates_with: <existing path it routes through or replaces>
+  live_traffic_proof: <non-/health metric, NATS counter delta, log event, or rendered PNG>
+
 relevant_files:
   - scripts/ai/lib/attention_queue.py   # paths only — agent reads them
   - dashboard/backend/api/routes/aistack.py
@@ -57,8 +65,9 @@ Every slice brief MUST declare:
 1. `check_command`: A single runnable verification command that asserts end-state correctness without relying on unvalidated plans.
 2. `token_budget`: The upper ceiling of tokens allocated for this slice to prevent runaway context.
 3. `turn_cap`: The maximum allowed agent conversation turns before halting and reporting back to the orchestrator.
+4. `wiring_contract` (`producer`, `active_callers`, `integrates_with`, `live_traffic_proof`): Every new service, script, daemon, or package MUST name at least one live caller in the active stream and a non-`/health` traffic proof (enforced mechanically by `scripts/governance/tier0.d/check-active-wiring.sh`).
 
-A slice brief missing any of these three fields is invalid and will be rejected by `test-slice-authoring-lint.py`.
+A slice brief missing any of these fields is invalid and will be rejected by `test-slice-authoring-lint.py` / design gate.
 
 ---
 
@@ -230,3 +239,11 @@ scripts/ai/aq-ledger finding --id <dispatch-id> --kind <root_cause|fix|test|fact
 - **Facts-only, verbatim forwarding**: record only verified facts (root cause found, fix made with commit SHA, tests run with exact pass/fail line, or verified file/behavior facts). Do not write speculative commentary, plans, or unverified claims.
 - **Never mutate the ledger**: subagents append only to `findings_path`; the delegation wrapper owns `ledger_path`.
 - **On crash or re-dispatch**: `aq-ledger resume-brief <dispatch-id>` renders every recorded finding verbatim and instructs the resuming worker to verify those facts instead of re-deriving them from scratch.
+
+---
+
+## 11. Convergence, Termination-Lag, and Owned-Scope Gates
+
+1. **Convergence Check (no sibling duplicates)**: Whenever the target domain already exists (`domain_exists: true`), the slice MUST declare `convergence_action: extends | replaces` and a non-empty `target_artifact` (enforced by `config/policies/ouros-wiring.rego`). Do not create sibling duplicate scripts, shadow registries, or parallel CLIs when an existing artifact can be extended or replaced.
+2. **Termination-Lag Early-Stop Rule**: Once all deterministic acceptance checks (`check_command` / `checks.command`) pass, stop immediately and report exact changes and test outputs. Do not perform extra speculative refactors, opportunistic cleanups, or unrequested side-quests after green.
+3. **Owned-Scope Boundary**: Every delegation brief MUST list the exact owned files. Subagents MUST NOT edit, format, or create files outside their declared owned list (also enforced by `aq-land --owned`).

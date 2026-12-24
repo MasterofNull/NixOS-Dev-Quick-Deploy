@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 from datetime import datetime, timezone
@@ -39,6 +40,30 @@ DEFAULT_GATES = {
     "tier0_pre_commit": "./scripts/governance/tier0-validation-gate.sh --pre-commit",
     "ci_test_coverage": "bash scripts/governance/tier0.d/check-ci-test-coverage.sh",
 }
+
+CI_PARITY_GATES = {
+    "nix_flake_check": "nix flake check --no-build",
+}
+
+DEFAULT_GATE_TIMEOUT_S = 300
+
+
+def ci_parity_env() -> dict[str, str]:
+    """Build a CI-like normalized environment for local/CI gate parity (g4-local-ci-parity)."""
+    env = clean_git_env()
+    env.setdefault("CI", "true")
+    env["AQ_CI_PARITY"] = "1"
+    return env
+
+
+def resolve_gate_timeout(value: int | None = None) -> int:
+    if value is not None:
+        return max(1, int(value))
+    raw = os.environ.get("AQ_GREENLIGHT_GATE_TIMEOUT") or str(DEFAULT_GATE_TIMEOUT_S)
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return DEFAULT_GATE_TIMEOUT_S
 
 
 def git(root: Path, *args: str) -> str:
@@ -198,7 +223,8 @@ def append_audit(path: Path, record: dict[str, Any]) -> None:
 def run(worktree: Path, *, base_ref: str = "origin/main", state_dir: str | None = None,
         overrides: dict[str, str] | None = None, body: str | None = None,
         mode: str = "run", max_behind: int | None = None,
-        audit: bool = False) -> dict[str, Any]:
+        audit: bool = False, ci_parity: bool = False,
+        gate_timeout: int | None = None) -> dict[str, Any]:
     root = Path(git(worktree, "rev-parse", "--show-toplevel"))
     # git status output must retain its leading index-column space.
     if dirty(root):
@@ -209,6 +235,8 @@ def run(worktree: Path, *, base_ref: str = "origin/main", state_dir: str | None 
     main = git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}")
     path = state_path(root, state_dir, branch, tree)
     gates = ["tier0_pre_commit", "evidence_sections", "ci_test_coverage"]
+    if ci_parity:
+        gates.append("nix_flake_check")
     # `body` is the --body-file text, not a path; the digest covers the text the validator sees.
     body_sha256 = None
     if body is not None:
@@ -248,10 +276,15 @@ def run(worktree: Path, *, base_ref: str = "origin/main", state_dir: str | None 
             if audit:
                 append_audit(path, record)
         return record
-    commands = DEFAULT_GATES | (overrides or {})
-    unknown = commands.keys() - DEFAULT_GATES.keys()
+    allowed_commands = dict(DEFAULT_GATES)
+    if ci_parity:
+        allowed_commands.update(CI_PARITY_GATES)
+    commands = allowed_commands | (overrides or {})
+    unknown = commands.keys() - allowed_commands.keys()
     if unknown:
         raise ValueError(f"Unknown gate override: {sorted(unknown)}")
+    run_env = ci_parity_env() if ci_parity else clean_git_env()
+    timeout_s = resolve_gate_timeout(gate_timeout)
     results: dict[str, Any] = {}
     record = dict(schema=1, branch=branch, staged_tree_sha=tree, parent_sha=parent,
                   main_sha=main, merged_tree_sha=None, gate_list=gates, results=results,
@@ -290,10 +323,19 @@ def run(worktree: Path, *, base_ref: str = "origin/main", state_dir: str | None 
                           not (target / "scripts/governance/tier0.d/check-ci-test-coverage.sh").exists()):
                         results[gate] = result(1, "Missing required gate script: "
                                                "scripts/governance/tier0.d/check-ci-test-coverage.sh")
+                    elif (gate == "nix_flake_check" and gate not in (overrides or {}) and
+                          not shutil.which("nix")):
+                        results[gate] = result(0, "SKIP: nix binary not present on PATH")
                     else:
-                        process = subprocess.run(shlex.split(commands[gate]), cwd=target,
-                                                 capture_output=True, text=True, env=clean_git_env())
-                        results[gate] = result(process.returncode, process.stdout + process.stderr)
+                        try:
+                            process = subprocess.run(
+                                shlex.split(commands[gate]), cwd=target,
+                                capture_output=True, text=True, env=run_env,
+                                timeout=timeout_s,
+                            )
+                            results[gate] = result(process.returncode, process.stdout + process.stderr)
+                        except subprocess.TimeoutExpired:
+                            results[gate] = result(124, f"Gate timed out after {timeout_s}s")
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             results["runner"] = result(1, str(exc))
         finally:

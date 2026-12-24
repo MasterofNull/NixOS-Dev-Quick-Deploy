@@ -13,6 +13,11 @@ in {
       default = 4222;
       description = "Local NATS client port.";
     };
+    httpMonitorPort = lib.mkOption {
+      type = lib.types.port;
+      default = 8222;
+      description = "Loopback HTTP monitoring port (/varz, /jsz) for live Dashboard telemetry.";
+    };
     listenAddress = lib.mkOption {
       type = lib.types.enum ["127.0.0.1" "::1"];
       default = "127.0.0.1";
@@ -25,7 +30,7 @@ in {
       description = "Local NATS JetStream event bus";
       wantedBy = ["multi-user.target"];
       serviceConfig = {
-        ExecStart = "${pkgs.nats-server}/bin/nats-server --addr ${cfg.listenAddress} --port ${toString cfg.port} --jetstream --store_dir %S/ai-nats";
+        ExecStart = "${pkgs.nats-server}/bin/nats-server --addr ${cfg.listenAddress} --port ${toString cfg.port} --http_port ${toString cfg.httpMonitorPort} --jetstream --store_dir %S/ai-nats";
         DynamicUser = true;
         NoNewPrivileges = true;
         ProtectSystem = "strict";

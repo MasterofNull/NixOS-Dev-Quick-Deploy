@@ -23,6 +23,31 @@ SENSITIVE_FIELD_TOKENS = (
     "augmented_prompt",
 )
 
+SECRET_FIELD_TOKENS = (
+    "secret",
+    "password",
+    "passwd",
+    "api_key",
+    "apikey",
+    "credential",
+    "authorization",
+    "private_key",
+    "token",
+)
+
+SAFE_METRIC_KEYS = frozenset({
+    "tokens_in",
+    "tokens_out",
+    "max_tokens",
+    "token_count",
+    "total_tokens",
+    "prompt_tokens",
+    "completion_tokens",
+    "cached_tokens",
+    "input_tokens",
+    "output_tokens",
+})
+
 # Phase 15.3.2 — Secret patterns to redact from telemetry
 # These patterns detect common secret formats before they enter telemetry logs
 SECRET_PATTERNS: List[Tuple[str, re.Pattern]] = [
@@ -40,6 +65,13 @@ SECRET_PATTERNS: List[Tuple[str, re.Pattern]] = [
     ("password_field", re.compile(r"(?i)password\s*[=:]\s*[^\s]{8,}")),
     ("bearer_token", re.compile(r"Bearer\s+[A-Za-z0-9\-_\.]{20,}")),
 ]
+
+
+def is_secret_field(field_name: str) -> bool:
+    key = field_name.lower()
+    if key in SAFE_METRIC_KEYS:
+        return False
+    return any(token in key for token in SECRET_FIELD_TOKENS)
 
 
 def is_sensitive_field(field_name: str) -> bool:
@@ -71,6 +103,8 @@ def redact_secrets(value: str) -> Tuple[str, List[str]]:
 
 
 def scrub_telemetry_payload(value: Any, *, parent_key: str = "") -> Any:
+    if parent_key and is_secret_field(parent_key):
+        return "[REDACTED]"
     if isinstance(value, dict):
         return {k: scrub_telemetry_payload(v, parent_key=k) for k, v in value.items()}
     if isinstance(value, list):

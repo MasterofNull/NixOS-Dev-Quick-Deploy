@@ -75,12 +75,17 @@
   missingPackageNames = builtins.filter (name: !(builtins.hasAttr name pkgs)) filteredPackageNames;
   resolvedPackages = builtins.filter (pkg: pkg != null) (
     map (
-      name:
-        if (pkgs.fastLaneLeaf or {}) ? ${name}
-        then pkgs.fastLaneLeaf.${name}
-        else if builtins.hasAttr name pkgs
-        then pkgs.${name}
-        else null
+      name: let
+        pkg =
+          if (pkgs.fastLaneLeaf or {}) ? ${name}
+          then pkgs.fastLaneLeaf.${name}
+          else if builtins.hasAttr name pkgs
+          then pkgs.${name}
+          else null;
+      in
+        if pkg != null && name == "clang"
+        then lib.lowPrio pkg
+        else pkg
     )
     filteredPackageNames
   );
@@ -93,7 +98,7 @@
     # python3 intentionally omitted here: the system cliPython (python3 +
     # httpx/pyyaml/redis) already provides bin/python3 and satisfies the
     # PrismLauncher build. Re-adding bare python3 causes a buildEnv collision.
-    llvmPackages.clang-tools
+    (pkgs.llvmPackages_22 or pkgs.llvmPackages).clang-tools
     qt6.qtbase
     qt6.qtbase.dev
     qt6.qtdeclarative
@@ -108,10 +113,10 @@
     qt6.qtwayland
     qt6.qtwayland.dev
     kdePackages.wrapQtAppsHook
-    jdk8
-    jdk17
+    (lib.lowPrio jdk8)
+    (lib.lowPrio jdk17)
     jdk21
-    jdk25
+    (lib.lowPrio jdk25)
   ];
   profileDevPackages =
     lib.optionals (cfg.profile == "ai-dev") prismLauncherDevPackages;
@@ -201,7 +206,7 @@ in {
   # the concurrently-in-flight s1c slice. base.nix already owns antigravity's
   # package resolution (basePackageNames below), so this is a natural home for
   # the checker that watches its fast-lane freshness.
-  imports = [./fast-lane-staleness-monitor.nix ./auto-update.nix ./kernel-hardening.nix ./microarchitectural-isolation.nix];
+  imports = [./fast-lane-staleness-monitor.nix ./auto-update.nix ./kernel-hardening.nix ./microarchitectural-isolation.nix ./ouros-branding.nix];
 
   config = {
     networking.hostName = lib.mkDefault cfg.hostName;

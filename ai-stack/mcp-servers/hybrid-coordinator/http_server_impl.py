@@ -1384,6 +1384,14 @@ async def _execute_query_search(
         logger.info("Cache hit for query: %s...", query[:60])
         return {"response": cached_response, "from_cache": True, "cache_metadata": cache_metadata, "query": query}
 
+    _td_token = None
+    _td_holder = None
+    try:
+        from knowledge.topic_drift import install_vector_holder as _td_install
+        _td_token, _td_holder = _td_install()
+    except Exception:
+        pass
+
     try:
         result = await asyncio.wait_for(_route_search(**_route_kwargs), timeout=_llm_timeout_s)
     except asyncio.TimeoutError:
@@ -1406,6 +1414,27 @@ async def _execute_query_search(
             result = {"results": [], "error": "route_search_timeout"}
         result["truncated"] = True
         result["truncation_reason"] = "llm_timeout"
+    finally:
+        if _td_token is not None:
+            try:
+                from knowledge.topic_drift import reset_vector_holder as _td_reset
+                _td_reset(_td_token)
+            except Exception:
+                pass
+
+    if _td_holder and isinstance(result, dict) and not result.get("from_cache"):
+        try:
+            from core.metrics import TOPIC_DRIFT_EVENTS
+            from knowledge.topic_drift import commit_topic_drift
+            _nudge = commit_topic_drift(
+                request_context.get("retrieval_session_id"),
+                _td_holder[0],
+                count=lambda event, mode: TOPIC_DRIFT_EVENTS.labels(event=event, mode=mode).inc(),
+            )
+            if _nudge is not None:
+                result["memory_nudge"] = _nudge
+        except Exception:
+            pass
 
     retrieval = result.get("results")
     if (

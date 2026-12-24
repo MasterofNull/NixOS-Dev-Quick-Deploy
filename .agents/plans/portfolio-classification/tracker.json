@@ -43,7 +43,14 @@
         "freeze_record": "",
         "authorization_record": "",
         "slice_claim": "",
-        "blocker_note": ""
+        "blocker_note": "",
+        "wired_caller": {
+          "file": "dashboard/backend/api/routes/pm.py",
+          "pattern": "aq-pm-tracker"
+        },
+        "tests": [
+          "scripts/testing/test-pm-tracker-activation-cap.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -71,7 +78,14 @@
         "freeze_record": "",
         "authorization_record": "",
         "slice_claim": "",
-        "blocker_note": ""
+        "blocker_note": "",
+        "wired_caller": {
+          "file": "scripts/ai/aq-pm-tracker",
+          "pattern": "project_item_full"
+        },
+        "tests": [
+          "scripts/testing/test-pm-tracker-acceptance-authority.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -99,7 +113,14 @@
         "freeze_record": "",
         "authorization_record": "",
         "slice_claim": "",
-        "blocker_note": ""
+        "blocker_note": "",
+        "wired_caller": {
+          "file": "dashboard/backend/api/routes/pm.py",
+          "pattern": "aq-pm-tracker"
+        },
+        "tests": [
+          "scripts/testing/test-pm-tracker-owner-acceptance.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",

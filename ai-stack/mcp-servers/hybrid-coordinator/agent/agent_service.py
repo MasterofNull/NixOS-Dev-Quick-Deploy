@@ -143,8 +143,11 @@ async def handle_agent_events_post(request: web.Request) -> web.Response:
             if _secret_findings:
                 summary = _guard.redact(summary)
                 logger.warning(
-                    "a2a_secret_in_event agent=%s task_id=%s kinds=%s (redacted before persist)",
-                    agent, task_id, [f["kind"] for f in _secret_findings],
+                    "a2a_secret_in_event agent=%s task_id_len=%d redacted=%s count=%d",
+                    agent if agent in _VALID_AGENTS else "unknown",
+                    len(task_id),
+                    True,
+                    len(_secret_findings),
                 )
         except Exception as _exc:  # noqa: BLE001 — fail open
             logger.debug("a2a_guard scan skipped err=%s", _exc)

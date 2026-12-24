@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""
+scripts/security/aq-bwrap-sandbox
+
+Wave 4C: Unprivileged bubblewrap (bwrap) sub-agent sandbox scoped to a single
+declared worktree. Exposes read-only Nix/system trees, binds only --worktree RW,
+and masks /tmp, /home (~/.ssh, ~/.gnupg, ~/.aws), and /run/secrets via tmpfs.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import shlex
+import shutil
+import sys
+from pathlib import Path
+
+_FORBIDDEN_WORKTREES = frozenset({
+    "/",
+    "/etc",
+    "/nix",
+    "/run",
+    "/run/secrets",
+    "/home",
+    "/root",
+    "/usr",
+    "/bin",
+})
+
+_DEFAULT_SAFE_PATH = "/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin"
+
+
+def build_bwrap_argv(
+    worktree: str,
+    command: list[str],
+    *,
+    no_net: bool = False,
+    bwrap_bin: str = "bwrap",
+) -> list[str]:
+    wt_path = Path(worktree).resolve()
+    if not wt_path.exists() or not wt_path.is_dir():
+        raise ValueError(f"--worktree does not exist or is not a directory: {wt_path}")
+
+    wt_str = str(wt_path)
+    home_dir = Path.home().resolve()
+    sensitive_home_dirs = {
+        str(home_dir),
+        str(home_dir / ".ssh"),
+        str(home_dir / ".gnupg"),
+        str(home_dir / ".aws"),
+    }
+    if wt_str in _FORBIDDEN_WORKTREES or wt_str in sensitive_home_dirs:
+        raise ValueError(f"Refusing to bind sensitive/root path as worktree: {wt_str}")
+
+    argv: list[str] = [
+        bwrap_bin,
+        "--die-with-parent",
+        "--new-session",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+    ]
+    if no_net:
+        argv.append("--unshare-net")
+
+    # Read-only OS / Nix store mounts
+    for ro_dir in ("/nix", "/etc", "/usr", "/bin", "/lib", "/lib64"):
+        if os.path.exists(ro_dir):
+            argv.extend(["--ro-bind", ro_dir, ro_dir])
+
+    # Isolate /run (hides /run/secrets) while exposing /run/current-system RO
+    argv.extend(["--tmpfs", "/run"])
+    if os.path.exists("/run/current-system"):
+        argv.extend(["--ro-bind", "/run/current-system", "/run/current-system"])
+    # Explicit defense-in-depth tmpfs mask for /run/secrets
+    argv.extend(["--tmpfs", "/run/secrets"])
+
+    # Fresh isolated /tmp and /home (hides ~/.ssh, ~/.gnupg, ~/.aws)
+    argv.extend(["--tmpfs", "/tmp"])
+    argv.extend(["--tmpfs", "/home"])
+
+    # RW bind ONLY the declared worktree
+    argv.extend(["--bind", wt_str, wt_str])
+    argv.extend(["--chdir", wt_str])
+
+    # Minimal /proc and /dev
+    argv.extend(["--proc", "/proc", "--dev", "/dev"])
+
+    # Ensure standard NixOS/POSIX tools resolve even with /home masked
+    argv.extend(["--setenv", "PATH", _DEFAULT_SAFE_PATH])
+
+    argv.append("--")
+    argv.extend(command)
+    return argv
+
+
+def parse_args(raw_argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="aq-bwrap-sandbox",
+        description="Run a command inside an unprivileged bwrap sandbox scoped to --worktree.",
+    )
+    parser.add_argument(
+        "--worktree",
+        required=True,
+        help="Directory to bind read-write inside the sandbox (all other host paths are RO or hidden).",
+    )
+    parser.add_argument(
+        "--no-net",
+        action="store_true",
+        help="Disable network access inside the sandbox (--unshare-net).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the exact bwrap argv without executing.",
+    )
+    parser.add_argument(
+        "command",
+        nargs=argparse.REMAINDER,
+        help="Command to execute inside the sandbox (prefix with --).",
+    )
+    args = parser.parse_args(raw_argv)
+    if args.command and args.command[0] == "--":
+        args.command = args.command[1:]
+    if not args.command:
+        parser.error("No command specified (pass `-- <cmd> [args...]`)")
+    return args
+
+
+def main(raw_argv: list[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if raw_argv is None else raw_argv)
+    bwrap_bin = shutil.which("bwrap") or "bwrap"
+    try:
+        bwrap_argv = build_bwrap_argv(
+            args.worktree,
+            args.command,
+            no_net=args.no_net,
+            bwrap_bin=bwrap_bin,
+        )
+    except ValueError as exc:
+        print(f"aq-bwrap-sandbox: {exc}", file=sys.stderr)
+        return 2
+
+    if args.dry_run:
+        print(shlex.join(bwrap_argv))
+        return 0
+
+    if not shutil.which(bwrap_bin):
+        print("aq-bwrap-sandbox: 'bwrap' binary not found in PATH", file=sys.stderr)
+        return 127
+
+    os.execvp(bwrap_argv[0], bwrap_argv)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

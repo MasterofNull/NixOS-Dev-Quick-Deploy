@@ -4,14 +4,19 @@ NixOS System Dashboard - FastAPI Backend
 Main application entry point with WebSocket support
 """
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from contextlib import asynccontextmanager
 import asyncio
+from datetime import datetime, timezone
+import json
 import logging
 import os
+import re
+import secrets
+import time
 from typing import Dict, List
 from pathlib import Path
 
@@ -38,12 +43,27 @@ operator_audit = get_operator_audit_log()
 
 def _default_content_security_policy() -> str:
     """Default CSP for the single-origin dashboard surface."""
+    grafana_port = os.getenv("GRAFANA_PORT", "3000")
+    temporal_port = os.getenv("TEMPORAL_UI_PORT", "8233")
+    tempo_port = os.getenv("TEMPO_PORT", "3200")
+    frame_sources = " ".join(
+        [
+            "'self'",
+            f"http://127.0.0.1:{grafana_port}",
+            f"http://localhost:{grafana_port}",
+            f"http://127.0.0.1:{temporal_port}",
+            f"http://localhost:{temporal_port}",
+            f"http://127.0.0.1:{tempo_port}",
+            f"http://localhost:{tempo_port}",
+        ]
+    )
     return "; ".join(
         [
             "default-src 'self'",
             "base-uri 'self'",
             "object-src 'none'",
             "frame-ancestors 'none'",
+            f"frame-src {frame_sources}",
             "form-action 'self'",
             "img-src 'self' data:",
             "font-src 'self' data: https://fonts.gstatic.com",
@@ -138,6 +158,34 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+_W3C_TRACEPARENT_RE = re.compile(
+    r"^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$",
+    re.IGNORECASE,
+)
+
+
+@app.middleware("http")
+async def trace_propagation_middleware(request: Request, call_next):
+    """Propagate or mint W3C traceparent and X-Trace-Id headers on every HTTP response."""
+    incoming = (request.headers.get("traceparent") or "").strip()
+    match = _W3C_TRACEPARENT_RE.match(incoming) if incoming else None
+    if match and match.group(2) != "0" * 32 and match.group(3) != "0" * 16:
+        trace_id = match.group(2).lower()
+        flags = match.group(4).lower()
+    else:
+        trace_id = secrets.token_hex(16)
+        flags = "01"
+    span_id = secrets.token_hex(8)
+    traceparent = f"00-{trace_id}-{span_id}-{flags}"
+    request.state.trace_id = trace_id
+    request.state.traceparent = traceparent
+
+    response = await call_next(request)
+    response.headers["X-Trace-Id"] = trace_id
+    response.headers["traceparent"] = traceparent
+    return response
 
 
 @app.middleware("http")
@@ -261,6 +309,9 @@ app.include_router(approval_inbox_mod.router, prefix="/api", tags=["approval-inb
 from .routes import factory_scorecard as factory_scorecard_mod  # noqa: E402
 app.include_router(factory_scorecard_mod.router, prefix="/api", tags=["factory-scorecard"])
 
+from .routes import observability as observability_mod  # noqa: E402
+app.include_router(observability_mod.router, prefix="/api", tags=["observability"])
+
 
 # ── Direct routes — must be registered BEFORE the StaticFiles mount ──────────
 # app.mount("/", StaticFiles(...)) is a catch-all that shadows any route
@@ -321,6 +372,21 @@ _AGENT_STATE_LOCK = asyncio.Lock()
 _AGENT_STATE_POLL_INTERVAL = 2.0  # seconds
 
 
+def _parse_event_ts(value: object) -> float:
+    """Parse ISO-8601 or epoch event timestamps without external deps."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    if not isinstance(value, str) or not value.strip():
+        return 0.0
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return 0.0
+
+
 async def _fetch_agent_events(since_ts: float, limit: int = 20) -> list:
     """Poll coordinator /api/agent-events and return events newer than since_ts."""
     try:
@@ -334,16 +400,7 @@ async def _fetch_agent_events(since_ts: float, limit: int = 20) -> list:
             events = data.get("events", []) if isinstance(data, dict) else []
             # Filter to events strictly newer than since_ts
             if since_ts > 0:
-                import dateutil.parser  # type: ignore
-                new_events = []
-                for ev in events:
-                    try:
-                        ts = dateutil.parser.parse(ev.get("timestamp", "")).timestamp()
-                        if ts > since_ts:
-                            new_events.append(ev)
-                    except Exception:
-                        pass
-                return new_events
+                return [ev for ev in events if _parse_event_ts(ev.get("timestamp")) > since_ts]
             return events
     except Exception as exc:
         logger.debug("agent-state poll error: %s", exc)
@@ -365,13 +422,7 @@ async def websocket_agent_state(websocket: WebSocket):
         if initial:
             for ev in initial:
                 await websocket.send_json({"type": "state_delta", "path": "agent_events[-1]", "value": ev})
-            # Track latest timestamp seen
-            import dateutil.parser  # type: ignore
-            for ev in initial:
-                try:
-                    last_ts = max(last_ts, dateutil.parser.parse(ev.get("timestamp", "")).timestamp())
-                except Exception:
-                    pass
+                last_ts = max(last_ts, _parse_event_ts(ev.get("timestamp")))
         await websocket.send_json({"type": "status", "status": "live", "buffered": len(initial)})
     except Exception as exc:
         logger.debug("ws/agent-state initial fetch error: %s", exc)
@@ -391,13 +442,7 @@ async def websocket_agent_state(websocket: WebSocket):
                 new_events = await _fetch_agent_events(since_ts=last_ts, limit=50)
                 for ev in new_events:
                     await websocket.send_json({"type": "state_delta", "path": "agent_events[-1]", "value": ev})
-                if new_events:
-                    try:
-                        import dateutil.parser  # type: ignore  # noqa: PLC0415
-                        for ev in new_events:
-                            last_ts = max(last_ts, dateutil.parser.parse(ev.get("timestamp", "")).timestamp())
-                    except Exception:
-                        pass
+                    last_ts = max(last_ts, _parse_event_ts(ev.get("timestamp")))
             except Exception as exc:
                 logger.debug("ws/agent-state poll error: %s", exc)
 
@@ -410,6 +455,45 @@ async def websocket_agent_state(websocket: WebSocket):
             if websocket in _AGENT_STATE_CONNECTIONS:
                 _AGENT_STATE_CONNECTIONS.remove(websocket)
         logger.info("ws/agent-state: client disconnected (%d remaining)", len(_AGENT_STATE_CONNECTIONS))
+
+
+@app.get("/api/agent-state/stream")
+async def stream_agent_state(
+    limit: int = Query(20, ge=1, le=100),
+    max_duration_seconds: int = Query(120, ge=10, le=300),
+) -> StreamingResponse:
+    """SSE fallback for /ws/agent-state, emitting identical state_delta payloads."""
+    async def event_generator():
+        last_ts: float = 0.0
+        initial = await _fetch_agent_events(since_ts=0, limit=limit)
+        for ev in initial:
+            last_ts = max(last_ts, _parse_event_ts(ev.get("timestamp")))
+            pkt = {"type": "state_delta", "path": "agent_events[-1]", "value": ev}
+            yield f"event: state_delta\ndata: {json.dumps(pkt)}\n\n"
+        status_pkt = {"type": "status", "status": "live-sse", "buffered": len(initial)}
+        yield f"event: status\ndata: {json.dumps(status_pkt)}\n\n"
+
+        started = time.monotonic()
+        while time.monotonic() - started < max_duration_seconds:
+            await asyncio.sleep(_AGENT_STATE_POLL_INTERVAL)
+            new_events = await _fetch_agent_events(since_ts=last_ts, limit=50)
+            if new_events:
+                for ev in new_events:
+                    last_ts = max(last_ts, _parse_event_ts(ev.get("timestamp")))
+                    pkt = {"type": "state_delta", "path": "agent_events[-1]", "value": ev}
+                    yield f"event: state_delta\ndata: {json.dumps(pkt)}\n\n"
+            else:
+                yield ": keep-alive\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 # ── Frontend static file serving ────────────────────────────────────────────

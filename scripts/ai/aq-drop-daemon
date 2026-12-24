@@ -19,6 +19,7 @@ try:  # aq-usage-hook
 except Exception:
     pass
 
+import argparse
 import fcntl
 import logging
 import os
@@ -220,6 +221,11 @@ def _gc_expired_locks(registry: TaskRegistry) -> None:
 # ── main loop ─────────────────────────────────────────────────────────────────
 
 def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="aq-drop-daemon",
+        description="Phase 85 PAEA Drop Zone Daemon — watches .agents/drops/*.drop.yaml and dispatches tasks.",
+    )
+    parser.parse_known_args()
     _ensure_dirs()
     registry = TaskRegistry(_DELEGATION_DIR, _REPO_ROOT)
     log.info("aq-drop-daemon started watching %s", _DROPS_DIR)

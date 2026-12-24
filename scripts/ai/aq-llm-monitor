@@ -16,6 +16,7 @@ RED='\033[0;31m'
 NC='\033[0m' # No Color
 
 usage() {
+    local code="${1:-1}"
     cat <<EOF
 Local LLM Monitor - Track local model operations and value contributions
 
@@ -53,7 +54,7 @@ Examples:
     aq-llm-monitor cleanup 30
 
 EOF
-    exit 1
+    exit "$code"
 }
 
 check_python() {
@@ -385,8 +386,12 @@ case "$COMMAND" in
         cleanup "$DAYS"
         ;;
 
-    ""|--help|-h|help)
-        usage
+    --help|-h|help)
+        usage 0
+        ;;
+
+    "")
+        usage 1
         ;;
 
     *)

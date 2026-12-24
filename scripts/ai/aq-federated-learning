@@ -14,6 +14,7 @@ RED='\033[0;31m'
 NC='\033[0m' # No Color
 
 usage() {
+    local code="${1:-1}"
     cat <<EOF
 Federated Learning CLI - Cross-Agent Knowledge Federation
 
@@ -52,7 +53,7 @@ Examples:
     aq-federated-learning stats --json
 
 EOF
-    exit 1
+    exit "$code"
 }
 
 check_python() {
@@ -363,8 +364,12 @@ case "$COMMAND" in
         show_stats
         ;;
 
-    ""|--help|-h|help)
-        usage
+    --help|-h|help)
+        usage 0
+        ;;
+
+    "")
+        usage 1
         ;;
 
     *)

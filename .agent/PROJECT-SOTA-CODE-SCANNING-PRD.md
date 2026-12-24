@@ -57,3 +57,11 @@ When our agents/tools find an issue in an UPSTREAM package / base image / depend
 5. **AUTOMATION / agentic loop:** the scan gate emits findings → a triage step classifies our-code vs upstream → an upstream finding auto-opens a ledger entry (and optionally drafts the upstream issue) → the local mitigation + the upstream PR are bounded slices routed multi-lane (cheapest-eligible, cohort-reviewed) → activation of any gating change follows commit-non-perfect / gate-activation-on-consensus. This closes the loop: find → mitigate locally → notify + propose upstream → retire on merge.
 
 Applies to the current 34 Trivy base-image CVEs: bump the patched images (Renovate), dated-waive the un-patched ones with the upstream CVE link, and for any CVE traced to a genuine upstream bug we can fix, open the upstream PR. Owner-directed 2026-09-26.
+
+---
+
+## 2026-12-24 Re-Evaluation & Current State
+
+- **Status: framing superseded by delivery.** The 100% first-party production CodeQL High/Critical fixes are complete (stated by the owner session; verify against the live Code Scanning alert list before closing). The 373-alert backlog was the driver of this PRD.
+- **Upstream-issue loop is now partly automated:** `flake-cve-autofix.yml` handles flake CVE bumps, `aq-guard-fast` provides fast pre-merge scanning, and `aq-alert-to-drop` routes alerts into the drop queue. Dated waivers and the upstream-contributions ledger remain manual.
+- **Remaining:** medium/low and test-code alerts, base-image CVE waivers with upstream links, cohort review that never happened (status still DRAFT). Propose promoting to ACTIVE-MAINTENANCE once the ledger is confirmed.

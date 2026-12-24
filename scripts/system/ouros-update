@@ -1,0 +1,296 @@
+#!/usr/bin/env bash
+# ouros-update — Guided Ouros (NixOS + Home Manager + Firmware) update pipeline.
+# Simple mode by default (Omarchy-grade UX); full power-user CLI flags supported.
+set -euo pipefail
+
+# Colors
+C_RESET='\033[0m'
+C_ACCENT='\033[38;2;246;201;103m'
+C_MUTED='\033[38;2;130;140;165m'
+C_GREEN='\033[38;2;52;211;153m'
+C_YELLOW='\033[38;2;224;175;104m'
+C_RED='\033[38;2;247;118;142m'
+C_BOLD='\033[1m'
+
+# Defaults (all parameterized for multi-user / fresh-host installs)
+REPO_DIR="${OUROS_REPO_DIR:-$HOME/Documents/NixOS-Dev-Quick-Deploy}"
+HOST_NAME="${OUROS_HOST:-$(hostname)}"
+USER_NAME="${USER:-$(id -un)}"
+PROFILE="${OUROS_PROFILE:-ai-dev}"
+FLAKE_PATH=""
+DRY_RUN=0
+SYSTEM_ONLY=0
+HOME_ONLY=0
+WITH_FIRMWARE=0
+WITH_GC=0
+FLAKE_UPDATE=0
+FLAKE_INPUT=""
+ALLOW_FRESH=0
+AUTO_YES=0
+NO_HOLD=0
+FLAKE_LOCK_BACKUP=""
+
+usage() {
+  cat <<EOF
+Usage: ouros-update [OPTIONS]
+
+Guided Ouros system & Home Manager updater (simple by default, pro flags available).
+
+Options:
+  --flake <path>     Override flake directory (default: $REPO_DIR)
+  --host <name>      Override NixOS host name (default: $HOST_NAME)
+  --profile <name>   Override flake profile suffix (default: $PROFILE)
+  --dry-run          Build & show closure diff without switching
+  --flake-update     Refresh local flake.lock to latest upstream packages (with auto-rollback on build failure)
+  --flake-input <n>  Refresh a single flake.lock input (implies --flake-update)
+  --allow-fresh      Bypass 48-hour minimum age advisory when using --flake-update
+  --system-only      Update NixOS system configuration only
+  --home-only        Update Home Manager configuration only
+  --firmware         Also refresh and apply firmware updates (fwupdmgr)
+  --gc               Run nix-collect-garbage (--delete-older-than 14d) after success
+  --yes, -y          Skip interactive confirmation prompt
+  --no-hold          Do not wait for keypress on finish/error (for scripts/CI)
+  -h, --help         Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --flake)       FLAKE_PATH="$2"; shift 2 ;;
+    --host)        HOST_NAME="$2"; shift 2 ;;
+    --profile)     PROFILE="$2"; shift 2 ;;
+    --dry-run)       DRY_RUN=1; shift ;;
+    --flake-update)  FLAKE_UPDATE=1; shift ;;
+    --flake-input)   FLAKE_UPDATE=1; FLAKE_INPUT="$2"; shift 2 ;;
+    --allow-fresh)   ALLOW_FRESH=1; shift ;;
+    --system-only)   SYSTEM_ONLY=1; shift ;;
+    --home-only)   HOME_ONLY=1; shift ;;
+    --firmware)    WITH_FIRMWARE=1; shift ;;
+    --gc)          WITH_GC=1; shift ;;
+    --yes|-y)      AUTO_YES=1; shift ;;
+    --no-hold)     NO_HOLD=1; shift ;;
+    -h|--help)     usage; exit 0 ;;
+    *)             echo "Unknown option: $1" >&2; usage; exit 2 ;;
+  esac
+done
+
+FLAKE_DIR="${FLAKE_PATH:-$REPO_DIR}"
+if git -C "$FLAKE_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+  FLAKE_URI="git+file://${FLAKE_DIR}"
+else
+  FLAKE_URI="path:${FLAKE_DIR}"
+fi
+SYS_TARGET="${FLAKE_URI}#${HOST_NAME}-${PROFILE}"
+HM_TARGET="${FLAKE_URI}#${HOST_NAME}-${USER_NAME}"
+LOCK_FILE="/tmp/ouros-update.lock"
+STATE_FLAG="${XDG_RUNTIME_DIR:-/tmp}/ouros-updating"
+
+hold_on_exit() {
+  local rc=$?
+  rm -f "$STATE_FLAG"
+  if [[ $rc -ne 0 && -n "$FLAKE_LOCK_BACKUP" && -f "$FLAKE_LOCK_BACKUP" ]]; then
+    cp -f "$FLAKE_LOCK_BACKUP" "${FLAKE_DIR}/flake.lock"
+    printf "${C_YELLOW}↺ Build failed — automatically rolled back flake.lock from %s${C_RESET}\n" "$FLAKE_LOCK_BACKUP"
+  fi
+  if [[ $rc -ne 0 ]]; then
+    echo ""
+    printf "${C_RED}${C_BOLD}● Something went wrong during the Ouros update (exit code %d)!${C_RESET}\n" "$rc"
+    printf "${C_MUTED}  Review the output above carefully, resolve the issue, and retry.${C_RESET}\n"
+  fi
+  if [[ "$NO_HOLD" -eq 0 && -t 0 ]]; then
+    echo ""
+    printf "${C_ACCENT}Press any key to close...${C_RESET}"
+    read -r -n 1 -s || true
+    echo ""
+  fi
+  exit "$rc"
+}
+trap hold_on_exit EXIT
+
+# Single-instance guard
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+  printf "${C_YELLOW}Another ouros-update is already running (lock: %s).${C_RESET}\n" "$LOCK_FILE"
+  exit 1
+fi
+
+# Banner
+clear 2>/dev/null || true
+if [[ -f /etc/ouros/banner.txt ]]; then
+  cat /etc/ouros/banner.txt
+  printf "\n"
+elif [[ -f "$FLAKE_DIR/assets/branding/ouros/ouros-banner.txt" ]]; then
+  cat "$FLAKE_DIR/assets/branding/ouros/ouros-banner.txt"
+  printf "\n"
+else
+  printf "${C_ACCENT}${C_BOLD}=== OUROS SYSTEM UPDATE ===${C_RESET}\n\n"
+fi
+
+# Pre-flight: flake directory exists
+if [[ ! -f "$FLAKE_DIR/flake.nix" ]]; then
+  printf "${C_RED}Flake not found at: %s${C_RESET}\n" "$FLAKE_DIR"
+  exit 1
+fi
+
+# Pre-flight: free disk space (>= 5 GiB on /)
+avail_kb=$(df -Pk / | awk 'NR==2 {print $4}')
+avail_gb=$((avail_kb / 1024 / 1024))
+if (( avail_gb < 5 )); then
+  printf "${C_RED}Insufficient free disk space on /: %d GiB available (need >= 5 GiB).${C_RESET}\n" "$avail_gb"
+  printf "${C_MUTED}Tip: run 'nix-collect-garbage --delete-older-than 14d' first.${C_RESET}\n"
+  exit 1
+fi
+
+# Summary callout box
+printf "${C_ACCENT}┌────────────────────────────────────────────────────────────────────┐${C_RESET}\n"
+printf "${C_ACCENT}│${C_RESET} ${C_BOLD}Ready to update Ouros?${C_RESET}                                             ${C_ACCENT}│${C_RESET}\n"
+printf "${C_ACCENT}│${C_RESET} • Flake:   ${C_MUTED}%-54s${C_RESET} ${C_ACCENT}│${C_RESET}\n" "${FLAKE_DIR:0:54}"
+printf "${C_ACCENT}│${C_RESET} • System:  ${C_MUTED}%-54s${C_RESET} ${C_ACCENT}│${C_RESET}\n" "${HOST_NAME}-${PROFILE}"
+printf "${C_ACCENT}│${C_RESET} • Home:    ${C_MUTED}%-54s${C_RESET} ${C_ACCENT}│${C_RESET}\n" "${HOST_NAME}-${USER_NAME}"
+printf "${C_ACCENT}│${C_RESET} • Free /:  ${C_GREEN}%-54s${C_RESET} ${C_ACCENT}│${C_RESET}\n" "${avail_gb} GiB available"
+printf "${C_ACCENT}│${C_RESET} • Make sure you are connected to power or have sufficient battery. ${C_ACCENT}│${C_RESET}\n"
+printf "${C_ACCENT}└────────────────────────────────────────────────────────────────────┘${C_RESET}\n\n"
+
+# Show pending git commits if repo has origin/main
+if git -C "$FLAKE_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+  branch=$(git -C "$FLAKE_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "detached")
+  rev=$(git -C "$FLAKE_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")
+  printf "${C_MUTED}Branch: %s (%s)${C_RESET}\n" "$branch" "$rev"
+fi
+
+if [[ "$AUTO_YES" -eq 0 ]]; then
+  printf "\n${C_BOLD}Continue with update?${C_RESET} [Y/n] "
+  read -r answer
+  case "${answer:-y}" in
+    y|Y|yes|YES) ;;
+    *)
+      printf "${C_MUTED}Update cancelled.${C_RESET}\n"
+      NO_HOLD=1
+      exit 0
+      ;;
+  esac
+fi
+
+# Signal active update for HUD (☕ inhibit badge)
+echo "$$" > "$STATE_FLAG"
+prev_system=$(readlink -f /run/current-system 2>/dev/null || true)
+booted_kernel=$(readlink -f /run/booted-system/kernel 2>/dev/null || true)
+
+run_inhibited() {
+  if command -v systemd-inhibit >/dev/null 2>&1; then
+    systemd-inhibit --what=idle:sleep:shutdown --who="Ouros Update" --why="Applying Ouros system update" "$@"
+  else
+    "$@"
+  fi
+}
+
+# 0. Fast-forward main cleanly if on main with a clean working tree
+if [[ "$DRY_RUN" -eq 0 ]] && git -C "$FLAKE_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+  cur_branch=$(git -C "$FLAKE_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
+  if [[ "$cur_branch" == "main" ]] && [[ -z "$(git -C "$FLAKE_DIR" status --porcelain 2>/dev/null)" ]]; then
+    printf "${C_ACCENT}${C_BOLD}▸ Pulling latest Ouros updates (origin/main)...${C_RESET}\n"
+    if command -v ouros-spinner >/dev/null 2>&1; then
+      ouros-spinner --title "Fetching origin/main..." -- git -C "$FLAKE_DIR" pull --ff-only origin main
+    else
+      git -C "$FLAKE_DIR" pull --ff-only origin main
+    fi
+  fi
+fi
+
+# 0b. Optional local self-service flake.lock refresh (--flake-update)
+# Allows local users to pull the latest upstream packages without waiting on repo commits,
+# with automatic flake.lock rollback if the subsequent build fails.
+if [[ "$FLAKE_UPDATE" -eq 1 ]]; then
+  echo ""
+  FLAKE_LOCK_BACKUP="/tmp/ouros-flake.lock.bak.$(date +%Y%m%d%H%M%S)"
+  if [[ -f "${FLAKE_DIR}/flake.lock" ]]; then
+    cp -f "${FLAKE_DIR}/flake.lock" "$FLAKE_LOCK_BACKUP"
+  fi
+  if [[ -n "$FLAKE_INPUT" ]]; then
+    printf "${C_ACCENT}${C_BOLD}▸ Updating local flake.lock input '%s'...${C_RESET}\n" "$FLAKE_INPUT"
+    nix flake update "$FLAKE_INPUT" --flake "$FLAKE_DIR"
+  else
+    printf "${C_ACCENT}${C_BOLD}▸ Updating local flake.lock (all inputs)...${C_RESET}\n"
+    nix flake update --flake "$FLAKE_DIR"
+  fi
+  # Enforce 48h age gate advisory unless --allow-fresh
+  if [[ "$ALLOW_FRESH" -eq 0 && -x "${FLAKE_DIR}/scripts/governance/check-flake-age.sh" ]]; then
+    if ! bash "${FLAKE_DIR}/scripts/governance/check-flake-age.sh" --lockfile "${FLAKE_DIR}/flake.lock" 2>/dev/null; then
+      printf "${C_YELLOW}⚠ One or more updated flake inputs are younger than 48h (use --allow-fresh to bypass).${C_RESET}\n"
+    fi
+  fi
+  # When flake.lock is locally modified, build from path: so nix sees the updated lockfile
+  FLAKE_URI="path:${FLAKE_DIR}"
+  SYS_TARGET="${FLAKE_URI}#${HOST_NAME}-${PROFILE}"
+  HM_TARGET="${FLAKE_URI}#${HOST_NAME}-${USER_NAME}"
+fi
+
+# 1. NixOS System Switch (or dry-build)
+if [[ "$HOME_ONLY" -eq 0 ]]; then
+  echo ""
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf "${C_ACCENT}${C_BOLD}▸ Building Ouros system (dry-run)...${C_RESET}\n"
+    run_inhibited nixos-rebuild build --flake "$SYS_TARGET"
+    if command -v nvd >/dev/null 2>&1 && [[ -n "$prev_system" && -e ./result ]]; then
+      echo ""
+      printf "${C_ACCENT}${C_BOLD}▸ Closure diff (current → built):${C_RESET}\n"
+      nvd diff "$prev_system" ./result || true
+    fi
+  else
+    # Authenticate sudo on the live TTY BEFORE building so the password prompt
+    # is never hidden or swallowed.
+    printf "${C_ACCENT}${C_BOLD}▸ Authenticating administrator privileges...${C_RESET}\n"
+    sudo -v
+    printf "${C_ACCENT}${C_BOLD}▸ Building & switching Ouros system configuration...${C_RESET}\n"
+    if command -v nom >/dev/null 2>&1; then
+      run_inhibited nom build --no-link "${FLAKE_URI}#nixosConfigurations.${HOST_NAME}-${PROFILE}.config.system.build.toplevel"
+      run_inhibited sudo nixos-rebuild switch --flake "$SYS_TARGET"
+    else
+      run_inhibited sudo nixos-rebuild switch --flake "$SYS_TARGET"
+    fi
+    new_system=$(readlink -f /run/current-system 2>/dev/null || true)
+    if command -v nvd >/dev/null 2>&1 && [[ -n "$prev_system" && -n "$new_system" && "$prev_system" != "$new_system" ]]; then
+      echo ""
+      printf "${C_ACCENT}${C_BOLD}▸ Package changes applied:${C_RESET}\n"
+      nvd diff "$prev_system" "$new_system" || true
+    fi
+  fi
+fi
+
+# 2. Home Manager Switch
+if [[ "$SYSTEM_ONLY" -eq 0 ]]; then
+  echo ""
+  backup_ext="backup-$(date +%Y%m%d%H%M%S)"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf "${C_ACCENT}${C_BOLD}▸ Building Home Manager (dry-run)...${C_RESET}\n"
+    run_inhibited home-manager build --flake "$HM_TARGET"
+  else
+    printf "${C_ACCENT}${C_BOLD}▸ Switching Home Manager configuration...${C_RESET}\n"
+    run_inhibited home-manager switch -b "$backup_ext" --flake "$HM_TARGET"
+  fi
+fi
+
+# 3. Optional Firmware Update
+if [[ "$WITH_FIRMWARE" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
+  if command -v fwupdmgr >/dev/null 2>&1; then
+    echo ""
+    printf "${C_ACCENT}${C_BOLD}▸ Checking firmware updates (fwupdmgr)...${C_RESET}\n"
+    fwupdmgr refresh --force || true
+    fwupdmgr update -y || true
+  fi
+fi
+
+# 4. Optional Garbage Collection
+if [[ "$WITH_GC" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
+  echo ""
+  printf "${C_ACCENT}${C_BOLD}▸ Cleaning old generations (>14d)...${C_RESET}\n"
+  nix-collect-garbage --delete-older-than 14d || true
+fi
+
+# 5. Kernel / Reboot advisory
+echo ""
+printf "${C_GREEN}${C_BOLD}✓ Ouros update complete!${C_RESET}\n"
+current_kernel=$(readlink -f /run/current-system/kernel 2>/dev/null || true)
+if [[ "$DRY_RUN" -eq 0 && -n "$booted_kernel" && -n "$current_kernel" && "$booted_kernel" != "$current_kernel" ]]; then
+  printf "${C_YELLOW}${C_BOLD}⚠ A new Linux kernel was activated — a reboot is recommended.${C_RESET}\n"
+fi

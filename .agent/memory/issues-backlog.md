@@ -1681,7 +1681,31 @@ File: scripts/ai/aq-qa; scripts/testing/harness_qa/phases/phase0.py
   Resolution (commit 4d9a225e, claude-opus-4-8): replaced with canonical guards — tier0.d/check-sops-sync.sh (secrets.nix<->SOPS parity) + an ad-hoc rg using the SAME high-signal patterns as the pre-commit/pre-push secret guard (AKIA/ghp_/github_pat_/sk-/xox/private-keys). No remaining reference to the retired script. Verified paths exist + rg valid.
   File: .agent/skills/security-scanner/SKILL.md
 
-[DONE] memory-hot-index-reference-drift — Current agent instructions required a hot `MEMORY.md` index and updates to its `## Issues Backlog` entry without naming the canonical path. The hot index exists at `ai-stack/agent-memory/MEMORY.md`; the defect was stale bare-path references in active docs/skills.
+[DONE] memory-hot-index-reference-drift — Current agent instructions required a hot `MEMORY.md` index and updates to its `## Issues Backlog
+
+## [OPEN] FULL-SYSTEM-INTERACTIVE-AUDIT-20261223 — Master live user-test findings (logged before fixing)
+- **Scope:** Dashboard (11 tabs), 255 CLIs, 35 active AI services, MemoryBroker, Health Spider, Qt5/Qt6
+- **Findings:**
+  1. `dashboard.js:1217` `ReferenceError: disk is not defined` (fixed in `live-test-all`, needs live switch).
+  2. `dashboard.js:4202` `ReferenceError: esc is not defined` freezing Active Defense card on `Loading...` (fixed in `live-test-all`, needs live switch); `SECURITY MONITOR`, `TASK CLASSIFIER STATS`, `RUNTIME SUMMARY` also stuck on `Loading...`.
+  3. Dashboard Overview shows `ALERTS: Nominal` / `Attention: 0` while `aq-alerts` has 8 pending alerts.
+  4. Dashboard Health Spider tab displays hardcoded `0 DETECTED` / `60s SWEEPS` / blank history while `ai-health-spider.service` finds 4 anomalies/900s and fails `EROFS` writing `.agents/telemetry/owner-acceptance-unbacked.json`.
+  5. `ai-ralph-wiggum.service` failing every cycle (`HTTP 503` on `/control/ai-coordinator/delegate`); overlaps with coordinator/drop-daemon/PRSI.
+  6. MemoryBroker `POST :8003/api/memory/facts` returns `stored: 6` but `GET ?limit=50` returns only 8 old facts (`ouros_matched=0`).
+  7. Service overlap & ~660 MB idle RAM (`ai-tempo` 346 MB, `ai-openclaw` 187 MB, `ai-temporal`+`ai-nats`+`ai-factory-runner` 105 MB, 5 overlapping health loops, 3 default-OFF Foundation C daemons active).
+  8. CLI `--help` hygiene: 10 broken (`aq-llama-resume-gate`, `aq-delegate`, `aq-worktree`, etc.) and 9 timeouts (`ouros-menu` fixed, `aq-architect`, `aq-coder`, `aq-drop-daemon`, etc.).
+  9. `qt5ct` + `qt6ct` both installed with `QT_QPA_PLATFORMTHEME=qt5ct` breaking `qt6ct` (fixed in `live-test-all/desktop.nix` with `environment.variables.QT_QPA_PLATFORMTHEME = lib.mkForce "qt6ct"`).
+  10. `llama-cpp.service` AMD UMA swap drag (`3,234 MB` VmSwap, `4.8 tok/s`): switch `--load-mode mmap` → `--no-mmap` and add cgroup v2 `MemoryAccounting=true`, `MemoryLow=14G`, `MemorySwapMax=0` (avoid `--mlock`).
+  11. Live visual maps (`Neural Map` + `Logic DAG`): wire existing `/ws/agent-state` WebSocket + SSE `EventSource` into `initTopo()` and `initLogic()` for live node glow pulses, `stroke-dashoffset` edge flow, and live `ms` latency badges.
+  12. Native top-bar Network/DNS dropdown (`ouros-network-applet`): build native Rust `libcosmic` panel applet (`pop-os/cosmic-applet-template` + `zbus`) replacing `CosmicAppletNetwork` in `plugins_wings` with live Ping/Loss/RX/TX + `[DHCP|Cloudflare|Quad9|Google|Custom]` DNS + SpeedTest + Flush DNS.
+  13. 3-Tier Execution Taxonomy (Anti-Timer-Bomb): convert/gate Tier-3 heavy timers (`ai-autonomous-improvement.timer`, `meta-optimization-analysis.timer`, `ai-rsi-sweep.timer`, `ai-stack-health-monitor.timer`) so heavy LLM/QA jobs never collide with active workloads or swap `llama-server`; unify prior-art + frontier exploration into ONE on-demand engine (`--mode prior-art|frontier`).
+  14. `ai-ralph-wiggum` HTTP 503 resilience: add jittered exponential backoff + fallback lane handling on `503 local_slot_busy` (retire nothing; fix and enable everything).
+  15. Full repo & system migration `NixOS-Dev-Quick-Deploy` → `ouros` (249 files + compat symlink + GitHub repo rename after green PR queue drains).
+  16. Remaining PR queue: drain `#1016`, `#1003`, `#1002` (waiting on `Nix Closure Vulnerability Scan`), fix 2 CI failures on `#1018` (ISO-3), and rebase `#1021` + `#1015`.
+  17. Unpulled/stale assets: pull `aq-viame` container image, fix Python Playwright browser path vs Nix Chromium, sync AIDB RAG & `understand-anything` knowledge graph after new Ouros modules land.
+- **Severity:** High
+- **Action:** All 17 items durably logged; queued for ordered execution once owner confirms thread discovery is complete.
+` entry without naming the canonical path. The hot index exists at `ai-stack/agent-memory/MEMORY.md`; the defect was stale bare-path references in active docs/skills.
   Severity: medium
   Action: Updated active agent instructions and skills to point to `ai-stack/agent-memory/MEMORY.md`, kept warm topics under `.agent/memory/*.md`, and added a registry test to block future stale hot-memory references.
   File: AGENTS.md; README.md; .agent/SKILL_INDEX.md; .agent/WORKFLOW-CANON.md; .agent/GEMINI.md; .agent/skills/context-efficiency/SKILL.md; scripts/testing/test-agent-memory-surface-registry.py

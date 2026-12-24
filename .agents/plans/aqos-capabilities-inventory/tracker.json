@@ -1,16 +1,16 @@
 {
   "plan": {
     "id": "aqos-capabilities-inventory",
-    "title": "AQ-OS Capabilities \u2014 skills, workflows, roles, commands (honest)",
+    "title": "AQ-OS Capabilities — skills, workflows, roles, commands (honest)",
     "prd_ref": ".agent/SKILL_INDEX.md",
     "owner": "hyperd",
-    "goal": "The agent/system capability surface \u2014 skills, workflows, roles, slash-commands, enhancements \u2014 on the honest tier scale. DEFINED (file/index exists) is NOT validated: a skill existing doesn't prove it loads or helps; a workflow existing doesn't prove it runs. Most are DEFINED + UNVALIDATED.",
+    "goal": "The agent/system capability surface — skills, workflows, roles, slash-commands, enhancements — on the honest tier scale. DEFINED (file/index exists) is NOT validated: a skill existing doesn't prove it loads or helps; a workflow existing doesn't prove it runs. Most are DEFINED + UNVALIDATED.",
     "success_criteria": [
       "Every capability category accounted for with honest counts (65 skills, 26 workflows, 5 roles, 11 commands)",
       "Validated = actually loads/runs/routes correctly, not just 'a file exists'",
       "Owner sign-off before any category counts as done"
     ],
-    "tier_model": "DEFINED=file/index entry exists; INTEGRATED=wired (in index/dispatch/registry); VALIDATED=loads/runs/routes correctly in practice; ACCEPTED=owner signed off. Per-item validation of 65 skills is UNMEASURED \u2014 represented honestly at category level with counts, flagged for owner review.",
+    "tier_model": "DEFINED=file/index entry exists; INTEGRATED=wired (in index/dispatch/registry); VALIDATED=loads/runs/routes correctly in practice; ACCEPTED=owner signed off. Per-item validation of 65 skills is UNMEASURED — represented honestly at category level with counts, flagged for owner review.",
     "honest_note": "FIRST CUT. Counts are real (ls); validation status is largely UNMEASURED. Nothing here is proven working end-to-end just by existing. Percentages reflect DEFINED/partially-wired, capped well below complete."
   },
   "phases": [
@@ -59,6 +59,9 @@
         "command": "scripts/ai/aq-capabilities",
         "commit_match": [
           "aq-capabilities"
+        ],
+        "tests": [
+          "scripts/testing/test-aq-capabilities.py"
         ]
       },
       "acceptance": {
@@ -70,7 +73,7 @@
     },
     {
       "id": "cap-skills-library",
-      "name": "Skills library \u2014 65 skill modules + index + aq-skill-suggest",
+      "name": "Skills library — 65 skill modules + index + aq-skill-suggest",
       "phase": "skills",
       "kind": "slice",
       "goal": "65 skills loadable + suggested per task",
@@ -79,7 +82,10 @@
       "editorial_note": "65 SKILL.md files + SKILL_INDEX.md exist (DEFINED). aq-skill-suggest present. Automated skill selection passes test-skill-auto.py",
       "detection": {
         "freeze_record": ".agent/SKILL_INDEX.md",
-        "command": "scripts/ai/aq-skill-suggest"
+        "command": "scripts/ai/aq-skill-suggest",
+        "tests": [
+          "scripts/testing/test-agent-skill-creator-hardening.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -98,7 +104,10 @@
       "deps": [],
       "editorial_note": "tool present; routing verified across task prompts with agent filtering",
       "detection": {
-        "command": "scripts/ai/aq-skill-suggest"
+        "command": "scripts/ai/aq-skill-suggest",
+        "tests": [
+          "scripts/testing/test-agent-skill-aidb-docs-lookup.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -117,7 +126,10 @@
       "deps": [],
       "editorial_note": "26 workflow files exist; aq-workflow verified live with 17 templates",
       "detection": {
-        "command": "scripts/ai/aq-workflow"
+        "command": "scripts/ai/aq-workflow",
+        "tests": [
+          "scripts/testing/test-workflow-runtime-integration.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",
@@ -139,6 +151,9 @@
         "command": "scripts/governance/tier0-validation-gate.sh",
         "commit_match": [
           "WORKFLOW-CANON"
+        ],
+        "tests": [
+          "scripts/testing/test-tier0-agent-harness-regression-gate.py"
         ]
       },
       "acceptance": {
@@ -163,6 +178,9 @@
           "orchestrator",
           "Rule 17",
           "Rule 18"
+        ],
+        "tests": [
+          "scripts/testing/test-agent-executor-role-eligibility.py"
         ]
       },
       "acceptance": {
@@ -186,6 +204,9 @@
         "commit_match": [
           "cheapest-eligible",
           "Rule 17"
+        ],
+        "tests": [
+          "scripts/testing/test-agent-executor-role-eligibility.py"
         ]
       },
       "acceptance": {
@@ -210,6 +231,9 @@
           "reviewer",
           "binding acceptance",
           "Rule 18"
+        ],
+        "tests": [
+          "scripts/testing/test-agent-executor-reviewer-id.py"
         ]
       },
       "acceptance": {
@@ -229,7 +253,10 @@
       "deps": [],
       "editorial_note": "11 command files verified present and active in .claude/commands/",
       "detection": {
-        "command": ".claude/commands/prime.md"
+        "command": ".claude/commands/prime.md",
+        "tests": [
+          "scripts/testing/test-agent-instruction-parity.py"
+        ]
       },
       "acceptance": {
         "status": "accepted",

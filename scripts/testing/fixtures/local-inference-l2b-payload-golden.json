@@ -9,8 +9,8 @@
   },
   "live_source_manifest": {
     "scripts/ai/aq-chat": "b0181653b767757cc3b5954ccb1ee256b25af52a7c5f3abf7ed3960fdafe8fae",
-    "scripts/ai/lib/dispatch.py": "124486f426f9f0ad55f5135b1559040dcf7525dd79b99447957b0deded8007b3",
-    "ai-stack/mcp-servers/shared/llm_config.py": "5545dd3a73166e9ae00cb28825920d721b9ec3e379f6d41ee40548d146f55de3",
+    "scripts/ai/lib/dispatch.py": "6624ebf76d5be4fa9b3eb0ae4f233466372c2374ab3debee68538d0b5bebd601",
+    "ai-stack/mcp-servers/shared/llm_config.py": "d19fdae7ddebf69b78a909aa0cc33cd3c478b5d645f1c848b4c478ca441d38cf",
     "ai-stack/mcp-servers/hybrid-coordinator/core/route_handler.py": "4fbb13249e3828c2b5b13b60eb8cf33bfc93c7e7203332e1a6160713391246ba",
     "ai-stack/mcp-servers/hybrid-coordinator/core/llm_client.py": "e4b4d6999a1ec34f9589827fd9386147d140127c3688adcf8f79c4969afbac8e",
     "ai-stack/mcp-servers/hybrid-coordinator/extensions/ai_coordinator_handlers.py": "ea7f235f36e8464e7b30ad54dbee00a6b166b04f315ff4fd6ec175214c0ac5ee",

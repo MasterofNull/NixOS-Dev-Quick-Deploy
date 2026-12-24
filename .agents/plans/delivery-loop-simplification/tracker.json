@@ -23,6 +23,13 @@
       "detection": {
         "commit_match": [
           "feat\\(review\\): .*off-branch"
+        ],
+        "wired_caller": {
+          "file": "scripts/governance/check-review-disposition.py",
+          "pattern": "aq-review-receipt"
+        },
+        "tests": [
+          "scripts/testing/test-aq-review-receipt.py"
         ]
       },
       "acceptance": {
@@ -43,6 +50,13 @@
       "detection": {
         "commit_match": [
           "fix\\(gates\\): .*placement"
+        ],
+        "wired_caller": {
+          "file": "scripts/governance/tier0-validation-gate.sh",
+          "pattern": "tier0"
+        },
+        "tests": [
+          "scripts/testing/test-tier0-gate-placement.py"
         ]
       },
       "acceptance": {
@@ -63,6 +77,14 @@
       "detection": {
         "commit_match": [
           "feat\\(landing\\): .*aq-land"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-land",
+          "pattern": "aq-land"
+        },
+        "tests": [
+          "scripts/testing/test-aq-land.py",
+          "scripts/testing/test-aq-land-pre-review-gate.py"
         ]
       },
       "acceptance": {
@@ -83,6 +105,14 @@
       "detection": {
         "commit_match": [
           "feat\\(update\\): .*aq-update"
+        ],
+        "wired_caller": {
+          "file": "scripts/maintenance/aq-update",
+          "pattern": "aq-update"
+        },
+        "tests": [
+          "scripts/testing/test-aq-update.py",
+          "scripts/testing/test-aq-update-tiers.py"
         ]
       },
       "acceptance": {
@@ -103,6 +133,13 @@
       "detection": {
         "commit_match": [
           "feat\\(rsi\\): .*expert round"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-collab-round",
+          "pattern": "aq-collab-round"
+        },
+        "tests": [
+          "scripts/testing/test-workflow-review-gate.py"
         ]
       },
       "acceptance": {

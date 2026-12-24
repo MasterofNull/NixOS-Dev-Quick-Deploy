@@ -141,6 +141,13 @@
           "C2-SCI activation",
           "c2-scheduler-context-issuer-ACTIVATE"
         ],
+        "wired_caller": {
+          "file": "scripts/security/aq-foundation-c-audit",
+          "pattern": "def audit_c2sci_sops"
+        },
+        "tests": [
+          "scripts/testing/test-foundation-c-confinement.py"
+        ],
         "blocker_note": "ACTIVATED + VALIDATED 2026-08-15 (grant 0aab588e). Live mint ROUND-TRIP PASS: real ALA lease -> signed context -> verifies vs allowlist b876b7ea, wrong-key denies. Surfaced+fixed 2 runtime blockers (epoch-starvation 3d45e03c; out-of-tree-SOPS key mismatch, re-provisioned via aq-provision-signer-key). Record: C2-SCI-ACTIVATION-20260815.md. Non-blocking follow-up: burn/replay counts on dashboard."
       },
       "acceptance": {
@@ -215,7 +222,14 @@
       ],
       "editorial_note": "Active in dev under owner authorization",
       "detection": {
-        "activation_subject": "c6-ACTIVATE"
+        "activation_subject": "c6-ACTIVATE",
+        "wired_caller": {
+          "file": "scripts/security/aq-foundation-c-audit",
+          "pattern": "def audit_c6_owner_keys"
+        },
+        "tests": [
+          "scripts/testing/test-foundation-c-confinement.py"
+        ]
       },
       "acceptance": {
         "status": "pending",
@@ -263,7 +277,15 @@
       ],
       "editorial_note": "SHIPPED via C4 network egress confinement suite and broker audit invariants",
       "detection": {
-        "blocker_note": "gated on C6 activation"
+        "blocker_note": "gated on C6 activation",
+        "wired_caller": {
+          "file": "scripts/security/aq-foundation-c-audit",
+          "pattern": "def audit_c4_nftables"
+        },
+        "tests": [
+          "scripts/testing/test-foundation-c-confinement.py",
+          "scripts/testing/test-c4-network-confinement.py"
+        ]
       },
       "acceptance": {
         "status": "pending",

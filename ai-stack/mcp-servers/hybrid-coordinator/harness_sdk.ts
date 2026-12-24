@@ -59,13 +59,29 @@ export interface A2AMessage {
   taskId?: string;
 }
 
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
+function stripLeadingSlashes(value: string): string {
+  let start = 0;
+  while (start < value.length && value.charCodeAt(start) === 47) {
+    start += 1;
+  }
+  return value.slice(start);
+}
+
 export class HarnessClient {
   private readonly baseUrl: string;
   private readonly apiKey: string;
   private readonly timeoutMs: number;
 
   constructor(opts: HarnessClientOptions = {}) {
-    this.baseUrl = (opts.baseUrl ?? "http://127.0.0.1:8003").replace(/\/+$/, "");
+    this.baseUrl = stripTrailingSlashes(opts.baseUrl ?? "http://127.0.0.1:8003");
     this.apiKey = opts.apiKey ?? "";
     this.timeoutMs = opts.timeoutMs ?? 30_000;
   }
@@ -80,7 +96,7 @@ export class HarnessClient {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      const resp = await fetch(`${this.baseUrl}/${path.replace(/^\/+/, "")}`, {
+      const resp = await fetch(`${this.baseUrl}/${stripLeadingSlashes(path)}`, {
         ...init,
         signal: controller.signal,
         headers: {

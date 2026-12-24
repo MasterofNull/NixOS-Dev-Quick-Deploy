@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.0.0",
+  "spec": "warpdotdev/open-factory-spec",
+  "packs": [
+    {
+      "pack_id": "dp1-portable-core-kit",
+      "manifest": "factory/packs/dp1-portable-core-kit.json",
+      "status": "active"
+    },
+    {
+      "pack_id": "dp2-exploit-closure-reciprocity",
+      "manifest": null,
+      "status": "planned",
+      "prerequisites": ["dp1-portable-core-kit", "sota-20-layer-factory:S5b"]
+    },
+    {
+      "pack_id": "dp3-kernel-os-hardening",
+      "manifest": null,
+      "status": "planned",
+      "prerequisites": ["dp1-portable-core-kit", "sota-20-layer-factory:S5"]
+    },
+    {
+      "pack_id": "dp4-zero-stale-upgrades",
+      "manifest": null,
+      "status": "planned",
+      "prerequisites": ["dp1-portable-core-kit", "sota-20-layer-factory:S0b"]
+    },
+    {
+      "pack_id": "dp5-web-api-network-infra",
+      "manifest": null,
+      "status": "planned",
+      "prerequisites": ["dp1-portable-core-kit", "dp2-exploit-closure-reciprocity"]
+    },
+    {
+      "pack_id": "dp6-games-as-security",
+      "manifest": null,
+      "status": "planned",
+      "prerequisites": ["dp2-exploit-closure-reciprocity", "dp5-web-api-network-infra"]
+    },
+    {
+      "pack_id": "dp7-shared-defensive-commons",
+      "manifest": null,
+      "status": "planned",
+      "prerequisites": ["dp2-exploit-closure-reciprocity", "dp6-games-as-security"]
+    }
+  ]
+}

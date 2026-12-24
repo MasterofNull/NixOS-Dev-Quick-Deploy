@@ -569,31 +569,36 @@ async function main() {
       const tmuxWindow = args.window || `agent-${Date.now()}`;
       const agentCmd = args.command || `claude --dangerously-skip-permissions`;
       const task = args.task || args.query || args.q || "";
-      const { execSync } = require("child_process");
+      const { execFileSync } = require("child_process");
 
       try {
         // Create tmux session if it doesn't exist
         try {
-          execSync(`tmux has-session -t ${tmuxSession} 2>/dev/null`, {
+          execFileSync("tmux", ["has-session", "-t", tmuxSession], {
             encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
           });
         } catch {
-          execSync(`tmux new-session -d -s ${tmuxSession}`, {
+          execFileSync("tmux", ["new-session", "-d", "-s", tmuxSession], {
             encoding: "utf8",
           });
         }
         // Create new window with the agent command
-        execSync(
-          `tmux new-window -t ${tmuxSession} -n ${tmuxWindow} "${agentCmd}"`,
+        execFileSync(
+          "tmux",
+          ["new-window", "-t", tmuxSession, "-n", tmuxWindow, agentCmd],
           { encoding: "utf8" }
         );
-        // If task provided, send it to the pane
+        // If task provided, send it literally to the pane without shell interpolation
         if (task) {
-          execSync(
-            `tmux send-keys -t ${tmuxSession}:${tmuxWindow} "${task.replace(
-              /"/g,
-              '\\"'
-            )}" Enter`,
+          execFileSync(
+            "tmux",
+            ["send-keys", "-t", `${tmuxSession}:${tmuxWindow}`, "-l", "--", String(task)],
+            { encoding: "utf8" }
+          );
+          execFileSync(
+            "tmux",
+            ["send-keys", "-t", `${tmuxSession}:${tmuxWindow}`, "Enter"],
             { encoding: "utf8" }
           );
         }

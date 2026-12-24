@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# ouros-keybindings — Searchable Omarchy-parity keybindings overlay (Super + K).
+set -euo pipefail
+
+BINDINGS=$(cat <<'EOF'
+SUPER + K                    →  Keybindings cheatsheet (this overlay)
+SUPER + ALT + SPACE          →  Ouros Menu (Apps, Update, Setup, Power Tools, System)
+SUPER + SPACE                →  App Launcher / Search
+SUPER + RETURN               →  Terminal
+SUPER + SHIFT + RETURN       →  Browser
+SUPER + SHIFT + F            →  File Manager
+SUPER + W  (or SUPER + Q)    →  Close focused window
+SUPER + F                    →  Toggle fullscreen
+SUPER + 1..5                 →  Switch workspace 1..5
+SUPER + SHIFT + 1..5         →  Move window to workspace 1..5
+SUPER + ESCAPE               →  System / Power Menu (Lock, Suspend, Reboot, Shutdown)
+SUPER + CTRL + T             →  Appearance & Theme Settings
+PRINT  /  SUPER + SHIFT + S  →  Screenshot tool
+CLI: ouros-update            →  Guided NixOS + Home Manager + Firmware updater
+CLI: ouros-menu              →  Launch Ouros Menu from any terminal
+CLI: aq-alerts               →  Review Active Defense & System Attention Queue
+CLI: aq-live-oracle          →  Run live end-to-end invariant oracle
+EOF
+)
+
+if command -v fzf >/dev/null 2>&1 && [[ -t 0 && -t 1 ]]; then
+  printf '%s\n' "$BINDINGS" | fzf \
+    --prompt="Keybindings... " \
+    --header="Ouros (Omarchy-parity) — type to filter, Esc to close" \
+    --layout=reverse \
+    --border=rounded \
+    --margin=1,2 \
+    --color="bg:#0d1012,bg+:#15201c,fg:#e8dfc8,fg+:#f6c967,border:#e0af68,prompt:#34d399,header:#6ee7b7,pointer:#34d399" \
+    --no-info || true
+else
+  printf '%s\n' "$BINDINGS"
+fi

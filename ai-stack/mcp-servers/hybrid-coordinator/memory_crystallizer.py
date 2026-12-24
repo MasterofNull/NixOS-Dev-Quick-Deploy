@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional
@@ -214,8 +215,35 @@ class MemoryCrystallizer:
             "insights_stored": result.get("facts_stored", 0)
         }
 
+    @staticmethod
+    def _allowed_session_roots() -> List[str]:
+        roots = [
+            tempfile.gettempdir(),
+            str(Path.home() / ".continue" / "sessions"),
+            str(Path.home() / ".claude" / "projects"),
+            str(Path.home() / ".codex" / "sessions"),
+            "/var/lib/ai-stack",
+        ]
+        extra = os.environ.get("CRYSTALLIZER_ALLOWED_DIRS", "").strip()
+        if extra:
+            roots.extend(p for p in extra.split(os.pathsep) if p.strip())
+        return [os.path.realpath(r) for r in roots]
+
     async def _crystallize_file_session(self, session_path: str) -> Dict[str, Any]:
-        path = Path(session_path).expanduser()
+        raw_path = os.path.expanduser(str(session_path or "").strip())
+        if not raw_path:
+            raise ValueError("session_path must not be empty")
+        target_real = os.path.realpath(raw_path)
+        matched_base: Optional[str] = None
+        for base_real in self._allowed_session_roots():
+            if os.path.commonpath([base_real, target_real]) == base_real:
+                matched_base = base_real
+                break
+        if matched_base is None:
+            raise ValueError("session_path must be within an allowed session directory")
+        if os.path.commonpath([matched_base, target_real]) != matched_base:
+            raise ValueError("session_path escapes allowed session directory")
+        path = Path(target_real)
         if not path.is_file():
             raise ValueError("session_path must point to an existing file")
 

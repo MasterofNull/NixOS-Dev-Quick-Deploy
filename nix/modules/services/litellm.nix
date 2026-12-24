@@ -20,6 +20,22 @@
         };
       }
       {
+        model_name = "local-default";
+        litellm_params = {
+          model = "openai/local-chat";
+          api_base = "http://127.0.0.1:${toString ports.llamaCpp}/v1";
+          api_key = "local-loopback-only";
+        };
+      }
+      {
+        model_name = "qwen";
+        litellm_params = {
+          model = "openai/local-chat";
+          api_base = "http://127.0.0.1:${toString ports.llamaCpp}/v1";
+          api_key = "local-loopback-only";
+        };
+      }
+      {
         model_name = "local-chat";
         litellm_params = {
           model = "openai/local-chat";
@@ -75,6 +91,9 @@ in {
       environment = {
         HOME = "/var/lib/ai-litellm";
         LITELLM_TELEMETRY = "False";
+        OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:${toString ports.otlpHttp}/v1/traces";
+        OTEL_EXPORTER_OTLP_PROTOCOL = "http/protobuf";
+        OTEL_SERVICE_NAME = "ai-litellm";
       };
 
       serviceConfig = {

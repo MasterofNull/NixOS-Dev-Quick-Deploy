@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# ouros-menu — Centered keyboard-first Ouros OS Menu (Super + Alt + Space).
+# Progressive disclosure: simple everyday actions at top, full Pro/Dev/Admin suite one step in.
+set -euo pipefail
+
+FZF_OPTS=(
+  --layout=reverse
+  --border=rounded
+  "--margin=1,2"
+  --no-info
+  --color="bg:#0d1012,bg+:#15201c,fg:#e8dfc8,fg+:#f6c967,border:#e0af68,prompt:#34d399,header:#6ee7b7,pointer:#34d399"
+)
+
+pick() {
+  local prompt="$1"
+  shift
+  printf '%s\n' "$@" | fzf "${FZF_OPTS[@]}" --prompt="$prompt"
+}
+
+open_url() {
+  if command -v xdg-open >/dev/null 2>&1; then
+    nohup xdg-open "$1" >/dev/null 2>&1 &
+  fi
+}
+
+menu_network() {
+  local choice
+  choice=$(pick "Network & DNS... " \
+    "📡  Wi-Fi & Connections (nmtui)" \
+    "🌐  DNS: DHCP (Automatic)" \
+    "☁️  DNS: Cloudflare (1.1.1.1 / 1.0.0.1)" \
+    "🔍  DNS: Google (8.8.8.8 / 8.8.4.4)" \
+    "📊  Live Connection & IP Telemetry" \
+    "←  Back") || return 0
+
+  local active_con
+  active_con=$(nmcli -t -f NAME connection show --active 2>/dev/null | head -n 1 || true)
+
+  case "$choice" in
+    *"nmtui"*) exec nmtui ;;
+    *"DHCP"*)
+      [[ -n "$active_con" ]] && nmcli con mod "$active_con" ipv4.ignore-auto-dns no ipv4.dns "" && nmcli con up "$active_con" || true
+      ;;
+    *"Cloudflare"*)
+      [[ -n "$active_con" ]] && nmcli con mod "$active_con" ipv4.ignore-auto-dns yes ipv4.dns "1.1.1.1 1.0.0.1" && nmcli con up "$active_con" || true
+      ;;
+    *"Google"*)
+      [[ -n "$active_con" ]] && nmcli con mod "$active_con" ipv4.ignore-auto-dns yes ipv4.dns "8.8.8.8 8.8.4.4" && nmcli con up "$active_con" || true
+      ;;
+    *"Telemetry"*)
+      clear
+      echo "=== Active Network Telemetry ==="
+      ip -br addr
+      echo ""
+      ip route | head -n 5
+      echo ""
+      nmcli dev show | grep -E "GENERAL.DEVICE|GENERAL.TYPE|IP4.ADDRESS|IP4.GATEWAY|IP4.DNS" | head -n 20 || true
+      echo ""
+      read -r -n 1 -s -p "Press any key to return..." || true
+      ;;
+  esac
+}
+
+menu_power_tools() {
+  local choice
+  choice=$(pick "Power Tools (Dev / Admin / AI)... " \
+    "🧠  AI Command Center Dashboard (:8889)" \
+    "🛡️  Active Defense & Alerts (aq-alerts)" \
+    "🧪  Live System Oracle (aq-live-oracle)" \
+    "📈  System Monitor (btop)" \
+    "🌿  Git TUI (lazygit)" \
+    "🐳  Containers TUI (lazydocker)" \
+    "🤖  Set Default AI Agent" \
+    "🔑  Setup Git Identity" \
+    "📦  List NixOS Generations" \
+    "←  Back") || return 0
+
+  case "$choice" in
+    *"Dashboard"*)   open_url "http://127.0.0.1:8889" ;;
+    *"Active Defense"*)
+      clear
+      command -v aq-alerts >/dev/null 2>&1 && aq-alerts || echo "aq-alerts not in PATH"
+      echo ""
+      curl -sS http://127.0.0.1:8889/api/security/active-defense 2>/dev/null | python3 -m json.tool 2>/dev/null || true
+      read -r -n 1 -s -p "Press any key to close..." || true
+      ;;
+    *"Live System Oracle"*)
+      clear
+      command -v aq-live-oracle >/dev/null 2>&1 && aq-live-oracle || echo "aq-live-oracle not in PATH"
+      read -r -n 1 -s -p "Press any key to close..." || true
+      ;;
+    *"btop"*)        exec btop ;;
+    *"lazygit"*)     exec lazygit -p "${REPO_ROOT:-/home/hyperd/Documents/NixOS-Dev-Quick-Deploy}" ;;
+    *"lazydocker"*)
+      export DOCKER_HOST="${DOCKER_HOST:-unix://${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock}"
+      [[ -S "${DOCKER_HOST#unix://}" ]] || export DOCKER_HOST="unix:///run/podman/podman.sock"
+      exec lazydocker
+      ;;
+    *"Default AI Agent"*)
+      local ag
+      ag=$(pick "Default Agent... " "claude" "codex" "gemini" "qwen-local") || return 0
+      mkdir -p "$HOME/.config/ouros"
+      printf '%s\n' "$ag" > "$HOME/.config/ouros/default-agent"
+      notify-send --app-name="Ouros" "Default Agent Updated" "Default agent set to: $ag" 2>/dev/null || true
+      ;;
+    *"Setup Git"*)
+      read -r -p "Git user.name: " gname
+      read -r -p "Git user.email: " gemail
+      [[ -n "$gname" ]] && git config --global user.name "$gname"
+      [[ -n "$gemail" ]] && git config --global user.email "$gemail"
+      echo "Git identity saved."
+      read -r -n 1 -s -p "Press any key..." || true
+      ;;
+    *"Generations"*)
+      clear
+      nixos-rebuild list-generations | head -n 25 || true
+      read -r -n 1 -s -p "Press any key..." || true
+      ;;
+  esac
+}
+
+menu_system() {
+  local choice
+  choice=$(pick "System... " \
+    "🐍  Ouroboros Screensaver" \
+    "🔒  Lock Screen" \
+    "💤  Suspend" \
+    "🔄  Reboot" \
+    "⏻   Shutdown" \
+    "←  Back") || return 0
+
+  case "$choice" in
+    *"Screensaver"*) exec ouros-screensaver ;;
+    *"Lock"*)     loginctl lock-session ;;
+    *"Suspend"*)  systemctl suspend ;;
+    *"Reboot"*)   systemctl reboot ;;
+    *"Shutdown"*) systemctl poweroff ;;
+  esac
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  cat <<EOF
+Usage: ouros-menu [--system]
+
+Centered keyboard-first Ouros OS Menu (Super + Alt + Space).
+  --system   Jump straight to the System / Power / Screensaver menu
+  -h, --help Show this help
+EOF
+  exit 0
+fi
+
+if [[ "${1:-}" == "--system" ]]; then
+  menu_system
+  exit 0
+fi
+
+choice=$(pick "Ouros... " \
+  "🔄  Update Ouros (System + Home)" \
+  "🌐  Network & DNS" \
+  "🔵  Bluetooth (bluetui)" \
+  "🔊  Audio (wiremix / pulsemixer)" \
+  "🎨  Appearance & Theme" \
+  "⌨️  Keybindings (Super + K)" \
+  "⚡  Power Tools (AI / Dev / Admin)  >" \
+  "⏻   System (Lock / Reboot / Power)  >") || exit 0
+
+case "$choice" in
+  *"Update Ouros"*)  exec ouros-update ;;
+  *"Network"*)
+    if [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] && command -v ouros-net-hud >/dev/null 2>&1; then
+      nohup ouros-net-hud >/dev/null 2>&1 &
+    else
+      menu_network
+    fi
+    ;;
+  *"Bluetooth"*)     exec bluetui ;;
+  *"Audio"*)
+    if command -v wiremix >/dev/null 2>&1; then exec wiremix; else exec pulsemixer; fi
+    ;;
+  *"Appearance"*)    nohup cosmic-settings appearance >/dev/null 2>&1 & ;;
+  *"Keybindings"*)   exec ouros-keybindings ;;
+  *"Power Tools"*)   menu_power_tools ;;
+  *"System"*)        menu_system ;;
+esac
