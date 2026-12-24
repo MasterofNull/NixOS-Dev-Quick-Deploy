@@ -2717,6 +2717,39 @@ in {
       };
     })
 
+    # Sprawl & Hygiene Consolidation — Weekly idle-priority worktree & merged branch GC.
+    (lib.mkIf roleEnabled {
+      systemd.services.ai-worktree-gc = {
+        description = "Garbage-collect clean merged git worktrees and branches (aq-worktree-gc)";
+        path = [pkgs.git pkgs.python3];
+        serviceConfig = {
+          Type = "oneshot";
+          User = cfg.primaryUser;
+          Group = "users";
+          WorkingDirectory = cfg.mcpServers.repoPath;
+          ExecStart = "${pkgs.python3}/bin/python3 ${cfg.mcpServers.repoPath}/scripts/ai/aq-worktree-gc --repo ${cfg.mcpServers.repoPath} --apply --max-age-days 7 --json";
+          CPUSchedulingPolicy = "idle";
+          IOSchedulingClass = "idle";
+          Nice = 19;
+          StandardOutput = "journal";
+          StandardError = "journal";
+          NoNewPrivileges = true;
+          TimeoutStartSec = "180";
+          MemoryMax = "256M";
+        };
+      };
+
+      systemd.timers.ai-worktree-gc = {
+        description = "Weekly idle-priority git worktree & merged branch GC timer";
+        wantedBy = ["timers.target"];
+        timerConfig = {
+          OnCalendar = "Sun 04:30:00";
+          Persistent = true;
+          RandomizedDelaySec = "15min";
+        };
+      };
+    })
+
     # Phase 18.5.2 — Weekly report auto-imports to AIDB every Sunday 08:00.
     (lib.mkIf roleEnabled {
       systemd.services.ai-weekly-report = {

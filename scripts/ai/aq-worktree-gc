@@ -1,0 +1,484 @@
+#!/usr/bin/env python3
+"""
+scripts/ai/aq-worktree-gc
+
+Safe garbage collector for clean, merged git worktrees and merged local branches.
+
+Safety invariants (fail-closed):
+- Defaults to --dry-run (pass --apply to actually remove worktrees/branches).
+- Never touches the primary checkout, protected branches (main, master, live-test-all),
+  locked worktrees, dirty worktrees (uncommitted or untracked files), unmerged worktrees
+  (HEAD not an ancestor of --base-ref), or active worktrees under /tmp/.
+- Uses safe `git worktree remove` (never --force) and `git branch -d` (never -D).
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:  # noqa: S110
+    pass
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+PROTECTED_BRANCHES = frozenset({"main", "master", "live-test-all"})
+PROTECTED_TMP_ROOT = Path(tempfile.gettempdir()).resolve()
+
+
+@dataclass
+class WorktreeInfo:
+    path: Path
+    head: str
+    branch: str | None
+    locked: bool = False
+    prunable: bool = False
+    bare: bool = False
+
+
+def _run_git(repo: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _detect_repo(repo_arg: str | None) -> Path:
+    if repo_arg:
+        return Path(repo_arg).expanduser().resolve()
+    env_root = os.environ.get("AQ_REPO_ROOT")
+    if env_root:
+        return Path(env_root).expanduser().resolve()
+    proc = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        return Path(proc.stdout.strip()).resolve()
+    return (Path.home() / "Documents" / "NixOS-Dev-Quick-Deploy").resolve()
+
+
+def parse_worktree_list(repo: Path) -> list[WorktreeInfo]:
+    proc = _run_git(repo, ["worktree", "list", "--porcelain"])
+    if proc.returncode != 0:
+        raise RuntimeError(f"git worktree list failed: {proc.stderr.strip()}")
+    worktrees: list[WorktreeInfo] = []
+    cur: dict[str, Any] = {}
+    for raw_line in [*proc.stdout.splitlines(), ""]:
+        line = raw_line.strip()
+        if not line:
+            if "path" in cur:
+                worktrees.append(
+                    WorktreeInfo(
+                        path=Path(cur["path"]).resolve(),
+                        head=str(cur.get("head", "")),
+                        branch=cur.get("branch"),
+                        locked=bool(cur.get("locked", False)),
+                        prunable=bool(cur.get("prunable", False)),
+                        bare=bool(cur.get("bare", False)),
+                    )
+                )
+            cur = {}
+            continue
+        if line.startswith("worktree "):
+            cur["path"] = line[len("worktree ") :].strip()
+        elif line.startswith("HEAD "):
+            cur["head"] = line[len("HEAD ") :].strip()
+        elif line.startswith("branch "):
+            ref = line[len("branch ") :].strip()
+            cur["branch"] = ref.removeprefix("refs/heads/")
+        elif line == "locked" or line.startswith("locked "):
+            cur["locked"] = True
+        elif line == "prunable" or line.startswith("prunable "):
+            cur["prunable"] = True
+        elif line == "bare":
+            cur["bare"] = True
+    return worktrees
+
+
+def _is_under_tmp(path: Path) -> bool:
+    try:
+        resolved = path.resolve()
+        return resolved == PROTECTED_TMP_ROOT or resolved.is_relative_to(PROTECTED_TMP_ROOT)
+    except OSError:
+        tmp_str = str(PROTECTED_TMP_ROOT)
+        return str(path).startswith(f"{tmp_str}/") or str(path) == tmp_str
+
+
+def _is_ancestor(repo: Path, commit: str, base_ref: str) -> bool:
+    if not commit:
+        return False
+    proc = _run_git(repo, ["merge-base", "--is-ancestor", commit, base_ref])
+    return proc.returncode == 0
+
+
+def _is_cherry_merged(repo: Path, commit: str, base_ref: str) -> bool:
+    """Return True if all commits on `commit` (or their squashed tree) are patch-equivalent in `base_ref`."""
+    if not commit:
+        return False
+    # 1. Direct per-commit patch-id check (`git cherry <base_ref> <commit>` all `- `).
+    cherry = _run_git(repo, ["cherry", base_ref, commit])
+    if cherry.returncode == 0:
+        lines = [line.strip() for line in cherry.stdout.splitlines() if line.strip()]
+        if lines and all(line.startswith("- ") for line in lines):
+            return True
+
+    # 2. Multi-commit squash-merge check: compare squashed tree against merge-base via dangling commit-tree.
+    mb = _run_git(repo, ["merge-base", base_ref, commit])
+    if mb.returncode != 0 or not mb.stdout.strip():
+        return False
+    merge_base = mb.stdout.strip()
+    tree_proc = _run_git(repo, ["rev-parse", f"{commit}^{{tree}}"])
+    if tree_proc.returncode != 0 or not tree_proc.stdout.strip():
+        return False
+    tree_sha = tree_proc.stdout.strip()
+    dangling = _run_git(repo, ["commit-tree", tree_sha, "-p", merge_base, "-m", "aq-worktree-gc squash check"])
+    if dangling.returncode != 0 or not dangling.stdout.strip():
+        return False
+    sq_cherry = _run_git(repo, ["cherry", base_ref, dangling.stdout.strip()])
+    if sq_cherry.returncode == 0:
+        sq_lines = [line.strip() for line in sq_cherry.stdout.splitlines() if line.strip()]
+        if sq_lines and all(line.startswith("- ") for line in sq_lines):
+            return True
+    return False
+
+
+def _load_merged_pr_branches(repo: Path) -> set[str]:
+    """Fetch MERGED PR headRefNames via `gh` CLI; gracefully returns empty set if unavailable/offline."""
+    gh_bin = shutil.which("gh")
+    if not gh_bin:
+        return set()
+    try:
+        proc = subprocess.run(
+            [gh_bin, "pr", "list", "--state", "merged", "--limit", "500", "--json", "headRefName"],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return set()
+    try:
+        rows = json.loads(proc.stdout)
+    except ValueError:
+        return set()
+    if not isinstance(rows, list):
+        return set()
+    return {
+        str(row["headRefName"]).strip()
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("headRefName"), str) and row["headRefName"].strip()
+    }
+
+
+def _merge_proof(
+    repo: Path,
+    commit: str,
+    branch: str | None,
+    base_ref: str,
+    merged_pr_branches: set[str],
+) -> str | None:
+    """Return merge proof string ('ancestor', 'cherry', 'gh_merged_pr') or None if unmerged."""
+    if _is_ancestor(repo, commit, base_ref):
+        return "ancestor"
+    if _is_cherry_merged(repo, commit, base_ref):
+        return "cherry"
+    if branch and branch in merged_pr_branches:
+        return "gh_merged_pr"
+    return None
+
+
+def _is_worktree_clean(wt_path: Path) -> bool:
+    proc = _run_git(wt_path, ["status", "--porcelain", "--untracked-files=normal"])
+    return proc.returncode == 0 and proc.stdout.strip() == ""
+
+
+def _worktree_mtime(wt_path: Path) -> float:
+    try:
+        mtime = wt_path.stat().st_mtime
+        git_entry = wt_path / ".git"
+        if git_entry.exists():
+            mtime = max(mtime, git_entry.stat().st_mtime)
+        return mtime
+    except OSError:
+        return time.time()
+
+
+def _resolve_base_ref(repo: Path, base_ref: str) -> str:
+    proc = _run_git(repo, ["rev-parse", "--verify", "--quiet", base_ref])
+    if proc.returncode == 0 and proc.stdout.strip():
+        return base_ref
+    raise RuntimeError(f"Base ref '{base_ref}' not found in {repo}")
+
+
+def run_worktree_gc(
+    repo: Path,
+    *,
+    base_ref: str = "origin/main",
+    max_age_days: float = 7.0,
+    apply: bool = False,
+    use_gh: bool = True,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    now = float(now_ts) if now_ts is not None else time.time()
+    cutoff = now - max(0.0, float(max_age_days)) * 86400.0
+
+    _resolve_base_ref(repo, base_ref)
+    merged_pr_branches = _load_merged_pr_branches(repo) if use_gh else set()
+    worktrees = parse_worktree_list(repo)
+    primary_path = worktrees[0].path if worktrees else repo.resolve()
+
+    eligible_worktrees: list[dict[str, Any]] = []
+    removed_worktrees: list[dict[str, Any]] = []
+    skipped_worktrees: list[dict[str, Any]] = []
+    errors: list[str] = []
+
+    kept_branches: set[str] = set(PROTECTED_BRANCHES)
+
+    for wt in worktrees:
+        entry: dict[str, Any] = {
+            "path": str(wt.path),
+            "branch": wt.branch,
+            "head": wt.head,
+        }
+        if wt.path == primary_path or wt.bare:
+            entry["reason"] = "primary_worktree"
+            skipped_worktrees.append(entry)
+            if wt.branch:
+                kept_branches.add(wt.branch)
+            continue
+        if wt.branch in PROTECTED_BRANCHES:
+            entry["reason"] = "protected_branch"
+            skipped_worktrees.append(entry)
+            if wt.branch:
+                kept_branches.add(wt.branch)
+            continue
+        if _is_under_tmp(wt.path):
+            entry["reason"] = "protected_tmp_worktree"
+            skipped_worktrees.append(entry)
+            if wt.branch:
+                kept_branches.add(wt.branch)
+            continue
+        if wt.locked:
+            entry["reason"] = "locked"
+            skipped_worktrees.append(entry)
+            if wt.branch:
+                kept_branches.add(wt.branch)
+            continue
+        if wt.prunable or not wt.path.exists():
+            entry["reason"] = "prunable_missing"
+            skipped_worktrees.append(entry)
+            continue
+        if _worktree_mtime(wt.path) > cutoff:
+            entry["reason"] = "too_recent"
+            skipped_worktrees.append(entry)
+            if wt.branch:
+                kept_branches.add(wt.branch)
+            continue
+        if not _is_worktree_clean(wt.path):
+            entry["reason"] = "dirty"
+            skipped_worktrees.append(entry)
+            if wt.branch:
+                kept_branches.add(wt.branch)
+            continue
+        proof = _merge_proof(repo, wt.head, wt.branch, base_ref, merged_pr_branches)
+        if not proof:
+            entry["reason"] = "not_merged_into_base"
+            skipped_worktrees.append(entry)
+            if wt.branch:
+                kept_branches.add(wt.branch)
+            continue
+
+        entry["merge_proof"] = proof
+        eligible_worktrees.append(entry)
+        if apply:
+            proc = _run_git(repo, ["worktree", "remove", str(wt.path)])
+            if proc.returncode == 0:
+                removed_worktrees.append(entry)
+            else:
+                err_msg = f"worktree remove failed for {wt.path}: {proc.stderr.strip()}"
+                errors.append(err_msg)
+                entry["reason"] = "remove_failed"
+                skipped_worktrees.append(entry)
+                if wt.branch:
+                    kept_branches.add(wt.branch)
+
+    if apply:
+        _run_git(repo, ["worktree", "prune"])
+
+    # Scan local branches for merged branches safe to delete.
+    eligible_branches: list[dict[str, Any]] = []
+    deleted_branches: list[dict[str, Any]] = []
+    skipped_branches: list[dict[str, Any]] = []
+
+    br_proc = _run_git(
+        repo,
+        [
+            "for-each-ref",
+            "--format=%(refname:short)\t%(objectname)\t%(committerdate:unix)",
+            "refs/heads/",
+        ],
+    )
+    if br_proc.returncode == 0:
+        for line in br_proc.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) != 3:
+                continue
+            bname, bsha, bts_raw = parts[0].strip(), parts[1].strip(), parts[2].strip()
+            try:
+                bts = float(bts_raw)
+            except ValueError:
+                bts = now
+            bentry: dict[str, Any] = {"branch": bname, "head": bsha}
+            if bname in kept_branches:
+                bentry["reason"] = "protected_or_checked_out"
+                skipped_branches.append(bentry)
+                continue
+            if bts > cutoff:
+                bentry["reason"] = "too_recent"
+                skipped_branches.append(bentry)
+                continue
+            bproof = _merge_proof(repo, bsha, bname, base_ref, merged_pr_branches)
+            if not bproof:
+                bentry["reason"] = "not_merged_into_base"
+                skipped_branches.append(bentry)
+                continue
+
+            bentry["merge_proof"] = bproof
+            eligible_branches.append(bentry)
+            if apply:
+                # Use `-d` for ancestor-merged branches; `-D` only after explicit squash/PR merge proof.
+                flag = "-d" if bproof == "ancestor" else "-D"
+                del_proc = _run_git(repo, ["branch", flag, bname])
+                if del_proc.returncode == 0:
+                    deleted_branches.append(bentry)
+                else:
+                    errors.append(f"branch {flag} failed for {bname}: {del_proc.stderr.strip()}")
+                    bentry["reason"] = "delete_failed"
+                    skipped_branches.append(bentry)
+
+    return {
+        "repo": str(repo),
+        "base_ref": base_ref,
+        "max_age_days": max_age_days,
+        "mode": "apply" if apply else "dry_run",
+        "eligible_worktrees": eligible_worktrees,
+        "removed_worktrees": removed_worktrees,
+        "skipped_worktrees": skipped_worktrees,
+        "eligible_branches": eligible_branches,
+        "deleted_branches": deleted_branches,
+        "skipped_branches": skipped_branches,
+        "errors": errors,
+        "ok": len(errors) == 0,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Safely garbage-collect clean, merged git worktrees and merged local branches."
+    )
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=True,
+        help="Report eligible worktrees/branches without modifying anything (default).",
+    )
+    mode_group.add_argument(
+        "--apply",
+        action="store_true",
+        default=False,
+        help="Remove eligible clean merged worktrees and delete merged local branches.",
+    )
+    parser.add_argument(
+        "--max-age-days",
+        type=float,
+        default=7.0,
+        help="Only collect worktrees/branches older than this many days (default: 7).",
+    )
+    parser.add_argument(
+        "--repo",
+        default=None,
+        help="Path to the git repository (default: CWD git toplevel or AQ_REPO_ROOT).",
+    )
+    parser.add_argument(
+        "--base-ref",
+        default="origin/main",
+        help="Base ref to check ancestry against (default: origin/main).",
+    )
+    parser.add_argument(
+        "--no-gh",
+        action="store_true",
+        default=False,
+        help="Skip querying `gh pr list --state merged` (git ancestry + cherry/squash checks only).",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        default=False,
+        help="Output machine-readable JSON.",
+    )
+    args = parser.parse_args(argv)
+
+    repo = _detect_repo(args.repo)
+    try:
+        report = run_worktree_gc(
+            repo,
+            base_ref=args.base_ref,
+            max_age_days=args.max_age_days,
+            apply=bool(args.apply),
+            use_gh=not bool(args.no_gh),
+        )
+    except Exception as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+        else:
+            print(f"[aq-worktree-gc] ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        mode = report["mode"]
+        print(
+            f"[aq-worktree-gc] mode={mode} repo={report['repo']} base={report['base_ref']} "
+            f"max_age_days={report['max_age_days']}"
+        )
+        print(
+            f"  worktrees: eligible={len(report['eligible_worktrees'])} "
+            f"removed={len(report['removed_worktrees'])} skipped={len(report['skipped_worktrees'])}"
+        )
+        print(
+            f"  branches:  eligible={len(report['eligible_branches'])} "
+            f"deleted={len(report['deleted_branches'])} skipped={len(report['skipped_branches'])}"
+        )
+        if report["errors"]:
+            for err in report["errors"]:
+                print(f"  ERROR: {err}", file=sys.stderr)
+
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

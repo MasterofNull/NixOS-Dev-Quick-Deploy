@@ -26,10 +26,11 @@ import tempfile
 import time
 from contextlib import closing
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from random import SystemRandom
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Union
+from collections.abc import Callable
 import urllib.request
 
 logger = logging.getLogger("aq-oncalld")
@@ -83,9 +84,9 @@ class OnCallIncident:
     incident_class: str  # "CRASH" | "HEALTH_CHECK_FAILURE" | "RESOURCE_EXHAUSTION" | etc.
     confidence: float
     correlation_key: str
-    reproduction_cmd: Optional[str]
+    reproduction_cmd: str | None
     status: str  # "INTAKE" | "CORRELATE" | "ADMITTED" | "CLAIMED" | "RESOLVED" | "REJECTED"
-    raw_details: Dict[str, Any]
+    raw_details: dict[str, Any]
     created_at: str
     updated_at: str
 
@@ -101,13 +102,13 @@ class RemediationClaim:
     state: str  # "ISOLATING" | "REPRODUCING" | "DIAGNOSING" | "FIXING" | "VALIDATING" | "REVIEWING" | "AWAITING_REVIEW" | "PENDING_PR" | "PR_STAGED" | "AWAIT_OPERATOR" | "ACTIVATED" | "FAILED"
     # AWAITING_REVIEW: candidate bound, no reviewer verdict recorded yet.
     # PENDING_PR: real reviewer PASS recorded, no PR opened yet (PR_STAGED needs a real PR).
-    candidate_sha256: Optional[str] = None
-    git_tree_hash: Optional[str] = None
-    test_proofs_hash: Optional[str] = None
-    reviewer_lane: Optional[str] = None
-    reviewer_verdict: Optional[str] = None  # None until a real reviewer records one: "PASS" | "CONCERNS" | "REJECTED"
-    review_explanation: Optional[str] = None
-    pr_branch: Optional[str] = None
+    candidate_sha256: str | None = None
+    git_tree_hash: str | None = None
+    test_proofs_hash: str | None = None
+    reviewer_lane: str | None = None
+    reviewer_verdict: str | None = None  # None until a real reviewer records one: "PASS" | "CONCERNS" | "REJECTED"
+    review_explanation: str | None = None
+    pr_branch: str | None = None
     created_at: str = ""
     updated_at: str = ""
 
@@ -126,10 +127,10 @@ _SECRET_PATTERN = re.compile(
 )
 
 
-def scrub_credentials(env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+def scrub_credentials(env: dict[str, str] | None = None) -> dict[str, str]:
     """Scrub ambient secrets (tokens, API keys, SOPS, SSH auth) from sub-process environment."""
     base_env = env if env is not None else dict(os.environ)
-    scrubbed: Dict[str, str] = {}
+    scrubbed: dict[str, str] = {}
 
     for k, v in base_env.items():
         if k in _SAFE_ENV_VARS:
@@ -148,7 +149,7 @@ def scrub_credentials(env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     return scrubbed
 
 
-def verify_worktree_containment(worktree_path: str, repo_root: Optional[Path] = None) -> bool:
+def verify_worktree_containment(worktree_path: str, repo_root: Path | None = None) -> bool:
     """Verify that the worktree resides strictly inside designated isolation directory and is not main."""
     root = (repo_root or _DEFAULT_REPO_ROOT).resolve()
     wt = Path(worktree_path).resolve()
@@ -173,7 +174,7 @@ def verify_worktree_containment(worktree_path: str, repo_root: Optional[Path] = 
         return False
 
 
-def compute_candidate_sha256(git_tree_hash: str, test_proofs: str) -> Tuple[str, str, str]:
+def compute_candidate_sha256(git_tree_hash: str, test_proofs: str) -> tuple[str, str, str]:
     """Compute candidate SHA binding: candidate_sha256 = hash(tree_hash + proofs_hash).
 
     Returns (git_tree_hash, test_proofs_hash, candidate_sha256).
@@ -204,7 +205,7 @@ class OnCallStorage:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self._fallback_memory = False
-        self._mem_conn: Optional[sqlite3.Connection] = None
+        self._mem_conn: sqlite3.Connection | None = None
         try:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
             for delay in (0.2, 0.5, 1.0, None):
@@ -332,7 +333,7 @@ class OnCallStorage:
                 inc.created_at, inc.updated_at
             ))
 
-    def get_incident(self, incident_id: str) -> Optional[OnCallIncident]:
+    def get_incident(self, incident_id: str) -> OnCallIncident | None:
         with self._get_connection() as conn:
             row = conn.execute(
                 "SELECT * FROM oncall_incidents WHERE incident_id = ?",
@@ -355,7 +356,7 @@ class OnCallStorage:
                 updated_at=row["updated_at"]
             )
 
-    def find_active_by_correlation(self, correlation_key: str) -> Optional[OnCallIncident]:
+    def find_active_by_correlation(self, correlation_key: str) -> OnCallIncident | None:
         with self._get_connection() as conn:
             row = conn.execute("""
                 SELECT * FROM oncall_incidents
@@ -402,7 +403,7 @@ class OnCallStorage:
             ).fetchone()
             return int(row["current_epoch"]) if row else 0
 
-    def save_claim(self, claim: RemediationClaim, expected_epoch: Optional[int] = None) -> None:
+    def save_claim(self, claim: RemediationClaim, expected_epoch: int | None = None) -> None:
         """Save claim, enforcing monotonic epoch fencing to reject stale workers."""
         with self._get_connection() as conn:
             curr_epoch_row = conn.execute(
@@ -453,7 +454,7 @@ class OnCallStorage:
                     f"Incident {claim.incident_id} already has an active implementer claim"
                 ) from err
 
-    def get_active_claim_for_incident(self, incident_id: str) -> Optional[str]:
+    def get_active_claim_for_incident(self, incident_id: str) -> str | None:
         with self._get_connection() as conn:
             row = conn.execute(
                 "SELECT claim_id FROM oncall_claims WHERE incident_id = ? "
@@ -468,10 +469,10 @@ class OnCallStorage:
             conn.execute(
                 "UPDATE oncall_claims SET state = 'FAILED', updated_at = ? "
                 "WHERE incident_id = ? AND state NOT IN ('ACTIVATED', 'FAILED')",
-                (datetime.now(timezone.utc).isoformat(), incident_id),
+                (datetime.now(UTC).isoformat(), incident_id),
             )
 
-    def get_claim(self, claim_id: str) -> Optional[RemediationClaim]:
+    def get_claim(self, claim_id: str) -> RemediationClaim | None:
         with self._get_connection() as conn:
             row = conn.execute(
                 "SELECT * FROM oncall_claims WHERE claim_id = ?",
@@ -498,7 +499,7 @@ class OnCallStorage:
                 updated_at=row["updated_at"]
             )
 
-    def list_active_claims(self) -> List[RemediationClaim]:
+    def list_active_claims(self) -> list[RemediationClaim]:
         with self._get_connection() as conn:
             rows = conn.execute("""
                 SELECT * FROM oncall_claims
@@ -526,7 +527,7 @@ class OnCallStorage:
                 ) for r in rows
             ]
 
-    def count_summary(self) -> Dict[str, int]:
+    def count_summary(self) -> dict[str, int]:
         with self._get_connection() as conn:
             inc_total = conn.execute("SELECT COUNT(*) FROM oncall_incidents").fetchone()[0]
             inc_resolved = conn.execute("SELECT COUNT(*) FROM oncall_incidents WHERE status = 'RESOLVED'").fetchone()[0]
@@ -553,14 +554,14 @@ class OnCallDaemonEngine:
 
     def __init__(
         self,
-        repo_root: Optional[Path] = None,
-        state_dir: Optional[Path] = None,
+        repo_root: Path | None = None,
+        state_dir: Path | None = None,
         confidence_threshold: float = 0.70,
-        repairs_enabled: Optional[bool] = None,
-        clone_dir: Optional[Path] = None,
-        source_repo: Optional[Path] = None,
-        dedup_ttl_seconds: Optional[float] = None,
-        health_probe: Optional[Callable[[OnCallIncident], bool]] = None,
+        repairs_enabled: bool | None = None,
+        clone_dir: Path | None = None,
+        source_repo: Path | None = None,
+        dedup_ttl_seconds: float | None = None,
+        health_probe: Callable[[OnCallIncident], bool] | None = None,
     ) -> None:
         self.repo_root = (repo_root or _DEFAULT_REPO_ROOT).resolve()
         # Repairs are opt-in: without it the daemon only records incidents (monitoring).
@@ -589,13 +590,13 @@ class OnCallDaemonEngine:
             return 1800.0
 
     @staticmethod
-    def _parse_iso_utc(ts: str) -> Optional[datetime]:
+    def _parse_iso_utc(ts: str) -> datetime | None:
         if not ts:
             return None
         try:
             dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
+                dt = dt.replace(tzinfo=UTC)
             return dt
         except (ValueError, TypeError):
             return None
@@ -613,7 +614,7 @@ class OnCallDaemonEngine:
         health_url = raw.get("health_url")
         if isinstance(health_url, str) and health_url.startswith(("http://127.0.0.1", "http://localhost")):
             try:
-                with urllib.request.urlopen(health_url, timeout=2) as resp:
+                with urllib.request.urlopen(health_url, timeout=2) as resp:  # noqa: S310
                     if resp.status < 400:
                         return True
             except Exception:
@@ -626,7 +627,7 @@ class OnCallDaemonEngine:
                 try:
                     res = subprocess.run(
                         ["systemctl", "is-active", unit],
-                        capture_output=True, text=True, timeout=2,
+                        capture_output=True, text=True, timeout=2, check=False,
                     )
                     if res.returncode == 0 and res.stdout.strip() == "active":
                         return True
@@ -637,10 +638,10 @@ class OnCallDaemonEngine:
     def _check_dedup_expiry(
         self,
         existing: OnCallIncident,
-        now: Optional[datetime] = None,
-    ) -> Tuple[bool, str]:
+        now: datetime | None = None,
+    ) -> tuple[bool, str]:
         """Return (expired, reason) if an active dedup incident exceeded TTL or recovered."""
-        now_dt = now or datetime.now(timezone.utc)
+        now_dt = now or datetime.now(UTC)
         created_dt = self._parse_iso_utc(existing.created_at) or self._parse_iso_utc(existing.updated_at)
         age_s = (now_dt - created_dt).total_seconds() if created_dt else 0.0
         ttl = self._get_dedup_ttl_seconds()
@@ -652,8 +653,8 @@ class OnCallDaemonEngine:
 
     def admit_incident(
         self,
-        triage_record: Union[Any, Dict[str, Any]]
-    ) -> Optional[OnCallIncident]:
+        triage_record: Union[Any, dict[str, Any]]
+    ) -> OnCallIncident | None:
         """Evaluate triage record and admit if actionable, confident, and not deduplicated."""
         if hasattr(triage_record, "incident_id"):
             raw = {
@@ -712,7 +713,7 @@ class OnCallDaemonEngine:
                 logger.info("Deduplicated: incident %s already active for key %s", existing.incident_id, correlation_key)
                 return None
 
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(UTC).isoformat()
         incident_id = raw.get("incident_id") or f"oncall-inc-{hashlib.sha256(now_iso.encode()).hexdigest()[:12]}"
         if existing and incident_id == existing.incident_id:
             incident_id = f"{incident_id}-{hashlib.sha256(now_iso.encode()).hexdigest()[:6]}"
@@ -764,7 +765,7 @@ class OnCallDaemonEngine:
             self.storage.supersede_active_claims(incident_id)
 
         epoch = self.storage.allocate_epoch(incident_id)
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(UTC).isoformat()
         claim_id = f"claim-{incident_id}-{epoch}"
 
         # Setup isolated worktree path
@@ -805,7 +806,7 @@ class OnCallDaemonEngine:
         inc = self.storage.get_incident(incident_id)
         if not inc:
             raise ValueError(f"Incident {incident_id} not found")
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(UTC).isoformat()
         inc.status = status
         inc.updated_at = now_iso
         inc.raw_details.setdefault("operator_actions", []).append(
@@ -815,7 +816,7 @@ class OnCallDaemonEngine:
     def _fail_claim(self, claim: RemediationClaim, reason: str) -> None:
         claim.state = "FAILED"
         claim.review_explanation = reason[:500]
-        claim.updated_at = datetime.now(timezone.utc).isoformat()
+        claim.updated_at = datetime.now(UTC).isoformat()
         try:
             self.storage.save_claim(claim, expected_epoch=claim.epoch)
         except EpochFencingError:
@@ -898,15 +899,15 @@ class OnCallDaemonEngine:
             raise WorktreeIsolationError(f"Worktree creation failed for {claim.claim_id}: {detail}") from err
 
         claim.state = "REPRODUCING"
-        claim.updated_at = datetime.now(timezone.utc).isoformat()
+        claim.updated_at = datetime.now(UTC).isoformat()
         self.storage.save_claim(claim, expected_epoch=claim.epoch)
         return wt_dir
 
     def reproduce_incident(
         self,
         claim: RemediationClaim,
-        custom_cmd: Optional[str] = None
-    ) -> Dict[str, Any]:
+        custom_cmd: str | None = None
+    ) -> dict[str, Any]:
         """Run the reproduction command confined by bubblewrap; refuse (defer) if unavailable."""
         incident = self.storage.get_incident(claim.incident_id)
         cmd = custom_cmd or (incident.reproduction_cmd if incident else None)
@@ -951,7 +952,7 @@ class OnCallDaemonEngine:
         claim_id: str,
         git_tree_hash: str,
         test_proofs: str,
-        reviewer_lane: Optional[str] = None
+        reviewer_lane: str | None = None
     ) -> RemediationClaim:
         """Bind candidate SHA, execute independent review, and stage for operator."""
         claim = self.storage.get_claim(claim_id)
@@ -978,7 +979,7 @@ class OnCallDaemonEngine:
         claim.test_proofs_hash = proofs_hash
         claim.candidate_sha256 = candidate_sha
         claim.state = "REVIEWING"
-        claim.updated_at = datetime.now(timezone.utc).isoformat()
+        claim.updated_at = datetime.now(UTC).isoformat()
         self.storage.save_claim(claim, expected_epoch=claim.epoch)
 
         claim.reviewer_lane = selected_reviewer
@@ -989,7 +990,7 @@ class OnCallDaemonEngine:
         else:
             claim.state = "AWAITING_REVIEW"
             claim.review_explanation = f"awaiting independent review by {selected_reviewer}"
-        claim.updated_at = datetime.now(timezone.utc).isoformat()
+        claim.updated_at = datetime.now(UTC).isoformat()
         self.storage.save_claim(claim, expected_epoch=claim.epoch)
         return claim
 
@@ -1024,7 +1025,7 @@ class OnCallDaemonEngine:
         claim.reviewer_verdict = verdict
         claim.review_explanation = explanation
         claim.state = "PENDING_PR" if verdict == "PASS" else "FAILED"
-        claim.updated_at = datetime.now(timezone.utc).isoformat()
+        claim.updated_at = datetime.now(UTC).isoformat()
         self.storage.save_claim(claim, expected_epoch=claim.epoch)
         if claim.state == "FAILED":
             self._release_incident(claim.incident_id, action="review_rejected", note=explanation[:200])
@@ -1037,7 +1038,7 @@ class OnCallDaemonEngine:
         return self.state_dir / "heartbeat.json"
 
     def write_heartbeat(self, loop_count: int = 0) -> None:
-        payload = {"ts": datetime.now(timezone.utc).isoformat(), "pid": os.getpid(),
+        payload = {"ts": datetime.now(UTC).isoformat(), "pid": os.getpid(),
                    "loop_count": loop_count}
         self.state_dir.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=str(self.state_dir), prefix=".hb-")
@@ -1045,13 +1046,13 @@ class OnCallDaemonEngine:
             json.dump(payload, fh)
         os.replace(tmp, self.heartbeat_path)
 
-    def read_heartbeat(self) -> Dict[str, Any]:
+    def read_heartbeat(self) -> dict[str, Any]:
         """Return {"state": alive|stale|unknown, "last_heartbeat", "age_s"} from the daemon's file."""
         stale_after = float(os.getenv("AQ_ONCALL_HEARTBEAT_STALE_S", "120"))
         try:
             data = json.loads(self.heartbeat_path.read_text(encoding="utf-8"))
             ts = datetime.fromisoformat(data["ts"])
-            age = (datetime.now(timezone.utc) - ts).total_seconds()
+            age = (datetime.now(UTC) - ts).total_seconds()
         except (OSError, ValueError, KeyError, TypeError):
             return {"state": "unknown", "last_heartbeat": None, "age_s": None}
         return {"state": "alive" if age <= stale_after else "stale",
@@ -1059,9 +1060,9 @@ class OnCallDaemonEngine:
 
     def run_daemon(
         self,
-        triage_engine: Optional[Any] = None,
+        triage_engine: Any | None = None,
         interval: float = 30.0,
-        max_iterations: Optional[int] = None,
+        max_iterations: int | None = None,
         limit: int = 10,
     ) -> int:
         """Long-running loop: heartbeat, then one intake pass, every `interval` seconds."""
@@ -1069,6 +1070,11 @@ class OnCallDaemonEngine:
         while max_iterations is None or n < max_iterations:
             n += 1
             self.write_heartbeat(loop_count=n)
+            if n == 1 or n % 60 == 0:
+                try:
+                    self.enforce_retention()
+                except Exception:
+                    logger.exception("oncalld retention pass failed")
             try:
                 self.publish_status_snapshot()
             except Exception:
@@ -1080,6 +1086,48 @@ class OnCallDaemonEngine:
             if max_iterations is None or n < max_iterations:
                 time.sleep(interval)
         return n
+
+    def enforce_retention(
+        self,
+        *,
+        max_age_days: float | None = None,
+        max_state_mib: float | None = None,
+        now_ts: float | None = None,
+    ) -> dict[str, Any]:
+        """Enforce bounded disk/DB retention on state_dir and inactive worktrees."""
+        days = float(
+            max_age_days
+            if max_age_days is not None
+            else os.getenv("AQ_ONCALL_RETENTION_DAYS", "14")
+        )
+        cap_mib = float(
+            max_state_mib
+            if max_state_mib is not None
+            else os.getenv("AQ_ONCALL_MAX_STATE_MIB", "50")
+        )
+        active_paths = {
+            str(Path(c.worktree_path).resolve())
+            for c in self.storage.list_active_claims()
+            if c.worktree_path
+        }
+        delegation_env = os.environ.get("AQ_DELEGATION_DIR")
+        wt_root = (
+            Path(delegation_env).resolve() / "worktrees"
+            if delegation_env
+            else self.state_dir / "worktrees"
+        )
+        clone_env = os.environ.get("AQ_ONCALL_CLONE_DIR")
+        clone_dir = Path(clone_env).resolve() if clone_env else None
+        return enforce_oncalld_retention(
+            state_dir=self.state_dir,
+            worktrees_dir=wt_root,
+            clone_dir=clone_dir,
+            active_worktree_paths=active_paths,
+            db_path=None if self.storage._fallback_memory else self.storage.db_path,
+            max_age_days=days,
+            max_state_mib=cap_mib,
+            now_ts=now_ts,
+        )
 
     def publish_status_snapshot(self) -> None:
         """Atomically publish a dashboard-readable health projection when configured."""
@@ -1096,7 +1144,7 @@ class OnCallDaemonEngine:
             Path(tmp).unlink(missing_ok=True)
             raise
 
-    def health_summary(self) -> Dict[str, Any]:
+    def health_summary(self) -> dict[str, Any]:
         """Return engine health metrics and active remediation counts."""
         counts = self.storage.count_summary()
         active = self.storage.list_active_claims()
@@ -1129,11 +1177,11 @@ class OnCallDaemonEngine:
 
     def run_once(
         self,
-        triage_engine: Optional[Any] = None,
+        triage_engine: Any | None = None,
         limit: int = 10
-    ) -> List[RemediationClaim]:
+    ) -> list[RemediationClaim]:
         """Execute a single scan-and-remediate cycle."""
-        processed_claims: List[RemediationClaim] = []
+        processed_claims: list[RemediationClaim] = []
         if triage_engine is not None and hasattr(triage_engine, "ingest_live_journal"):
             records = triage_engine.ingest_live_journal(limit=limit)
             for rec in records:
@@ -1156,10 +1204,175 @@ class OnCallDaemonEngine:
         return processed_claims
 
 
+def _dir_size_bytes(path: Path) -> int:
+    total = 0
+    if not path.exists():
+        return 0
+    if path.is_file():
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+    for root, _dirs, files in os.walk(path):
+        for fname in files:
+            try:
+                total += (Path(root) / fname).stat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def _remove_worktree_dir(wt_dir: Path, clone_dir: Path | None = None) -> bool:
+    if clone_dir and (clone_dir / ".git").exists():
+        subprocess.run(
+            ["git", "-C", str(clone_dir), "worktree", "remove", "--force", str(wt_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    if wt_dir.exists():
+        shutil.rmtree(wt_dir, ignore_errors=True)
+    return not wt_dir.exists()
+
+
+def enforce_oncalld_retention(
+    state_dir: Path,
+    *,
+    worktrees_dir: Path | None = None,
+    clone_dir: Path | None = None,
+    active_worktree_paths: set[str] | None = None,
+    db_path: Path | None = None,
+    max_age_days: float = 14.0,
+    max_state_mib: float = 50.0,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Bound /var/lib/aq-oncalld disk growth via age + MiB cap + zstd archival + SQLite pruning."""
+    now = float(now_ts) if now_ts is not None else time.time()
+    cutoff_ts = now - max(0.0, float(max_age_days)) * 86400.0
+    cutoff_iso = datetime.fromtimestamp(cutoff_ts, tz=UTC).isoformat()
+    cap_bytes = int(max(1.0, float(max_state_mib)) * 1024 * 1024)
+    active_set = {str(Path(p).resolve()) for p in (active_worktree_paths or set())}
+
+    wt_root = worktrees_dir if worktrees_dir is not None else (state_dir / "worktrees")
+    archive_dir = state_dir / "archive"
+
+    removed_worktrees: list[str] = []
+    archived_journals: list[dict[str, str]] = []
+    pruned_archives: list[str] = []
+    pruned_db_rows = {"claims": 0, "incidents": 0}
+
+    # 1. Archive old *.jsonl files in state_dir and state_dir/triage via verified zstd helper.
+    try:
+        from durable_step_journal import archive_old_journals_zstd
+    except ImportError:
+        archive_old_journals_zstd = None  # type: ignore[assignment]
+
+    if archive_old_journals_zstd is not None:
+        for scan_dir in (state_dir, state_dir / "triage"):
+            if scan_dir.is_dir() and any(scan_dir.glob("*.jsonl")):
+                try:
+                    res = archive_old_journals_zstd(
+                        journal_dir=scan_dir,
+                        archive_dir=archive_dir,
+                        max_age_days=max_age_days,
+                        now_ts=now,
+                    )
+                    archived_journals.extend(res.get("archived", []))
+                except RuntimeError as err:
+                    logger.warning("oncalld zstd journal archival skipped for %s: %s", scan_dir, err)
+
+    # 2. Prune inactive worktrees older than max_age_days.
+    remaining_inactive_wts: list[tuple[float, Path]] = []
+    if wt_root.is_dir():
+        for child in sorted(wt_root.iterdir()):
+            if not child.is_dir():
+                continue
+            resolved = str(child.resolve())
+            if resolved in active_set:
+                continue
+            try:
+                mtime = child.stat().st_mtime
+            except OSError:
+                continue
+            if mtime < cutoff_ts:
+                if _remove_worktree_dir(child, clone_dir):
+                    removed_worktrees.append(resolved)
+            else:
+                remaining_inactive_wts.append((mtime, child))
+
+    # 3. Enforce max_state_mib soft cap across mutable state (worktrees + archive).
+    def _mutable_bytes() -> int:
+        return _dir_size_bytes(wt_root) + _dir_size_bytes(archive_dir)
+
+    if _mutable_bytes() > cap_bytes:
+        # First evict oldest inactive worktrees.
+        for _mtime, wt_child in sorted(remaining_inactive_wts, key=lambda item: item[0]):
+            if _mutable_bytes() <= cap_bytes:
+                break
+            if _remove_worktree_dir(wt_child, clone_dir):
+                removed_worktrees.append(str(wt_child.resolve()))
+
+        # Then evict oldest .zst archive pairs if still over cap.
+        if archive_dir.is_dir() and _mutable_bytes() > cap_bytes:
+            zst_files = sorted(
+                archive_dir.glob("*.zst"),
+                key=lambda p: p.stat().st_mtime if p.exists() else 0.0,
+            )
+            for zst_path in zst_files:
+                if _mutable_bytes() <= cap_bytes:
+                    break
+                sha_path = Path(f"{zst_path}.sha256")
+                try:
+                    zst_path.unlink(missing_ok=True)
+                    sha_path.unlink(missing_ok=True)
+                    pruned_archives.append(zst_path.name)
+                except OSError:
+                    continue
+
+    if clone_dir and (clone_dir / ".git").exists() and removed_worktrees:
+        subprocess.run(
+            ["git", "-C", str(clone_dir), "worktree", "prune"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    # 4. Prune old terminal SQLite rows and truncate WAL.
+    target_db = db_path if db_path is not None else (state_dir / "oncall.db")
+    if target_db.is_file():
+        try:
+            with closing(sqlite3.connect(str(target_db), timeout=10.0)) as conn:
+                cur = conn.execute(
+                    "DELETE FROM oncall_claims WHERE state IN ('ACTIVATED', 'FAILED') AND updated_at < ?",
+                    (cutoff_iso,),
+                )
+                pruned_db_rows["claims"] = max(0, cur.rowcount)
+                cur = conn.execute(
+                    "DELETE FROM oncall_incidents WHERE status IN ('RESOLVED', 'REJECTED') AND updated_at < ? "
+                    "AND incident_id NOT IN (SELECT incident_id FROM oncall_claims)",
+                    (cutoff_iso,),
+                )
+                pruned_db_rows["incidents"] = max(0, cur.rowcount)
+                conn.commit()
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error as err:
+            logger.warning("oncalld sqlite retention failed: %s", err)
+
+    return {
+        "max_age_days": max_age_days,
+        "max_state_mib": max_state_mib,
+        "removed_worktrees": removed_worktrees,
+        "archived_journals": archived_journals,
+        "pruned_archives": pruned_archives,
+        "pruned_db_rows": pruned_db_rows,
+        "mutable_bytes_after": _mutable_bytes(),
+    }
+
+
 def health_summary(
-    state_dir: Optional[Path] = None,
-    repo_root: Optional[Path] = None
-) -> Dict[str, Any]:
+    state_dir: Path | None = None,
+    repo_root: Path | None = None
+) -> dict[str, Any]:
     """Module-level health summary accessor for dashboard and aq-qa."""
     status_file = os.getenv("AQ_ONCALL_STATUS_FILE")
     if status_file and state_dir is None:

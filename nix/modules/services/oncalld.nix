@@ -61,6 +61,18 @@ in {
       default = 60;
       description = "Interval in seconds between oncalld autonomous incident scanning passes.";
     };
+
+    retentionDays = mkOption {
+      type = types.int;
+      default = 14;
+      description = "Maximum age in days for resolved/failed oncalld records, inactive worktrees, and archived journals.";
+    };
+
+    maxStateMiB = mkOption {
+      type = types.int;
+      default = 50;
+      description = "Soft size cap in MiB for mutable oncalld state (worktrees, archives, logs) outside the daemon git clone.";
+    };
   };
 
   config = mkIf cfg.enable {
@@ -78,8 +90,9 @@ in {
 
     systemd.tmpfiles.rules = [
       "d '${cfg.stateDir}' 0750 hyperd users - -"
+      "d '${cfg.stateDir}/archive' 0750 hyperd users ${toString cfg.retentionDays}d -"
       "d '${cfg.stateDir}/triage' 0750 hyperd users - -"
-      "d '${cfg.worktreesDir}' 0750 hyperd users - -"
+      "d '${cfg.worktreesDir}' 0750 hyperd users ${toString cfg.retentionDays}d -"
       "d '${cfg.cloneDir}' 0750 hyperd users - -"
     ];
 
@@ -123,9 +136,8 @@ in {
       after = ["network.target"];
       wantedBy = ["multi-user.target"];
 
-      # git: clone + worktree creation; bubblewrap + bash: confined reproduction. Without git here
-      # every claim failed with ENOENT 'git' (unit PATH is not the login PATH).
-      path = [pkgs.git pkgs.bubblewrap pkgs.bash];
+      # git: clone + worktree creation; bubblewrap + bash: confined reproduction; zstd: bounded archive rotation.
+      path = [pkgs.git pkgs.bubblewrap pkgs.bash pkgs.zstd];
       environment = {
         AQ_DELEGATION_DIR = dirOf cfg.worktreesDir;
         AQ_ONCALL_CLONE_DIR = cfg.cloneDir;
@@ -138,6 +150,8 @@ in {
         # The repo is read-only to this unit, so the engine's in-repo default cannot hold its cursor.
         AQ_TRIAGE_STATE_DIR = "${cfg.stateDir}/triage";
         AQ_TRIAGE_STATUS_FILE = cfg.triageStatusFile;
+        AQ_ONCALL_RETENTION_DAYS = toString cfg.retentionDays;
+        AQ_ONCALL_MAX_STATE_MIB = toString cfg.maxStateMiB;
       };
 
       serviceConfig = {
