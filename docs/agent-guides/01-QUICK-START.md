@@ -1,5 +1,7 @@
 # Agent Quick Start
 
+Platform context: AQ-OS is one `ai-dev` flake profile (NixOS 26.11, COSMIC, gaming/perf, local AI stack). Themes are seeded once at install and are never overwritten by rebuilds. Models are downloaded after install from the AI Command Center (<http://127.0.0.1:8889>, **Models**), not at deploy time. Human install guide: [docs/INSTALL.md](../INSTALL.md); end-to-end check: `aq-live-oracle`.
+
 ## Step 0 — Onboard with the AI Harness (Run First)
 
 ```bash

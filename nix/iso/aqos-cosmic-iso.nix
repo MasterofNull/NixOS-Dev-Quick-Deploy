@@ -1,21 +1,39 @@
 {
   modulesPath,
   pkgs,
+  lib,
+  # Flake source snapshot, passed via specialArgs from flake.nix; null = no embedded repo.
+  aqosRepoSrc ? null,
   ...
 }: let
+  excludedTop = [".git" ".agents" ".agent" ".reports" "result" ".direnv" ".venv" "node_modules" ".understand-anything" ".mypy_cache" ".ruff_cache" ".pytest_cache"];
+  aqosRepoSnapshot = lib.cleanSourceWith {
+    src = aqosRepoSrc;
+    name = "aqos-repo-snapshot";
+    filter = path: _type: let
+      rel = lib.removePrefix (toString aqosRepoSrc + "/") (toString path);
+    in
+      !(builtins.elem (builtins.head (lib.splitString "/" rel)) excludedTop)
+      && !(lib.hasSuffix "__pycache__" rel);
+  };
+
   aqosInstallFlake = pkgs.writeShellApplication {
     name = "aqos-install-flake";
-    runtimeInputs = with pkgs; [git jq curl sops age nix coreutils gnused gnutar gawk util-linux mkpasswd nixos-install-tools];
+    runtimeInputs = with pkgs; [git jq curl sops age nix coreutils gnused gnutar gawk util-linux mkpasswd nixos-install-tools disko cryptsetup btrfs-progs parted];
     text = ''
       set -euo pipefail
 
       usage() {
         cat <<'USAGE'
-      Usage: aqos-install-flake [--profile P] [--host H] [--user U] [PROFILE [HOST [USER]]]
+      Usage: aqos-install-flake [--profile P] [--host H] [--user U] [--disk DEV] [--no-luks] [PROFILE [HOST [USER]]]
+        Guided install: partitions DEV with disko (GPT, ESP + LUKS2 + Btrfs zstd
+        subvolumes @root @home @nix), then nixos-install from the flake.
+        --no-luks skips encryption (throwaway VMs only).
         Missing values are prompted for on a TTY. Non-interactive: use flags,
-        positional args, or PROFILE / HOST / USER_NAME env vars.
+        positional args, or PROFILE / HOST / USER_NAME / AQOS_DISK env vars.
         Password: prompted (hidden) on a TTY, else AQOS_PASSWORD_FILE=<file>.
-        Env: AQOS_REPO_URL AQOS_REPO_BRANCH AQOS_OFFLINE_REPO AQOS_TARGET_ROOT
+        LUKS passphrase: prompted (hidden), else AQOS_LUKS_PASSPHRASE_FILE=<file>.
+        Env: AQOS_REPO_URL AQOS_REPO_BRANCH AQOS_OFFLINE_REPO (default /etc/aqos-repo) AQOS_TARGET_ROOT
              AQOS_DRY_RUN=1 (scaffold + validate in a temp root, no install)
              AQOS_SKIP_EVAL=1 (dry run: skip flake evaluation)
       USAGE
@@ -25,12 +43,17 @@
       HOST="''${HOST:-}"
       USER_NAME="''${USER_NAME:-}"
       PASSWORD_FILE="''${AQOS_PASSWORD_FILE:-}"
+      DISK="''${AQOS_DISK:-}"
+      LUKS=1
+      LUKS_PASS_FILE="''${AQOS_LUKS_PASSPHRASE_FILE:-}"
       pos=()
       while [[ $# -gt 0 ]]; do
         case "$1" in
           --profile) PROFILE="''${2:?--profile needs a value}"; shift 2 ;;
           --host) HOST="''${2:?--host needs a value}"; shift 2 ;;
           --user) USER_NAME="''${2:?--user needs a value}"; shift 2 ;;
+          --disk) DISK="''${2:?--disk needs a value}"; shift 2 ;;
+          --no-luks) LUKS=0; shift ;;
           -h|--help) usage; exit 0 ;;
           --) shift; pos+=("$@"); break ;;
           -*) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -95,9 +118,46 @@
         exit 2
       fi
 
+      # Disk selection (interactive lsblk menu, flag/env otherwise).
+      if [[ -z "$DISK" && $INTERACTIVE -eq 1 && "$DRY_RUN" != "1" ]]; then
+        lsblk -dpno NAME,SIZE,MODEL,TRAN -e 7,11
+        ask DISK "Target disk to ERASE (e.g. /dev/nvme0n1)"
+      fi
+      if [[ -z "$DISK" && "$DRY_RUN" == "1" ]]; then DISK=/dev/vda; fi
+      if [[ -z "$DISK" ]]; then
+        echo "A target disk is required (--disk, AQOS_DISK, or a TTY)." >&2
+        exit 2
+      fi
+      if [[ ! "$DISK" =~ ^/dev/[A-Za-z0-9/_.-]+$ ]]; then
+        echo "Invalid disk path: $DISK" >&2
+        exit 2
+      fi
+      if [[ "$DRY_RUN" != "1" && ! -b "$DISK" ]]; then
+        echo "Not a block device: $DISK" >&2
+        exit 2
+      fi
+
+      # LUKS passphrase: hidden prompt or file; never argv, logs, or the Nix store.
+      LUKS_PASS=""
+      if [[ $LUKS -eq 1 && "$DRY_RUN" != "1" ]]; then
+        if [[ -n "$LUKS_PASS_FILE" ]]; then
+          IFS= read -r LUKS_PASS < "$LUKS_PASS_FILE" || true
+        elif [[ $INTERACTIVE -eq 1 ]]; then
+          confirm=""
+          read -r -s -p "LUKS disk-encryption passphrase: " LUKS_PASS; echo
+          read -r -s -p "Confirm passphrase: " confirm; echo
+          if [[ "$LUKS_PASS" != "$confirm" ]]; then echo "Passphrases do not match." >&2; exit 2; fi
+          confirm=""
+        fi
+        if [[ -z "$LUKS_PASS" ]]; then
+          echo "A LUKS passphrase is required (TTY prompt or AQOS_LUKS_PASSPHRASE_FILE); pass --no-luks to skip encryption." >&2
+          exit 2
+        fi
+      fi
+
       REPO_URL="''${AQOS_REPO_URL:-https://github.com/MasterofNull/NixOS-Dev-Quick-Deploy.git}"
       REPO_BRANCH="''${AQOS_REPO_BRANCH:-main}"
-      OFFLINE_REPO="''${AQOS_OFFLINE_REPO:-}"
+      OFFLINE_REPO="''${AQOS_OFFLINE_REPO:-/etc/aqos-repo}"
       TARGET_ROOT="''${AQOS_TARGET_ROOT:-}"
       if [[ -z "$TARGET_ROOT" ]]; then
         if [[ "$DRY_RUN" == "1" ]]; then TARGET_ROOT="$(mktemp -d /tmp/aqos-dry-run.XXXXXX)"; else TARGET_ROOT=/mnt; fi
@@ -107,9 +167,51 @@
 
       echo "[aqos-install-flake] Profile=$PROFILE Host=$HOST User=$USER_NAME Target=$TARGET_ROOT DryRun=$DRY_RUN"
 
-      if [[ "$DRY_RUN" != "1" && ! -d "$TARGET_ROOT/etc/nixos" && ! -d "$TARGET_ROOT/boot" ]]; then
-        echo "[aqos-install-flake] Target $TARGET_ROOT is not mounted. Partition and mount your target root at $TARGET_ROOT (or run Calamares first)." >&2
-        exit 1
+      # 0. Partition + mount with disko (opinionated: GPT, ESP, [LUKS2], Btrfs zstd subvolumes).
+      DISKO_NIX="$(mktemp /tmp/aqos-disko.XXXXXX.nix)"
+      {
+        echo '{'
+        echo '  disko.devices.disk.main = {'
+        echo '    type = "disk";'
+        echo "    device = \"$DISK\";"
+        echo '    content = { type = "gpt"; partitions = {'
+        echo '      ESP = { size = "512M"; type = "EF00"; content = { type = "filesystem"; format = "vfat"; mountpoint = "/boot"; mountOptions = [ "umask=0077" ]; }; };'
+        if [[ $LUKS -eq 1 ]]; then
+          echo '      cryptroot = { size = "100%"; content = { type = "luks"; name = "cryptroot"; passwordFile = "/run/aqos-luks.key"; settings = { allowDiscards = true; };'
+          echo '        content = {'
+        else
+          echo '      root = { size = "100%"; content = {'
+        fi
+        echo '          type = "btrfs"; extraArgs = [ "-f" ];'
+        echo '          subvolumes = {'
+        echo '            "@root" = { mountpoint = "/"; mountOptions = [ "compress=zstd" "noatime" ]; };'
+        echo '            "@home" = { mountpoint = "/home"; mountOptions = [ "compress=zstd" "noatime" ]; };'
+        echo '            "@nix" = { mountpoint = "/nix"; mountOptions = [ "compress=zstd" "noatime" ]; };'
+        echo '          };'
+        if [[ $LUKS -eq 1 ]]; then echo '        }; }; };'; else echo '      }; };'; fi
+        echo '    }; };'
+        echo '  };'
+        echo '}'
+      } > "$DISKO_NIX"
+      echo "[aqos-install-flake] Disk plan: disk=$DISK luks=$LUKS fs=btrfs(zstd) subvolumes=@root,@home,@nix"
+      if [[ "$DRY_RUN" == "1" ]]; then
+        echo "[aqos-install-flake] DRY_RUN: would run: disko --mode destroy,format,mount $DISKO_NIX"
+      else
+        echo "[aqos-install-flake] About to ERASE $DISK."
+        if [[ $INTERACTIVE -eq 1 ]]; then
+          ask CONFIRM_ERASE "Type YES to erase $DISK and install"
+          [[ "$CONFIRM_ERASE" == "YES" ]] || { echo "Aborted." >&2; exit 1; }
+        fi
+        if [[ $LUKS -eq 1 ]]; then
+          trap 'if [[ -f /run/aqos-luks.key ]]; then : > /run/aqos-luks.key; rm -f /run/aqos-luks.key; fi; rm -f "$DISKO_NIX"' EXIT
+          (umask 077; printf '%s' "$LUKS_PASS" > /run/aqos-luks.key)
+          LUKS_PASS=""
+        else
+          trap 'rm -f "$DISKO_NIX"' EXIT
+        fi
+        disko --mode destroy,format,mount "$DISKO_NIX"
+        [[ $LUKS -eq 1 ]] && : > /run/aqos-luks.key
+        rm -f /run/aqos-luks.key
       fi
       mkdir -p "$TARGET_ROOT/etc/nixos"
 
@@ -126,7 +228,7 @@
         echo "[aqos-install-flake] Reusing existing repo at $DEST"
       elif [[ -n "$OFFLINE_REPO" && -f "$OFFLINE_REPO/flake.nix" ]]; then
         echo "[aqos-install-flake] Copying offline repo $OFFLINE_REPO"
-        tar -C "$OFFLINE_REPO" --exclude=.git --exclude=.agents --exclude=result -cf - . | tar -C "$DEST" -xf -
+        tar -C "$OFFLINE_REPO" --exclude=.git --exclude=.agents --exclude=result --mode=u+w -cf - . | tar -C "$DEST" -xf -
       else
         rmdir "$DEST" 2>/dev/null || true
         git clone --branch "$REPO_BRANCH" "$REPO_URL" "$DEST"
@@ -163,14 +265,16 @@
         "$SAMPLE/facts.nix.sample" > "$HOST_DIR/facts.nix"
       cp "$HW_SRC" "$HOST_DIR/hardware-configuration.nix"
       cp "$SAMPLE/home.nix.sample" "$HOST_DIR/home.nix"
+      cp "$DISKO_NIX" "$HOST_DIR/disko-install.nix"
       cat > "$HOST_DIR/default.nix" <<NIX
       { lib, ... }:
       {
         imports =
-          [ ./facts.nix ]
+          [ ./facts.nix ../../modules/aqos-first-boot.nix ]
           ++ lib.optionals (builtins.pathExists ./hardware-configuration.nix) [ ./hardware-configuration.nix ];
 
         # Created by aqos-install-flake; the hash lives on the target, not in the Nix store.
+        # disko-install.nix records the install-time layout; filesystems come from hardware-configuration.nix.
         users.users.$USER_NAME.hashedPasswordFile = "/etc/aqos-passwords/$USER_NAME.hash";
       }
       NIX
@@ -195,9 +299,11 @@
     '';
   };
 
+  aqosFirstBoot = pkgs.callPackage ../pkgs/aqos-first-boot.nix {};
+
   aqosDesktopEntry = pkgs.makeDesktopItem {
     name = "aqos-install-flake";
-    desktopName = "Install AQ-OS (Flake)";
+    desktopName = "Install AQ-OS";
     comment = "Install NixOS AQ-OS directly from the declarative flake (COSMIC + AI-Dev)";
     exec = "cosmic-term -e aqos-install-flake";
     icon = "system-software-install";
@@ -231,7 +337,11 @@ in {
     python3
     aqosInstallFlake
     aqosDesktopEntry
+    aqosFirstBoot
+    disko
   ];
+
+  environment.etc."aqos-repo" = lib.mkIf (aqosRepoSrc != null) {source = aqosRepoSnapshot;};
 
   environment.etc."aqos-installer/select-flake-profile" = {
     mode = "0755";
