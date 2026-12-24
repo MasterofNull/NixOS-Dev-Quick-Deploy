@@ -92,3 +92,58 @@ rules:
           except Exception as $E:
               ...
       - pattern: 'return {"error": str($E)}'
+
+  - id: aq-os-python-silent-200-catchall
+    languages: [python]
+    severity: WARNING
+    message: "Bare 'except Exception' in API route or coordinator handler swallows failures with 'pass' or returns '{\"status\": \"ok\"}' without logging or setting degraded/error."
+    metadata:
+      cwe: "CWE-390"
+      owasp: "A09:2021 - Security Logging and Monitoring Failures"
+    paths:
+      include:
+        - "dashboard/backend/api/routes/**"
+        - "ai-stack/mcp-servers/hybrid-coordinator/**"
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  try:
+                      ...
+                  except Exception:
+                      return {"status": "ok", ...}
+              - pattern: |
+                  try:
+                      ...
+                  except Exception as $E:
+                      return {"status": "ok", ...}
+          - pattern-not: |
+              try:
+                  ...
+              except Exception:
+                  return {"status": "ok", ..., "degraded": ..., ...}
+          - pattern-not: |
+              try:
+                  ...
+              except Exception as $E:
+                  return {"status": "ok", ..., "degraded": ..., ...}
+          - pattern-not: |
+              try:
+                  ...
+              except Exception:
+                  return {"status": "ok", ..., "error": ..., ...}
+          - pattern-not: |
+              try:
+                  ...
+              except Exception as $E:
+                  return {"status": "ok", ..., "error": ..., ...}
+      - pattern: |
+          try:
+              ...
+          except Exception:
+              pass
+      - pattern: |
+          try:
+              ...
+          except Exception as $E:
+              pass

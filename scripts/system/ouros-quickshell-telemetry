@@ -31,6 +31,12 @@ DEFAULT_REPO = Path(
 )
 WEATHER_CACHE = Path("/tmp/ouros-weather-waybar.json")
 CPU_STATE_FILE = Path("/tmp/ouros-qs-cpu-prev.json")
+SYSTEM_JOURNAL_CACHE_FILE = (
+    Path(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")))
+    / "ouros"
+    / "sysjnl-cache.json"
+)
+SYSTEM_JOURNAL_CACHE_TTL_S = 30.0
 DEFENSE_STATUS_FILE = Path("/var/lib/aq-active-defense/status.json")
 ATTENTION_MIRROR_FILE = Path("/var/lib/ai-stack/hybrid/telemetry/attention-snapshot.json")
 COSMIC_CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))) / "cosmic"
@@ -1644,17 +1650,21 @@ def _is_benign_journal_notification(source: str, msg: str) -> bool:
     return False
 
 
-def _collect_journal_notifications() -> list[dict[str, Any]]:
-    rc, out = _run(
-        ["journalctl", "--user", "-n", "20", "--priority=warning..emerg", "--output=json"],
-        timeout=0.08,
-    )
-    if rc != 0 or not out:
+def _parse_journal_entries(
+    raw_output: str,
+    *,
+    id_prefix: str = "jnl",
+    default_source: str = "systemd-user",
+    default_priority: str = "4",
+    source_fields: tuple[str, ...] = ("SYSLOG_IDENTIFIER", "_SYSTEMD_USER_UNIT"),
+    filter_benign: bool = False,
+) -> list[dict[str, Any]]:
+    """Parse newline-delimited `journalctl --output=json` lines into HUD notification dicts."""
+    if not raw_output:
         return []
-
     collected: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    for line in out.splitlines():
+    for line in raw_output.splitlines():
         line = line.strip()
         if not line:
             continue
@@ -1675,17 +1685,22 @@ def _collect_journal_notifications() -> list[dict[str, Any]]:
         if not msg:
             continue
 
-        source = str(entry.get("SYSLOG_IDENTIFIER") or entry.get("_SYSTEMD_USER_UNIT") or "systemd-user")[:60]
-        # Skip noisy desktop compositor / portal plumbing and benign NixOS reload warnings so HUD notifications stay signal-only.
-        if _is_benign_journal_notification(source, msg):
+        source = ""
+        for field in source_fields:
+            val = entry.get(field)
+            if val:
+                source = str(val)
+                break
+        source = (source or default_source)[:60]
+        if filter_benign and _is_benign_journal_notification(source, msg):
             continue
         ts = _parse_ts(entry.get("__REALTIME_TIMESTAMP"))
-        severity = _normalize_severity(str(entry.get("PRIORITY") or "4"))
+        severity = _normalize_severity(str(entry.get("PRIORITY") or default_priority))
         cursor = str(entry.get("__CURSOR") or "")
         if cursor:
-            nid = f"jnl:{hashlib.sha1(cursor.encode()).hexdigest()[:12]}"
+            nid = f"{id_prefix}:{hashlib.sha1(cursor.encode()).hexdigest()[:12]}"
         else:
-            nid = f"jnl:{ts}:{hashlib.sha1((source + msg).encode()).hexdigest()[:10]}"
+            nid = f"{id_prefix}:{ts}:{hashlib.sha1((source + msg).encode()).hexdigest()[:10]}"
         if nid in seen_ids:
             continue
         seen_ids.add(nid)
@@ -1707,6 +1722,90 @@ def _collect_journal_notifications() -> list[dict[str, Any]]:
     return collected
 
 
+def _collect_journal_notifications() -> list[dict[str, Any]]:
+    rc, out = _run(
+        ["journalctl", "--user", "-n", "20", "--priority=warning..emerg", "--output=json"],
+        timeout=0.08,
+    )
+    if rc != 0 or not out:
+        return []
+    # Skip noisy desktop compositor / portal plumbing and benign NixOS reload warnings so HUD notifications stay signal-only.
+    return _parse_journal_entries(
+        out,
+        id_prefix="jnl",
+        default_source="systemd-user",
+        default_priority="4",
+        source_fields=("SYSLOG_IDENTIFIER", "_SYSTEMD_USER_UNIT"),
+        filter_benign=True,
+    )
+
+
+def _collect_system_journal_notifications() -> list[dict[str, Any]]:
+    """Bounded fail-open collector for system-level ai-* / llama-cpp / dashboard errors.
+
+    Uses `--since "5 minutes ago"` (measured ~160ms live vs >2s unbounded) plus a
+    30s on-disk cache so normal HUD polls stay <1ms while real service errors surface.
+    """
+    now = time.time()
+    try:
+        if SYSTEM_JOURNAL_CACHE_FILE.is_file():
+            age = now - SYSTEM_JOURNAL_CACHE_FILE.stat().st_mtime
+            if 0.0 <= age < SYSTEM_JOURNAL_CACHE_TTL_S:
+                cached = json.loads(SYSTEM_JOURNAL_CACHE_FILE.read_text(encoding="utf-8"))
+                if isinstance(cached, list):
+                    return cached
+    except Exception:
+        pass
+
+    try:
+        rc, out = _run(
+            [
+                "journalctl",
+                "--since",
+                "5 minutes ago",
+                "-u",
+                "ai-*",
+                "-u",
+                "llama-cpp",
+                "-u",
+                "command-center-dashboard-api",
+                "-p",
+                "err..emerg",
+                "-n",
+                "10",
+                "--output=json",
+            ],
+            timeout=0.35,
+        )
+    except Exception:
+        return []
+    if rc != 0:
+        # Cache empty result briefly on timeout/error so slow cold journal scans don't stall every HUD poll.
+        try:
+            SYSTEM_JOURNAL_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = SYSTEM_JOURNAL_CACHE_FILE.with_suffix(".tmp")
+            tmp.write_text("[]", encoding="utf-8")
+            os.replace(tmp, SYSTEM_JOURNAL_CACHE_FILE)
+        except Exception:
+            pass
+        return []
+    items = _parse_journal_entries(
+        out,
+        id_prefix="sysjnl",
+        default_source="systemd",
+        default_priority="3",
+        source_fields=("_SYSTEMD_UNIT", "SYSLOG_IDENTIFIER"),
+    )
+    try:
+        SYSTEM_JOURNAL_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = SYSTEM_JOURNAL_CACHE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(items), encoding="utf-8")
+        os.replace(tmp, SYSTEM_JOURNAL_CACHE_FILE)
+    except Exception:
+        pass
+    return items
+
+
 def _format_notifications_output(items: list[dict[str, Any]]) -> dict[str, Any]:
     ordered = sorted(items, key=lambda x: int(x.get("ts", 0)), reverse=True)[:NOTIFICATIONS_MAX_ITEMS]
     unread = sum(1 for it in ordered if not it.get("read", False))
@@ -1718,7 +1817,11 @@ def _format_notifications_output(items: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _read_notifications() -> dict[str, Any]:
-    incoming = _collect_attention_notifications() + _collect_journal_notifications()
+    incoming = (
+        _collect_attention_notifications()
+        + _collect_journal_notifications()
+        + _collect_system_journal_notifications()
+    )
     with _notifications_lock():
         state = _load_notifications_state()
         cleared_before = int(state.get("cleared_before_ts", 0) or 0)
