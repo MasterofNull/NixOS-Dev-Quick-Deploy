@@ -39,7 +39,7 @@
       "validation_goal": "Journey J2",
       "deps": ["A1"],
       "detection": {
-        "commit_match": ["A2-TOPIC-DRIFT-NUDGE "],
+        "commit_match": ["A2-TOPIC-DRIFT-NUDGE ", "(?m)\\(#1024\\)$"],
         "tests": ["scripts/testing/test-topic-drift.py", "scripts/testing/test-athena-patterns.py"],
         "wired_caller": {"file": "ai-stack/mcp-servers/hybrid-coordinator/http_server_impl.py", "pattern": "topic_drift"}
       }
@@ -53,7 +53,7 @@
       "validation_goal": "Journey J3",
       "deps": [],
       "detection": {
-        "commit_match": ["A3-DUAL-BUDGET "],
+        "commit_match": ["A3-DUAL-BUDGET ", "(?m)\\(#1024\\)$"],
         "tests": ["scripts/testing/test-agent-budget-phase.py", "scripts/testing/test-athena-patterns.py"],
         "wired_caller": {"file": "ai-stack/local-agents/agent_executor.py", "pattern": "budget_phase"}
       }

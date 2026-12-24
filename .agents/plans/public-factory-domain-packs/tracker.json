@@ -42,6 +42,7 @@
       "validation_goal": "Clean-room smoke test installs and runs deterministic Tier-0 + contract validation on a non-NixOS container and on NixOS.",
       "deps": [],
       "detection": {
+        "commit_match": ["(?m)\\(#1024\\)$"],
         "wired_caller": {"file": "scripts/ai/aq-factory", "pattern": "cmd_validate_pack"},
         "tests": ["scripts/testing/test-factory-domain-packs.py", "scripts/testing/test-open-factory-spec-layout.py"]
       },
