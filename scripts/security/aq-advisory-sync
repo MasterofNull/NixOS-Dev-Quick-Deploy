@@ -348,5 +348,48 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def advisory_catalog_visibility_summary(
+    vex_paths: list[Path] | None = None,
+) -> dict[str, Any]:
+    """Return a bounded read-only CycloneDX 1.5 VEX summary for /durable/sweeper visibility (SAC-S3)."""
+    origins = load_origins()
+    candidates = vex_paths or [
+        Path("/var/lib/aq-durable-agent/advisory-vex.json"),
+        REPO / ".reports" / "advisory-vex.json",
+    ]
+    vex_file = next((p for p in candidates if p.is_file()), None)
+    if vex_file is None:
+        return {
+            "available": False,
+            "status": "no_vex_snapshot",
+            "total_vulnerabilities": 0,
+            "by_state": {},
+            "origins": origins,
+        }
+    try:
+        vex = json.loads(vex_file.read_text(encoding="utf-8"))
+        vulns = vex.get("vulnerabilities") or []
+        by_state: dict[str, int] = {}
+        for v in vulns:
+            st = str(((v.get("analysis") or {}).get("state")) or "in_triage")
+            by_state[st] = by_state.get(st, 0) + 1
+        return {
+            "available": True,
+            "status": "ok",
+            "spec_version": str(vex.get("specVersion") or ""),
+            "total_vulnerabilities": len(vulns),
+            "by_state": by_state,
+            "origins": origins,
+            "path": str(vex_file),
+        }
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        return {
+            "available": False,
+            "status": "unverified",
+            "reason": f"advisory_vex_unavailable:{type(exc).__name__}",
+            "origins": origins,
+        }
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

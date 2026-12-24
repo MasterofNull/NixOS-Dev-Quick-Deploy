@@ -138,6 +138,35 @@ class TestSecurityAdvisoryCatalog(unittest.TestCase):
         wf = (REPO / ".github" / "workflows" / "flake-cve-autofix.yml").read_text(encoding="utf-8")
         self.assertIn("scripts/security/aq-advisory-sync", wf)
 
+    def test_durable_sweeper_advisory_visibility_hook(self) -> None:
+        # Fail-closed when VEX snapshot is absent.
+        absent = self.mod.advisory_catalog_visibility_summary(vex_paths=[self.tmp / "missing.vex.json"])
+        self.assertFalse(absent["available"])
+        self.assertEqual(absent["status"], "no_vex_snapshot")
+        self.assertEqual(absent["total_vulnerabilities"], 0)
+
+        # Populated CycloneDX 1.5 VEX snapshot aggregates states honestly.
+        vex_file = self.tmp / "advisory-vex.json"
+        vex_file.write_text(
+            json.dumps(
+                {
+                    "bomFormat": "CycloneDX",
+                    "specVersion": "1.5",
+                    "vulnerabilities": [
+                        {"id": "CVE-2026-1001", "analysis": {"state": "exploitable"}},
+                        {"id": "CVE-2026-1002", "analysis": {"state": "resolved"}},
+                        {"id": "CVE-2026-1003", "analysis": {"state": "resolved"}},
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        present = self.mod.advisory_catalog_visibility_summary(vex_paths=[vex_file])
+        self.assertTrue(present["available"])
+        self.assertEqual(present["spec_version"], "1.5")
+        self.assertEqual(present["total_vulnerabilities"], 3)
+        self.assertEqual(present["by_state"], {"exploitable": 1, "resolved": 2})
+
 
 if __name__ == "__main__":
     unittest.main()

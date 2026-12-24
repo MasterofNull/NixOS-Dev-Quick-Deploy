@@ -39,7 +39,7 @@
       "validation_goal": "Journey J2",
       "deps": ["A1"],
       "detection": {
-        "commit_match": ["A2-TOPIC-DRIFT-NUDGE "],
+        "commit_match": ["A2-TOPIC-DRIFT-NUDGE ", "#1024"],
         "tests": ["scripts/testing/test-topic-drift.py", "scripts/testing/test-athena-patterns.py"],
         "wired_caller": {"file": "ai-stack/mcp-servers/hybrid-coordinator/http_server_impl.py", "pattern": "topic_drift"}
       }
@@ -53,7 +53,7 @@
       "validation_goal": "Journey J3",
       "deps": [],
       "detection": {
-        "commit_match": ["A3-DUAL-BUDGET "],
+        "commit_match": ["A3-DUAL-BUDGET ", "#1024"],
         "tests": ["scripts/testing/test-agent-budget-phase.py", "scripts/testing/test-athena-patterns.py"],
         "wired_caller": {"file": "ai-stack/local-agents/agent_executor.py", "pattern": "budget_phase"}
       }
@@ -67,7 +67,8 @@
       "validation_goal": "Live journeys recorded with evidence",
       "deps": ["A1", "A2", "A3"],
       "detection": {
-        "commit_match": ["A4-ATHENA-ACTIVATION "],
+        "commit_match": ["A4-ATHENA-ACTIVATION ", "#1024"],
+        "wired_caller": {"file": "scripts/ai/lib/context_boundary.py", "pattern": "def estimate_tokens"},
         "tests": ["scripts/testing/test-athena-patterns.py"]
       }
     }

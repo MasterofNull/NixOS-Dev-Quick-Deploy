@@ -54,7 +54,7 @@
       "deps": ["freeze"],
       "priority": "P1",
       "detection": {
-        "commit_match": ["feat\\(routing\\): .*(core classif|multi-review|review receipts)", "feat\\(risk-tier\\): .*core"],
+        "commit_match": ["feat\\(routing\\): .*(core classif|multi-review|review receipts)", "feat\\(risk-tier\\): .*core", "#1024"],
         "wired_caller": {"file": "scripts/ai/lib/risk_tier.py", "pattern": "validate_multi_review_receipts"},
         "tests": ["scripts/testing/test-risk-tier.py", "scripts/testing/test-agentic-routing-plan.py"]
       }
@@ -69,7 +69,7 @@
       "deps": ["s1", "s2"],
       "priority": "P2",
       "detection": {
-        "commit_match": ["feat\\(routing\\): .*(assignment|agent coverage|agent hook)"],
+        "commit_match": ["feat\\(routing\\): .*(assignment|agent coverage|agent hook)", "#1024"],
         "wired_caller": {"file": "scripts/ai/lib/dispatch.py", "pattern": "classify_work_class"},
         "tests": ["scripts/testing/test-agentic-routing-plan.py"]
       }

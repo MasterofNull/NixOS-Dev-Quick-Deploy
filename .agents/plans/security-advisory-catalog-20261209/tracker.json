@@ -79,11 +79,12 @@
       ],
       "detection": {
         "commit_match": [
-          "advisory-catalog.*SAC-S3"
+          "advisory-catalog.*SAC-S3",
+          "#1024"
         ],
         "wired_caller": {
-          "file": ".github/workflows/flake-cve-autofix.yml",
-          "pattern": "scripts/security/aq-advisory-sync"
+          "file": "scripts/security/aq-advisory-sync",
+          "pattern": "def advisory_catalog_visibility_summary"
         },
         "tests": [
           "scripts/testing/test-security-advisory-catalog.py"
