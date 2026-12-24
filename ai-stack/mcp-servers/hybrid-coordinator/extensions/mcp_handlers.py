@@ -24,18 +24,21 @@ import os
 import sys
 from pathlib import Path
 
-# Identify repo root. Phase 177: prefer REPO_ROOT env var (set by NixOS service to the
-# live repo path). Fallback to __file__-relative derivation for local dev runs. Without
-# this, the coordinator running from /nix/store calls aq-qa from the Nix store, and
-# git ops inside aq-qa fail silently (Nix store is not a git repo) → empty stdout.
-_REPO_ROOT = Path(os.environ["REPO_ROOT"]) if "REPO_ROOT" in os.environ else Path(__file__).resolve().parents[4]
+# Identify code root vs repo root.
+# _CODE_ROOT is always this file's own tree (e.g. /nix/store/<hash>-source when running
+# under systemd) and MUST be used for Python sys.path entries so a mutable live checkout
+# in REPO_ROOT never shadows modules from the running Nix store closure.
+# _REPO_ROOT prefers REPO_ROOT env var (Phase 177) strictly for aq-qa, git ops, and repo
+# data files (Nix store is not a git repo).
+_CODE_ROOT = Path(__file__).resolve().parents[4]
+_REPO_ROOT = Path(os.environ["REPO_ROOT"]) if "REPO_ROOT" in os.environ else _CODE_ROOT
 
 # Stability Backbone (Phase 55.2): Ensure shared utilities and local-agents are on path
-_SHARED_PATH = str(_REPO_ROOT / "ai-stack" / "mcp-servers")
+_SHARED_PATH = str(_CODE_ROOT / "ai-stack" / "mcp-servers")
 if _SHARED_PATH not in sys.path:
     sys.path.insert(0, _SHARED_PATH)
 
-_LOCAL_AGENTS_PATH = str(_REPO_ROOT / "ai-stack" / "local-agents")
+_LOCAL_AGENTS_PATH = str(_CODE_ROOT / "ai-stack" / "local-agents")
 if _LOCAL_AGENTS_PATH not in sys.path:
     sys.path.insert(0, _LOCAL_AGENTS_PATH)
 

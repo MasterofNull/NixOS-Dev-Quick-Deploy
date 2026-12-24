@@ -16,7 +16,7 @@ from typing import Any as _Any, Dict as _Dict, List as _List, Optional as _Optio
 # ---------------------------------------------------------------------------
 _pin_logger = _logging.getLogger("hybrid-coordinator")
 _REPO = _ext_mcp_handlers._REPO_ROOT
-_SECURITY_PATH = str(_REPO / "ai-stack" / "security")
+_SECURITY_PATH = str(_ext_mcp_handlers._CODE_ROOT / "ai-stack" / "security")
 if _SECURITY_PATH not in _sys.path:
     _sys.path.insert(0, _SECURITY_PATH)
 
