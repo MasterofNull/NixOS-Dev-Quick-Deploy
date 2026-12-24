@@ -120,8 +120,35 @@ def _read_calibration(root: Path) -> dict[str, Any]:
         return {"available": False, "total_fixtures": 0, "poisoned_count": 0, "benign_count": 0, "error": "read_failed"}
 
 
-def _read_ecosystems(root: Path) -> dict[str, Any]:
-    """Report live wiring & PATH availability of Wave 5a-6 ecosystems."""
+def _env_port(var_name: str, default: int) -> int:
+    raw = (os.getenv(var_name) or "").strip()
+    if not raw:
+        return default
+    try:
+        port = int(raw)
+        return port if 1 <= port <= 65535 else default
+    except ValueError:
+        logger.warning("Invalid port override for %s; using default %d", var_name, default)
+        return default
+
+
+async def _tcp_up(port: int, host: str = "127.0.0.1", timeout: float = 0.25) -> bool:
+    import asyncio as _asyncio
+    try:
+        reader, writer = await _asyncio.wait_for(_asyncio.open_connection(host, port), timeout=timeout)
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
+async def _read_ecosystems(root: Path) -> dict[str, Any]:
+    """Report live non-blocking socket status, wiring & PATH availability of Wave 5a-15 ecosystems."""
+    import asyncio as _asyncio
     configs = {
         "promptfoo": (root / "config" / "promptfoo" / "aq-eval.yaml").is_file(),
         "renovate": (root / ".github/renovate.json").is_file(),
@@ -145,13 +172,93 @@ def _read_ecosystems(root: Path) -> dict[str, Any]:
             ("z3", "z3"),
             ("lean4", "lean"),
             ("tlaplus", "tlc"),
+            ("incus", "incus"),
+            ("podman", "podman"),
+            ("godot", "godot4"),
+            ("glslc", "glslc"),
         )
     }
+    nats_port = _env_port("NATS_PORT", 4222)
+    temporal_port = _env_port("TEMPORAL_PORT", 7233)
+    artex_port = _env_port("ARTEX_PORT", 8097)
+    openclaw_port = _env_port("OPENCLAW_PORT", 18789)
+    litellm_port = _env_port("LITELLM_PORT", 4000)
+    runner_port = _env_port("FACTORY_RUNNER_PORT", 8098)
+    nats_up, temporal_up, artex_up, openclaw_up, litellm_up, runner_up = await _asyncio.gather(
+        _tcp_up(nats_port),
+        _tcp_up(temporal_port),
+        _tcp_up(artex_port),
+        _tcp_up(openclaw_port),
+        _tcp_up(litellm_port),
+        _tcp_up(runner_port),
+    )
     return {
+        "nats": {"active": nats_up, "installed": binaries["nats_server"], "port": nats_port},
+        "temporal": {"active": temporal_up, "installed": binaries["temporal"], "port": temporal_port},
+        "artex": {"active": artex_up, "installed": shutil.which("artex") is not None, "port": artex_port},
+        "openclaw": {"active": openclaw_up, "installed": shutil.which("openclaw") is not None, "port": openclaw_port},
+        "litellm": {"active": litellm_up, "installed": binaries["litellm"], "port": litellm_port},
+        "factory_runner": {"active": runner_up, "installed": (root / "scripts/ai/aq-factory-runner").is_file(), "port": runner_port},
+        "warp": {"active": binaries["warp_terminal"], "installed": binaries["warp_terminal"]},
+        "proof_checkers": {"active": binaries["z3"] and binaries["tlaplus"], "installed": binaries["z3"]},
+        "gamedev": {"active": binaries["godot"] and binaries["glslc"], "installed": binaries["glslc"]},
+        "containers": {"active": binaries["incus"] or binaries["podman"], "installed": binaries["podman"]},
         "configs": configs,
         "binaries_on_path": binaries,
         "wired_count": sum(1 for v in configs.values() if v),
         "installed_count": sum(1 for v in binaries.values() if v),
+    }
+
+
+def _read_security_posture(root: Path) -> dict[str, Any]:
+    """Summarize active CVE exceptions and pending attention alerts with explicit availability."""
+    from datetime import date as _date
+    today = _date.today().isoformat()
+    cve_available = False
+    active_exc: int | None = None
+    expired_exc: int | None = None
+    exc_path = root / "config" / "security-exceptions.json"
+    if exc_path.is_file():
+        try:
+            data = json.loads(exc_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("exceptions"), list):
+                active_exc = 0
+                expired_exc = 0
+                for item in data["exceptions"]:
+                    exp = str(item.get("expires", ""))
+                    if exp and exp >= today:
+                        active_exc += 1
+                    else:
+                        expired_exc += 1
+                cve_available = True
+        except Exception:
+            logger.warning("Failed to read security-exceptions.json", exc_info=True)
+
+    alerts_available = False
+    pending_alerts: int | None = None
+    for candidate in (
+        Path.home() / ".local" / "share" / "nixos-ai-stack" / "attention-queue.json",
+        Path("/var/lib/nixos-ai-stack/attention-queue.json"),
+    ):
+        if candidate.is_file():
+            try:
+                q = json.loads(candidate.read_text(encoding="utf-8"))
+                items = q.get("items", q) if isinstance(q, dict) else q
+                if isinstance(items, list):
+                    pending_alerts = sum(
+                        1 for it in items if isinstance(it, dict) and it.get("status") in (None, "pending", "open")
+                    )
+                    alerts_available = True
+                    break
+            except Exception:
+                logger.warning("Failed to read attention queue", exc_info=True)
+
+    return {
+        "cve_exceptions_available": cve_available,
+        "active_cve_exceptions": active_exc,
+        "expired_cve_exceptions": expired_exc,
+        "alerts_available": alerts_available,
+        "pending_alerts": pending_alerts,
     }
 
 
@@ -166,5 +273,6 @@ async def get_factory_scorecard() -> dict[str, Any]:
         "halt_state": _read_halt_state(halt_dir),
         "taint_rules": _read_taint_rules(root),
         "calibration": _read_calibration(root),
-        "ecosystems": _read_ecosystems(root),
+        "ecosystems": await _read_ecosystems(root),
+        "security_posture": _read_security_posture(root),
     }

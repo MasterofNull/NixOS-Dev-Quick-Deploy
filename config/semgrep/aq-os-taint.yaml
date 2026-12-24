@@ -68,3 +68,27 @@ rules:
                       ...
           - pattern: $CHECKED
         exact: true
+
+  - id: aq-os-python-poly-dot-suffix-regex
+    languages: [python]
+    severity: WARNING
+    message: Avoid '.' inside a quantified character class immediately before an escaped dot suffix (polynomial ReDoS); check endswith() before regex.
+    metadata:
+      cwe: "CWE-1333"
+      owasp: "A03:2021 - Injection"
+    pattern-regex: 're\.(fullmatch|match|search)\(r"[^"\n]*\[[^\]]*\.[^\]]*\][*+]\\\.[^"\n]+"'
+
+  - id: aq-os-python-raw-exc-in-response
+    languages: [python]
+    severity: WARNING
+    message: Do not return raw str(exc) in HTTP/API dict responses (CodeQL information exposure); log server-side and return a fixed error code.
+    metadata:
+      cwe: "CWE-209"
+      owasp: "A04:2021 - Insecure Design"
+    patterns:
+      - pattern-inside: |
+          try:
+              ...
+          except Exception as $E:
+              ...
+      - pattern: 'return {"error": str($E)}'

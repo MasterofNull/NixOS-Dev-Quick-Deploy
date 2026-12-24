@@ -1595,24 +1595,25 @@ async def dispatch_tool(name: str, arguments: Any) -> List[TextContent]:
                 parsed = urlsplit(url)
                 if not parsed.hostname or parsed.username is not None or parsed.port == 0:
                     raise ValueError("Invalid local surface scan URL authority")
-            cmd = [
-                sys.executable,
-                str(_REPO_ROOT / "scripts/ai/aq-local-surface-scan"),
-                "--json",
-            ]
+            scan_payload: dict[str, Any] = {"urls": urls}
             if "timeout" in arguments:
                 timeout = arguments["timeout"]
                 if type(timeout) not in (int, float) or not 0 < timeout < float("inf"):
                     raise ValueError("Local surface scan timeout must be finite and positive")
-                cmd.extend(["--timeout", str(timeout)])
+                scan_payload["timeout"] = timeout
             if "max_bytes" in arguments:
                 max_bytes = arguments["max_bytes"]
                 if type(max_bytes) is not int or not 0 < max_bytes <= sys.maxsize:
                     raise ValueError("Local surface scan byte limit must be a positive integer")
-                cmd.extend(["--max-bytes", str(max_bytes)])
-            cmd.extend(["--", *urls])
+                scan_payload["max_bytes"] = max_bytes
             proc = subprocess.run(
-                cmd,
+                [
+                    sys.executable,
+                    str(_REPO_ROOT / "scripts/ai/aq-local-surface-scan"),
+                    "--json",
+                    "--stdin-json",
+                ],
+                input=json.dumps(scan_payload),
                 cwd=_REPO_ROOT,
                 text=True,
                 stdout=subprocess.PIPE,

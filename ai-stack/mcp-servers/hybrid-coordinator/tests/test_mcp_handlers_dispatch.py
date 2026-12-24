@@ -97,6 +97,7 @@ def test_local_surface_scan_rejects_invalid_arguments(monkeypatch, arguments):
 
 
 def test_local_surface_scan_passes_url_as_positional_argument(monkeypatch):
+    import json
     import extensions.mcp_handlers as ext
 
     url = "https://localhost/?one=1&two=2"
@@ -104,7 +105,8 @@ def test_local_surface_scan_passes_url_as_positional_argument(monkeypatch):
     monkeypatch.setattr(ext.subprocess, "run", run)
     monkeypatch.setattr(ext, "_write_audit", mock.Mock())
     asyncio.run(ext.dispatch_tool("local_surface_scan", {"urls": [url], "timeout": 2, "max_bytes": 1024}))
-    assert run.call_args.args[0][2:] == ["--json", "--timeout", "2", "--max-bytes", "1024", "--", url]
+    assert run.call_args.args[0][2:] == ["--json", "--stdin-json"]
+    assert json.loads(run.call_args.kwargs["input"]) == {"urls": [url], "timeout": 2, "max_bytes": 1024}
     assert run.call_args.kwargs["shell"] is False
 
 

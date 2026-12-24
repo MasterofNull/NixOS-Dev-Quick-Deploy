@@ -4,6 +4,7 @@
 import ast
 import asyncio
 import ipaddress
+import json
 import os
 import socket
 from pathlib import Path
@@ -44,9 +45,13 @@ def test_audit_passes_approved_arguments(audit_logger):
     security, run = audit_logger
     assert security.run_audit_logger("query", actor="operator name", limit=10) == []
     assert run.call_args.args[0] == [
-        "python3", str(security.AUDIT_LOGGER_SCRIPT), "--action", "query",
-        "--actor", "operator name", "--limit", "10",
+        "python3", str(security.AUDIT_LOGGER_SCRIPT), "--stdin-json",
     ]
+    assert json.loads(run.call_args.kwargs["input"]) == {
+        "action": "query",
+        "actor": "operator name",
+        "limit": 10,
+    }
     assert run.call_args.kwargs["shell"] is False
 
 

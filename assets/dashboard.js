@@ -10323,6 +10323,11 @@ async function loadFactoryScorecard() {
     setTxt("fs-eco-bus", eco.nats || eco.temporal ? `${fmt("nats")} / ${fmt("temporal")}` : "--");
     setTxt("fs-eco-agents", eco.artex || eco.openclaw ? `${fmt("artex")} / ${fmt("openclaw")}` : "--");
     setTxt("fs-eco-tools", eco.warp || eco.proof_checkers ? `${fmt("warp")} / ${fmt("proof_checkers")}` : "--");
+    setTxt("fs-eco-factory", eco.factory_runner || eco.gamedev ? `${fmt("factory_runner")} / ${fmt("gamedev")}` : "--");
+    const sp = d.security_posture || {};
+    const alertsTxt = sp.alerts_available ? `${sp.pending_alerts} alerts` : "-- alerts";
+    const cveTxt = sp.cve_exceptions_available ? `${sp.active_cve_exceptions} CVE` : "-- CVE";
+    setTxt("fs-sec-alerts", (sp.alerts_available || sp.cve_exceptions_available) ? `${alertsTxt} / ${cveTxt}` : "--");
   } catch (_) {
     // Non-fatal scorecard fetch
   }
