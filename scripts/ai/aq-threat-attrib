@@ -101,8 +101,7 @@ def _parse_tarpit_metrics(body: str) -> dict:
         if len(parts) < 2:
             continue
         metric_name = line.split("{", 1)[0].split(None, 1)[0]
-        # Prometheus text format puts optional timestamp after value; value is parts[-1]
-        # unless a trailing integer timestamp is present after the metric/labels block.
+        # Extract the value token immediately following the metric/labels block (ignoring optional trailing timestamp).
         after_labels = line.rsplit("}", 1)[-1].strip() if "}" in line else line.split(None, 1)[1].strip()
         val_tokens = after_labels.split()
         if not val_tokens:
@@ -149,12 +148,13 @@ def _fetch_tarpit_metrics(url: str) -> dict:
 
 
 def _read_canary_trips() -> tuple[int | None, bool]:
-    """Query auditd for aq_canary_trip events; return (trip_count_or_None, readable)."""
+    """Query auditd logs for aq_canary_trip events; return (trip_count_or_None, readable)."""
     if not shutil.which("ausearch"):
         return None, False
     try:
         res = subprocess.run(
-            ["ausearch", "-k", "aq_canary_trip", "--raw"],
+            ["ausearch", "--input-logs", "-k", "aq_canary_trip", "--raw"],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=3,
@@ -162,10 +162,11 @@ def _read_canary_trips() -> tuple[int | None, bool]:
         )
     except Exception:
         return None, False
+    stderr_text = (res.stderr or "").strip()
     if res.returncode == 0:
         trips = sum(1 for line in res.stdout.splitlines() if line.startswith("type=SYSCALL "))
         return trips, True
-    if res.returncode == 1 and "no matches" in (res.stderr or "").lower():
+    if res.returncode == 1 and (not stderr_text or "no matches" in stderr_text.lower()):
         return 0, True
     return None, False
 
