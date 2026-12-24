@@ -366,6 +366,45 @@
       },
       "compliance": "partial",
       "next_slice": "Expose ai-ssh-tarpit Prometheus counters directly on the Command Center Dashboard Defense card."
+    },
+    {
+      "id": "ouros-notification-tap",
+      "workload_class": "managed-daemon",
+      "implementation_paths": [
+        "scripts/system/ouros-notification-tap",
+        "nix/home/base.nix"
+      ],
+      "suspend_behavior": {
+        "mode": "stateless_restart_on_resume",
+        "resume_trigger": "ouros-notification-tap.service (Restart=on-failure; passive D-Bus session monitor)",
+        "implementation_status": "implemented"
+      },
+      "state_safety": {
+        "checkpoint_required": false,
+        "idempotency": "Stateless D-Bus monitor writing atomically with flock+rename to ~/.local/state/ouros/notifications-history.json.",
+        "signal_behavior": "SIGTERM/SIGINT terminates child dbus-monitor cleanly"
+      },
+      "readiness": {
+        "strategy": "systemd_active",
+        "evidence": "systemctl --user is-active ouros-notification-tap.service",
+        "max_wait_seconds": 10,
+        "implementation_status": "implemented"
+      },
+      "resume_outcomes": {
+        "required": [
+          "ready",
+          "timeout",
+          "interrupted"
+        ],
+        "implementation_status": "implemented"
+      },
+      "observability": {
+        "telemetry": "implemented",
+        "dashboard": "planned",
+        "qa": "implemented"
+      },
+      "compliance": "partial",
+      "next_slice": "Surface desktop notification tap status in ouros-doctor."
     }
   ]
 }

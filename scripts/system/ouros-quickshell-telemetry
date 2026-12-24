@@ -38,7 +38,8 @@ NOTIFICATIONS_STATE_FILE = (
     / "ouros"
     / "notifications-history.json"
 )
-NOTIFICATIONS_MAX_ITEMS = 50
+NOTIFICATIONS_MAX_ITEMS = 250
+NOTIFICATIONS_MAX_DISMISSED = 500
 
 DEFAULT_HUD_CONFIG: dict[str, Any] = {
     "theme_mode": "cosmic",
@@ -1466,21 +1467,26 @@ def _load_notifications_state() -> dict[str, Any]:
             nid = str(it.get("id", "")).strip()
             if not nid:
                 continue
+            source = str(it.get("source", "system"))[:60]
+            title = str(it.get("title", ""))[:120]
+            body = str(it.get("body", ""))[:260]
+            if nid.startswith("jnl:") and _is_benign_journal_notification(source, f"{title}\n{body}"):
+                continue
             clean_items.append(
                 {
                     "id": nid,
                     "ts": _parse_ts(it.get("ts")),
-                    "source": str(it.get("source", "system"))[:60],
+                    "source": source,
                     "severity": _normalize_severity(str(it.get("severity", "info"))),
-                    "title": str(it.get("title", ""))[:120],
-                    "body": str(it.get("body", ""))[:260],
+                    "title": title,
+                    "body": body,
                     "read": bool(it.get("read", False)),
                 }
             )
         dismissed = [str(x) for x in (raw.get("dismissed_ids") or []) if isinstance(x, str)]
         return {
             "cleared_before_ts": int(raw.get("cleared_before_ts", 0) or 0),
-            "dismissed_ids": dismissed[-200:],
+            "dismissed_ids": dismissed[-NOTIFICATIONS_MAX_DISMISSED:],
             "items": clean_items[:NOTIFICATIONS_MAX_ITEMS],
         }
     except Exception:
@@ -1492,7 +1498,7 @@ def _save_notifications_state(state: dict[str, Any]) -> None:
     items = sorted(state.get("items") or [], key=lambda x: int(x.get("ts", 0)), reverse=True)
     payload = {
         "cleared_before_ts": int(state.get("cleared_before_ts", 0) or 0),
-        "dismissed_ids": list(state.get("dismissed_ids") or [])[-200:],
+        "dismissed_ids": list(state.get("dismissed_ids") or [])[-NOTIFICATIONS_MAX_DISMISSED:],
         "items": items[:NOTIFICATIONS_MAX_ITEMS],
     }
     fd, tmp_path = tempfile.mkstemp(
@@ -1589,6 +1595,39 @@ def _collect_attention_notifications() -> list[dict[str, Any]]:
     return collected
 
 
+_BENIGN_JOURNAL_SOURCES = frozenset(
+    {
+        "cosmic-comp",
+        "cosmic-notifications",
+        "xdg-desktop-portal",
+        "xdg-desktop-portal-cosmic",
+        "pipewire",
+        "wireplumber",
+    }
+)
+_BENIGN_JOURNAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "dbus-broker-launch",
+        re.compile(r"Ignoring duplicate name\b", re.IGNORECASE),
+    ),
+    (
+        "gnome-keyring-daemon",
+        re.compile(r"already registered\b", re.IGNORECASE),
+    ),
+)
+
+
+def _is_benign_journal_notification(source: str, msg: str) -> bool:
+    """Return True for harmless desktop/reload journal warnings that should not spam HUD notifications."""
+    src = source.strip().lower()
+    if src in _BENIGN_JOURNAL_SOURCES:
+        return True
+    for pat_source, pattern in _BENIGN_JOURNAL_PATTERNS:
+        if src == pat_source and pattern.search(msg):
+            return True
+    return False
+
+
 def _collect_journal_notifications() -> list[dict[str, Any]]:
     rc, out = _run(
         ["journalctl", "--user", "-n", "20", "--priority=warning..emerg", "--output=json"],
@@ -1621,8 +1660,8 @@ def _collect_journal_notifications() -> list[dict[str, Any]]:
             continue
 
         source = str(entry.get("SYSLOG_IDENTIFIER") or entry.get("_SYSTEMD_USER_UNIT") or "systemd-user")[:60]
-        # Skip noisy desktop compositor / portal plumbing warnings so HUD notifications stay signal-only.
-        if source in {"cosmic-comp", "cosmic-notifications", "xdg-desktop-portal", "xdg-desktop-portal-cosmic", "pipewire", "wireplumber"}:
+        # Skip noisy desktop compositor / portal plumbing and benign NixOS reload warnings so HUD notifications stay signal-only.
+        if _is_benign_journal_notification(source, msg):
             continue
         ts = _parse_ts(entry.get("__REALTIME_TIMESTAMP"))
         severity = _normalize_severity(str(entry.get("PRIORITY") or "4"))
@@ -1725,7 +1764,7 @@ def clear_notifications() -> dict[str, Any]:
         if nid and nid not in dismissed:
             dismissed.append(nid)
     state["cleared_before_ts"] = int(time.time())
-    state["dismissed_ids"] = dismissed[-200:]
+    state["dismissed_ids"] = dismissed[-NOTIFICATIONS_MAX_DISMISSED:]
     state["items"] = []
     _save_notifications_state(state)
     return _format_notifications_output([])

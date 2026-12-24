@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""ouros-notification-tap — Passive D-Bus org.freedesktop.Notifications.Notify recorder.
+
+Eavesdrops on session-bus Notify method calls via `dbus-monitor` without ever
+claiming `org.freedesktop.Notifications` (so `cosmic-notifications` continues
+rendering native desktop popups) and appends non-benign notifications into
+`~/.local/state/ouros/notifications-history.json`.
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Iterable
+
+NOTIFICATIONS_STATE_FILE = (
+    Path(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")))
+    / "ouros"
+    / "notifications-history.json"
+)
+NOTIFICATIONS_MAX_ITEMS = 250
+NOTIFICATIONS_MAX_DISMISSED = 500
+
+_BENIGN_SOURCES = frozenset(
+    {
+        "cosmic-comp",
+        "cosmic-notifications",
+        "xdg-desktop-portal",
+        "xdg-desktop-portal-cosmic",
+        "pipewire",
+        "wireplumber",
+    }
+)
+_BENIGN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("dbus-broker-launch", re.compile(r"Ignoring duplicate name\b", re.IGNORECASE)),
+    ("gnome-keyring-daemon", re.compile(r"already registered\b", re.IGNORECASE)),
+)
+
+_HEADER_RE = re.compile(
+    r"^method call\b.*?\btime=([0-9]+(?:\.[0-9]+)?).*?\binterface=org\.freedesktop\.Notifications\b.*?\bmember=Notify\b"
+)
+_ANY_MSG_START_RE = re.compile(r"^(?:method call|method return|signal|error)\b")
+_URGENCY_BYTE_RE = re.compile(r"\bbyte\s+(\d+)\b")
+
+
+def is_benign_notification(source: str, msg: str) -> bool:
+    """Mirror the benign-noise filter in ouros-quickshell-telemetry."""
+    src = source.strip().lower()
+    if src in _BENIGN_SOURCES:
+        return True
+    for pat_source, pattern in _BENIGN_PATTERNS:
+        if src == pat_source and pattern.search(msg):
+            return True
+    return False
+
+
+def _unescape_dbus_string(raw: str) -> str:
+    return (
+        raw.replace('\\"', '"')
+        .replace("\\n", "\n")
+        .replace("\\t", "\t")
+        .replace("\\\\", "\\")
+    )
+
+
+def _ends_with_unescaped_quote(text: str) -> bool:
+    if not text.endswith('"'):
+        return False
+    backslashes = 0
+    idx = len(text) - 2
+    while idx >= 0 and text[idx] == "\\":
+        backslashes += 1
+        idx -= 1
+    return (backslashes % 2) == 0
+
+
+def parse_notify_block(lines: Iterable[str]) -> dict[str, Any] | None:
+    """Parse one dbus-monitor `org.freedesktop.Notifications.Notify` block.
+
+    Notify signature: (susssasa{sv}i) -> app_name, replaces_id, app_icon,
+    summary, body, actions, hints, expire_timeout.
+    """
+    ts = int(time.time())
+    top_strings: list[str] = []
+    array_depth = 0
+    in_string = False
+    str_buf: list[str] = []
+    saw_urgency_key = False
+    urgency: int | None = None
+    saw_header = False
+
+    for raw_line in lines:
+        line = raw_line.rstrip("\r\n")
+        if not saw_header:
+            m = _HEADER_RE.match(line)
+            if m:
+                saw_header = True
+                try:
+                    ts = int(float(m.group(1)))
+                except ValueError:
+                    pass
+                continue
+            if line.startswith("method call ") and "member=Notify" in line:
+                saw_header = True
+                continue
+            continue
+
+        if in_string:
+            if _ends_with_unescaped_quote(line):
+                str_buf.append(line[:-1])
+                top_strings.append(_unescape_dbus_string("\n".join(str_buf)))
+                str_buf = []
+                in_string = False
+            else:
+                str_buf.append(line)
+            continue
+
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        if array_depth > 0:
+            if stripped == 'string "urgency"':
+                saw_urgency_key = True
+            elif saw_urgency_key and "variant" in stripped:
+                um = _URGENCY_BYTE_RE.search(stripped)
+                if um:
+                    urgency = int(um.group(1))
+                saw_urgency_key = False
+            if stripped.endswith("["):
+                array_depth += 1
+            elif stripped == "]":
+                array_depth = max(0, array_depth - 1)
+                saw_urgency_key = False
+            continue
+
+        if stripped.startswith("array ["):
+            if not stripped.endswith("]"):
+                array_depth += 1
+            continue
+
+        if line.startswith("   string \""):
+            rest = line[len('   string "') :]
+            if _ends_with_unescaped_quote(rest):
+                top_strings.append(_unescape_dbus_string(rest[:-1]))
+            else:
+                in_string = True
+                str_buf = [rest]
+            continue
+
+    if not saw_header or len(top_strings) < 4:
+        return None
+
+    app_name = (top_strings[0] or "desktop").strip()[:60]
+    summary = top_strings[2].strip()
+    body = top_strings[3].strip()
+    if not summary and not body:
+        return None
+
+    combined = f"{summary}\n{body}".strip()
+    if is_benign_notification(app_name, combined):
+        return None
+
+    severity = "error" if urgency == 2 else "info"
+    digest = hashlib.sha1(f"{app_name}\0{summary}\0{body}".encode("utf-8", errors="replace")).hexdigest()[:10]
+    return {
+        "id": f"dbus:{ts}:{digest}",
+        "ts": ts,
+        "source": app_name,
+        "severity": severity,
+        "title": (summary or body.splitlines()[0])[:120],
+        "body": body[:260] if body and body != summary else "",
+        "read": False,
+    }
+
+
+def append_notification_item(
+    item: dict[str, Any],
+    state_file: Path = NOTIFICATIONS_STATE_FILE,
+) -> bool:
+    """Atomically merge a single notification into notifications-history.json."""
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = state_file.parent / f".{state_file.name}.lock"
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            state: dict[str, Any] = {
+                "cleared_before_ts": 0,
+                "dismissed_ids": [],
+                "items": [],
+            }
+            if state_file.is_file():
+                try:
+                    raw = json.loads(state_file.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        state["cleared_before_ts"] = int(raw.get("cleared_before_ts", 0) or 0)
+                        if isinstance(raw.get("dismissed_ids"), list):
+                            state["dismissed_ids"] = [
+                                str(x) for x in raw["dismissed_ids"] if isinstance(x, str)
+                            ][-NOTIFICATIONS_MAX_DISMISSED:]
+                        if isinstance(raw.get("items"), list):
+                            state["items"] = [x for x in raw["items"] if isinstance(x, dict)]
+                except Exception:
+                    pass
+
+            dismissed = set(state["dismissed_ids"])
+            nid = str(item.get("id", "")).strip()
+            if not nid or nid in dismissed:
+                return False
+
+            existing: list[dict[str, Any]] = state["items"]
+            for cur in existing:
+                if cur.get("id") == nid:
+                    return False
+                # Deduplicate identical title+body within 5s (e.g., notify-send + direct add_notification).
+                if (
+                    cur.get("title") == item.get("title")
+                    and cur.get("body") == item.get("body")
+                    and abs(int(cur.get("ts", 0) or 0) - int(item.get("ts", 0) or 0)) <= 5
+                ):
+                    return False
+
+            merged = sorted(
+                [item, *existing],
+                key=lambda x: int(x.get("ts", 0) or 0),
+                reverse=True,
+            )[:NOTIFICATIONS_MAX_ITEMS]
+
+            payload = {
+                "cleared_before_ts": state["cleared_before_ts"],
+                "dismissed_ids": state["dismissed_ids"][-NOTIFICATIONS_MAX_DISMISSED:],
+                "items": merged,
+            }
+            fd, tmp_path = tempfile.mkstemp(prefix=".notif-tap-", suffix=".json", dir=str(state_file.parent))
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh, indent=2)
+                    fh.write("\n")
+                os.replace(tmp_path, state_file)
+            except Exception:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+                raise
+            return True
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+
+def process_monitor_stream(
+    lines: Iterable[str],
+    state_file: Path = NOTIFICATIONS_STATE_FILE,
+) -> int:
+    """Consume dbus-monitor stdout lines and persist every parsed Notify call."""
+    recorded = 0
+    block: list[str] = []
+
+    def _flush() -> None:
+        nonlocal recorded, block
+        if not block:
+            return
+        item = parse_notify_block(block)
+        block = []
+        if item is not None and append_notification_item(item, state_file=state_file):
+            recorded += 1
+
+    for raw_line in lines:
+        if _ANY_MSG_START_RE.match(raw_line):
+            _flush()
+            if _HEADER_RE.match(raw_line):
+                block = [raw_line]
+            continue
+        if block:
+            block.append(raw_line)
+    _flush()
+    return recorded
+
+
+def main() -> int:
+    dbus_monitor = os.environ.get("DBUS_MONITOR_BIN") or shutil.which("dbus-monitor") or "dbus-monitor"
+    match_rule = "eavesdrop=true,type='method_call',interface='org.freedesktop.Notifications',member='Notify'"
+    proc = subprocess.Popen(
+        [dbus_monitor, "--session", match_rule],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        bufsize=1,
+    )
+
+    def _stop(_signum: int, _frame: Any) -> None:
+        if proc.poll() is None:
+            proc.terminate()
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    assert proc.stdout is not None
+    try:
+        process_monitor_stream(proc.stdout)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    return proc.returncode or 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
