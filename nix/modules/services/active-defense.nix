@@ -150,12 +150,14 @@ in {
         StateDirectory = "aq-active-defense";
         StateDirectoryMode = "0755";
         ExecStart = "${pkgs.python3}/bin/python3 ${../../../scripts/security/aq-active-defense-monitor.py}";
+        NoNewPrivileges = true;
         ProtectSystem = "strict";
         ProtectHome = true;
         PrivateTmp = true;
         PrivateDevices = true;
         ProtectKernelTunables = true;
         ProtectKernelModules = true;
+        ProtectControlGroups = true;
         RestrictNamespaces = true;
         RestrictRealtime = true;
         LockPersonality = true;
@@ -165,7 +167,8 @@ in {
 
     # Unprivileged alert forwarder: copies pending alerts from the root collector's
     # read-only StateDirectory into the operator's repo attention queue without
-    # ever letting root touch user-writable directories.
+    # ever letting root touch user-writable directories. Tracks forwarded alert
+    # keys in a local state file so operator-resolved alerts are never re-created.
     systemd.services.ai-active-defense-alert-forwarder = let
       primaryUser = config.mySystem.primaryUser;
       repoDir = config.mySystem.mcpServers.repoPath or "/home/${primaryUser}/Documents/NixOS-Dev-Quick-Deploy";
@@ -179,17 +182,32 @@ in {
         from pathlib import Path
         sys.path.insert(0, os.environ["AQ_LIB_DIR"])
         import attention_queue as aq
-        src = Path("/var/lib/aq-active-defense/attention/ATTENTION.json")
-        if not src.is_file():
+        src = Path(os.environ.get("AQ_SOURCE_ATTENTION_FILE", "/var/lib/aq-active-defense/attention/ATTENTION.json"))
+        if not src.exists():
             sys.exit(0)
-        try:
-            items = json.loads(src.read_text(encoding="utf-8"))
-        except Exception:
-            sys.exit(0)
-        if not isinstance(items, list):
-            sys.exit(0)
+        data = json.loads(src.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("alerts"), list):
+            items = data["alerts"]
+        elif isinstance(data, list):
+            items = data
+        else:
+            print("[active-defense-forwarder] unexpected ATTENTION.json shape: " + type(data).__name__, file=sys.stderr)
+            sys.exit(1)
+        state_path = Path(os.environ["ATTENTION_QUEUE_DIR"]) / ".active-defense-forwarded.json"
+        seen = set()
+        if state_path.is_file():
+            try:
+                loaded = json.loads(state_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    seen = set(str(x) for x in loaded)
+            except Exception:
+                seen = set()
+        changed = False
         for item in items:
             if not isinstance(item, dict) or item.get("status", "pending") != "pending":
+                continue
+            token = str(item.get("id", "")) + ":" + str(item.get("updated_at") or item.get("created_at") or item.get("ts") or "")
+            if token in seen:
                 continue
             aq.push(
                 source=str(item.get("source") or "ai-active-defense-monitor"),
@@ -204,6 +222,11 @@ in {
                 next_step=str(item.get("next_step") or ""),
                 command=str(item.get("command") or ""),
             )
+            seen.add(token)
+            changed = True
+        if changed:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            state_path.write_text(json.dumps(sorted(seen)[-500:], indent=2) + "\n", encoding="utf-8")
       '';
     in {
       description = "Unprivileged Active Defense alert forwarder (/var/lib/aq-active-defense -> repo attention queue)";
