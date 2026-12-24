@@ -223,6 +223,64 @@ class NotificationTapTests(unittest.TestCase):
         self.assertEqual(items[1]["title"], "Deploy Finished")
         self.assertEqual(items[1]["body"], "NixOS switch completed cleanly.")
 
+    def test_persists_immediately_while_stream_stays_open(self) -> None:
+        """Latest notification must be written before the next event or EOF arrives."""
+        observed_before_eof: list[bool] = []
+        with tempfile.TemporaryDirectory() as td:
+            state_file = Path(td) / "notifications-history.json"
+
+            def live_stream():
+                for line in (
+                    "method call time=1766590200.000 sender=:1.42 -> destination=org.freedesktop.Notifications serial=10 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify\n",
+                    '   string "notify-send"\n',
+                    "   uint32 0\n",
+                    '   string ""\n',
+                    '   string "Immediate Alert"\n',
+                    '   string "Must persist while idle"\n',
+                    "   array [\n",
+                    "   ]\n",
+                    "   array [\n",
+                    "   ]\n",
+                    "   int32 -1\n",
+                ):
+                    yield line
+                # Stream is still open (idle desktop): check state_file before EOF!
+                observed_before_eof.append(state_file.is_file())
+                if state_file.is_file():
+                    saved = json.loads(state_file.read_text(encoding="utf-8"))
+                    self.assertEqual(len(saved["items"]), 1)
+                    self.assertEqual(saved["items"][0]["title"], "Immediate Alert")
+
+            count = self.tap.process_monitor_stream(live_stream(), state_file=state_file)
+            self.assertEqual(count, 1)
+            self.assertEqual(observed_before_eof, [True])
+
+    def test_multiline_body_with_error_and_signal_lines_is_not_split(self) -> None:
+        stream = [
+            "method call time=1766590300.000 sender=:1.50 -> destination=org.freedesktop.Notifications serial=11 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify\n",
+            '   string "health-spider"\n',
+            "   uint32 0\n",
+            '   string ""\n',
+            '   string "Unit Failed"\n',
+            '   string "First line\n',
+            "error: connection refused on :8003\n",
+            "signal SIGTERM received\n",
+            'method call failed"\n',
+            "   array [\n",
+            "   ]\n",
+            "   array [\n",
+            "   ]\n",
+            "   int32 5000\n",
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            state_file = Path(td) / "notifications-history.json"
+            count = self.tap.process_monitor_stream(stream, state_file=state_file)
+            self.assertEqual(count, 1)
+            saved = json.loads(state_file.read_text(encoding="utf-8"))
+        self.assertEqual(len(saved["items"]), 1)
+        self.assertIn("error: connection refused", saved["items"][0]["body"])
+        self.assertIn("signal SIGTERM received", saved["items"][0]["body"])
+
 
 if __name__ == "__main__":
     unittest.main()

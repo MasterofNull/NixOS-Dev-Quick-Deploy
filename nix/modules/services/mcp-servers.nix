@@ -3163,10 +3163,11 @@ in {
             /proc/@{pids}/mountinfo r,  # /proc/<pid> → @{pids}
             /proc/@{pids}/attr/current r,
             /proc/@{pids}/cmdline r,
-            # Python multiprocessing.SemLock / glibc sem_open creates temp files in /dev/shm/
-            # before linking to /dev/shm/sem.*; both dir and wildcard entries are required.
-            /dev/shm/ rw,
-            /dev/shm/** rwk,
+            # Python multiprocessing.SemLock / glibc sem_open creates a temp file in /dev/shm/
+            # and hard-links it to /dev/shm/sem.*; owner-scoped rwk + sem.* rwlk grants link(2).
+            /dev/shm/ r,
+            owner /dev/shm/** rwk,
+            owner /dev/shm/sem.* rwlk,
             deny /home/** wx,
             deny /root/** rwx,
           }

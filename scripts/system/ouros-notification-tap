@@ -16,7 +16,6 @@ import re
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -49,6 +48,7 @@ _HEADER_RE = re.compile(
     r"^method call\b.*?\btime=([0-9]+(?:\.[0-9]+)?).*?\binterface=org\.freedesktop\.Notifications\b.*?\bmember=Notify\b"
 )
 _ANY_MSG_START_RE = re.compile(r"^(?:method call|method return|signal|error)\b")
+_TOP_INT32_RE = re.compile(r"^   int32\s+-?\d+\s*$")
 _URGENCY_BYTE_RE = re.compile(r"\bbyte\s+(\d+)\b")
 
 
@@ -63,15 +63,6 @@ def is_benign_notification(source: str, msg: str) -> bool:
     return False
 
 
-def _unescape_dbus_string(raw: str) -> str:
-    return (
-        raw.replace('\\"', '"')
-        .replace("\\n", "\n")
-        .replace("\\t", "\t")
-        .replace("\\\\", "\\")
-    )
-
-
 def _ends_with_unescaped_quote(text: str) -> bool:
     if not text.endswith('"'):
         return False
@@ -83,104 +74,138 @@ def _ends_with_unescaped_quote(text: str) -> bool:
     return (backslashes % 2) == 0
 
 
-def parse_notify_block(lines: Iterable[str]) -> dict[str, Any] | None:
-    """Parse one dbus-monitor `org.freedesktop.Notifications.Notify` block.
+class NotifyStreamParser:
+    """Stateful line-by-line parser for dbus-monitor `Notify(susssasa{sv}i)` blocks.
 
-    Notify signature: (susssasa{sv}i) -> app_name, replaces_id, app_icon,
-    summary, body, actions, hints, expire_timeout.
+    Flushes immediately when the trailing top-level `int32` (expire_timeout)
+    argument arrives so the latest alert is persisted even while the bus is idle,
+    and ignores message-header patterns inside quoted multiline strings.
     """
-    ts = int(time.time())
-    top_strings: list[str] = []
-    array_depth = 0
-    in_string = False
-    str_buf: list[str] = []
-    saw_urgency_key = False
-    urgency: int | None = None
-    saw_header = False
 
-    for raw_line in lines:
+    def __init__(self) -> None:
+        self._reset()
+
+    def _reset(self) -> None:
+        self.active = False
+        self.ts = 0
+        self.top_strings: list[str] = []
+        self.array_depth = 0
+        self.in_string = False
+        self.str_buf: list[str] = []
+        self.saw_urgency_key = False
+        self.urgency: int | None = None
+
+    def _finalize(self) -> dict[str, Any] | None:
+        if not self.active or len(self.top_strings) < 4:
+            self._reset()
+            return None
+        app_name = (self.top_strings[0] or "desktop").strip()[:60]
+        summary = self.top_strings[2].strip()
+        body = self.top_strings[3].strip()
+        ts = self.ts or int(time.time())
+        urgency = self.urgency
+        self._reset()
+
+        if not summary and not body:
+            return None
+        combined = f"{summary}\n{body}".strip()
+        if is_benign_notification(app_name, combined):
+            return None
+
+        severity = "error" if urgency == 2 else "info"
+        digest = hashlib.sha1(f"{app_name}\0{summary}\0{body}".encode("utf-8", errors="replace")).hexdigest()[:10]
+        return {
+            "id": f"dbus:{ts}:{digest}",
+            "ts": ts,
+            "source": app_name,
+            "severity": severity,
+            "title": (summary or body.splitlines()[0])[:120],
+            "body": body[:260] if body and body != summary else "",
+            "read": False,
+        }
+
+    def feed(self, raw_line: str) -> dict[str, Any] | None:
         line = raw_line.rstrip("\r\n")
-        if not saw_header:
+
+        # Never treat lines inside a quoted multiline string or nested array as a new D-Bus header.
+        if self.active and self.in_string:
+            if _ends_with_unescaped_quote(line):
+                self.str_buf.append(line[:-1])
+                self.top_strings.append("\n".join(self.str_buf))
+                self.str_buf = []
+                self.in_string = False
+            else:
+                self.str_buf.append(line)
+            return None
+
+        if (not self.active or self.array_depth == 0) and _ANY_MSG_START_RE.match(line):
+            emitted = self._finalize() if self.active else None
             m = _HEADER_RE.match(line)
             if m:
-                saw_header = True
+                self.active = True
                 try:
-                    ts = int(float(m.group(1)))
+                    self.ts = int(float(m.group(1)))
                 except ValueError:
-                    pass
-                continue
-            if line.startswith("method call ") and "member=Notify" in line:
-                saw_header = True
-                continue
-            continue
+                    self.ts = int(time.time())
+            elif line.startswith("method call ") and "member=Notify" in line:
+                self.active = True
+                self.ts = int(time.time())
+            return emitted
 
-        if in_string:
-            if _ends_with_unescaped_quote(line):
-                str_buf.append(line[:-1])
-                top_strings.append(_unescape_dbus_string("\n".join(str_buf)))
-                str_buf = []
-                in_string = False
-            else:
-                str_buf.append(line)
-            continue
+        if not self.active:
+            return None
 
         stripped = line.strip()
         if not stripped:
-            continue
+            return None
 
-        if array_depth > 0:
+        if self.array_depth > 0:
             if stripped == 'string "urgency"':
-                saw_urgency_key = True
-            elif saw_urgency_key and "variant" in stripped:
+                self.saw_urgency_key = True
+            elif self.saw_urgency_key and "variant" in stripped:
                 um = _URGENCY_BYTE_RE.search(stripped)
                 if um:
-                    urgency = int(um.group(1))
-                saw_urgency_key = False
+                    self.urgency = int(um.group(1))
+                self.saw_urgency_key = False
             if stripped.endswith("["):
-                array_depth += 1
+                self.array_depth += 1
             elif stripped == "]":
-                array_depth = max(0, array_depth - 1)
-                saw_urgency_key = False
-            continue
+                self.array_depth = max(0, self.array_depth - 1)
+                self.saw_urgency_key = False
+            return None
 
         if stripped.startswith("array ["):
             if not stripped.endswith("]"):
-                array_depth += 1
-            continue
+                self.array_depth += 1
+            return None
 
-        if line.startswith("   string \""):
+        if line.startswith('   string "'):
             rest = line[len('   string "') :]
             if _ends_with_unescaped_quote(rest):
-                top_strings.append(_unescape_dbus_string(rest[:-1]))
+                self.top_strings.append(rest[:-1])
             else:
-                in_string = True
-                str_buf = [rest]
-            continue
+                self.in_string = True
+                self.str_buf = [rest]
+            return None
 
-    if not saw_header or len(top_strings) < 4:
+        # Top-level int32 expire_timeout is the final argument of Notify(susssasa{sv}i).
+        if _TOP_INT32_RE.match(line) and len(self.top_strings) >= 4:
+            return self._finalize()
+
         return None
 
-    app_name = (top_strings[0] or "desktop").strip()[:60]
-    summary = top_strings[2].strip()
-    body = top_strings[3].strip()
-    if not summary and not body:
-        return None
+    def flush(self) -> dict[str, Any] | None:
+        return self._finalize() if self.active else None
 
-    combined = f"{summary}\n{body}".strip()
-    if is_benign_notification(app_name, combined):
-        return None
 
-    severity = "error" if urgency == 2 else "info"
-    digest = hashlib.sha1(f"{app_name}\0{summary}\0{body}".encode("utf-8", errors="replace")).hexdigest()[:10]
-    return {
-        "id": f"dbus:{ts}:{digest}",
-        "ts": ts,
-        "source": app_name,
-        "severity": severity,
-        "title": (summary or body.splitlines()[0])[:120],
-        "body": body[:260] if body and body != summary else "",
-        "read": False,
-    }
+def parse_notify_block(lines: Iterable[str]) -> dict[str, Any] | None:
+    """Parse one dbus-monitor `org.freedesktop.Notifications.Notify` block."""
+    parser = NotifyStreamParser()
+    for line in lines:
+        item = parser.feed(line)
+        if item is not None:
+            return item
+    return parser.flush()
 
 
 def append_notification_item(
@@ -242,6 +267,7 @@ def append_notification_item(
             }
             fd, tmp_path = tempfile.mkstemp(prefix=".notif-tap-", suffix=".json", dir=str(state_file.parent))
             try:
+                os.chmod(tmp_path, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     json.dump(payload, fh, indent=2)
                     fh.write("\n")
@@ -261,28 +287,16 @@ def process_monitor_stream(
     lines: Iterable[str],
     state_file: Path = NOTIFICATIONS_STATE_FILE,
 ) -> int:
-    """Consume dbus-monitor stdout lines and persist every parsed Notify call."""
+    """Consume dbus-monitor stdout lines and persist every parsed Notify call immediately."""
     recorded = 0
-    block: list[str] = []
-
-    def _flush() -> None:
-        nonlocal recorded, block
-        if not block:
-            return
-        item = parse_notify_block(block)
-        block = []
+    parser = NotifyStreamParser()
+    for raw_line in lines:
+        item = parser.feed(raw_line)
         if item is not None and append_notification_item(item, state_file=state_file):
             recorded += 1
-
-    for raw_line in lines:
-        if _ANY_MSG_START_RE.match(raw_line):
-            _flush()
-            if _HEADER_RE.match(raw_line):
-                block = [raw_line]
-            continue
-        if block:
-            block.append(raw_line)
-    _flush()
+    tail = parser.flush()
+    if tail is not None and append_notification_item(tail, state_file=state_file):
+        recorded += 1
     return recorded
 
 
@@ -296,8 +310,11 @@ def main() -> int:
         text=True,
         bufsize=1,
     )
+    stopped_by_signal = False
 
     def _stop(_signum: int, _frame: Any) -> None:
+        nonlocal stopped_by_signal
+        stopped_by_signal = True
         if proc.poll() is None:
             proc.terminate()
 
@@ -314,6 +331,8 @@ def main() -> int:
                 proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 proc.kill()
+    if stopped_by_signal:
+        return 0
     return proc.returncode or 0
 
 
