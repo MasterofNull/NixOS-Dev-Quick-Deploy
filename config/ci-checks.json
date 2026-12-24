@@ -1717,6 +1717,7 @@
         "scripts/testing/test-active-wiring-contract.py",
         "scripts/testing/test-alert-to-drop.py",
         "scripts/testing/test-anti-pattern-guards.py",
+        "scripts/testing/test-opa-policy.py",
         "scripts/testing/test-athena-patterns.py",
         "scripts/testing/test-bitemporal-memory.py",
         "scripts/testing/test-control-plane-consolidation.py"
@@ -1761,6 +1762,7 @@
         "scripts/testing/test-analysis-only-stagnation-mode.py",
         "scripts/testing/test-anti-fabrication-lint.py",
         "scripts/testing/test-anti-pattern-guards.py",
+        "scripts/testing/test-opa-policy.py",
         "scripts/testing/test-api-auth-hardening-smoke.py",
         "scripts/testing/test-api-client-gen.py",
         "scripts/testing/test-apparmor-fix-agent-generalization.py",
