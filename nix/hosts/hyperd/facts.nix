@@ -82,9 +82,10 @@
         # (Phase 66.1: q8_0 KV cache requires --flash-attn)
         "--jinja"
       ];
-      # MTP speculative decoding — declared as first-class options so
-      # the coordinator can read AI_SPECULATIVE_DECODING_ENABLED correctly.
-      llamaCpp.specType = "draft-mtp";
+      # Zero-VRAM n-gram speculative decoding — Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
+      # does not activate draft-mtp heads on llama-server b13409 (/props reports
+      # speculative=null). ngram-mod is active with zero extra VRAM.
+      llamaCpp.specType = "ngram-mod";
       llamaCpp.specDraftNMax = 2;
       embeddingServer = {
         activeModel = "bge-m3";

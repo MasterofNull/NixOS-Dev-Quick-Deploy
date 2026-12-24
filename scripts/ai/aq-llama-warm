@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""aq-llama-warm — Idle-priority KV-cache prefix warmup, slot save/restore, and quick bench.
+
+Sends a tiny 1-token canonical Ouros system-prompt warmup via ``build_llama_payload()``
+(preserving ``chat_template_kwargs.enable_thinking=false``) and persists slot 0 to
+``/var/lib/llama-cpp/kv-cache/ouros-system-prefix.bin`` via
+``POST /slots/0?action=save``.
+
+Usage:
+  aq-llama-warm [--url URL] [--slot 0] [--filename ouros-system-prefix.bin] [--json]
+  aq-llama-warm --restore [--filename ouros-system-prefix.bin] [--json]
+  aq-llama-warm --bench [--json]
+  aq-llama-warm --dry-run [--json]
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+# Ensure ai-stack/mcp-servers is importable for shared.llm_config SSOT.
+_SCRIPT_PATH = Path(__file__).resolve()
+for _candidate in (
+    Path(os.environ["REPO_ROOT"]) / "ai-stack" / "mcp-servers"
+    if os.environ.get("REPO_ROOT")
+    else None,
+    _SCRIPT_PATH.parents[2] / "ai-stack" / "mcp-servers"
+    if len(_SCRIPT_PATH.parents) > 2
+    else None,
+):
+    if _candidate and _candidate.is_dir() and str(_candidate) not in sys.path:
+        sys.path.insert(0, str(_candidate))
+
+try:
+    from shared.llm_config import (  # type: ignore[import-not-found]
+        FABLE_PARITY_SYSTEM_PROMPT,
+        build_llama_payload,
+        build_trace_headers,
+    )
+except ImportError:
+    FABLE_PARITY_SYSTEM_PROMPT = (
+        "Behavior: lead with the outcome; final answer self-contained. "
+        "Act, don't ask, for reversible in-scope work. "
+        "Never end on a plan — do it or name the blocker. "
+        "Verify evidence before any state change. "
+        "Report failures honestly with output; state verified work plainly."
+    )
+
+    def build_llama_payload(
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        stream: bool = False,
+        role: str | None = None,
+        task_type: str | None = None,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "messages": list(messages),
+            "temperature": 0.0 if temperature is None else temperature,
+            "max_tokens": 1 if max_tokens is None else max_tokens,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "repeat_penalty": 1.08,
+            "repeat_last_n": 64,
+            "frequency_penalty": 0.0,
+            "cache_prompt": True,
+        }
+        payload.update(extra)
+        return payload
+
+    def build_trace_headers(caller: str | None = None, **_: Any) -> dict[str, str]:
+        return {"X-Ouros-Caller": caller or "aq-llama-warm"}
+
+
+OUROS_WARMUP_SYSTEM_PROMPT = (
+    "You are the Ouros local NixOS AI harness assistant. "
+    + FABLE_PARITY_SYSTEM_PROMPT
+)
+DEFAULT_FILENAME = "ouros-system-prefix.bin"
+
+
+def _default_llama_url() -> str:
+    port = os.environ.get("LLAMA_PORT", "8080").strip() or "8080"
+    return (
+        os.environ.get("LLAMA_URL")
+        or os.environ.get("LLAMA_CPP_BASE_URL")
+        or f"http://127.0.0.1:{port}"
+    ).strip().rstrip("/")
+
+
+def _sanitize_filename(filename: str) -> str:
+    base = Path(filename).name
+    if not base or base in (".", "..") or "/" in filename or "\\" in filename:
+        raise ValueError(f"Invalid KV cache filename: {filename!r}")
+    return base
+
+
+def build_warmup_payload(*, max_tokens: int = 1, user_prompt: str = "Ready.") -> dict[str, Any]:
+    """Build canonical 1-token warmup payload via shared.llm_config SSOT."""
+    messages = [
+        {"role": "system", "content": OUROS_WARMUP_SYSTEM_PROMPT},
+        {"role": "user", "content": user_prompt},
+    ]
+    return build_llama_payload(
+        messages,
+        max_tokens=max_tokens,
+        temperature=0.0,
+        task_type="lookup",
+        cache_prompt=True,
+    )
+
+
+def _post_json(url: str, payload: dict[str, Any], *, timeout: float) -> dict[str, Any]:
+    headers = build_trace_headers(caller="aq-llama-warm")
+    headers["Content-Type"] = "application/json"
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw.strip() else {}
+
+
+def _extract_timings(resp: dict[str, Any]) -> tuple[float, float, int]:
+    timings = resp.get("timings") if isinstance(resp.get("timings"), dict) else {}
+    prompt_tps = float(timings.get("prompt_per_second") or 0.0)
+    gen_tps = float(timings.get("predicted_per_second") or 0.0)
+    cache_n = int(timings.get("cache_n") or 0)
+    return round(prompt_tps, 3), round(gen_tps, 3), cache_n
+
+
+def run_warm(
+    *,
+    base_url: str,
+    slot: int,
+    filename: str,
+    do_restore: bool,
+    do_bench: bool,
+    dry_run: bool,
+    timeout: float,
+) -> dict[str, Any]:
+    safe_name = _sanitize_filename(filename)
+    base = base_url.rstrip("/")
+    chat_url = f"{base}/v1/chat/completions"
+    save_url = f"{base}/slots/{slot}?action=save"
+    restore_url = f"{base}/slots/{slot}?action=restore"
+
+    warmup_payload = build_warmup_payload(max_tokens=1)
+    bench_payload = build_warmup_payload(max_tokens=8, user_prompt="Reply with OK.")
+
+    result: dict[str, Any] = {
+        "ok": True,
+        "dry_run": dry_run,
+        "base_url": base,
+        "slot": slot,
+        "filename": safe_name,
+        "prompt_tps": 0.0,
+        "gen_tps": 0.0,
+        "cache_n": 0,
+        "kv_saved": False,
+        "kv_restored": False,
+    }
+
+    if dry_run:
+        result["planned"] = {
+            "chat_url": chat_url,
+            "save_url": save_url,
+            "restore_url": restore_url if do_restore else None,
+            "warmup_payload": warmup_payload,
+            "bench_payload": bench_payload if do_bench else None,
+        }
+        return result
+
+    if do_restore:
+        restore_resp = _post_json(restore_url, {"filename": safe_name}, timeout=timeout)
+        result["kv_restored"] = True
+        result["restore_tokens"] = int(restore_resp.get("n_restored") or 0)
+
+    if not do_restore or do_bench:
+        warm_resp = _post_json(chat_url, warmup_payload, timeout=timeout)
+        p_tps, g_tps, cache_n = _extract_timings(warm_resp)
+        result["prompt_tps"] = p_tps
+        result["gen_tps"] = g_tps
+        result["cache_n"] = cache_n
+
+        save_resp = _post_json(save_url, {"filename": safe_name}, timeout=timeout)
+        result["kv_saved"] = True
+        result["saved_tokens"] = int(save_resp.get("n_saved") or 0)
+
+    if do_bench:
+        bench_resp = _post_json(chat_url, bench_payload, timeout=timeout)
+        p_tps, g_tps, cache_n = _extract_timings(bench_resp)
+        result["prompt_tps"] = p_tps
+        result["gen_tps"] = g_tps
+        result["cache_n"] = cache_n
+
+    return result
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="aq-llama-warm",
+        description="Warm llama.cpp KV-cache prefix, persist/restore slot 0, and measure prompt/gen TPS.",
+    )
+    parser.add_argument("--url", default=_default_llama_url(), help="Base URL for llama.cpp server")
+    parser.add_argument("--slot", type=int, default=0, help="llama.cpp slot index (default: 0)")
+    parser.add_argument(
+        "--filename",
+        default=DEFAULT_FILENAME,
+        help=f"KV cache filename under --slot-save-path (default: {DEFAULT_FILENAME})",
+    )
+    parser.add_argument("--restore", action="store_true", help="Restore saved KV slot instead of fresh warm+save")
+    parser.add_argument("--bench", action="store_true", help="Run a short post-warm benchmark probe")
+    parser.add_argument("--dry-run", action="store_true", help="Print planned payload/endpoints without HTTP calls")
+    parser.add_argument("--timeout", type=float, default=120.0, help="HTTP timeout in seconds (default: 120)")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    try:
+        res = run_warm(
+            base_url=args.url,
+            slot=args.slot,
+            filename=args.filename,
+            do_restore=args.restore,
+            do_bench=args.bench,
+            dry_run=args.dry_run,
+            timeout=args.timeout,
+        )
+    except (urllib.error.URLError, OSError, ValueError, json.JSONDecodeError) as exc:
+        err = {
+            "ok": False,
+            "error": type(exc).__name__,
+            "detail": str(exc),
+            "prompt_tps": 0.0,
+            "gen_tps": 0.0,
+            "cache_n": 0,
+            "kv_saved": False,
+        }
+        if args.json:
+            print(json.dumps(err, indent=2))
+        else:
+            print(f"aq-llama-warm: failed ({err['error']}: {err['detail']})", file=sys.stderr)
+        return 1
+
+    if args.json or args.bench or args.dry_run:
+        print(json.dumps(res, indent=2))
+    else:
+        print(
+            f"aq-llama-warm: ok slot={res['slot']} filename={res['filename']} "
+            f"kv_saved={res['kv_saved']} prompt_tps={res['prompt_tps']} "
+            f"gen_tps={res['gen_tps']} cache_n={res['cache_n']}"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

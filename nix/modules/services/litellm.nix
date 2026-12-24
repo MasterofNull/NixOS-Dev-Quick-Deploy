@@ -20,6 +20,14 @@
         };
       }
       {
+        model_name = "local-fast";
+        litellm_params = {
+          model = "openai/local-fast";
+          api_base = "http://127.0.0.1:${toString config.mySystem.aiStack.smallResident.port}/v1";
+          api_key = "local-loopback-only";
+        };
+      }
+      {
         model_name = "local-default";
         litellm_params = {
           model = "openai/local-chat";

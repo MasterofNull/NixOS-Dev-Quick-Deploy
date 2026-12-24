@@ -24,9 +24,46 @@ import json
 import sys
 from pathlib import Path
 
-# Add repo scripts/ai/lib to sys.path
+# Add repo scripts/ai/lib and ai-stack/mcp-servers to sys.path
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO_ROOT / "scripts" / "ai" / "lib"))
+sys.path.insert(0, str(_REPO_ROOT / "ai-stack" / "mcp-servers"))
+
+
+def _fast_llm_triage_hint(unit: str, message: str, incident_class: str) -> str | None:
+    """Optional sub-second triage hint via local-fast tier (fallback: local-default)."""
+    try:
+        import urllib.request
+        from shared.llm_config import build_llama_payload, resolve_local_tier
+
+        route = resolve_local_tier("fast", caller="aq-triage")
+        payload = build_llama_payload(
+            [
+                {
+                    "role": "system",
+                    "content": "Give one concise sentence (<=25 words) with the likely root cause and first check.",
+                },
+                {
+                    "role": "user",
+                    "content": f"unit={unit or 'manual'} class={incident_class} log={message[:400]}",
+                },
+            ],
+            max_tokens=96,
+            task_type="lookup",
+            model=route["model"],
+        )
+        req = urllib.request.Request(
+            f"{route['base_url']}/v1/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=route["headers"],
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        text = (((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+        return text or None
+    except Exception:
+        return None
 
 def main() -> int:
     if sys.argv[1:2] == ["advisory-catalog"]:
@@ -39,6 +76,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="System 1 High-Frequency Stream Triage Engine")
     parser.add_argument("--status", action="store_true", help="Print triage engine status and cursor metrics")
     parser.add_argument("--classify", type=str, metavar="MSG", help="Classify a single log message")
+    parser.add_argument("--llm", action="store_true", help="Enrich --classify with a fast local-tier LLM hint")
     parser.add_argument("--unit", type=str, default="", help="Unit or subsystem name for --classify or --ingest")
     parser.add_argument("--ingest", action="store_true", help="Ingest recent journal logs and advance cursor")
     parser.add_argument("--limit", type=int, default=50, help="Max entries to ingest from journald")
@@ -79,12 +117,16 @@ def main() -> int:
             "summary": result.summary,
             "reproduction_cmd": result.reproduction_cmd,
         }
+        if args.llm:
+            data["llm_hint"] = _fast_llm_triage_hint(args.unit or "manual", args.classify, result.incident_class)
         if args.json:
             print(json.dumps(data, indent=2))
         else:
             action_tag = "[ACTIONABLE]" if result.actionable else "[FILTERED]"
             print(f"{action_tag} {result.severity} ({result.incident_class}, conf={result.confidence:.2f}, lane={result.suggested_lane})")
             print(f"  Summary: {result.summary}")
+            if data.get("llm_hint"):
+                print(f"  Hint:    {data['llm_hint']}")
             if result.reproduction_cmd:
                 print(f"  Repro:   {result.reproduction_cmd}")
         return 0

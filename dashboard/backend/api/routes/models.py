@@ -56,6 +56,9 @@ _coord_path = str(_coordinator_path())
 if _coord_path not in sys.path:
     sys.path.insert(0, _coord_path)
 
+ModelState: Any = None
+get_registry: Any = None
+get_lifecycle_manager: Any = None
 try:
     from model_registry import ModelState, get_registry
     from model_lifecycle_manager import get_lifecycle_manager
@@ -230,6 +233,163 @@ async def get_recommended_model(request: Request):
         "host_ram_gb": ram_gb,
         "state": state,
         "downloadable": downloadable,
+    }
+
+
+def _http_get_json_sync(base_url: str, path: str, timeout: float = 1.5) -> Any:
+    """Bounded HTTP/1.1 GET for loopback llama.cpp endpoints (no file:// or shell)."""
+    import http.client
+    from urllib.parse import urlparse
+
+    parsed = urlparse(base_url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+    conn = conn_cls(parsed.hostname, port, timeout=timeout)
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        if resp.status != 200:
+            return None
+        raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw)
+    finally:
+        conn.close()
+
+
+def _read_cgroup_int(path: Path) -> int | None:
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+        return int(text) if text.isdigit() else None
+    except OSError:
+        return None
+
+
+def _probe_llama_lane_sync(base_url: str, unit_name: str, timeout: float = 1.5) -> dict[str, Any]:
+    """Read-only probe of a llama.cpp lane (/props, /slots, cgroup memory/swap)."""
+    base = base_url.rstrip("/")
+    result: dict[str, Any] = {
+        "unit": unit_name,
+        "base_url": base,
+        "reachable": False,
+        "model_path": None,
+        "total_slots": None,
+        "speculative": "none",
+        "slots": [],
+        "active_state": None,
+        "memory_current_bytes": None,
+        "memory_swap_current_bytes": None,
+    }
+
+    try:
+        props = _http_get_json_sync(base, "/props", timeout=timeout)
+        if isinstance(props, dict):
+            result["reachable"] = True
+            result["model_path"] = props.get("model_path")
+            result["total_slots"] = props.get("total_slots")
+            spec = props.get("speculative")
+            if isinstance(spec, dict):
+                result["speculative"] = spec.get("types") or spec.get("type") or "active"
+            elif isinstance(spec, str) and spec.strip():
+                result["speculative"] = spec.strip()
+            else:
+                result["speculative"] = "none"
+    except Exception:
+        logger.debug("models.local_perf: /props probe failed for %s", unit_name)
+
+    if result["reachable"]:
+        result["active_state"] = "active"
+        try:
+            slots = _http_get_json_sync(base, "/slots", timeout=timeout)
+            if isinstance(slots, list):
+                result["slots"] = [
+                    {
+                        "id": s.get("id"),
+                        "is_processing": bool(s.get("is_processing", False)),
+                        "n_ctx": s.get("n_ctx"),
+                    }
+                    for s in slots
+                    if isinstance(s, dict)
+                ]
+        except Exception:
+            logger.debug("models.local_perf: /slots probe failed for %s", unit_name)
+
+    cgroup_dir = Path("/sys/fs/cgroup/system.slice") / unit_name
+    if cgroup_dir.is_dir():
+        result["memory_current_bytes"] = _read_cgroup_int(cgroup_dir / "memory.current")
+        result["memory_swap_current_bytes"] = _read_cgroup_int(cgroup_dir / "memory.swap.current")
+
+    return result
+
+
+def _inspect_kv_cache_sync(kv_dir: Path) -> dict[str, Any]:
+    """Safely list KV cache files without leaking filesystem exceptions."""
+    out: dict[str, Any] = {
+        "dir": str(kv_dir),
+        "exists": False,
+        "readable": False,
+        "file_count": 0,
+        "total_bytes": 0,
+        "files": [],
+    }
+    try:
+        out["exists"] = kv_dir.is_dir()
+        if not out["exists"]:
+            return out
+        entries = []
+        total = 0
+        for entry in sorted(kv_dir.iterdir(), key=lambda p: p.name):
+            if not entry.is_file():
+                continue
+            st = entry.stat()
+            total += st.st_size
+            entries.append(
+                {
+                    "name": entry.name,
+                    "size_bytes": st.st_size,
+                    "mtime_iso": dt.datetime.fromtimestamp(st.st_mtime, tz=dt.UTC).isoformat(),
+                }
+            )
+        out["readable"] = True
+        out["file_count"] = len(entries)
+        out["total_bytes"] = total
+        out["files"] = entries
+    except Exception:
+        logger.debug("models.local_perf: kv cache dir unreadable: %s", kv_dir)
+    return out
+
+
+@router.get("/models/local-perf")
+async def get_local_model_perf(request: Request):
+    """Read-only telemetry for primary llama-cpp and fast small-resident lanes."""
+    _check_auth(request)
+    llama_port = os.getenv("LLAMA_PORT", "8080").strip() or "8080"
+    llama_url = (
+        os.getenv("LLAMA_URL")
+        or os.getenv("LLAMA_CPP_BASE_URL")
+        or f"http://127.0.0.1:{llama_port}"
+    )
+    small_port = os.getenv("SMALL_RESIDENT_PORT", "8083").strip() or "8083"
+    small_url = (
+        os.getenv("SMALL_RESIDENT_URL")
+        or os.getenv("LLAMA_SMALL_RESIDENT_URL")
+        or f"http://127.0.0.1:{small_port}"
+    )
+    kv_dir = Path(os.getenv("LLAMA_KV_CACHE_DIR", "/var/lib/llama-cpp/kv-cache"))
+
+    primary, fast, kv_cache = await asyncio.gather(
+        asyncio.to_thread(_probe_llama_lane_sync, llama_url, "llama-cpp.service"),
+        asyncio.to_thread(_probe_llama_lane_sync, small_url, "llama-cpp-small-resident.service"),
+        asyncio.to_thread(_inspect_kv_cache_sync, kv_dir),
+    )
+    return {
+        "timestamp": dt.datetime.now(tz=dt.UTC).isoformat(),
+        "lanes": {
+            "primary": primary,
+            "fast": fast,
+        },
+        "kv_cache": kv_cache,
     }
 
 
