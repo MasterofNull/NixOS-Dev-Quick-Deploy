@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/ai/lib"))
 import factory_gate_install as installer
 
-PLAN = ROOT / ".agents/plans/factory-hook-composition-20261112"
+PLAN = ROOT / ".agents/archive/20261224-retired-plans/factory-hook-composition-20261112"
 
 
 def snapshot(root: Path) -> dict[str, object]:
