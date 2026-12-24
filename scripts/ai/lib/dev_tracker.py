@@ -8,8 +8,9 @@ Composes:
 - @fission-ai/openspec: clean `active -> archive` PRD lifecycle via `shutil.move`
   (Rule 12: never delete).
 - `aq-pm-tracker` ground-truth verifier: status is never hand-typed and owner
-  acceptance writes a valid `approval_ref` decision record + contiguous
-  `LOG.jsonl` entry so `tier0.d/check-pm-tracker` stays green (Rule 19).
+  acceptance records a proposed owner acceptance + audit log without forging
+  `approval_ref` (`aq-approve` remains the sole approval-record producer;
+  Rule 19).
 """
 from __future__ import annotations
 
@@ -19,7 +20,6 @@ import hashlib
 import json
 import os
 import re
-import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -125,6 +125,7 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
             fh.write("\n")
             fh.flush()
             os.fsync(fh.fileno())
+        os.chmod(tmp_name, 0o644)
         os.replace(tmp_name, path)
     except Exception:
         with contextlib.suppress(OSError):
@@ -140,6 +141,7 @@ def _atomic_write_text(path: Path, content: str) -> None:
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
+        os.chmod(tmp_name, 0o644)
         os.replace(tmp_name, path)
     except Exception:
         with contextlib.suppress(OSError):
@@ -814,80 +816,6 @@ def claim_task(
     return record
 
 
-def _acceptance_binding_sha256(plan_id: str, item_id: str, acceptance_body: dict[str, Any]) -> str:
-    """Exact binding hash expected by `scripts/ai/aq-pm-tracker` `acceptance_sha256()`."""
-    body = {k: v for k, v in acceptance_body.items() if k != "approval_ref"}
-    canon = json.dumps({"plan": plan_id, "item": item_id, "acceptance": body}, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canon.encode()).hexdigest()
-
-
-def _write_approval_decision_record(
-    root: Path,
-    plan_id: str,
-    item_id: str,
-    owner: str,
-    door: str,
-    acceptance_body: dict[str, Any],
-) -> dict[str, str]:
-    """Create a valid `.agent/approvals/acceptance/attn-<16hex>.json` + contiguous LOG.jsonl entry.
-
-    Satisfies `aq-pm-tracker`'s `_recorded_problem()` / `tier0.d/check-pm-tracker`
-    so owner acceptance from CLI or Command Center UI never breaks later commits.
-    """
-    approval_dir = root / ".agent" / "approvals" / "acceptance"
-    approval_dir.mkdir(parents=True, exist_ok=True)
-    log_path = approval_dir / "LOG.jsonl"
-    acc_hash = _acceptance_binding_sha256(plan_id, item_id, acceptance_body)
-    now = _utc_now()
-    resolved_by = f"{owner}:owner"
-
-    with _file_lock(approval_dir / ".approval.lock"):
-        alert_id = f"attn-{secrets.token_hex(8)}"
-        record_path = approval_dir / f"{alert_id}.json"
-        while record_path.exists():
-            alert_id = f"attn-{secrets.token_hex(8)}"
-            record_path = approval_dir / f"{alert_id}.json"
-
-        record_obj = {
-            "schema": 1,
-            "kind": "tracker-acceptance",
-            "decision": "approved",
-            "alert_id": alert_id,
-            "door": door,
-            "resolved_by": resolved_by,
-            "plan": plan_id,
-            "items": [{"id": item_id, "acceptance_sha256": acc_hash}],
-            "recorded_at": now,
-        }
-        _atomic_write_json(record_path, record_obj)
-        record_sha = hashlib.sha256(record_path.read_bytes()).hexdigest()
-
-        existing_lines = (
-            [ln for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-            if log_path.is_file()
-            else []
-        )
-        next_dseq = len(existing_lines) + 1
-        log_entry = {
-            "dseq": next_dseq,
-            "alert_id": alert_id,
-            "plan": plan_id,
-            "item": item_id,
-            "acceptance_sha256": acc_hash,
-            "decision": "approved",
-            "door": door,
-            "resolved_by": resolved_by,
-            "recorded_at": now,
-        }
-        with log_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(log_entry, separators=(",", ":"), ensure_ascii=False) + "\n")
-
-    return {
-        "record": f".agent/approvals/acceptance/{alert_id}.json",
-        "sha256": record_sha,
-    }
-
-
 def record_owner_acceptance(
     plan_id: str,
     item_id: str,
@@ -898,7 +826,11 @@ def record_owner_acceptance(
     repo_root: Path | str | None = None,
     cache_db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Strictly owner-gated acceptance recording with valid `approval_ref` decision record."""
+    """Record a proposed owner acceptance (rejects agent actors; never forges `approval_ref`).
+
+    Per Rule 19, `aq-approve` + `aq-pm-tracker --record-acceptance` remains the
+    sole producer of verified `approval_ref` decision records.
+    """
     norm_owner = str(owner or "").strip().lower()
     if norm_owner not in ALLOWED_OWNERS:
         raise PermissionError(
@@ -937,10 +869,6 @@ def record_owner_acceptance(
             "date": today,
             "note": clean_note,
         }
-        approval_ref = _write_approval_decision_record(
-            root, plan_id, item_id, norm_owner, norm_door, acceptance_block
-        )
-        acceptance_block["approval_ref"] = approval_ref
         target_item["acceptance"] = acceptance_block
         _atomic_write_json(tracker_path, manifest)
         tracker_sha256 = hashlib.sha256(tracker_path.read_bytes()).hexdigest()
@@ -953,12 +881,12 @@ def record_owner_acceptance(
         "door": norm_door,
         "date": today,
         "note": clean_note,
-        "approval_ref": approval_ref,
+        "approval_status": "proposed_pending_aq_approve",
         "tracker_sha256": tracker_sha256,
     }
     audit_path = root / ".beads" / "owner-acceptances.jsonl"
     audit_path.parent.mkdir(parents=True, exist_ok=True)
-    with audit_path.open("a", encoding="utf-8") as fh:
+    with _file_lock(root / ".beads" / ".owner-acceptances.lock"), audit_path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(audit_entry, separators=(",", ":"), ensure_ascii=False) + "\n")
 
     if cache_db_path is not None or default_cache_db_path(root).is_file():
@@ -968,7 +896,8 @@ def record_owner_acceptance(
         "plan_id": plan_id,
         "item_id": item_id,
         "acceptance": acceptance_block,
-        "approval_ref": approval_ref,
+        "approval_status": "proposed_pending_aq_approve",
+        "next_step": f"aq-pm-tracker --request-acceptance .agents/plans/{plan_id} {item_id}",
         "audit_path": str(audit_path),
         "tracker_sha256": tracker_sha256,
     }

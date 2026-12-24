@@ -197,33 +197,16 @@ class DevTrackerCoreTests(unittest.TestCase):
         self.assertEqual(res["acceptance"]["status"], "accepted")
         self.assertEqual(res["acceptance"]["by"], "hyperd")
 
-        # Verify tracker.json updated without hand-typing status, with valid approval_ref
+        # Verify tracker.json updated without hand-typing status AND without forging approval_ref
         tracker_raw = (self.root / ".agents" / "plans" / "alpha" / "tracker.json").read_text(encoding="utf-8")
         manifest = json.loads(tracker_raw)
         a2 = next(it for it in manifest["items"] if it["id"] == "A2")
         self.assertEqual(a2["acceptance"]["status"], "accepted")
         self.assertEqual(a2["acceptance"]["by"], "hyperd")
         self.assertNotIn("status", a2)
-        self.assertIn("approval_ref", a2["acceptance"])
-        ref = a2["acceptance"]["approval_ref"]
-        self.assertTrue((self.root / ref["record"]).is_file())
-        self.assertTrue((self.root / ".agent" / "approvals" / "acceptance" / "LOG.jsonl").is_file())
-
-        # Verify aq-pm-tracker's own _owner_item_verdict accepts this approval_ref cleanly
-        from importlib import machinery, util
-
-        pm_cli = REPO_ROOT / "scripts" / "ai" / "aq-pm-tracker"
-        spec = util.spec_from_loader("aq_pm_tracker_verify", machinery.SourceFileLoader("aq_pm_tracker_verify", str(pm_cli)))
-        assert spec is not None and spec.loader is not None
-        pm_mod: Any = util.module_from_spec(spec)
-        spec.loader.exec_module(pm_mod)
-        orig_repo = pm_mod.REPO
-        pm_mod.REPO = self.root
-        try:
-            verdict, msg = pm_mod._owner_item_verdict("alpha", a2, a2["acceptance"], set())
-            self.assertEqual(verdict, "recorded", f"expected recorded verdict, got {verdict}: {msg}")
-        finally:
-            pm_mod.REPO = orig_repo
+        self.assertNotIn("approval_ref", a2["acceptance"])
+        self.assertEqual(res["approval_status"], "proposed_pending_aq_approve")
+        self.assertFalse((self.root / ".agent" / "approvals" / "acceptance").exists())
 
         # Verify audit log written
         audit_lines = (self.root / ".beads" / "owner-acceptances.jsonl").read_text(encoding="utf-8").splitlines()
