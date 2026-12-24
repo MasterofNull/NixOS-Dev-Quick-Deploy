@@ -58,7 +58,7 @@ def _write_plan(root: Path, plan_id: str, items: list[dict], title: str = "Demo 
         "items": items,
     }
     tracker_path = plan_dir / "tracker.json"
-    tracker_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    tracker_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return tracker_path
 
 
@@ -90,6 +90,7 @@ class DevTrackerCoreTests(unittest.TestCase):
                         "by": "hyperd",
                         "date": "2026-12-24",
                         "note": "verified",
+                        "approval_ref": {"record": ".agent/approvals/acceptance/attn-0000000000000001.json", "sha256": "0" * 64},
                     },
                 },
                 {
@@ -194,27 +195,57 @@ class DevTrackerCoreTests(unittest.TestCase):
             repo_root=self.root,
             cache_db_path=self.cache_db,
         )
-        self.assertEqual(res["acceptance"]["status"], "accepted")
+        self.assertEqual(res["acceptance"]["status"], "proposed")
         self.assertEqual(res["acceptance"]["by"], "hyperd")
-
-        # Verify tracker.json updated without hand-typing status AND without forging approval_ref
-        tracker_raw = (self.root / ".agents" / "plans" / "alpha" / "tracker.json").read_text(encoding="utf-8")
-        manifest = json.loads(tracker_raw)
-        a2 = next(it for it in manifest["items"] if it["id"] == "A2")
-        self.assertEqual(a2["acceptance"]["status"], "accepted")
-        self.assertEqual(a2["acceptance"]["by"], "hyperd")
-        self.assertNotIn("status", a2)
-        self.assertNotIn("approval_ref", a2["acceptance"])
         self.assertEqual(res["approval_status"], "proposed_pending_aq_approve")
         self.assertFalse((self.root / ".agent" / "approvals" / "acceptance").exists())
 
+        # Verify tracked tracker.json stays untouched (aq-pm-tracker --check stays green!)
+        manifest = json.loads((self.root / ".agents" / "plans" / "alpha" / "tracker.json").read_text(encoding="utf-8"))
+        a2 = next(it for it in manifest["items"] if it["id"] == "A2")
+        self.assertEqual(a2["acceptance"]["status"], "pending")
+        self.assertNotIn("status", a2)
+        self.assertNotIn("approval_ref", a2["acceptance"])
+
+        # Verify aq-pm-tracker --check exits 0 on a plan after record_owner_acceptance
+        _write_plan(
+            self.root,
+            "clean-check",
+            [
+                {
+                    "id": "C1",
+                    "name": "Checkable slice",
+                    "phase": "p1",
+                    "kind": "slice",
+                    "goal": "Verify --check stays green",
+                    "validation_goal": "Passes aq-pm-tracker --check",
+                    "deps": [],
+                    "detection": {},
+                    "acceptance": {"status": "pending", "by": None, "date": None, "note": ""},
+                }
+            ],
+        )
+        dev_tracker.record_owner_acceptance("clean-check", "C1", owner="hyperd", note="ok", repo_root=self.root)
+        check_proc = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts" / "ai" / "aq-pm-tracker"), str(self.root / ".agents" / "plans" / "clean-check"), "--check"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(check_proc.returncode, 0, f"aq-pm-tracker --check failed: {check_proc.stdout} {check_proc.stderr}")
+
         # Verify audit log written
         audit_lines = (self.root / ".beads" / "owner-acceptances.jsonl").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(audit_lines), 1)
+        self.assertEqual(len(audit_lines), 2)
         audit_row = json.loads(audit_lines[0])
         self.assertEqual(audit_row["plan_id"], "alpha")
         self.assertEqual(audit_row["item_id"], "A2")
         self.assertEqual(audit_row["by"], "hyperd")
+
+        # Refuses to overwrite an item that already carries a verified approval_ref
+        with self.assertRaises(ValueError):
+            dev_tracker.record_owner_acceptance("alpha", "A1", owner="hyperd", repo_root=self.root)
 
     def test_unicode_preserved_and_projected_shipped_excluded_from_ready(self) -> None:
         _write_plan(
@@ -249,6 +280,8 @@ class DevTrackerCoreTests(unittest.TestCase):
         raw = (self.root / ".agents" / "plans" / "uni" / "tracker.json").read_text(encoding="utf-8")
         self.assertIn("→", raw)
         self.assertNotIn("\\u2192", raw)
+        audit_raw = (self.root / ".beads" / "owner-acceptances.jsonl").read_text(encoding="utf-8")
+        self.assertIn("Verified → ok", audit_raw)
 
         # Sync with projected_data marking U2 as SHIPPED -> must not appear in ready queue
         dev_tracker.sync(

@@ -284,7 +284,7 @@ async def post_pm_accept(payload: dict[str, Any], request: Request) -> dict[str,
         "acceptance": result["acceptance"],
         "approval_status": result.get("approval_status"),
         "next_step": result.get("next_step"),
-        "status": "accepted",
+        "status": "proposed_pending_aq_approve",
     }
 
 

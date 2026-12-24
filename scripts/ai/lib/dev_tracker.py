@@ -208,7 +208,8 @@ def _derive_item_status(
     acceptance: dict[str, Any] = raw_acc if isinstance(raw_acc, dict) else {}
     acc_status = str(acceptance.get("status") or "").strip().lower()
     acc_by = str(acceptance.get("by") or "").strip().lower()
-    owner_accepted = acc_status == "accepted" and acc_by in ALLOWED_OWNERS
+    has_approval_ref = isinstance(acceptance.get("approval_ref"), dict) and bool(acceptance.get("approval_ref"))
+    owner_accepted = acc_status == "accepted" and acc_by in ALLOWED_OWNERS and has_approval_ref
 
     if owner_accepted:
         return "SHIPPED", has_tests, has_wired_caller
@@ -826,10 +827,13 @@ def record_owner_acceptance(
     repo_root: Path | str | None = None,
     cache_db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Record a proposed owner acceptance (rejects agent actors; never forges `approval_ref`).
+    """Record an owner acceptance proposal in `.beads/owner-acceptances.jsonl`.
 
-    Per Rule 19, `aq-approve` + `aq-pm-tracker --record-acceptance` remains the
-    sole producer of verified `approval_ref` decision records.
+    Rejects non-owner actors (`PermissionError`), validates IDs with canonical
+    path containment (`os.path.commonpath`), refuses to overwrite an already
+    approved item (`approval_ref` present), and keeps tracked `tracker.json`
+    untouched so `aq-pm-tracker <plan> --check` stays green while awaiting
+    `aq-approve` + `aq-pm-tracker --record-acceptance`.
     """
     norm_owner = str(owner or "").strip().lower()
     if norm_owner not in ALLOWED_OWNERS:
@@ -847,31 +851,32 @@ def record_owner_acceptance(
     root = resolve_repo_root(repo_root)
     tracker_path = _locate_tracker(root, plan_id)
     today = date.today().isoformat()
-    clean_note = str(note or "").strip() or "Owner accepted via aq-dev-tracker"
+    clean_note = str(note or "").strip() or "Owner acceptance proposed via aq-dev-tracker"
 
-    with _file_lock(tracker_path.parent / ".tracker.lock"):
-        manifest = json.loads(tracker_path.read_text(encoding="utf-8"))
-        items = manifest.get("items")
-        if not isinstance(items, list):
-            raise ValueError(f"malformed tracker.json for plan {plan_id!r}")
+    manifest = json.loads(tracker_path.read_text(encoding="utf-8"))
+    items = manifest.get("items")
+    if not isinstance(items, list):
+        raise ValueError(f"malformed tracker.json for plan {plan_id!r}")
 
-        target_item: dict[str, Any] | None = None
-        for it in items:
-            if isinstance(it, dict) and str(it.get("id")) == item_id:
-                target_item = it
-                break
-        if target_item is None:
-            raise KeyError(f"item {item_id!r} not found in plan {plan_id!r}")
+    target_item: dict[str, Any] | None = None
+    for it in items:
+        if isinstance(it, dict) and str(it.get("id")) == item_id:
+            target_item = it
+            break
+    if target_item is None:
+        raise KeyError(f"item {item_id!r} not found in plan {plan_id!r}")
 
-        acceptance_block: dict[str, Any] = {
-            "status": "accepted",
-            "by": norm_owner,
-            "date": today,
-            "note": clean_note,
-        }
-        target_item["acceptance"] = acceptance_block
-        _atomic_write_json(tracker_path, manifest)
-        tracker_sha256 = hashlib.sha256(tracker_path.read_bytes()).hexdigest()
+    existing_acc = target_item.get("acceptance")
+    if isinstance(existing_acc, dict) and existing_acc.get("approval_ref"):
+        raise ValueError(f"item {plan_id}:{item_id} already has a verified approval_ref")
+
+    tracker_sha256 = hashlib.sha256(tracker_path.read_bytes()).hexdigest()
+    acceptance_proposal: dict[str, Any] = {
+        "status": "proposed",
+        "by": norm_owner,
+        "date": today,
+        "note": clean_note,
+    }
 
     audit_entry = {
         "timestamp": _utc_now(),
@@ -895,7 +900,7 @@ def record_owner_acceptance(
     return {
         "plan_id": plan_id,
         "item_id": item_id,
-        "acceptance": acceptance_block,
+        "acceptance": acceptance_proposal,
         "approval_status": "proposed_pending_aq_approve",
         "next_step": f"aq-pm-tracker --request-acceptance .agents/plans/{plan_id} {item_id}",
         "audit_path": str(audit_path),
@@ -931,8 +936,11 @@ def archive_plan(
                 continue
             raw_acc = it.get("acceptance")
             acc: dict[str, Any] = raw_acc if isinstance(raw_acc, dict) else {}
-            accepted = str(acc.get("status") or "").strip().lower() == "accepted" and (
-                str(acc.get("by") or "").strip().lower() in ALLOWED_OWNERS
+            has_ref = isinstance(acc.get("approval_ref"), dict) and bool(acc.get("approval_ref"))
+            accepted = (
+                str(acc.get("status") or "").strip().lower() == "accepted"
+                and str(acc.get("by") or "").strip().lower() in ALLOWED_OWNERS
+                and has_ref
             )
             if not accepted:
                 incomplete.append(str(it["id"]))

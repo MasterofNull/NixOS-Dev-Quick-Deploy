@@ -905,8 +905,10 @@
           } catch (_) { /* ignore */ }
           throw new Error(detail);
         }
-        btn.textContent = '✓ Accepted';
-        showToast(`Accepted ${planId}:${itemId} by hyperd — refreshing rollup…`);
+        const body = await resp.json().catch(() => ({}));
+        btn.textContent = '✓ Proposed';
+        const nextHint = body && body.next_step ? ` · next: ${body.next_step}` : '';
+        showToast(`Recorded owner acceptance proposal for ${planId}:${itemId} (pending aq-approve)${nextHint}`);
         await loadWithOptions({ refresh: true });
         if (activeView === 'ready') await loadReadyQueue();
       } catch (err) {
