@@ -124,16 +124,22 @@ class TestLocalModelPerfAndRouting(unittest.TestCase):
 
     def test_aq_llama_warm_prefix_matches_real_callers(self) -> None:
         mod = _load_aq_llama_warm()
-        warm_payload = mod.build_warmup_payload(max_tokens=1)
-        real_payload = build_llama_payload(
-            [{"role": "user", "content": "Hello"}],
-            max_tokens=256,
-            task_type="code",
-        )
-        self.assertEqual(warm_payload["messages"][0]["role"], "system")
-        self.assertEqual(real_payload["messages"][0]["role"], "system")
-        self.assertEqual(warm_payload["messages"][0]["content"], canonical_system_prefix())
-        self.assertEqual(warm_payload["messages"][0]["content"], real_payload["messages"][0]["content"])
+        with mock.patch.dict(os.environ, {"AI_LOCAL_MODEL_ID": "qwen3.6-35b-mtp"}, clear=False):
+            warm_payload = mod.build_warmup_payload(max_tokens=1)
+            # DirectRunner (scripts/ai/lib/dispatch.py) sends user message through build_llama_payload
+            real_payload = build_llama_payload(
+                [{"role": "user", "content": "Hello"}],
+                max_tokens=256,
+                task_type="code",
+            )
+            self.assertEqual(warm_payload["messages"][0]["role"], "system")
+            self.assertEqual(real_payload["messages"][0]["role"], "system")
+            self.assertEqual(warm_payload["messages"][0]["content"], canonical_system_prefix())
+            self.assertEqual(warm_payload["messages"][0]["content"], real_payload["messages"][0]["content"])
+            self.assertIn("qwen3.6-35b-mtp", warm_payload["messages"][0]["content"])
+            fname = mod.default_kv_filename()
+            self.assertTrue(fname.startswith("ouros-system-prefix-"))
+            self.assertTrue(fname.endswith(".bin"))
 
     def test_aq_llama_warm_dry_run_cli(self) -> None:
         proc = subprocess.run(
@@ -146,7 +152,8 @@ class TestLocalModelPerfAndRouting(unittest.TestCase):
         data = json.loads(proc.stdout)
         self.assertTrue(data["ok"])
         self.assertTrue(data["dry_run"])
-        self.assertEqual(data["filename"], "ouros-system-prefix.bin")
+        self.assertTrue(data["filename"].startswith("ouros-system-prefix-"))
+        self.assertTrue(data["filename"].endswith(".bin"))
         warm_payload = data["planned"]["warmup_payload"]
         self.assertIs(warm_payload["chat_template_kwargs"]["enable_thinking"], False)
         self.assertEqual(warm_payload["max_tokens"], 1)

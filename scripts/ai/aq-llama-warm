@@ -26,6 +26,7 @@ except Exception:
     pass
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -98,7 +99,13 @@ except ImportError:
         return {"X-Ouros-Caller": caller or "aq-llama-warm"}
 
 
-DEFAULT_FILENAME = "ouros-system-prefix.bin"
+DEFAULT_FILENAME_PREFIX = "ouros-system-prefix"
+
+
+def default_kv_filename() -> str:
+    """Derive a content-hashed KV cache filename so prompt edits never restore stale slots."""
+    digest = hashlib.sha256(canonical_system_prefix().encode("utf-8")).hexdigest()[:8]
+    return f"{DEFAULT_FILENAME_PREFIX}-{digest}.bin"
 
 
 def _default_llama_url() -> str:
@@ -240,8 +247,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--slot", type=int, default=0, help="llama.cpp slot index (default: 0)")
     parser.add_argument(
         "--filename",
-        default=DEFAULT_FILENAME,
-        help=f"KV cache filename under --slot-save-path (default: {DEFAULT_FILENAME})",
+        default=None,
+        help="KV cache filename under --slot-save-path (default: content-hashed ouros-system-prefix-<sha8>.bin)",
     )
     parser.add_argument("--restore", action="store_true", help="Restore saved KV slot only (fails if absent)")
     parser.add_argument(
@@ -258,11 +265,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    filename = args.filename or default_kv_filename()
     try:
         res = run_warm(
             base_url=args.url,
             slot=args.slot,
-            filename=args.filename,
+            filename=filename,
             do_restore=args.restore,
             restore_first=args.restore_first,
             do_bench=args.bench,

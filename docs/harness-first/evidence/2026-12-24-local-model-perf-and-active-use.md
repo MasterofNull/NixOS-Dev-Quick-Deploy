@@ -22,9 +22,19 @@
    - Added read-only `GET /api/models/local-perf` in `dashboard/backend/api/routes/models.py` (registered before `/models/{model_id}`), returning live `/props`, `/slots`, active speculative mode, systemd memory/swap bytes, and KV cache directory inventory without leaking raw exceptions.
 
 ## Verification
-- `python3 scripts/testing/test-local-model-perf-and-routing.py` — PASS
+- `python3 scripts/testing/test-local-model-perf-and-routing.py` — 7/7 PASS
 - `nix fmt -- --fail-on-change` — PASS
 - `scripts/governance/tier0.d/check-ci-test-coverage.sh` — PASS
 - `scripts/governance/tier0.d/check-consumer-sync.sh` — PASS
 - `scripts/governance/tier0.d/check-active-wiring.sh` — PASS
 - `nix eval --raw "path:${PWD}#nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel.drvPath"` — PASS
+
+## Live Measured Proof (2026-12-24, pre-rebuild host)
+- `AI_LOCAL_MODEL_ID=qwen3.6-35b-mtp python3 scripts/ai/aq-llama-warm --bench --json`:
+  - `kv_saved: true`, `saved_tokens: 130`, `filename: ouros-system-prefix-14d3eb41.bin` (205M written to `/var/lib/llama-cpp/kv-cache/ouros-system-prefix-14d3eb41.bin`)
+  - `cache_n: 116`, `prompt_tps: 10.903`, `gen_tps: 1.539`
+- Subsequent `DirectRunner`-style `build_llama_payload([{"role": "user", "content": "Say OK."}], max_tokens=120, task_type="code")` against live `:8080`:
+  - `cache_n: 116` / `prompt_n: 15` (88.5% KV-prefix reuse; `prompt_ms: 1216.5ms` vs ~10.6s cold)
+  - Confirmed pre-rebuild `draft-mtp` had `draft_n: 2, draft_n_accepted: 0` (0% acceptance), validating the switch to `ngram-mod` on rebuild.
+- `python3 scripts/ai/aq-triage --classify "Connection refused to upstream at 127.0.0.1:8080" --unit swb.service --llm --json`:
+  - Returned sub-second root-cause `llm_hint` from `llama-cpp-small-resident` (`:8083`).

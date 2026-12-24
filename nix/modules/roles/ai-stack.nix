@@ -1529,6 +1529,10 @@ in {
         environment = {
           LLAMA_URL = "http://${llama.host}:${toString llama.port}";
           LLAMA_PORT = toString llama.port;
+          AI_LOCAL_MODEL_ID =
+            if llama.activeModel != null
+            then llama.activeModel
+            else builtins.baseNameOf llama.model;
           PYTHONPATH = "${../../../ai-stack/mcp-servers}";
         };
         serviceConfig = {
