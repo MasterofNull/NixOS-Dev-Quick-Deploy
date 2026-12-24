@@ -1,41 +1,68 @@
 # Evidence: Observability & Alerting Spine Wave
 
-- **Date:** 2026-12-24
+## Objective
+
+Implement the owner-approved **Observability & Alerting Spine Wave** using upstream primitives (Prometheus alerting rules, NATS CloudEvents 1.0, Semgrep, and `journalctl`) with zero bespoke alerting engines:
+1. Declarative Prometheus alerting rules (`config/prometheus/ouros-alerts.yml`) wired into `nix/modules/services/monitoring.nix` (`services.prometheus.ruleFiles`).
+2. Unified fail-open NATS alert spine (`ouros.events.alert.<severity>`) in `scripts/ai/lib/nats_events.py` and `scripts/ai/aq-health-spider`.
+3. 3-pass consecutive healthy check auto-resolve reconciler (`reconcile_resolved_alerts`) in `scripts/ai/aq-health-spider` + optional `note` support in `scripts/ai/lib/attention_queue.py`, refusing to auto-resolve security, active-defense, canary, aq-confine, AppArmor, `[GATE]`, or `rebuild_required` alerts.
+4. Semgrep rule `aq-os-python-silent-200-catchall` in `config/semgrep/aq-os-taint.yaml` scoped to `dashboard/backend/api/routes/**` and `ai-stack/mcp-servers/hybrid-coordinator/**`.
+5. Bounded fail-open system-journal error/critical HUD collector (`_collect_system_journal_notifications`) in `scripts/system/ouros-quickshell-telemetry`.
+6. Unit test suite `scripts/testing/test-observability-alert-spine.py` registered in `config/ci-checks.json` (`tests-misc-n-r`).
+
+## Workflow/Session IDs
+
 - **Branch:** `feat/observability-alerting-spine`
-- **Scope:** Upstream-first observability & alerting spine (Prometheus alert rules, NATS CloudEvents, health-spider 3-pass auto-resolve reconciler, Semgrep silent-200 guard, system-journal HUD visibility).
+- **PR:** `#1030`
+- **Author lane:** `gemini`
+- **Independent reviewer runs (Claude):** `claude-20261224-111115-4zchnb`, `claude-20261224-111756-y4dbes`, `claude-20261224-112205-vrwnfr`, `claude-20261224-112320-twoz9c`, `claude-20261224-112701-k7dty4`
 
-## Changes Delivered
+## Delegation Decision
 
-1. **Declarative Prometheus Alerting Rules**
-   - Added [`config/prometheus/ouros-alerts.yml`](../../../config/prometheus/ouros-alerts.yml) defining `OurosServiceDown`, `OurosThermalCritical`, `OurosHighSwapUsage`, and `OurosCoordinator5xxSurge` (using live-verified `hybrid_requests_total{job="hybrid-coordinator",status=~"5.."}`).
-   - Wired `ruleFiles = [../../../config/prometheus/ouros-alerts.yml];` into `services.prometheus` in [`nix/modules/services/monitoring.nix`](../../../nix/modules/services/monitoring.nix).
-2. **Unified NATS Alert Spine**
-   - Added `alert_subject()` and `publish_alert_event()` in [`scripts/ai/lib/nats_events.py`](../../../scripts/ai/lib/nats_events.py) emitting CloudEvents 1.0 onto `ouros.events.alert.<severity>` (fail-open, non-blocking).
-   - Wired `scripts/ai/aq-health-spider` to publish alert lifecycle events (`raised` in `_push_alert` only when `push()` returns a new alert ID, and `resolved` in `reconcile_resolved_alerts`).
-3. **3-Pass Auto-Resolve Reconciler for Stale `health-spider` Alerts**
-   - Added `reconcile_resolved_alerts()` and persistent streak tracking in [`scripts/ai/aq-health-spider`](../../../scripts/ai/aq-health-spider) plus optional `note` support in [`scripts/ai/lib/attention_queue.py`](../../../scripts/ai/lib/attention_queue.py).
-   - Removed 1-pass immediate alert dismissal from `sample_zone()` so zone HTTP and dashboard probe alerts consistently resolve only after 3 consecutive healthy checks with audit note `"Auto-resolved by health-spider after 3 consecutive healthy checks"`.
-   - Added `_llama_slot_probe_state()` so unreachable `/slots` or active local-agent runs return `"unknown"` and never advance the 3-pass auto-resolve streak.
-   - Matched real LLM speed advisory title (`Closed-loop advisory: llm_speed_slow`).
-   - Explicitly refuses to auto-resolve security, active-defense, canary, aq-confine, AppArmor, `[GATE]`, or `rebuild_required` alerts.
-4. **Semgrep "Silent HTTP 200 Failure" Guard**
-   - Added `aq-os-python-silent-200-catchall` in [`config/semgrep/aq-os-taint.yaml`](../../../config/semgrep/aq-os-taint.yaml) scoped to `dashboard/backend/api/routes/**` and `ai-stack/mcp-servers/hybrid-coordinator/**`.
-5. **System-Journal Critical/Error Visibility**
-   - Added bounded fail-open `_collect_system_journal_notifications()` (`journalctl --since "5 minutes ago" -u 'ai-*' -u llama-cpp -u command-center-dashboard-api -p err..emerg -n 10 --output=json`, 350ms timeout + 30s file cache) in [`scripts/system/ouros-quickshell-telemetry`](../../../scripts/system/ouros-quickshell-telemetry) and wired it into `_read_notifications()`.
-6. **Tests & CI Registration**
-   - Added [`scripts/testing/test-observability-alert-spine.py`](../../../scripts/testing/test-observability-alert-spine.py) (including positive/negative Semgrep scan, 3-pass non-bypass, NATS dedup guard, unknown slot state, and journal cache/fail-open) and registered it in `config/ci-checks.json` (`tests-misc-n-r`).
+- Implemented in an isolated worktree (`/tmp/wt-observability-alert-spine`) branched from `origin/main` and merged cleanly on top of PR #1028.
+- Independent code review delegated to `claude` (`delegate-to-claude --role review --model-tier balanced`); all High and Medium findings were fixed and re-verified before landing.
 
-## Verification & Activation Attestation (Rule 15)
+## Commands Executed
 
-- **Live metric scrape (`http://127.0.0.1:8003/metrics`)**: Verified `hybrid_requests_total{endpoint=...,status="200"|"404"}` is exported by `ai-hybrid-coordinator`.
-- **Live system-journal timing**: `journalctl --since "5 minutes ago" -u 'ai-*' -u llama-cpp -u command-center-dashboard-api -p err..emerg -n 10 --output=json` measured `0.157s` wall (vs `1.63s` at 15m); cached for 30s so steady-state HUD polls stay `<1ms`.
-- **Unit & static checks**:
-  - `python3 scripts/testing/test-observability-alert-spine.py -v` — 11/11 PASS
-  - `semgrep --validate --config config/semgrep/aq-os-taint.yaml` — PASS (0 errors, 5 rules)
-  - `scripts/governance/check-python-types.py --staged` — PASS within baseline
-  - `scripts/governance/tier0.d/check-ci-test-coverage.sh` — PASS
-  - `nix fmt -- --fail-on-change` — PASS
-  - `nix eval --raw "path:${PWD}#nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel.drvPath"` — PASS
-- **Activation status**:
-  - `aq-health-spider`, `nats_events.py`, `ouros-quickshell-telemetry`, and `config/semgrep/aq-os-taint.yaml` are integrated and active in the repo/runtime once merged.
-  - `config/prometheus/ouros-alerts.yml` activates in `services.prometheus` on the next owner `nixos-rebuild switch` (exposing rule evaluation on Prometheus `/api/v1/alerts`; Alertmanager routing to external receivers is explicitly deferred to a follow-up wave).
+- `curl -sf http://127.0.0.1:8003/metrics | grep -E "requests_total|5[0-9]{2}|status="`
+- `time journalctl --since "5 minutes ago" -u 'ai-*' -u llama-cpp -u command-center-dashboard-api -p err..emerg -n 10 --output=json`
+- `python3 scripts/testing/test-observability-alert-spine.py -v`
+- `python3 scripts/testing/test-health-spider-osi-layered-probe.py`
+- `python3 scripts/testing/test-rsi-osi-trigger.py`
+- `semgrep --validate --config config/semgrep/aq-os-taint.yaml`
+- `python3 scripts/governance/check-python-types.py --staged`
+- `scripts/governance/tier0.d/check-ci-test-coverage.sh`
+- `scripts/governance/ci-clean-env.sh --all --only harness-first-static-gates`
+- `nix fmt -- --fail-on-change`
+- `nix eval --raw "path:${PWD}#nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel.drvPath"`
+
+## Validation Evidence
+
+- **Live metric scrape (`http://127.0.0.1:8003/metrics`)**: Confirmed `hybrid_requests_total{endpoint=...,status="200"|"404"|"5.."}` is exported by `ai-hybrid-coordinator`; `OurosCoordinator5xxSurge` queries `hybrid_requests_total`.
+- **Live system-journal timing**: `journalctl --since "5 minutes ago" -u 'ai-*' -u llama-cpp -u command-center-dashboard-api -p err..emerg -n 10 --output=json` measured `0.157s` warm (`350ms` timeout + 30s user-private cache in `XDG_STATE_HOME/ouros/sysjnl-cache.json`).
+- **Automated tests & gates**:
+  - `test-observability-alert-spine.py`: 13/13 PASS (including real Semgrep positive/negative scan, 3-pass non-bypass, Service DOWN reconciliation, NATS dedup guard, unknown slot/speed states, and journal cache/fail-open)
+  - `test-health-spider-osi-layered-probe.py`: PASS
+  - `test-rsi-osi-trigger.py`: 16/16 PASS (clean git status)
+  - `semgrep --validate --config config/semgrep/aq-os-taint.yaml`: PASS (0 errors, 5 rules)
+  - `check-python-types.py --staged`: PASS within baseline
+  - `check-ci-test-coverage.sh`: PASS (942 tests: 854 declared, 88 exempt)
+  - `nix fmt -- --fail-on-change`: PASS (0 changed)
+  - `nix eval`: PASS
+- **Activation Attestation (Rule 15)**:
+  - `aq-health-spider`, `nats_events.py`, `ouros-quickshell-telemetry`, and `config/semgrep/aq-os-taint.yaml` are integrated and active on merge.
+  - `config/prometheus/ouros-alerts.yml` activates in `services.prometheus` on the next owner `nixos-rebuild switch` (exposing `/api/v1/alerts`; Alertmanager routing to external receivers is explicitly deferred to a follow-up wave).
+
+## Rollback Plan
+
+- Revert PR `#1030` (`git revert <merge-sha>`) and run `sudo nixos-rebuild switch --flake .#hyperd-ai-dev` to remove `config/prometheus/ouros-alerts.yml` from `services.prometheus.ruleFiles` and restore previous `aq-health-spider` and `ouros-quickshell-telemetry` behavior.
+- Remove any local streak/cache files (`~/.local/state/ouros/sysjnl-cache.json`, `.agents/telemetry/health-spider-probe-streaks.json`) if needed.
+
+## Residual Risk
+
+- Alertmanager is not yet enabled; Prometheus alert rules evaluate and surface on `/api/v1/alerts` after `nixos-rebuild switch` but do not push externally until a follow-up wave enables Alertmanager.
+- Cold `journalctl` scans exceeding 350ms fail open and cache `[]` for 30s so HUD polling never stalls; warm scans complete in ~120–170ms.
+
+## Hint Feedback
+
+- Live metric verification (`:8003/metrics`) and live `journalctl` timing caught real-world mismatches (`hybrid_requests_total` vs `http_requests_total`; unbounded `journalctl` latency vs `--since "5 minutes ago"`) that unit mocks alone cannot detect.
