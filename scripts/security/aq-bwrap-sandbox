@@ -64,7 +64,7 @@ def build_bwrap_argv(
         argv.append("--unshare-net")
 
     # Read-only OS / Nix store mounts
-    for ro_dir in ("/nix", "/etc", "/usr", "/bin"):
+    for ro_dir in ("/nix", "/etc", "/usr", "/bin", "/lib", "/lib64"):
         if os.path.exists(ro_dir):
             argv.extend(["--ro-bind", ro_dir, ro_dir])
 

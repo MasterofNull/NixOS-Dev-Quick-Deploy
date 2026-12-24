@@ -10799,7 +10799,7 @@ async function loadSotaObservability() {
 
     if (stackBadge) {
       const ok = Number(stack && stack.healthy_count) || 0;
-      const tot = Number(stack && stack.total_count) || items.length || 6;
+      const tot = Number(stack && stack.total_count) || items.length;
       stackBadge.textContent = stack ? `${ok}/${tot} ONLINE` : "UNAVAILABLE";
       stackBadge.className = `card-badge badge-${ok === tot && tot > 0 ? "ok" : ok > 0 ? "warn" : "err"}`;
     }
@@ -10988,7 +10988,7 @@ function _wfEnrichStagesWithSpans(baseStages, traceDetail) {
 
     if (sp.depth === 0) {
       buckets.ingress.count += 1;
-      buckets.ingress.dur = Math.max(buckets.ingress.dur, Number(sp.start_offset_ms) || 0.2);
+      buckets.ingress.dur = Math.max(buckets.ingress.dur, Number(sp.start_offset_ms) || 0);
       buckets.response.count += 1;
       buckets.response.dur = Math.max(buckets.response.dur, Number(traceDetail.total_duration_ms) || dur);
       if (isErr) buckets.response.err = true;
@@ -11245,7 +11245,7 @@ function renderSpanWaterfall(containerEl, traceDetail) {
   if (!spans.length) {
     const empty = document.createElement("div");
     empty.style.cssText = "color:var(--fg3);font-size:.56rem;padding:.4rem";
-    empty.textContent = "Trace contains 0 spans.";
+    empty.textContent = "No spans recorded for this trace.";
     frag.appendChild(empty);
     containerEl.replaceChildren(frag);
     return;
@@ -11550,13 +11550,13 @@ function toggleWfTraceAutoRefresh() {
       _wfLiveState.autoTimer = null;
     }
     if (btn) {
-      btn.textContent = "Auto-Refresh (5s): OFF";
+      btn.textContent = `Auto-Refresh (${Math.round(5)}s): OFF`;
       btn.style.borderColor = "";
     }
   } else {
     _wfLiveState.autoEnabled = true;
     if (btn) {
-      btn.textContent = "Auto-Refresh (5s): ON";
+      btn.textContent = `Auto-Refresh (${Math.round(5)}s): ON`;
       btn.style.borderColor = "var(--cyan)";
     }
     _wfLiveState.autoTimer = setInterval(() => {

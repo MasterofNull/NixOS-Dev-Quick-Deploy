@@ -5049,7 +5049,7 @@
         </div>
         <div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap">
           <button class="mini-btn" onclick="loadLiveWorkflowTraces()" style="font-size:.54rem;padding:.15rem .45rem">Refresh</button>
-          <button class="mini-btn" id="wfTraceAutoBtn" onclick="toggleWfTraceAutoRefresh()" style="font-size:.54rem;padding:.15rem .45rem">Auto-Refresh (5s): OFF</button>
+          <button class="mini-btn" id="wfTraceAutoBtn" onclick="toggleWfTraceAutoRefresh()" style="font-size:.54rem;padding:.15rem .45rem">—</button>
         </div>
       </div>
 
@@ -5058,7 +5058,7 @@
         <div style="display:flex;flex-direction:column;gap:.4rem">
           <div style="display:flex;justify-content:space-between;align-items:center">
             <span style="font-size:.56rem;font-weight:700;color:var(--fg1);letter-spacing:.05em">LIVE / RECENT WORKFLOW RUNS</span>
-            <span id="wfTraceRunCount" style="font-size:.52rem;color:var(--fg3);font-family:var(--hud)">0 runs</span>
+            <span id="wfTraceRunCount" style="font-size:.52rem;color:var(--fg3);font-family:var(--hud)">—</span>
           </div>
           <div class="wf-run-list" id="wfTraceRunList">
             <div style="color:var(--fg3);font-size:.58rem;padding:.4rem">Loading live workflow traces from Tempo + NATS...</div>
@@ -5241,8 +5241,8 @@
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.45rem;gap:.45rem;flex-wrap:wrap">
             <div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap">
               <span style="font-size:.6rem;font-weight:700;color:var(--cyan);letter-spacing:.05em">EMBEDDED CONSOLE</span>
-              <button class="mini-btn" id="obsEmbedBtnGrafana" onclick="switchObsEmbeddedTarget('grafana')" style="font-size:.54rem;padding:.15rem .45rem">Grafana (:3000)</button>
-              <button class="mini-btn" id="obsEmbedBtnTemporal" onclick="switchObsEmbeddedTarget('temporal_ui')" style="font-size:.54rem;padding:.15rem .45rem">Temporal UI (:8233)</button>
+              <button class="mini-btn" id="obsEmbedBtnGrafana" onclick="switchObsEmbeddedTarget('grafana')" style="font-size:.54rem;padding:.15rem .45rem">—</button>
+              <button class="mini-btn" id="obsEmbedBtnTemporal" onclick="switchObsEmbeddedTarget('temporal_ui')" style="font-size:.54rem;padding:.15rem .45rem">—</button>
             </div>
             <div style="display:flex;align-items:center;gap:.4rem">
               <a id="obsEmbedOpenExternal" href="http://127.0.0.1:3000" target="_blank" rel="noopener noreferrer" class="mini-btn" style="font-size:.54rem;padding:.15rem .45rem;text-decoration:none">Open in New Tab ↗</a>

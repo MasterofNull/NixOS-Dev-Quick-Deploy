@@ -24,8 +24,8 @@ warn() { echo "WARN: $1 | $2 | $3" >&2; }
 is_packaged() {
     local name="$1" path="${2:-}"
     case "$path" in scripts/ai/*) return 0 ;; esac   # scripts/ai is on home.sessionPath
-    rg -q --fixed-strings "bin/${name}\"" "$ROOT/$BRANDING" 2>/dev/null && return 0
-    rg -q "writeShellScriptBin \"${name}\"" "$ROOT/nix" 2>/dev/null && return 0
+    grep -Fq "bin/${name}\"" "$ROOT/$BRANDING" 2>/dev/null && return 0
+    grep -Eq "writeShellScriptBin \"${name}\"" -r "$ROOT/nix" 2>/dev/null && return 0
     return 1
 }
 
@@ -90,25 +90,25 @@ if [ -f "$ROOT/$MENU" ]; then
                          "add install line to $BRANDING or guard with command -v"
                 fi
             fi
-        done < <(printf '%s\n' "$text" | rg -o '\b(aq|ouros)-[a-z0-9-]+\b' | rg -v '^ouros-menu$' | sort -u)
-    done < <(rg -n -e '(command -v +|^\s*(exec +)?)(aq|ouros)-[a-z0-9-]+' "$ROOT/$MENU" | rg -v '^\d+:\s*#' || true)
+        done < <(printf '%s\n' "$text" | grep -Eo '\b(aq|ouros)-[a-z0-9-]+\b' | grep -Ev '^ouros-menu$' | sort -u)
+    done < <(grep -En -e '(command -v +|^[[:space:]]*(exec +)?)(aq|ouros)-[a-z0-9-]+' "$ROOT/$MENU" | grep -Ev '^[0-9]+:[[:space:]]*#' || true)
 fi
 
 # 3. shell.qml telemetry pin
 if [ -f "$ROOT/$BASE_NIX" ]; then
-    start="$(rg -n --fixed-strings 'xdg.configFile."quickshell/ouros/shell.qml"' "$ROOT/$BASE_NIX" | head -1 | cut -d: -f1 || true)"
+    start="$(grep -Fn 'xdg.configFile."quickshell/ouros/shell.qml"' "$ROOT/$BASE_NIX" | head -1 | cut -d: -f1 || true)"
     if [ -z "$start" ]; then
         fail "$BASE_NIX:1" "shell-qml-missing: quickshell/ouros/shell.qml block not found" "restore the xdg.configFile shell.qml definition"
     else
         end="$(awk -v s="$start" 'NR>s && /^[[:space:]]*'"''"';[[:space:]]*$/ {print NR; exit}' "$ROOT/$BASE_NIX")"
         end="${end:-$(wc -l < "$ROOT/$BASE_NIX")}"
-        rg -q 'ourosQuickshellTelemetry = pkgs\.runCommand' "$ROOT/$BASE_NIX" \
+        grep -Eq 'ourosQuickshellTelemetry = pkgs\.runCommand' "$ROOT/$BASE_NIX" \
             || fail "$BASE_NIX:1" "telemetry-derivation-missing" "define ourosQuickshellTelemetry via pkgs.runCommand in the let block"
         pin_line="$(awk -v s="$start" -v e="$end" 'NR>s && NR<e && /property string telemetryBin:/ {print NR; exit}' "$ROOT/$BASE_NIX")"
         if [ -z "$pin_line" ]; then
             fail "$BASE_NIX:$start" "telemetryBin-unpinned: no 'property string telemetryBin' in shell.qml" \
                  "add: readonly property string telemetryBin: \"\${ourosQuickshellTelemetry}/bin/ouros-quickshell-telemetry\""
-        elif ! sed -n "${pin_line}p" "$ROOT/$BASE_NIX" | rg -q '\$\{ourosQuickshellTelemetry\}'; then
+        elif ! sed -n "${pin_line}p" "$ROOT/$BASE_NIX" | grep -Fq '${ourosQuickshellTelemetry}'; then
             fail "$BASE_NIX:$pin_line" "telemetryBin-not-store-path: telemetryBin is not pinned via \${ourosQuickshellTelemetry}" \
                  "set telemetryBin to \"\${ourosQuickshellTelemetry}/bin/ouros-quickshell-telemetry\""
         fi

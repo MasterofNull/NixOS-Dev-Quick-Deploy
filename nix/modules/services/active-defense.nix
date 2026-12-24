@@ -78,7 +78,6 @@ in {
     # the kernel auditd watch rather than getting EACCES on the parent directory.
     systemd.tmpfiles.rules = [
       "d ${cfg.canaryDir} 0755 root root -"
-      "d /var/lib/aq-active-defense 0755 root root -"
       "f ${cfg.canaryDir}/aws_prod_credentials.decoy 0644 root root - [default]\\n# CANARY-DECOY-DO-NOT-USE\\naws_access_key_id = DECOY_CANARY_KEY_000000\\n"
       "f ${cfg.canaryDir}/stripe_live_key.decoy 0644 root root - # CANARY-DECOY-DO-NOT-USE\\nSTRIPE_DECOY_TOKEN=decoy_canary_placeholder_0000\\n"
       "f ${cfg.canaryDir}/env_production.decoy 0644 root root - # CANARY-DECOY-DO-NOT-USE\\nDATABASE_URL=postgres://decoy:canary@127.0.0.1:5432/decoy\\n"
@@ -125,24 +124,48 @@ in {
 
     # Automated Active Defense Monitor: polls SSH tarpit metrics, auditd
     # aq_canary_trip events, and CrowdSec bans every 30s; publishes Dashboard
-    # status JSON and auto-pushes alerts to the Attention Queue (aq-alerts).
+    # status JSON and writes alerts into its own state directory.
+    # Runs unprivileged and imports exclusively from immutable Nix store paths
+    # so user-writable repo checkouts can never execute with elevated privileges.
     systemd.services.ai-active-defense-monitor = let
-      primaryUser = config.mySystem.primaryUser;
-      repoDir = config.mySystem.mcpServers.repoPath or "/home/${primaryUser}/Documents/NixOS-Dev-Quick-Deploy";
+      storeLibDir = pkgs.runCommand "aq-active-defense-lib" {} ''
+        mkdir -p "$out"
+        cp ${../../../scripts/ai/lib/attention_queue.py} "$out/attention_queue.py"
+      '';
+      svcUser = config.mySystem.mcpServers.serviceUser or "ai-mcp";
+      svcGroup = config.mySystem.mcpServers.serviceGroup or "ai-mcp";
     in {
-      description = "Active Defense sensor monitor (tarpit + auditd canary + CrowdSec -> aq-alerts & Dashboard)";
+      description = "Active Defense sensor monitor (tarpit + auditd canary + CrowdSec -> Dashboard)";
       after = ["ai-ssh-tarpit.service" "auditd.service"];
       path = [pkgs.audit pkgs.crowdsec pkgs.systemd pkgs.python3];
       environment = {
-        AQ_REPO_ROOT = repoDir;
-        ATTENTION_QUEUE_DIR = "${repoDir}/.agents/attention";
+        AQ_LIB_DIR = "${storeLibDir}";
+        ATTENTION_QUEUE_DIR = "/var/lib/aq-active-defense/attention";
         AQ_TARPIT_METRICS_URL = "http://127.0.0.1:${toString cfg.tarpitMetricsPort}/metrics";
         AQ_CANARY_DIR = cfg.canaryDir;
         AQ_ACTIVE_DEFENSE_STATE_DIR = "/var/lib/aq-active-defense";
       };
       serviceConfig = {
         Type = "oneshot";
+        User = svcUser;
+        Group = svcGroup;
+        StateDirectory = "aq-active-defense";
+        StateDirectoryMode = "0755";
         ExecStart = "${pkgs.python3}/bin/python3 ${../../../scripts/security/aq-active-defense-monitor.py}";
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        LockPersonality = true;
+        CapabilityBoundingSet = "CAP_AUDIT_READ";
+        AmbientCapabilities = "CAP_AUDIT_READ";
+        MemoryMax = "128M";
       };
     };
 

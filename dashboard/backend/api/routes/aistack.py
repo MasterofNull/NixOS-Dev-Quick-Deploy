@@ -375,19 +375,19 @@ def _repo_root() -> Path:
 
 def _live_repo_root() -> Path:
     """Resolve the writable live repo root even when backend code runs from Nix store."""
-    repo = _repo_root()
-    if (repo / ".agents").is_dir() or (repo / ".agent").is_dir():
-        return repo
     env_root = os.environ.get("REPO_ROOT", "").strip()
     if env_root:
         candidate = Path(env_root)
-        if candidate.is_dir():
+        if candidate.is_dir() and not str(candidate).startswith("/nix/store"):
             return candidate
+    repo = _repo_root()
+    if not str(repo).startswith("/nix/store") and ((repo / ".agent").is_dir() or (repo / ".agents").is_dir()):
+        return repo
     prsi_policy = os.environ.get("PRSI_POLICY_FILE", "").strip()
     if prsi_policy:
         try:
             candidate = Path(prsi_policy).resolve().parents[1]
-            if (candidate / ".agents").is_dir() or (candidate / ".agent").is_dir():
+            if (candidate / ".agent").is_dir() or (candidate / ".agents").is_dir():
                 return candidate
         except Exception:
             pass

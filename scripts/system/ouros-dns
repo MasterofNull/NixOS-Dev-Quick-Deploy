@@ -58,7 +58,6 @@ _die() {
 _active_link_and_con() {
   local dev="" con=""
   if command -v nmcli >/dev/null 2>&1; then
-    local line
     while IFS=: read -r d t s c; do
       if [[ "$s" == "connected" && ( "$t" == "ethernet" || "$t" == "wifi" ) ]]; then
         dev="$d"
@@ -117,13 +116,13 @@ _probe_latency() {
 _extract_dot_mode() {
   local status_text="$1"
   local mode="off"
-  if printf '%s\n' "$status_text" | grep -q 'DNSOverTLS=opportunistic'; then
+  if grep -q 'DNSOverTLS=opportunistic' <<< "$status_text"; then
     mode="opportunistic"
-  elif printf '%s\n' "$status_text" | grep -q 'DNSOverTLS=yes'; then
+  elif grep -q 'DNSOverTLS=yes' <<< "$status_text"; then
     mode="strict (yes)"
-  elif printf '%s\n' "$status_text" | grep -q '+DNSOverTLS'; then
+  elif grep -q '+DNSOverTLS' <<< "$status_text"; then
     mode="enabled (+DNSOverTLS)"
-  elif printf '%s\n' "$status_text" | grep -q -- '-DNSOverTLS'; then
+  elif grep -q -- '-DNSOverTLS' <<< "$status_text"; then
     mode="disabled (-DNSOverTLS)"
   fi
   printf '%s' "$mode"

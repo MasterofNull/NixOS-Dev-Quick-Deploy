@@ -25,7 +25,10 @@ class TopBarTrayTests(unittest.TestCase):
         self.m = load()
 
     def test_status_online_model(self):
-        with mock.patch.object(self.m, "_http_json", return_value={"active": {"id": "qwen3.6-35b-mtp"}}):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.dict("os.environ", {"ATTENTION_QUEUE_DIR": td}), \
+             mock.patch.object(self.m, "_http_json", return_value={"active": {"id": "qwen3.6-35b-mtp"}}):
             st = self.m.fetch_status()
         self.assertTrue(st["dashboard_up"])
         self.assertEqual(st["active_model"], "qwen3.6-35b-mtp")

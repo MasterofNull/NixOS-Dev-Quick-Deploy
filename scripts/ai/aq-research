@@ -22,9 +22,10 @@ Optional flags:
 from __future__ import annotations
 
 try:  # aq-usage-hook
-    import importlib.util as _aqu, os as _aqo
-    _aqs = _aqu.spec_from_file_location("aq_usage", _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"))
-    _aqm = _aqu.module_from_spec(_aqs); _aqs.loader.exec_module(_aqm); _aqm.record(__file__, __name__)
+    import os as _aqo, sys as _aqs
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+    _aqm.record(__file__, __name__)
 except Exception:
     pass
 
@@ -83,18 +84,18 @@ def _find_repo_root() -> Path:
 
 
 def _resolve_coordinator_url(repo_root: Path) -> str:
-    env_url = (os.getenv("HYBRID_COORDINATOR_URL") or os.getenv("HYBRID_URL") or "").strip()
+    env_url = (os.getenv("HYBRID_COORDINATOR_URL") or os.getenv("HYBRID_URL") or "").strip()  # contract: D01
     if env_url:
         return env_url.rstrip("/")
 
     ep_path = repo_root / "dashboard" / "backend" / "api" / "config" / "service_endpoints.py"
     if ep_path.exists():
         os.environ.setdefault("SERVICE_HOST", "127.0.0.1")
-        spec = importlib.util.spec_from_file_location("aq_research_service_endpoints", ep_path)
+        spec = importlib.util.spec_from_file_location("aq_research_service_endpoints", ep_path)  # contract: D20
         if spec and spec.loader:
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
-            url = getattr(mod, "HYBRID_COORDINATOR_URL", "")
+            url = getattr(mod, "HYBRID_COORDINATOR_URL", "")  # contract: D01
             if url:
                 return str(url).rstrip("/")
     return ""

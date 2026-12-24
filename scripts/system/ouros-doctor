@@ -154,7 +154,7 @@ _check_http_service() {
   fi
   local body=""
   if body="$(curl -sf --max-time 2 "$url" 2>/dev/null)"; then
-    if [[ -z "$expect" ]] || printf '%s' "$body" | grep -qi "$expect"; then
+    if [[ -z "$expect" ]] || grep -qi "$expect" <<< "$body"; then
       _record "$label" "PASS" "healthy (${url})"
     else
       _record "$label" "WARN" "responded without '${expect}' (${url})"
@@ -169,7 +169,7 @@ _check_pipewire() {
   if command -v wpctl >/dev/null 2>&1; then
     local out sink
     out="$(timeout 2 wpctl status 2>/dev/null || true)"
-    if printf '%s\n' "$out" | grep -q 'PipeWire'; then
+    if grep -q 'PipeWire' <<< "$out"; then
       sink="$(printf '%s\n' "$out" | awk -F'[*]' '/Sinks:/{f=1;next} f && /\*/{gsub(/^[ \t0-9.]+/, "", $2); sub(/[ \t]*\[.*/, "", $2); gsub(/[ \t]+$/, "", $2); print $2; exit}')"
       _record "PipeWire Audio" "PASS" "active${sink:+ | ${sink}}"
     else
@@ -195,7 +195,7 @@ _check_dns() {
   if [[ -z "$servers" ]]; then
     servers="$(printf '%s\n' "$st" | awk -F': ' '/DNS Servers:/ {print $2; exit}')"
   fi
-  if printf '%s\n' "$st" | grep -qE 'DNSOverTLS=(opportunistic|yes)|\+DNSOverTLS'; then
+  if grep -qE 'DNSOverTLS=(opportunistic|yes)|\+DNSOverTLS' <<< "$st"; then
     dot="DoT active"
     _record "DNS / DoT" "PASS" "${iface:-global} -> ${servers:-?} (${dot})"
   elif [[ -n "$servers" ]]; then

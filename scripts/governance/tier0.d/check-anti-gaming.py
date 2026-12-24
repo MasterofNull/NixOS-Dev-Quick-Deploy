@@ -93,6 +93,8 @@ def check(diff_text, allow_eval_edit):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--diff-file", help="read a unified diff from this file instead of the staged diff")
+    ap.add_argument("--pre-commit", action="store_true", help="tier0-validation-gate compatibility flag")
+    ap.add_argument("--ci", action="store_true", help="tier0-validation-gate compatibility flag")
     args = ap.parse_args()
     if args.diff_file:
         with open(args.diff_file, encoding="utf-8") as fh:

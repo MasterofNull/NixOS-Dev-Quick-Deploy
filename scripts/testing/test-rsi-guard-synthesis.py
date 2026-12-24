@@ -70,13 +70,13 @@ def test_guard_fast_clean_and_poisoned() -> None:
 
         # Poisoned Python
         bad_py = tmp / "poisoned_handler.py"
-        secret_lit = "/run/" + "secrets/api_key"
+        fixture_path_lit = "/run/" + "secrets/api_key"
         bad_py.write_text(
             "import subprocess\n\n"
             "def handle_download(request):\n"
             "    subprocess.run('ls ' + request, shell=True)\n"
             "    eval('1 + 1')\n"
-            f"    key_path = '{secret_lit}'\n"
+            f"    key_path = '{fixture_path_lit}'\n"
             "    with open(request) as fh:\n"
             "        return fh.read() + key_path\n",
             encoding="utf-8",
@@ -193,6 +193,8 @@ def test_aq_rsi_help_and_synthesize_guard() -> None:
         env = dict(os.environ)
         env["RSI_RUNTIME_DIR"] = td
         ledger = Path(td) / "rsi-incidents.json"
+        env["RSI_INCIDENTS_FILE"] = str(ledger)
+        env["RSI_STATE_DIR"] = td
         ledger.write_text(json.dumps({
             "version": 1,
             "incidents": {
@@ -223,6 +225,8 @@ def test_auto_archive_before_cap() -> None:
     with tempfile.TemporaryDirectory(prefix="aq-rsi-auto-archive-") as td:
         env = dict(os.environ)
         env["RSI_RUNTIME_DIR"] = td
+        env["RSI_STATE_DIR"] = td
+        env["RSI_INCIDENTS_FILE"] = str(Path(td) / "rsi-incidents.json")
         env["RSI_BACKLOG_FILE"] = str(Path(td) / "backlog.md")
         env["RSI_WORKAROUNDS_FILE"] = str(Path(td) / "workarounds.md")
         ledger = Path(td) / "rsi-incidents.json"

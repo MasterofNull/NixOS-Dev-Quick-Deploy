@@ -3086,6 +3086,10 @@
   ],
   "ci_exempt": [
     {
+      "script": "scripts/governance/check-flake-age.sh",
+      "reason": "invoked by flake-cve-autofix.yml after nix flake update to enforce 48h input maturity; covered by tier0.d/check-flake-age.sh"
+    },
+    {
       "script": "scripts/testing/check-timer-stagger.py",
       "reason": "full nix eval of the host config (minutes); run locally via nice -n 19 before timer changes, see docs/harness-first/evidence/2026-11-18-timer-stagger.md"
     },

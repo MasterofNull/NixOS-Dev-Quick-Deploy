@@ -170,7 +170,9 @@ def _read_crowdsec() -> dict[str, Any]:
 
 def _push_alert(title: str, detail: str, severity: str, dedup_key: str, payload: dict[str, Any]) -> str | None:
     try:
-        lib_dir = str(REPO_ROOT / "scripts" / "ai" / "lib")
+        lib_dir = os.environ.get("AQ_LIB_DIR", "").strip()
+        if not lib_dir:
+            lib_dir = str(Path(__file__).resolve().parents[1] / "ai" / "lib")
         if lib_dir not in sys.path:
             sys.path.insert(0, lib_dir)
         import attention_queue as aq  # type: ignore

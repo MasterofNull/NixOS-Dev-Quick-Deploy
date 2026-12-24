@@ -315,7 +315,7 @@ async def get_recent_traces(
             "grafana_url": grafana_base,
             "count": 0,
             "traces": [],
-            "error": str(exc),
+            "error": "tempo_unavailable",
             "fetched_at": datetime.now(timezone.utc).isoformat(),
         }
 
@@ -699,7 +699,7 @@ async def get_trace_detail(trace_id: str) -> Dict[str, Any]:
             "grafana_explore_url": _build_grafana_explore_url(grafana_base, clean_id),
             "tempo_url": f"{tempo_base}/api/traces/{clean_id}",
             "spans": [],
-            "error": str(exc),
+            "error": "tempo_unavailable",
             "fetched_at": datetime.now(timezone.utc).isoformat(),
         }
 
@@ -712,7 +712,7 @@ async def get_live_workflow_traces() -> Dict[str, Any]:
     grafana_base = urls["grafana"]["url"]
     nats_varz_url = urls["nats"]["probe_url"]
 
-    hybrid_base = os.getenv("HYBRID_COORDINATOR_URL", HYBRID_COORDINATOR_URL).rstrip("/")
+    hybrid_base = os.getenv("HYBRID_COORDINATOR_URL", HYBRID_COORDINATOR_URL).rstrip("/")  # contract: D01
     qdrant_base = os.getenv("QDRANT_URL", QDRANT_URL).rstrip("/")
 
     subsystem_targets: Dict[str, Dict[str, str]] = {

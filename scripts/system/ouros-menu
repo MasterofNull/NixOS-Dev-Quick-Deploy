@@ -6,7 +6,7 @@ set -euo pipefail
 FZF_OPTS=(
   --layout=reverse
   --border=rounded
-  --margin=1,2
+  "--margin=1,2"
   --no-info
   --color="bg:#0d1012,bg+:#15201c,fg:#e8dfc8,fg+:#f6c967,border:#e0af68,prompt:#34d399,header:#6ee7b7,pointer:#34d399"
 )

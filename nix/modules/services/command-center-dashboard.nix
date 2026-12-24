@@ -471,7 +471,7 @@ in {
         NoNewPrivileges = false;
         ProtectSystem = "strict";
         ProtectHome = "read-only";
-        ReadOnlyPaths = [dashboardRoot "/var/lib/aq-active-defense"];
+        ReadOnlyPaths = [dashboardRoot "-/var/lib/aq-active-defense"];
         ReadWritePaths = [
           cc.dataDir
           mutableOptimizerDir
@@ -503,6 +503,7 @@ in {
           AQ_AGENT_GUIDANCE_DIR = "${cc.dataDir}/guidance";
           AQ_ACTIVE_DEFENSE_STATUS_FILE = "/var/lib/aq-active-defense/status.json";
           DASHBOARD_DATA_DIR = "${cc.dataDir}";
+          REPO_ROOT = "${dashboardRoot}";
           DASHBOARD_CONTEXT_DB_PATH = "${cc.dataDir}/telemetry/deployments-context.db";
           MODEL_REGISTRY_PATH = "${cc.dataDir}/model-registry.json";
           MODEL_STAGING_DIR = "${cc.dataDir}/model-downloads";

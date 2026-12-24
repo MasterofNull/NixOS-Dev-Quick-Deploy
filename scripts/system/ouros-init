@@ -6,13 +6,12 @@ if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
   C_RESET=$'\033[0m'
   C_BOLD=$'\033[1m'
   C_GOLD=$'\033[38;2;246;201;103m'
-  C_BORDER=$'\033[38;2;224;175;104m'
   C_EMERALD=$'\033[38;2;52;211;153m'
   C_SLATE=$'\033[38;2;130;140;165m'
   C_OBSIDIAN_BG=$'\033[48;2;13;16;18m'
   C_ROSE=$'\033[38;2;247;118;142m'
 else
-  C_RESET='' C_BOLD='' C_GOLD='' C_BORDER='' C_EMERALD='' C_SLATE='' C_OBSIDIAN_BG='' C_ROSE=''
+  C_RESET='' C_BOLD='' C_GOLD='' C_EMERALD='' C_SLATE='' C_OBSIDIAN_BG='' C_ROSE=''
 fi
 
 usage() {
