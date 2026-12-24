@@ -262,8 +262,17 @@ def _derive_effective_files(workspace: Path, prompt: str, files: List[str], max_
         return existing[:max_files]
 
     text = prompt or ""
-    path_pattern = r"(?:`([^`]+)`|([A-Za-z0-9._/-]+\.[A-Za-z0-9_]+))"
-    matches = re.findall(path_pattern, text)
+    # Tokenize first, then anchor-match the extension per token: a single
+    # `[class]+\.[class]+` pattern backtracks polynomially on long dotted runs.
+    path_pattern = r"`([^`]+)`|([A-Za-z0-9._/-]+)"
+    matches = []
+    for quoted, token in re.findall(path_pattern, text):
+        if quoted:
+            matches.append((quoted, ""))
+            continue
+        ext_match = re.match(r"[A-Za-z0-9._/-]*\.[A-Za-z0-9_]+", token)
+        if ext_match:
+            matches.append(("", ext_match.group(0)))
     for m in matches:
         raw = (m[0] or m[1] or "").strip()
         if not raw:
