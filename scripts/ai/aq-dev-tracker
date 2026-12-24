@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""aq-dev-tracker — Beads-compatible task graph + OpenSpec lifecycle CLI.
+
+Subcommands:
+  sync     Sync `.agents/plans/*/tracker.json` -> `.beads/issues.jsonl` + SQLite read index
+  ready    List unblocked tasks whose dependencies are satisfied (`bd ready` semantics)
+  claim    Claim a task for an agent or owner lane (`claude|gemini|codex|qwen|hyperd`)
+  accept   Owner-only acceptance sign-off (`--by hyperd`; rejects agent actors)
+  archive  OpenSpec lifecycle archive (`.agents/plans/<id>` -> `.agents/archive/<YYYYMMDD>-<id>`)
+  status   Fast `<5ms` summary from the local SQLite read cache
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+for _candidate in (
+    _HERE / "lib",
+    Path(os.environ.get("REPO_ROOT", "")).joinpath("scripts", "ai", "lib") if os.environ.get("REPO_ROOT") else None,
+    Path("/home/hyperd/Documents/NixOS-Dev-Quick-Deploy/scripts/ai/lib"),
+):
+    if _candidate is not None and _candidate.is_dir() and str(_candidate) not in sys.path:
+        sys.path.insert(0, str(_candidate))
+
+import dev_tracker  # noqa: E402
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-dev-tracker",
+        description="Beads-compatible JSONL task graph + OpenSpec lifecycle + artifact-truth CLI.",
+    )
+    parser.add_argument("--repo-root", default=None, help="Override repository root.")
+    parser.add_argument("--cache-db", default=None, help="Override SQLite cache path.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_sync = sub.add_parser("sync", help="Sync tracker.json manifests to .beads/issues.jsonl + SQLite index.")
+    p_sync.add_argument("--project", action="store_true", help="Invoke aq-pm-tracker --all-json for full git-log projection.")
+    p_sync.add_argument("--no-jsonl", action="store_true", help="Update SQLite cache only without writing .beads/issues.jsonl.")
+    p_sync.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_ready = sub.add_parser("ready", help="Show unblocked ready queue (bd ready semantics).")
+    p_ready.add_argument("--lane", default=None, help="Filter for lane (claude|gemini|codex|qwen|hyperd).")
+    p_ready.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_claim = sub.add_parser("claim", help="Record a lane claim on a plan item.")
+    p_claim.add_argument("plan", help="Plan ID under .agents/plans/.")
+    p_claim.add_argument("item", help="Item ID inside tracker.json.")
+    p_claim.add_argument("--lane", required=True, help="Lane claiming the task (claude|gemini|codex|qwen|hyperd).")
+    p_claim.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_accept = sub.add_parser("accept", help="Record owner acceptance on a plan item (owner-gated).")
+    p_accept.add_argument("plan", help="Plan ID under .agents/plans/.")
+    p_accept.add_argument("item", help="Item ID inside tracker.json.")
+    p_accept.add_argument("--by", required=True, help="Accepting actor (must be an authorized owner, e.g. hyperd).")
+    p_accept.add_argument("--note", default="", help="Optional acceptance note.")
+    p_accept.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_archive = sub.add_parser("archive", help="Archive a plan via OpenSpec lifecycle (never deletes).")
+    p_archive.add_argument("plan", help="Plan ID under .agents/plans/.")
+    p_archive.add_argument("--force-deferred", action="store_true", help="Archive even if unaccepted items remain.")
+    p_archive.add_argument("--reason", default="", help="Reason for archiving (required with --force-deferred).")
+    p_archive.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_status = sub.add_parser("status", help="Show fast cached tracker status.")
+    p_status.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    repo_root = Path(args.repo_root) if args.repo_root else None
+    cache_db = Path(args.cache_db) if args.cache_db else None
+
+    try:
+        if args.command == "sync":
+            res = dev_tracker.sync(
+                repo_root=repo_root,
+                cache_db_path=cache_db,
+                write_jsonl=not args.no_jsonl,
+                use_pm_tracker=args.project,
+            )
+            if args.as_json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(
+                    f"Synced {res['plans']} plans / {res['issues']} issues "
+                    f"({res['ready_count']} ready, {res['claims_count']} claimed) -> {res['db_path']}"
+                )
+            return 0
+
+        if args.command == "ready":
+            items = dev_tracker.get_ready_queue(lane=args.lane, repo_root=repo_root, cache_db_path=cache_db)
+            if args.as_json:
+                print(json.dumps({"ready": items, "count": len(items), "lane": args.lane}, indent=2))
+            else:
+                if not items:
+                    print("No ready tasks.")
+                else:
+                    print(f"Ready queue ({len(items)} task(s)):")
+                    for it in items:
+                        claim_tag = f" [claimed:{it['claimed_by']}]" if it["claimed_by"] else ""
+                        print(
+                            f"  P{it['priority']}  {it['plan_id']}:{it['item_id']}  "
+                            f"[{it['status']}]  {it['name']}{claim_tag}"
+                        )
+            return 0
+
+        if args.command == "claim":
+            res = dev_tracker.claim_task(
+                args.plan, args.item, args.lane, repo_root=repo_root, cache_db_path=cache_db
+            )
+            if args.as_json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(f"Claimed {res['beads_id']} for lane {res['lane']} at {res['claimed_at']}")
+            return 0
+
+        if args.command == "accept":
+            res = dev_tracker.record_owner_acceptance(
+                args.plan,
+                args.item,
+                owner=args.by,
+                note=args.note,
+                repo_root=repo_root,
+                cache_db_path=cache_db,
+            )
+            if args.as_json:
+                print(json.dumps(res, indent=2))
+            else:
+                acc = res["acceptance"]
+                print(f"Accepted {res['plan_id']}:{res['item_id']} by {acc['by']} ({acc['date']})")
+            return 0
+
+        if args.command == "archive":
+            res = dev_tracker.archive_plan(
+                args.plan,
+                reason=args.reason,
+                force_deferred=args.force_deferred,
+                repo_root=repo_root,
+                cache_db_path=cache_db,
+            )
+            if args.as_json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(f"Archived {res['source']} -> {res['destination']}")
+            return 0
+
+        if args.command == "status":
+            res = dev_tracker.get_status(repo_root=repo_root, cache_db_path=cache_db)
+            if args.as_json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(
+                    f"Dev Tracker: {res['plans']} plans · {res['issues']} issues · "
+                    f"{res['ready_count']} ready · {res['claimed_count']} claimed"
+                )
+                for st, cnt in res["by_status"].items():
+                    print(f"  {st:<14} {cnt}")
+            return 0
+    except PermissionError as exc:
+        print(f"ERROR (permission denied): {exc}", file=sys.stderr)
+        return 3
+    except (ValueError, KeyError, FileNotFoundError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

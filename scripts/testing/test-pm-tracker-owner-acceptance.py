@@ -401,6 +401,9 @@ def _load_pm_route():
             def get(self, *a, **k):
                 return lambda f: f
 
+            def post(self, *a, **k):
+                return lambda f: f
+
         class _E(Exception):
             def __init__(self, status_code=500, detail=""):
                 self.status_code, self.detail = status_code, detail
