@@ -95,7 +95,8 @@ RUN_READINESS_ANALYSIS=true
 RUN_AI_SECRETS_BOOTSTRAP=true
 FORCE_AI_SECRETS_BOOTSTRAP=false
 SKIP_MODEL_SELECTION="${SKIP_MODEL_SELECTION:-false}"
-SKIP_MODEL_DOWNLOAD="${SKIP_MODEL_DOWNLOAD:-false}"
+# Heavy GGUF downloads default to the post-install dashboard (AI Command Center -> Models).
+SKIP_MODEL_DOWNLOAD="${SKIP_MODEL_DOWNLOAD:-true}"
 ENFORCE_PRE_DEPLOY_DRY_RUN=true
 ENFORCE_PRE_DEPLOY_HOME_DRY_RUN=true
 PRE_DEPLOY_PREFLIGHT_ONLY=false
@@ -215,7 +216,8 @@ Options:
   --skip-flatpak-sync     Skip declarative Flatpak profile sync
   --skip-readiness-check  Skip bootstrap/deploy readiness analysis preflight
   --skip-model-selection  Keep current model selections; do not prompt in Phase 1
-  --skip-model-download   Skip Phase 1 and post-switch model downloads (use existing models)
+  --skip-model-download   Skip Phase 1 and post-switch model downloads (default; use the dashboard)
+  --download-models       Download GGUF models during install (default: defer to dashboard Models panel)
   --skip-ai-secrets-bootstrap
                           Skip interactive AI stack secrets bootstrap prompt
   --ai-secrets-bootstrap  Enable interactive AI stack secrets bootstrap prompt
@@ -274,7 +276,7 @@ Environment overrides:
   PRECHECK_SHADOW_WITH_SUDO_PROMPT=false
                             Allow password prompt for /etc/shadow prechecks
   SKIP_MODEL_SELECTION=false
-  SKIP_MODEL_DOWNLOAD=false
+  SKIP_MODEL_DOWNLOAD=true
                             Keep current model selections and skip the Phase 1
                             interactive prompt when set to true.
   MIN_ACTIVATION_MEM_AVAILABLE_MB=1024
@@ -3174,6 +3176,10 @@ while [[ $# -gt 0 ]]; do
       SKIP_MODEL_DOWNLOAD=true
       shift
       ;;
+    --download-models)
+      SKIP_MODEL_DOWNLOAD=false
+      shift
+      ;;
     --skip-ai-secrets-bootstrap)
       RUN_AI_SECRETS_BOOTSTRAP=false
       shift
@@ -3713,7 +3719,7 @@ prompt_model_selection() {
   # If downloads are required, ensure we have a HuggingFace token.
   # Some models (e.g., Gemma 4) are gated and require authentication.
   if [[ "${SKIP_MODEL_DOWNLOAD}" == true ]]; then
-    log "Skipping Phase 1 model download (--skip-model-download)"
+    log "Skipping Phase 1 model download (default; pass --download-models to enable)"
   elif [[ "$download_chat" == true || "$download_embed" == true ]]; then
     local hf_token="${HF_TOKEN:-}"
     local hf_token_file="${HOME}/.cache/huggingface/token"
@@ -3918,7 +3924,7 @@ PYEOF
   # NOTE: /var/lib/llama-cpp/models is root-owned, so we download to /tmp first
   # then use run_privileged to move files into place.
   if [[ "${SKIP_MODEL_DOWNLOAD}" == true ]]; then
-    log "Skipping Phase 1 model download (--skip-model-download)"
+    log "Skipping Phase 1 model download (default; pass --download-models to enable)"
   elif [[ "$download_chat" == true || "$download_embed" == true ]]; then
     log "Model download: preparing selected models before rebuild..."
     local dl_tmp_dir="/var/tmp"
@@ -4883,6 +4889,10 @@ print_completion_summary() {
   print_completion_test_results
   section "Completion Summary"
   print_deploy_completion_summary
+  if [[ "${SKIP_MODEL_DOWNLOAD}" == true ]]; then
+    log "Models: GGUF downloads were deferred. Open http://127.0.0.1:${DASHBOARD_PORT:-8889} (AI Command Center -> Models)"
+    log "        for a RAM-matched recommendation, 1-click download, hot-swap and rollback."
+  fi
   log "Clean deployment complete"
 }
 

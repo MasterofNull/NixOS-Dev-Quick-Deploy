@@ -265,7 +265,7 @@ class ContextCompressor:
         4. Ends with proper punctuation
         """
         # Split into sentences
-        sentences = re.split(r'[.!?]+\s+', text)
+        sentences = re.split(r'(?<![.!?])[.!?]+\s+', text)
 
         # Filter and score sentences
         scored_sentences = []

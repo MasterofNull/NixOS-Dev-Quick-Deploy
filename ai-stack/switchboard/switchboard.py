@@ -2756,6 +2756,13 @@ def _loading_error_payload(detail: dict | None = None) -> dict:
         payload["error"]["detail"] = detail
     return payload
 
+def _is_gemini_direct_url(url: str) -> bool:
+    try:
+        return (urlparse(url or "").hostname or "").lower() == "generativelanguage.googleapis.com"
+    except ValueError:
+        return False
+
+
 def _is_local_loading_response(status_code: int, content: bytes) -> bool:
     if status_code != 503:
         return False
@@ -3640,7 +3647,7 @@ async def _proxy(path: str, request: Request, span):
     headers["Accept-Encoding"] = "identity"
     headers["Connection"] = "close"
     if target_type == "remote" and REMOTE_API_KEY:
-        if REMOTE_API_KEY.startswith("sk-or-") and REMOTE_URL and "generativelanguage.googleapis.com" in REMOTE_URL:
+        if REMOTE_API_KEY.startswith("sk-or-") and _is_gemini_direct_url(REMOTE_URL):
             return JSONResponse(
                 status_code=503,
                 content={
@@ -3653,7 +3660,7 @@ async def _proxy(path: str, request: Request, span):
             )
         else:
             headers["Authorization"] = f"Bearer {REMOTE_API_KEY}"
-            if REMOTE_URL and "generativelanguage.googleapis.com" in REMOTE_URL:
+            if _is_gemini_direct_url(REMOTE_URL):
                 headers["x-goog-api-key"] = REMOTE_API_KEY
         headers.setdefault("HTTP-Referer", "https://github.com/MasterofNull/NixOS-Dev-Quick-Deploy")
         headers.setdefault("X-Title", "NixOS-Dev-Quick-Deploy AI Harness")
@@ -3719,14 +3726,16 @@ async def _proxy(path: str, request: Request, span):
                         if isinstance(local_body, dict) and isinstance(local_body.get("context_output_gc"), dict):
                             context_output_gc = local_body.get("context_output_gc")
                     except ValueError as exc:
+                        print(f"[switchboard] invalid local tool request req_id={req_id}: {exc!r}", file=sys.stderr)
                         return JSONResponse(
                             status_code=400,
-                            content={"error": {"message": str(exc), "type": "invalid_local_tool_request"}},
+                            content={"error": {"message": "invalid local tool request", "type": "invalid_local_tool_request"}},
                         )
                     except RuntimeError as exc:
+                        print(f"[switchboard] local tool execution failed req_id={req_id}: {exc!r}", file=sys.stderr)
                         return JSONResponse(
                             status_code=502,
-                            content={"error": {"message": str(exc), "type": "local_tool_execution_error"}},
+                            content={"error": {"message": "local tool execution failed", "type": "local_tool_execution_error"}},
                         )
                     response = JSONResponse(status_code=200, content=local_body)
                     local_tool_execution_used = True
@@ -3947,7 +3956,7 @@ async def _proxy(path: str, request: Request, span):
                         return JSONResponse(
                             status_code=502,
                             content={"error": {
-                                "message": f"Upstream error: {exc}",
+                                "message": f"Upstream error: {type(exc).__name__}",
                                 "type": "bad_gateway",
                                 "target": target_type,
                                 "path": path,
@@ -3978,6 +3987,7 @@ async def _proxy(path: str, request: Request, span):
             content={"error": {"message": "upstream timeout", "type": "upstream_timeout", "target": target_type}},
         )
     except httpx.HTTPError as exc:
+        print(f"[switchboard] upstream transport error target={target_type} req_id={req_id}: {exc!r}", file=sys.stderr)
         if target_type == "local":
             loading_state = await _probe_local_upstream_state()
             if loading_state is not None:
@@ -3988,7 +3998,7 @@ async def _proxy(path: str, request: Request, span):
                 return JSONResponse(status_code=status_code, headers=headers, content=loading_state)
         return JSONResponse(
             status_code=502,
-            content={"error": {"message": f"upstream transport error: {exc}", "type": "upstream_transport_error", "target": target_type}},
+            content={"error": {"message": f"upstream transport error: {type(exc).__name__}", "type": "upstream_transport_error", "target": target_type}},
         )
 
     response.headers["X-AI-Route"] = target_type
