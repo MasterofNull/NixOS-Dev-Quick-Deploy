@@ -938,6 +938,8 @@
       "id": "tests-aq",
       "cmd": "scripts/testing/run-test-group.py tests-aq",
       "paths": [
+        "scripts/ai/aq-agent-panel",
+        "scripts/testing/test-aq-agent-panel.py",
         "scripts/maintenance/aq-main-sync",
         "scripts/ai/aq-ledger-sync",
         "config/ledger-sync.json",
@@ -1075,6 +1077,7 @@
       ],
       "ci_workflow": ".github/workflows/test.yml#syntax",
       "tests": [
+        "scripts/testing/test-aq-agent-panel.py",
         "scripts/testing/test-no-tmpfs-guard.py",
         "scripts/testing/test-approval-recovery.py",
         "scripts/testing/test-approval-runbook-engine.py",
