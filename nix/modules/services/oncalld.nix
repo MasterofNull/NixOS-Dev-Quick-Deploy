@@ -26,7 +26,7 @@ in {
 
     repoDir = mkOption {
       type = types.str;
-      default = "/home/hyperd/Documents/NixOS-Dev-Quick-Deploy";
+      default = "/home/${config.mySystem.primaryUser}/Documents/NixOS-Dev-Quick-Deploy";
       description = "Owner checkout the daemon runs from. Read-only to the unit; used only as the clone source.";
     };
 
