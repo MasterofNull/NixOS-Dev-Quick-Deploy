@@ -629,21 +629,6 @@ def reconcile_resolved_alerts(
     return resolved_records
 
 
-def _resolve_recovered_dashboard_probe_alerts(probe: str) -> int:
-    """Resolve stale dashboard-degraded alerts once the named probe is healthy."""
-    title = f"Dashboard probe degraded: {probe}"
-    resolved = 0
-    try:
-        for alert in get_pending("health-spider"):
-            if alert.get("title") != title:
-                continue
-            if resolve(alert.get("id", ""), "rejected", resolved_by="health-spider-recovered"):
-                resolved += 1
-    except Exception as e:
-        logger.debug(f"dashboard probe alert recovery failed for {probe}: {e}")
-    return resolved
-
-
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 

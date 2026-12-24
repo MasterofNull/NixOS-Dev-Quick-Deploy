@@ -285,6 +285,7 @@ class TestHealthSpiderAutoResolveReconciler(unittest.TestCase):
         import asyncio
 
         spider_inst = self.spider.HealthSpider(interval=60)
+        self.assertFalse(hasattr(self.spider, "_resolve_recovered_dashboard_probe_alerts"))
         with (
             mock.patch.object(self.spider, "_http_check", return_value=(True, 12.0)),
             mock.patch.object(self.spider, "_json_probe", return_value=(True, 15.0, "")),
@@ -292,12 +293,10 @@ class TestHealthSpiderAutoResolveReconciler(unittest.TestCase):
             mock.patch.object(self.spider, "_service_active_since_epoch", return_value=None),
             mock.patch.object(self.spider, "rsi_resolve_cleared", return_value=[]),
             mock.patch.object(self.spider, "auto_resolve_by_source") as mock_auto_resolve,
-            mock.patch.object(self.spider, "_resolve_recovered_dashboard_probe_alerts") as mock_dash_resolve,
         ):
             anomalies = asyncio.run(spider_inst.sample_zone("dashboard"))
             self.assertEqual(anomalies, [])
             mock_auto_resolve.assert_not_called()
-            mock_dash_resolve.assert_not_called()
 
     def test_push_alert_only_emits_nats_when_not_deduped(self) -> None:
         with (
