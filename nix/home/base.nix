@@ -509,52 +509,48 @@ in {
       text = "13.0";
       force = true;
     };
-    configFile."cosmic/com.system76.CosmicTheme.Dark/v1/palette" = {
-      text = cosmicThemeDarkPalette;
-      force = true;
-    };
-    # Keep COSMIC theme overrides minimal and version-stable.
-    # Newer COSMIC builds changed several per-key RON value types; forcing
-    # old `Some((...))` forms breaks theme loading at session startup.
-    configFile."cosmic/com.system76.CosmicTheme.Dark/v1/name" = {
-      text = ''"cosmic-dark"'';
-      force = true;
-    };
-    configFile."cosmic/com.system76.CosmicTheme.Dark/v1/is_dark" = {
-      text = "true";
-      force = true;
-    };
-    configFile."cosmic/com.system76.CosmicTheme.Mode/v1/is_dark" = {
-      text = "true";
-      force = true;
-    };
-    configFile."cosmic/com.system76.CosmicBackground/v1/same-on-all" = {
-      text = "true";
-      force = true;
-    };
-    configFile."cosmic/com.system76.CosmicSettings.Wallpaper/v1/custom-images" = {
-      text = ''
-        [
-            "${cosmicWallpaperPath}",
-        ]
-      '';
-      force = true;
-    };
-    configFile."cosmic/com.system76.CosmicBackground/v1/all" = {
-      text = ''
-        (
-            output: "all",
-            source: Path("${cosmicWallpaperPath}"),
-            filter_by_theme: true,
-            rotation_frequency: 300,
-            filter_method: Lanczos,
-            scaling_mode: Zoom,
-            sampling_method: Alphanumeric,
-        )
-      '';
-      force = true;
-    };
+    # COSMIC theme/wallpaper defaults are seed-once (home.activation.seedCosmicThemeOnce):
+    # no forced configFile entries, so user changes survive every switch.
   };
+
+  # Seed default COSMIC theme + wallpaper exactly once; sentinel keeps user changes forever.
+  home.activation.seedCosmicThemeOnce = lib.hm.dag.entryAfter ["writeBoundary" "cleanupLegacyCosmicThemeOverrides"] ''
+    sentinel="$HOME/.config/aqos-theme-seeded"
+    if [ ! -e "$sentinel" ]; then
+      seed() {
+        target="$HOME/.config/cosmic/$1"
+        if [ ! -e "$target" ]; then
+          mkdir -p "$(dirname "$target")"
+          cp "$2" "$target"
+          chmod u+rw "$target" || true
+        fi
+      }
+      seed com.system76.CosmicTheme.Dark/v1/palette ${pkgs.writeText "aqos-cosmic-palette" cosmicThemeDarkPalette}
+      seed com.system76.CosmicTheme.Dark/v1/name ${pkgs.writeText "aqos-cosmic-name" ''"cosmic-dark"''}
+      seed com.system76.CosmicTheme.Dark/v1/is_dark ${pkgs.writeText "aqos-cosmic-true" "true"}
+      seed com.system76.CosmicTheme.Mode/v1/is_dark ${pkgs.writeText "aqos-cosmic-true" "true"}
+      seed com.system76.CosmicBackground/v1/same-on-all ${pkgs.writeText "aqos-cosmic-true" "true"}
+      seed com.system76.CosmicSettings.Wallpaper/v1/custom-images ${pkgs.writeText "aqos-cosmic-images" ''
+      [
+          "${cosmicWallpaperPath}",
+      ]
+    ''}
+      seed com.system76.CosmicBackground/v1/all ${pkgs.writeText "aqos-cosmic-bg" ''
+      (
+          output: "all",
+          source: Path("${cosmicWallpaperPath}"),
+          filter_by_theme: true,
+          rotation_frequency: 300,
+          filter_method: Lanczos,
+          scaling_mode: Zoom,
+          sampling_method: Alphanumeric,
+      )
+    ''}
+      mkdir -p "$HOME/.config" && : > "$sentinel"
+      unset -f seed
+    fi
+    unset sentinel
+  '';
 
   # Remove legacy per-key COSMIC theme overrides written by older revisions.
   # They can be type-incompatible with current COSMIC (causing theme parse errors).
@@ -583,6 +579,26 @@ in {
     fi
     unset theme_dir
   '';
+
+  # Launchers only: new desktop entries; no COSMIC theme/wallpaper files touched.
+  xdg.desktopEntries = {
+    aq-agent-panel = {
+      name = "AQ-OS Agents & Models HUD";
+      comment = "Agent lanes, local model, health and host vitals";
+      exec = "cosmic-term -e ${repoPath}/scripts/ai/aq-agent-panel";
+      icon = "utilities-system-monitor";
+      terminal = false;
+      categories = ["System" "Monitor"];
+    };
+    aq-system-monitor = {
+      name = "AQ-OS System Monitor";
+      comment = "btop resource monitor";
+      exec = "cosmic-term -e btop";
+      icon = "utilities-system-monitor";
+      terminal = false;
+      categories = ["System" "Monitor"];
+    };
+  };
 
   # ---- Core user packages -------------------------------------------------
   home.packages = with pkgs; [
@@ -1100,7 +1116,8 @@ in {
       echo "               overwritten when VSCodium saves settings. Restart VSCodium after" >&2
       echo "               this switch to apply the Cyberpunk/SCARLET theme." >&2
     fi
-    if [ -f "$settings_file" ] && command -v jq >/dev/null 2>&1; then
+    # Seed-once: fill theme keys only on first run; user choices are never overwritten.
+    if [ ! -e "$HOME/.config/aqos-vscodium-theme-seeded" ] && [ -f "$settings_file" ] && command -v jq >/dev/null 2>&1; then
       tmp="$(mktemp)"
       # Normalize JSONC to JSON first (handles trailing commas, comments)
       if [ -x ${pkgs.python3}/bin/python3 ]; then
@@ -1114,12 +1131,13 @@ in {
         fi
       fi
       if jq '
-        .["workbench.colorTheme"] = "Activate SCARLET protocol (beta)" |
-        .["workbench.preferredDarkColorTheme"] = "Activate SCARLET protocol (beta)" |
-        .["window.autoDetectColorScheme"] = false
+        .["workbench.colorTheme"] //= "Activate SCARLET protocol (beta)" |
+        .["workbench.preferredDarkColorTheme"] //= "Activate SCARLET protocol (beta)" |
+        .["window.autoDetectColorScheme"] //= false
       ' "$settings_file" > "$tmp"; then
         mv "$tmp" "$settings_file"
         chmod u+rw "$settings_file" || true
+        mkdir -p "$HOME/.config" && : > "$HOME/.config/aqos-vscodium-theme-seeded"
       else
         rm -f "$tmp"
       fi
@@ -2181,12 +2199,16 @@ in {
     fi
     gemini_cfg="$HOME/.gemini/settings.json"
     if [ -f "$gemini_cfg" ]; then
-      if ${pkgs.jq}/bin/jq -e 'type == "object"' "$gemini_cfg" >/dev/null 2>&1; then
+      if ${pkgs.jq}/bin/jq -se 'length == 1 and (.[0] | type == "object")' "$gemini_cfg" >/dev/null 2>&1; then
         gemini_tmp="$(mktemp)" || { echo "error: mktemp failed for $gemini_cfg" >&2; exit 1; }
-        if ${pkgs.jq}/bin/jq --arg policy "$policy_cmd" '
+        # Gemini timeouts are milliseconds and lifecycle matchers are exact strings.
+        if ${pkgs.jq}/bin/jq --arg policy "$policy_cmd" --arg session "$session_cmd --format gemini" '
+          def strip($frag): map(.hooks |= map(select((.command // "") | contains($frag) | not))) | map(select((.hooks | length) > 0));
           .hooks = (.hooks // {})
-          | .hooks.BeforeTool = (((.hooks.BeforeTool // []) | map(.hooks |= map(select((.command // "") | contains("aq-bash-tool-policy-hook") | not))) | map(select((.hooks | length) > 0)))
+          | .hooks.BeforeTool = (((.hooks.BeforeTool // []) | strip("aq-bash-tool-policy-hook"))
               + [{matcher: "shell|execute_command|run_shell_command", hooks: [{type: "command", command: $policy}]}])
+          | .hooks.SessionStart = ((.hooks.SessionStart // []) | strip("aq-hook-session-start"))
+          | .hooks.SessionStart += [{hooks: [{type: "command", command: $session, timeout: 10000}]}]
         ' "$gemini_cfg" > "$gemini_tmp" && chmod 600 "$gemini_tmp" && mv "$gemini_tmp" "$gemini_cfg"; then
           :
         else
@@ -2197,7 +2219,28 @@ in {
         echo "warning: $gemini_cfg is not a valid JSON object; leaving it untouched (Gemini hooks not registered)" >&2
       fi
     fi
-    unset policy_cmd session_cmd codex_hooks codex_tmp gemini_cfg gemini_tmp
+    claude_cfg="$HOME/.claude/settings.json"
+    mkdir -p "$HOME/.claude"
+    if [ ! -e "$claude_cfg" ]; then
+      printf '{}\n' > "$claude_cfg" && chmod 600 "$claude_cfg" || echo "warning: cannot initialise $claude_cfg" >&2
+    fi
+    if ${pkgs.jq}/bin/jq -se 'length == 1 and (.[0] | type == "object")' "$claude_cfg" >/dev/null 2>&1; then
+      claude_tmp="$(mktemp)" || { echo "error: mktemp failed for $claude_cfg" >&2; exit 1; }
+      if ${pkgs.jq}/bin/jq --arg session "$session_cmd" '
+        def strip($frag): map(.hooks |= map(select((.command // "") | contains($frag) | not))) | map(select((.hooks | length) > 0));
+        .hooks = (.hooks // {})
+        | .hooks.SessionStart = ((.hooks.SessionStart // []) | strip("aq-hook-session-start"))
+        | .hooks.SessionStart += [{matcher: "startup|resume|clear", hooks: [{type: "command", command: $session, timeout: 10}]}]
+      ' "$claude_cfg" > "$claude_tmp" && chmod 600 "$claude_tmp" && mv "$claude_tmp" "$claude_cfg"; then
+        :
+      else
+        rm -f "$claude_tmp"
+        echo "warning: failed to register Claude hooks in $claude_cfg; leaving it untouched" >&2
+      fi
+    else
+      echo "warning: $claude_cfg is not a valid JSON object; leaving it untouched (Claude hooks not registered)" >&2
+    fi
+    unset policy_cmd session_cmd codex_hooks codex_tmp gemini_cfg gemini_tmp claude_cfg claude_tmp
   '';
 
   # Make skills catalog agent-agnostic: every lane reads the same project skill

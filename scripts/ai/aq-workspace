@@ -75,6 +75,7 @@ Usage:
   aq-workspace repl               Open Coordinator & Steering REPL directly
   aq-workspace fleet              Open Sub-Agent Fleet Matrix monitor
   aq-workspace status             Show live AI stack & telemetry status
+  aq-workspace panel              Agents & models HUD (aq-agent-panel)
   aq-workspace tools              List declared tools & readiness via aq-capabilities
   aq-workspace plan               Show live program progress rollup via aq-pm-tracker
   aq-workspace factory [args]     Run SOTA 20-Layer Factory QA suite (aq-factory-qa)
@@ -93,6 +94,8 @@ Usage:
   aq-workspace bench [args]       Run local model A/B benchmark (aq-model-ab-bench)
   aq-workspace review [args]      Mint sanctioned peer-review receipt (aq-review-mint)
   aq-workspace halt [args]        Emergency factory halt / lease revocation control (aq-halt)
+  aq-workspace oracle [args]      Run live behavioral probes on the running stack (aq-live-oracle; --json)
+  aq-workspace yield [args]       Measured per-lane/model pass rate, tokens and yield (aq-yield-report; --json)
   aq-workspace qa [phase]         Run aq-qa live integration suite (default: phase 74)
   aq-workspace compact [agent]    Read-only session size diagnostics
   aq-workspace reap               Reap detached/orphaned background agent daemons & monitors
@@ -152,6 +155,9 @@ case "${1:-}" in
   antigravity)
     echo "aq-workspace antigravity is retired (no IDE lane); use: aq-workspace gemini" >&2
     exit 2
+    ;;
+  panel|hud)
+    exec python3 "${SCRIPT_DIR}/aq-agent-panel" "${@:2}"
     ;;
   status)
     exec python3 "${SCRIPT_DIR}/aq-cockpit-monitor" --once
@@ -255,6 +261,12 @@ case "${1:-}" in
     ;;
   qa)
     exec env PYTHONPATH="${REPO_ROOT}/scripts/testing${PYTHONPATH:+:${PYTHONPATH}}" python3 -m harness_qa.main "${2:-74}" "${@:3}"
+    ;;
+  oracle|live-oracle)
+    exec python3 "${REPO_ROOT}/scripts/testing/aq-live-oracle" "${@:2}"
+    ;;
+  yield|yields)
+    exec python3 "${SCRIPT_DIR}/aq-yield-report" "${@:2}"
     ;;
   compact|autocompact)
     exec python3 "${SCRIPT_DIR}/aq-session-compact" "${@:2}"

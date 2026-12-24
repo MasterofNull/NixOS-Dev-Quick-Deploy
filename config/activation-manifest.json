@@ -375,6 +375,38 @@
       ]
     },
     {
+      "feature": "Omarchy-grade COSMIC developer HUD (aq-agent-panel)",
+      "entrypoint": "scripts/ai/aq-agent-panel",
+      "live_caller": "scripts/ai/aq-workspace",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-agent-panel:main",
+      "state": "on: wired via aq-workspace panel|hud and COSMIC desktop launcher (Slice D, live-verified on hyperd).",
+      "observed_by": "scripts/testing/test-aq-agent-panel.py",
+      "consumers": [
+        {
+          "path": "scripts/ai/aq-workspace",
+          "kind": "caller",
+          "ref": "aq-agent-panel"
+        }
+      ]
+    },
+    {
+      "feature": "Delegation yield telemetry (aq-yield-report) and live behavioral oracle (aq-live-oracle)",
+      "entrypoint": "scripts/ai/aq-yield-report",
+      "live_caller": "scripts/ai/aq-workspace",
+      "enable": null,
+      "health_signal": "scripts/testing/aq-live-oracle:main",
+      "state": "on: wired via aq-workspace yield|oracle and live-verified on hyperd (9/9 oracle probes PASS).",
+      "observed_by": "scripts/testing/test-aq-live-oracle-and-yield.py",
+      "consumers": [
+        {
+          "path": "scripts/ai/aq-workspace",
+          "kind": "caller",
+          "ref": "aq-yield-report"
+        }
+      ]
+    },
+    {
       "feature": "KiroCrew sandboxed persistent agent gateway wrapper (aq-kirocrew)",
       "entrypoint": "scripts/ai/aq-kirocrew",
       "live_caller": "scripts/ai/aq-workspace",

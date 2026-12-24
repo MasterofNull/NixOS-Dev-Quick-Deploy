@@ -398,7 +398,7 @@ class Config:
     # Advisor Strategy Configuration (Phase 2026-04-17)
     AI_ADVISOR_ENABLED = os.getenv("AI_ADVISOR_ENABLED", "true").lower() == "true"
     # Primary advisor model (defaults to highest-capability available)
-    AI_ADVISOR_MODEL = os.getenv("AI_ADVISOR_MODEL", "claude-opus-5-5")
+    AI_ADVISOR_MODEL = os.getenv("AI_ADVISOR_MODEL", "claude-opus-5-6")
     AI_ADVISOR_ENDPOINT = os.getenv("AI_ADVISOR_ENDPOINT", "switchboard")  # anthropic, openrouter, local, switchboard
     AI_ADVISOR_PROFILE = os.getenv("AI_ADVISOR_PROFILE", "remote-reasoning")
     AI_ADVISOR_MAX_USES_PER_TASK = int(os.getenv("AI_ADVISOR_MAX_USES_PER_TASK", "3"))
@@ -409,11 +409,11 @@ class Config:
     # Format: JSON array of models, tried in order until one succeeds
     AI_ADVISOR_ARCHITECTURE_MODELS = _json_str_list_env(
         "AI_ADVISOR_ARCHITECTURE_MODELS_JSON",
-        default=["claude-opus-5-5", "gpt-6.2-sol", "claude-sonnet", "gemini-3.8-flash"]
+        default=["claude-opus-5-6", "gpt-6.2-sol", "claude-sonnet", "gemini-3.8-flash"]
     )
     AI_ADVISOR_SECURITY_MODELS = _json_str_list_env(
         "AI_ADVISOR_SECURITY_MODELS_JSON",
-        default=["claude-opus-5-5", "gpt-6.2-sol", "claude-sonnet", "gemini-3.8-flash"]
+        default=["claude-opus-5-6", "gpt-6.2-sol", "claude-sonnet", "gemini-3.8-flash"]
     )
     AI_ADVISOR_PLANNING_MODELS = _json_str_list_env(
         "AI_ADVISOR_PLANNING_MODELS_JSON",

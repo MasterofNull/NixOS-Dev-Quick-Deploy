@@ -68,7 +68,7 @@ class AgentConfig:
 AGENT_CONFIGS: Dict[RemoteAgentType, AgentConfig] = {
     RemoteAgentType.CLAUDE_OPUS: AgentConfig(
         agent_type=RemoteAgentType.CLAUDE_OPUS,
-        model_id="claude-opus-5-5",
+        model_id="claude-opus-5-6",
         api_base="https://api.anthropic.com/v1",
         api_key_env="ANTHROPIC_API_KEY",
         capabilities=AgentCapabilities(
@@ -84,7 +84,7 @@ AGENT_CONFIGS: Dict[RemoteAgentType, AgentConfig] = {
     ),
     RemoteAgentType.CLAUDE_SONNET: AgentConfig(
         agent_type=RemoteAgentType.CLAUDE_SONNET,
-        model_id="claude-sonnet-5-5",
+        model_id="claude-sonnet-5-6",
         api_base="https://api.anthropic.com/v1",
         api_key_env="ANTHROPIC_API_KEY",
         capabilities=AgentCapabilities(
