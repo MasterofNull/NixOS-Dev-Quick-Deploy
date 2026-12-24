@@ -22,6 +22,8 @@ Routes:
 from __future__ import annotations
 
 import json
+import sys
+import uuid
 import os
 import re
 from pathlib import Path
@@ -30,6 +32,16 @@ from typing import Any, Dict, List, Optional
 
 _logger: Any = None
 _config: Any = None
+
+
+def _internal_error_body(exc: Exception, where: str) -> str:
+    """Log the exception with a correlation id; return a generic client body."""
+    error_id = uuid.uuid4().hex[:12]
+    if _logger:
+        _logger.error("%s error_id=%s: %s", where, error_id, exc, exc_info=True)
+    else:
+        print(f"[{where}] error_id={error_id}: {exc!r}", file=sys.stderr)
+    return json.dumps({"error": "internal error", "error_id": error_id})
 _SKILL_FILES = ("SKILL.md",)
 _LEGACY_SKILL_SUFFIXES = (".skill.md",)
 
@@ -122,11 +134,9 @@ async def handle_auto_select(request: Any) -> Any:
             text=json.dumps(payload),
         )
     except Exception as exc:
-        if _logger:
-            _logger.error("auto_select error: %s", exc)
         return web.Response(
             status=500, content_type="application/json",
-            text=json.dumps({"error": str(exc)}),
+            text=_internal_error_body(exc, "handle_auto_select"),
         )
 
 
@@ -222,7 +232,7 @@ async def handle_enrich_plan(request: Any) -> Any:
         )
     except Exception as exc:
         return web.Response(status=500, content_type="application/json",
-                            text=json.dumps({"error": str(exc)}))
+                            text=_internal_error_body(exc, "handle_enrich_plan"))
 
 
 async def handle_tools_for_phase(request: Any) -> Any:
@@ -257,7 +267,7 @@ async def handle_tools_for_phase(request: Any) -> Any:
         )
     except Exception as exc:
         return web.Response(status=500, content_type="application/json",
-                            text=json.dumps({"error": str(exc)}))
+                            text=_internal_error_body(exc, "handle_tools_for_phase"))
 
 
 async def handle_skills_list(request: Any) -> Any:
@@ -339,7 +349,7 @@ async def handle_skill_content(request: Any) -> Any:
         content = match["path"].read_text(encoding="utf-8")
     except OSError as exc:
         return web.Response(status=500, content_type="application/json",
-                            text=json.dumps({"error": str(exc)}))
+                            text=_internal_error_body(exc, "handle_skill_content"))
 
     return web.Response(
         status=200,

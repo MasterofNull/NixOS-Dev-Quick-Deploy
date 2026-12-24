@@ -13,7 +13,7 @@
 let
   mySys = lib.attrByPath ["mySystem"] {} osConfig;
   repoPath = lib.attrByPath ["mcpServers" "repoPath"] "${config.home.homeDirectory}/Documents/NixOS-Dev-Quick-Deploy" mySys;
-  hostName = lib.attrByPath ["hostName"] "hyperd-ai-dev" mySys;
+  flakeAttr = "${lib.attrByPath ["hostName"] "nixos" mySys}-${lib.attrByPath ["profile"] "ai-dev" mySys}";
   cc = lib.attrByPath ["monitoring" "commandCenter"] {} mySys;
   # A wildcard bind address is not a browsable host.
   dashHost =
@@ -21,7 +21,7 @@ let
     then "127.0.0.1"
     else cc.bindAddress or "127.0.0.1";
   dashboardUrl = "http://${dashHost}:${toString (cc.frontendPort or 8888)}";
-  rebuildCmd = "cd ${repoPath} && scripts/governance/check-deploy-source.sh && scripts/governance/pre-rebuild-preflight.sh && sudo nixos-rebuild switch --flake .#${hostName}";
+  rebuildCmd = "cd ${repoPath} && scripts/governance/check-deploy-source.sh && scripts/governance/pre-rebuild-preflight.sh && sudo nixos-rebuild switch --flake .#${flakeAttr}";
 
   sysmenu = pkgs.writeShellApplication {
     name = "sysmenu";

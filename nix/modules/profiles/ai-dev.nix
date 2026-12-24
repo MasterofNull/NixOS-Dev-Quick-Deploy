@@ -23,6 +23,24 @@ in {
     mySystem.roles.agenticToolchain.enable = lib.mkDefault true;
     # Owner 2026-12-09: polyglot Tier-1 LSPs/formatters resident for all agent lanes.
     mySystem.roles.agenticToolchain.profiles = lib.mkDefault ["rust" "polyglot"];
+    # Omarchy-grade developer TUI suite (Slice D). impala is skipped: it drives
+    # iwd, which conflicts with the NetworkManager stack on COSMIC; nmtui ships
+    # with networkmanager. bluetui/wiremix come from roles/desktop.nix.
+    environment.systemPackages = with pkgs; [
+      btop
+      lazygit
+      lazydocker
+      pulsemixer
+      fastfetch
+      bat
+      eza
+      fd
+      fzf
+      ripgrep
+      zoxide
+      tmux
+      starship
+    ];
     mySystem.mcpServers.enable = lib.mkDefault true;
     mySystem.mcpServers.repoPath =
       lib.mkDefault "/home/${cfg.primaryUser}/Documents/NixOS-Dev-Quick-Deploy";
