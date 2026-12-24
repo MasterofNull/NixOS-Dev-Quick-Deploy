@@ -197,6 +197,7 @@
       aiofiles
       aiohttp
       asyncpg
+      cryptography
     ]);
   dashboardPathPackages = [
     pkgs.bash
@@ -477,6 +478,7 @@ in {
           cc.dataDir
           mutableOptimizerDir
           "/tmp"
+          "/dev/shm"
           "/run/sudo/ts"
           "${dashboardRoot}/docs/development"
           "${dashboardRoot}/data"

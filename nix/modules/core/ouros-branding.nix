@@ -107,6 +107,7 @@
       install -m 0755 ${../../../scripts/system/ouros-setup} "$out/bin/ouros-setup"
       install -m 0755 ${../../../scripts/system/ouros-waybar-weather} "$out/bin/ouros-waybar-weather"
       install -m 0755 ${../../../scripts/system/ouros-quickshell-telemetry} "$out/bin/ouros-quickshell-telemetry"
+      install -m 0755 ${../../../scripts/system/ouros-notification-tap} "$out/bin/ouros-notification-tap"
       install -m 0755 ${../../../scripts/system/ouros-hud-switch} "$out/bin/ouros-hud-switch"
       install -m 0755 ${../../../scripts/ai/aq-research} "$out/bin/aq-research"
       install -m 0755 ${../../../scripts/ai/aq-skill-audit} "$out/bin/aq-skill-audit"
