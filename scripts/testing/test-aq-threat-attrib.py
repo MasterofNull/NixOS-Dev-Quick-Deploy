@@ -97,7 +97,8 @@ def test_canary_status_reports_decoys_and_trip_fields() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         (d / "aws_prod_credentials.decoy").write_text("decoy", encoding="utf-8")
-        status = mod._canary_status(d)
+        with mock.patch.object(Path, "iterdir", side_effect=AssertionError("iterdir() must not be called")):
+            status = mod._canary_status(d)
         assert status["vault_present"] is True
         assert status["decoy_count"] == 1
         assert status["decoys"] == ["aws_prod_credentials.decoy"]

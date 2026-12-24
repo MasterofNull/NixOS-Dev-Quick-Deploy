@@ -29,6 +29,11 @@ except Exception:
 
 DEFAULT_METRICS_URL = os.environ.get("AQ_TARPIT_METRICS_URL", "http://127.0.0.1:9228/metrics")
 DEFAULT_CANARY_DIR = Path(os.environ.get("AQ_CANARY_DIR", "/var/lib/aq-canary"))
+KNOWN_DECOY_FILES = (
+    "aws_prod_credentials.decoy",
+    "env_production.decoy",
+    "stripe_live_key.decoy",
+)
 RDAP_BASE = "https://rdap.arin.net/registry/ip/"
 
 
@@ -176,8 +181,10 @@ def _canary_status(canary_dir: Path) -> dict:
     exists = canary_dir.is_dir()
     decoys: list[str] = []
     if exists:
+        # Stat declared decoy filenames instead of calling iterdir() so status
+        # checks do not open the watched directory for reading and self-trip auditd.
         try:
-            decoys = sorted(p.name for p in canary_dir.iterdir() if p.is_file())
+            decoys = [name for name in KNOWN_DECOY_FILES if (canary_dir / name).is_file()]
         except PermissionError:
             decoys = ["<root-only>"]
     audit_active = False

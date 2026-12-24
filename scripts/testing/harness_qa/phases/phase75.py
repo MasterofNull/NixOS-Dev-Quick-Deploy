@@ -81,15 +81,21 @@ def run(ctx: RunContext) -> list[CheckResult]:
         audit_ok = False
 
     if canary_dir.is_dir() and audit_ok:
+        known_decoys = (
+            "aws_prod_credentials.decoy",
+            "env_production.decoy",
+            "stripe_live_key.decoy",
+        )
         try:
-            decoys = [p.name for p in canary_dir.iterdir() if p.is_file()]
+            # Stat declared decoys instead of iterdir() to avoid self-tripping aq_canary_trip.
+            decoys = [name for name in known_decoys if (canary_dir / name).is_file()]
         except PermissionError:
-            results.append(skipped(1, "75.2", "Canary vault + auditd", f"auditd active and {canary_dir} exists, but unprivileged runner cannot enumerate 0750 decoys", phase="75"))
+            results.append(skipped(1, "75.2", "Canary vault + auditd", f"auditd active and {canary_dir} exists, but unprivileged runner cannot stat decoys", phase="75"))
         else:
             if decoys:
                 results.append(passed(1, "75.2", f"Canary vault {canary_dir} ({len(decoys)} decoys) + auditd active", phase="75"))
             else:
-                results.append(failed(1, "75.2", "Canary vault + auditd", f"{canary_dir} exists but contains 0 decoy files", phase="75"))
+                results.append(failed(1, "75.2", "Canary vault + auditd", f"{canary_dir} exists but contains 0 known decoy files", phase="75"))
     else:
         results.append(skipped(1, "75.2", "Canary vault + auditd", f"canary_dir={canary_dir.is_dir()} auditd_active={audit_ok} (system rebuild required)", phase="75"))
 
