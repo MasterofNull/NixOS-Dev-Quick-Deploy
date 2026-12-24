@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import urllib.error
@@ -183,8 +184,15 @@ def _canary_status(canary_dir: Path) -> dict:
     if exists:
         # Stat declared decoy filenames instead of calling iterdir() so status
         # checks do not open the watched directory for reading and self-trip auditd.
+        # Use .stat() directly because Path.is_file() swallows PermissionError.
         try:
-            decoys = [name for name in KNOWN_DECOY_FILES if (canary_dir / name).is_file()]
+            for name in KNOWN_DECOY_FILES:
+                try:
+                    st = (canary_dir / name).stat()
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(st.st_mode):
+                    decoys.append(name)
         except PermissionError:
             decoys = ["<root-only>"]
     audit_active = False

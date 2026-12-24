@@ -11,6 +11,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import stat
 import subprocess
 import urllib.parse
 from pathlib import Path
@@ -88,7 +89,15 @@ def run(ctx: RunContext) -> list[CheckResult]:
         )
         try:
             # Stat declared decoys instead of iterdir() to avoid self-tripping aq_canary_trip.
-            decoys = [name for name in known_decoys if (canary_dir / name).is_file()]
+            # Use .stat() directly because Path.is_file() swallows PermissionError.
+            decoys: list[str] = []
+            for name in known_decoys:
+                try:
+                    st = (canary_dir / name).stat()
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(st.st_mode):
+                    decoys.append(name)
         except PermissionError:
             results.append(skipped(1, "75.2", "Canary vault + auditd", f"auditd active and {canary_dir} exists, but unprivileged runner cannot stat decoys", phase="75"))
         else:

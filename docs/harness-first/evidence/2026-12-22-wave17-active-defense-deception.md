@@ -8,17 +8,18 @@ Add first-class declarative active defense and cyber deception to NixOS-Dev-Quic
 
 ## Workflow/Session IDs
 - Branch: `feat/wave17-active-defense-deception`
-- Independent reviewer lane: `codex` (dispatched upon PR open)
+- Independent reviewer lane: `claude` (`delegate-to-claude --role review`)
 
 ## Delegation Decision
 - **Author lane**: `gemini` in isolated worktree `wave17-active-defense-deception`
-- **Independent reviewer lane**: `codex` (`delegate-to-codex --role review`)
+- **Independent reviewer lane**: `claude` (`delegate-to-claude --role review --model-tier balanced`)
 
 ## Commands Executed
 - `nix eval --json "path:${PWD}#nixosConfigurations.hyperd-ai-dev.config.mySystem.security.activeDefense"`
 - `scripts/ai/aq-workspace defense status --json`
 - `scripts/ai/aq-workspace defense lookup 127.0.0.1 --json`
 - `scripts/ai/aq-qa 75`
+- `python3 scripts/testing/test-aq-threat-attrib.py`
 - `python3 scripts/testing/test-aq-workspace.py`
 - `bash scripts/testing/check-harness-first-pr-evidence-gate.sh`
 - `scripts/governance/tier0-validation-gate.sh --pre-commit`
@@ -27,7 +28,8 @@ Add first-class declarative active defense and cyber deception to NixOS-Dev-Quic
 - `nix eval` evaluated `mySystem.security.activeDefense` cleanly with `enable: true`, `tarpitBindAddress: "127.0.0.1"`, `tarpitPort: 2222`, `tarpitMetricsPort: 9228`, `canaryDir: "/var/lib/aq-canary"`.
 - `aq-workspace defense status --json` returned valid `aq.active_defense.v1` JSON (`auditd_active: true`, `crowdsec_active: true`).
 - `aq-workspace defense lookup 127.0.0.1 --json` returned `routable: false, rdap_queried: false` (SSRF-safe); `--metrics-url` forbids redirects (`_NoRedirectHandler`) and enforces loopback-only destinations; RDAP redirects allowlist only the 5 IANA RIR RDAP hosts over HTTPS; RDAP contacts guard non-list `roles` and filter strictly by `abuse`; `draft-report` emits `<OPERATOR_EVIDENCE_REQUIRED>` when `--evidence` is omitted.
-- `aq-qa 75` ran cleanly: 3 passed, 0 failed, 2 skipped (75.2 skips honestly on unprivileged `PermissionError` rather than assuming decoys exist; active tarpit scrape errors fail instead of skipping).
+- `aq-qa 75` ran cleanly: 4 passed, 0 failed, 1 skipped (75.2 skips honestly on unprivileged `PermissionError` via `.stat()` rather than assuming decoys exist; active tarpit scrape errors fail instead of skipping).
+- `test-aq-threat-attrib.py`: PASS (Prometheus open/closed metric parsing with spaced labels, SSRF validation, RDAP role extraction & markdown sanitization, canary stat/no-iterdir/permission-denied handling, and mocked `ausearch --input-logs` hit/miss/permission-denied checks).
 - `test-aq-workspace.py`: 23/23 tests PASS.
 
 ## Rollback Plan

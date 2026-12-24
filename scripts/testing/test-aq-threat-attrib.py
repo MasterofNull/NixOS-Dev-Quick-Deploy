@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -106,6 +107,24 @@ def test_canary_status_reports_decoys_and_trip_fields() -> None:
         assert "canary_audit_readable" in status
 
 
+def test_canary_status_permission_denied_distinct_from_empty() -> None:
+    mod = _load_module()
+    if os.geteuid() == 0:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp) / "vault"
+        d.mkdir(mode=0o700)
+        (d / "aws_prod_credentials.decoy").write_text("decoy", encoding="utf-8")
+        d.chmod(0o000)
+        try:
+            status = mod._canary_status(d)
+            assert status["vault_present"] is True
+            assert status["decoys"] == ["<root-only>"], status
+            assert status["decoy_count"] == 1, status
+        finally:
+            d.chmod(0o700)
+
+
 def test_read_canary_trips_hit_miss_and_permission_denied() -> None:
     mod = _load_module()
     with mock.patch.object(mod.shutil, "which", return_value="/usr/bin/ausearch"):
@@ -153,6 +172,7 @@ def main() -> int:
     test_validate_loopback_url()
     test_extract_role_emails_and_markdown_sanitize()
     test_canary_status_reports_decoys_and_trip_fields()
+    test_canary_status_permission_denied_distinct_from_empty()
     test_read_canary_trips_hit_miss_and_permission_denied()
     print("PASS: aq-threat-attrib unit tests")
     return 0
