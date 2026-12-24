@@ -347,6 +347,7 @@ in {
       "d ${cc.dataDir}/cache 0750 ${svcUser} ${svcGroup} -"
       "d ${cc.dataDir}/telemetry 0750 ${svcUser} ${svcGroup} -"
       "d ${cc.dataDir}/model-downloads 0750 ${svcUser} ${svcGroup} -"
+      "d ${dashboardRoot}/.beads 0750 ${svcUser} ${svcGroup} -"
       # Root publishes a strictly metadata-only credential snapshot below a
       # root-owned /run parent that the dashboard cannot rename or replace.
       "d ${credentialStatusDir} 0750 root ${svcGroup} -"
@@ -481,6 +482,8 @@ in {
           "/run/sudo/ts"
           "${dashboardRoot}/docs/development"
           "${dashboardRoot}/data"
+          "${dashboardRoot}/.agents/plans"
+          "${dashboardRoot}/.beads"
         ];
       };
       environment =

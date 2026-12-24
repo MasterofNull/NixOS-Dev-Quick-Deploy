@@ -121,12 +121,197 @@
     letter-spacing: -0.01em;
     margin: 0;
   }
-  .top-right { display: flex; align-items: center; gap: 10px; }
+  .top-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .updated {
     font-family: var(--font-mono);
     font-size: 0.72rem;
     color: var(--ink-faint);
   }
+  .btn-refresh {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.04em;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border: 1px solid currentColor;
+    border-radius: 100px;
+    padding: 4px 10px;
+    cursor: pointer;
+  }
+  .btn-refresh:hover { opacity: 0.85; }
+  .btn-refresh:disabled { opacity: 0.5; cursor: wait; }
+  .cache-badge {
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    color: var(--ink-muted);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 100px;
+    padding: 3px 9px;
+    white-space: nowrap;
+  }
+  .cache-badge.hit { color: var(--good); border-color: var(--good); background: var(--good-soft); }
+
+  /* ---------- view switcher tabs ---------- */
+  .view-tabs {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 22px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 10px;
+    flex-wrap: wrap;
+  }
+  .view-tab {
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--ink-muted);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 7px 14px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .view-tab:hover { border-color: var(--accent); color: var(--ink); }
+  .view-tab.active {
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+  .tab-count {
+    font-size: 0.66rem;
+    padding: 1px 6px;
+    border-radius: 100px;
+    background: var(--surface-2);
+    color: var(--ink-muted);
+  }
+  .view-tab.active .tab-count { background: var(--accent); color: var(--surface); }
+  .view-panel[hidden] { display: none; }
+
+  /* ---------- action buttons & lane claim badges ---------- */
+  .btn-accept {
+    font-family: var(--font-mono);
+    font-size: 0.64rem;
+    font-weight: 600;
+    color: var(--good);
+    background: var(--good-soft);
+    border: 1px solid var(--good);
+    border-radius: 100px;
+    padding: 2px 8px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-accept:hover { opacity: 0.85; }
+  .btn-accept:disabled { opacity: 0.55; cursor: wait; }
+  .lane-badge {
+    display: inline-flex;
+    align-items: center;
+    font-family: var(--font-mono);
+    font-size: 0.60rem;
+    font-weight: 600;
+    text-transform: capitalize;
+    padding: 1px 6px;
+    border-radius: 100px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+  .lane-badge[data-lane="claude"] { color: #9a52d6; border-color: #9a52d6; }
+  .lane-badge[data-lane="gemini"] { color: #2b7de9; border-color: #2b7de9; }
+  .lane-badge[data-lane="codex"] { color: #29885c; border-color: #29885c; }
+  .lane-badge[data-lane="qwen"] { color: #c46b1a; border-color: #c46b1a; }
+  .lane-badge[data-lane="hyperd"] { color: var(--accent); border-color: var(--accent); }
+
+  /* ---------- workflow 4-column kanban ---------- */
+  .workflow-kanban {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(220px, 1fr));
+    gap: 12px;
+    margin-bottom: 24px;
+    overflow-x: auto;
+  }
+  .workflow-col {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--accent);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 12px;
+  }
+  .workflow-col[data-col="ready"] { border-top-color: var(--accent); }
+  .workflow-col[data-col="in_progress"] { border-top-color: var(--active); }
+  .workflow-col[data-col="awaiting_accept"] { border-top-color: var(--blocked); }
+  .workflow-col[data-col="shipped"] { border-top-color: var(--good); }
+  .workflow-card-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-top: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* ---------- ready queue (bd ready) ---------- */
+  .ready-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+  .ready-toolbar select {
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 6px 10px;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+  }
+  .ready-list { display: grid; gap: 8px; }
+  .ready-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: var(--radius);
+    padding: 10px 14px;
+    box-shadow: var(--shadow);
+  }
+  .ready-main { min-width: 240px; flex: 1; }
+  .ready-meta { font-family: var(--font-mono); font-size: 0.66rem; color: var(--ink-faint); margin-bottom: 3px; }
+  .ready-title { font-size: 0.84rem; font-weight: 600; color: var(--ink); }
+  .ready-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .claim-select {
+    background: var(--surface-2);
+    color: var(--ink);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 3px 7px;
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+  }
+  .toast-banner {
+    display: none;
+    margin-bottom: 16px;
+    padding: 10px 14px;
+    border-radius: var(--radius);
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    border: 1px solid var(--good);
+    background: var(--good-soft);
+    color: var(--good);
+  }
+  .toast-banner.error { border-color: var(--blocked); background: var(--blocked-soft); color: var(--blocked); }
+  .toast-banner[data-visible="true"] { display: block; }
   .chip {
     display: inline-flex;
     align-items: center;
@@ -452,10 +637,26 @@
       <h1>Program Progress Tracker</h1>
     </div>
     <div class="top-right">
+      <span class="cache-badge" id="cache-badge" title="Backend TTL cache latency">&mdash;</span>
+      <button class="btn-refresh" id="refresh-now-btn" type="button" title="Bypass 15s TTL cache (?refresh=1)">&#8635; Refresh Now</button>
       <span class="chip" id="status-chip">Loading&hellip;</span>
       <span class="updated" id="updated-label">&mdash;</span>
     </div>
   </header>
+
+  <div id="toast-banner" class="toast-banner" role="status" aria-live="polite" data-visible="false"></div>
+
+  <nav class="view-tabs" role="tablist" aria-label="Tracker views">
+    <button class="view-tab active" type="button" role="tab" aria-selected="true" data-view="plans" id="tab-plans">
+      Plans Overview <span class="tab-count" id="tab-count-plans">0</span>
+    </button>
+    <button class="view-tab" type="button" role="tab" aria-selected="false" data-view="kanban" id="tab-kanban">
+      Kanban Board <span class="tab-count" id="tab-count-kanban">0</span>
+    </button>
+    <button class="view-tab" type="button" role="tab" aria-selected="false" data-view="ready" id="tab-ready">
+      Ready Queue (bd ready) <span class="tab-count" id="tab-count-ready">0</span>
+    </button>
+  </nav>
 
   <section class="stats" aria-label="Program summary">
     <div class="stat">
@@ -482,6 +683,7 @@
 
   <section id="provenance-banner" class="provenance-banner" role="status" aria-live="polite" aria-atomic="true" data-visible="false"></section>
 
+  <div class="view-panel" id="view-plans" data-view-panel="plans">
   <section class="plans" aria-live="polite">
     <div class="section-head">
       <h2>Tracked plans</h2>
@@ -494,6 +696,18 @@
       </div>
     </div>
   </section>
+  </div>
+
+  <div class="view-panel" id="view-kanban" data-view-panel="kanban" hidden>
+  <section aria-live="polite" aria-label="Workflow Kanban">
+    <div class="section-head">
+      <h2>Workflow Kanban</h2>
+      <p class="hint">Ready · In Progress · Awaiting Owner Accept (1-click ✓ Accept) · Shipped.</p>
+    </div>
+    <div id="workflow-kanban-root">
+      <div class="state-panel">Waiting for the live projection&hellip;</div>
+    </div>
+  </section>
 
   <section aria-live="polite" aria-label="Status board">
     <div class="section-head">
@@ -504,6 +718,31 @@
       <div class="state-panel">Waiting for the live projection&hellip;</div>
     </div>
   </section>
+  </div>
+
+  <div class="view-panel" id="view-ready" data-view-panel="ready" hidden>
+  <section aria-live="polite" aria-label="Ready Queue">
+    <div class="section-head">
+      <h2>Ready Queue (bd ready)</h2>
+      <p class="hint">Unblocked tasks whose dependencies are satisfied, ordered by priority. Claim for a lane or accept verified items.</p>
+    </div>
+    <div class="ready-toolbar">
+      <label class="sr-only" for="ready-lane-filter">Filter ready queue by lane</label>
+      <select id="ready-lane-filter">
+        <option value="">All lanes</option>
+        <option value="claude">Claude</option>
+        <option value="gemini">Gemini</option>
+        <option value="codex">Codex</option>
+        <option value="qwen">Qwen</option>
+        <option value="hyperd">hyperd</option>
+      </select>
+      <span class="hint" id="ready-summary">Loading ready queue&hellip;</span>
+    </div>
+    <div id="ready-root">
+      <div class="state-panel">Loading unblocked ready queue from /api/pm/ready&hellip;</div>
+    </div>
+  </section>
+  </div>
 
   <section aria-label="Status legend">
     <div class="section-head"><h2>Status legend</h2></div>
@@ -545,11 +784,22 @@
 <script>
   const REFRESH_INTERVAL_MS = 30000;
   const ENDPOINT = '/api/pm/progress';
+  const READY_ENDPOINT = '/api/pm/ready';
+  const ACCEPT_ENDPOINT = '/api/pm/accept';
+  const CLAIM_ENDPOINT = '/api/pm/claim';
+  const LANES = ['claude', 'gemini', 'codex', 'qwen', 'hyperd'];
 
   const statusChip = document.getElementById('status-chip');
   const updatedLabel = document.getElementById('updated-label');
+  const cacheBadge = document.getElementById('cache-badge');
+  const refreshNowBtn = document.getElementById('refresh-now-btn');
+  const toastBanner = document.getElementById('toast-banner');
   const plansRoot = document.getElementById('plans-root');
   const kanbanRoot = document.getElementById('kanban-root');
+  const workflowKanbanRoot = document.getElementById('workflow-kanban-root');
+  const readyRoot = document.getElementById('ready-root');
+  const readyLaneFilter = document.getElementById('ready-lane-filter');
+  const readySummary = document.getElementById('ready-summary');
   const footerFetchCount = document.getElementById('footer-fetch-count');
   const provenanceBanner = document.getElementById('provenance-banner');
   const portfolioRoot = document.getElementById('portfolio-root');
@@ -559,11 +809,140 @@
   const portfolioResolution = document.getElementById('portfolio-resolution');
   const portfolioCoverage = document.getElementById('portfolio-coverage');
   let latestPortfolio = null;
+  let latestClaims = {};
+  let latestReadyData = null;
+  let activeView = 'plans';
 
   let fetchCount = 0;
   let inFlight = false;
+  let toastTimer = null;
 
   const STATUS_ORDER = ['ACTIVATED', 'SHIPPED', 'UNVERIFIED', 'IN-PROGRESS', 'FROZEN', 'DESIGNED', 'BLOCKED', 'NOT-STARTED', 'UNKNOWN'];
+  const ACCEPTABLE_STATUSES = new Set(['IN-PROGRESS', 'UNVERIFIED', 'BUILT']);
+
+  async function apiFetch(url, options) {
+    return fetch(url, options);
+  }
+
+  function showToast(message, isError = false) {
+    toastBanner.textContent = message;
+    toastBanner.className = isError ? 'toast-banner error' : 'toast-banner';
+    toastBanner.dataset.visible = 'true';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastBanner.dataset.visible = 'false'; }, 4500);
+  }
+
+  function setActiveView(view) {
+    activeView = view;
+    document.querySelectorAll('.view-tab').forEach(btn => {
+      const selected = btn.dataset.view === view;
+      btn.classList.toggle('active', selected);
+      btn.setAttribute('aria-selected', selected ? 'true' : 'false');
+    });
+    document.querySelectorAll('.view-panel').forEach(panel => {
+      panel.hidden = panel.dataset.viewPanel !== view;
+    });
+    if (view === 'ready') {
+      loadReadyQueue();
+    } else if (view === 'plans' && window.latestProgramData) {
+      renderDependencyArrows(window.latestProgramData);
+    }
+  }
+
+  document.querySelectorAll('.view-tab').forEach(btn => {
+    btn.addEventListener('click', () => setActiveView(btn.dataset.view));
+  });
+
+  if (refreshNowBtn) {
+    refreshNowBtn.addEventListener('click', () => loadWithOptions({ refresh: true }));
+  }
+  if (readyLaneFilter) {
+    readyLaneFilter.addEventListener('change', () => loadReadyQueue());
+  }
+
+  function laneDisplayName(lane) {
+    const map = { claude: 'Claude', gemini: 'Gemini', codex: 'Codex', qwen: 'Qwen', hyperd: 'hyperd' };
+    return map[String(lane || '').toLowerCase()] || String(lane || '');
+  }
+
+  function createLaneBadgeElement(lane) {
+    const badge = document.createElement('span');
+    const norm = String(lane || '').toLowerCase();
+    badge.className = 'lane-badge';
+    badge.dataset.lane = norm;
+    badge.textContent = laneDisplayName(norm);
+    return badge;
+  }
+
+  function createAcceptButton(planId, itemId) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn-accept';
+    btn.textContent = '✓ Accept';
+    btn.title = `Record owner acceptance for ${planId}:${itemId} (by hyperd)`;
+    btn.addEventListener('click', async () => {
+      if (typeof window.confirm === 'function' && !window.confirm(`Record owner acceptance for ${planId}:${itemId} as hyperd?`)) {
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = 'Accepting…';
+      try {
+        const resp = await apiFetch(ACCEPT_ENDPOINT, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            plan_id: planId,
+            item_id: itemId,
+            by: 'hyperd',
+            note: 'Owner accepted via Command Center UI',
+          }),
+        });
+        if (!resp.ok) {
+          let detail = `HTTP ${resp.status}`;
+          try {
+            const body = await resp.json();
+            if (body && body.detail) detail = body.detail;
+          } catch (_) { /* ignore */ }
+          throw new Error(detail);
+        }
+        const body = await resp.json().catch(() => ({}));
+        btn.textContent = '✓ Proposed';
+        const nextHint = body && body.next_step ? ` · next: ${body.next_step}` : '';
+        showToast(`Recorded owner acceptance proposal for ${planId}:${itemId} (pending aq-approve)${nextHint}`);
+        await loadWithOptions({ refresh: true });
+        if (activeView === 'ready') await loadReadyQueue();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = '✓ Accept';
+        showToast(`Accept failed: ${err && err.message ? err.message : String(err)}`, true);
+      }
+    });
+    return btn;
+  }
+
+  async function claimItem(planId, itemId, lane) {
+    if (!lane) return;
+    try {
+      const resp = await apiFetch(CLAIM_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan_id: planId, item_id: itemId, lane }),
+      });
+      if (!resp.ok) {
+        let detail = `HTTP ${resp.status}`;
+        try {
+          const body = await resp.json();
+          if (body && body.detail) detail = body.detail;
+        } catch (_) { /* ignore */ }
+        throw new Error(detail);
+      }
+      showToast(`Claimed ${planId}:${itemId} for ${laneDisplayName(lane)}`);
+      await loadWithOptions({ refresh: true });
+      await loadReadyQueue();
+    } catch (err) {
+      showToast(`Claim failed: ${err && err.message ? err.message : String(err)}`, true);
+    }
+  }
 
   function escapeHtml(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
@@ -677,9 +1056,14 @@
   }
 
   function renderItemChip(item) {
+    const claim = latestClaims && latestClaims[item.itemId];
+    const laneHtml = claim && claim.lane
+      ? `<span class="lane-badge" data-lane="${escapeHtml(String(claim.lane).toLowerCase())}">${escapeHtml(laneDisplayName(claim.lane))}</span>`
+      : '';
     return `
       <span class="item-chip" data-item-id="${escapeHtml(item.itemId)}" data-status="${escapeHtml(item.status)}" data-assurance="${escapeHtml(item.assurance)}" title="${escapeHtml(item.name)} — ${escapeHtml(assuranceLabel(item))} (${item.pct == null ? 'unknown' : item.pct + '%'})">
         <span class="item-name">${escapeHtml(item.name)}${assuranceTag(item)}</span>
+        ${laneHtml}
         <span class="item-pct">${item.pct == null ? 'unknown' : item.pct + '%'}</span>
       </span>
     `;
@@ -773,28 +1157,239 @@
     });
   }
 
+  function renderWorkflowKanban(data) {
+    if (!workflowKanbanRoot) return;
+    workflowKanbanRoot.textContent = '';
+    const buckets = {
+      ready: { label: 'Ready', items: [] },
+      in_progress: { label: 'In Progress', items: [] },
+      awaiting_accept: { label: 'Awaiting Owner Accept', items: [] },
+      shipped: { label: 'Shipped', items: [] },
+    };
+    const serverReadyIds = new Set(
+      (data && data.dev_tracker && Array.isArray(data.dev_tracker.ready_ids))
+        ? data.dev_tracker.ready_ids
+        : []
+    );
+    const hasServerReady = data && data.dev_tracker && Array.isArray(data.dev_tracker.ready_ids);
+    const allItemsByPlan = new Map();
+    (data.plans || []).forEach(plan => {
+      const items = (plan.items || []).map(item => normalizedItem(item, plan.id));
+      allItemsByPlan.set(String(plan.id || ''), new Map(items.map(it => [it.id, it])));
+      items.forEach(item => {
+        const enriched = { ...item, planId: String(plan.id || ''), planTitle: String(plan.title || plan.id || '') };
+        if (item.status === 'SHIPPED' || item.status === 'ACTIVATED') {
+          buckets.shipped.items.push(enriched);
+        } else if (item.status === 'UNVERIFIED' || item.status === 'BUILT' || (item.status === 'IN-PROGRESS' && (item.pct || 0) >= 55)) {
+          buckets.awaiting_accept.items.push(enriched);
+        } else if (item.status === 'IN-PROGRESS') {
+          buckets.in_progress.items.push(enriched);
+        } else if (item.status !== 'BLOCKED') {
+          if (hasServerReady) {
+            if (serverReadyIds.has(item.itemId)) buckets.ready.items.push(enriched);
+          } else {
+            const planMap = allItemsByPlan.get(enriched.planId);
+            const depsOk = item.deps.every(depId => {
+              const dep = planMap && planMap.get(depId);
+              return dep && (dep.status === 'SHIPPED' || dep.status === 'ACTIVATED');
+            });
+            if (depsOk) buckets.ready.items.push(enriched);
+          }
+        }
+      });
+    });
+
+    const board = document.createElement('div');
+    board.className = 'workflow-kanban';
+    Object.entries(buckets).forEach(([colKey, col]) => {
+      const section = document.createElement('section');
+      section.className = 'workflow-col';
+      section.dataset.col = colKey;
+      section.setAttribute('aria-label', `${col.label} items`);
+
+      const head = document.createElement('div');
+      head.className = 'kanban-column-head';
+      const title = document.createElement('span');
+      title.className = 'kanban-status';
+      title.textContent = col.label.toUpperCase();
+      const count = document.createElement('span');
+      count.className = 'kanban-count';
+      count.textContent = String(col.items.length);
+      head.append(title, count);
+      section.appendChild(head);
+
+      const list = document.createElement('div');
+      list.className = 'kanban-items';
+      col.items.forEach(item => {
+        const card = document.createElement('article');
+        card.className = 'kanban-card';
+        card.dataset.itemId = item.itemId;
+
+        const planEl = document.createElement('span');
+        planEl.className = 'kanban-plan';
+        planEl.textContent = `${item.planId} · ${item.id}`;
+        planEl.title = item.planTitle;
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'kanban-name';
+        nameEl.textContent = item.name;
+
+        const actions = document.createElement('div');
+        actions.className = 'workflow-card-actions';
+
+        const metaLeft = document.createElement('span');
+        metaLeft.className = 'kanban-pct';
+        metaLeft.textContent = `${item.status} · ${item.pct == null ? 'unknown' : item.pct + '%'}`;
+        actions.appendChild(metaLeft);
+
+        const claim = latestClaims && latestClaims[item.itemId];
+        if (claim && claim.lane) {
+          actions.appendChild(createLaneBadgeElement(claim.lane));
+        }
+        if (ACCEPTABLE_STATUSES.has(item.status)) {
+          actions.appendChild(createAcceptButton(item.planId, item.id));
+        }
+
+        card.append(planEl, nameEl, actions);
+        list.appendChild(card);
+      });
+      section.appendChild(list);
+      board.appendChild(section);
+    });
+    workflowKanbanRoot.appendChild(board);
+  }
+
+  function renderReadyQueue(data) {
+    if (!readyRoot) return;
+    readyRoot.textContent = '';
+    const items = (data && Array.isArray(data.ready)) ? data.ready : [];
+    const tabReadyCount = document.getElementById('tab-count-ready');
+    if (tabReadyCount) tabReadyCount.textContent = String(items.length);
+    if (readySummary) {
+      const lat = data && data.latency_ms != null ? ` · ${data.latency_ms}ms` : '';
+      readySummary.textContent = `${items.length} unblocked task${items.length === 1 ? '' : 's'} ready${lat}`;
+    }
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'no-plans';
+      empty.textContent = 'No unblocked tasks match the current lane filter.';
+      readyRoot.appendChild(empty);
+      return;
+    }
+
+    const list = document.createElement('div');
+    list.className = 'ready-list';
+    items.forEach(item => {
+      const row = document.createElement('div');
+      row.className = 'ready-row';
+      row.dataset.itemId = item.beads_id || `${item.plan_id}:${item.item_id}`;
+
+      const main = document.createElement('div');
+      main.className = 'ready-main';
+
+      const meta = document.createElement('div');
+      meta.className = 'ready-meta';
+      const depsText = item.deps && item.deps.length ? ` · deps: ${item.deps.join(', ')}` : ' · no deps';
+      meta.textContent = `P${item.priority ?? 2} · ${item.plan_id}:${item.item_id} · ${item.status}${depsText}`;
+
+      const title = document.createElement('div');
+      title.className = 'ready-title';
+      title.textContent = item.name || item.item_id;
+      main.append(meta, title);
+
+      const actions = document.createElement('div');
+      actions.className = 'ready-actions';
+
+      if (item.claimed_by) {
+        actions.appendChild(createLaneBadgeElement(item.claimed_by));
+      }
+
+      const select = document.createElement('select');
+      select.className = 'claim-select';
+      select.setAttribute('aria-label', `Claim ${item.plan_id}:${item.item_id} for lane`);
+      const placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = item.claimed_by ? 'Reassign lane…' : 'Claim lane…';
+      select.appendChild(placeholder);
+      LANES.forEach(lane => {
+        const opt = document.createElement('option');
+        opt.value = lane;
+        opt.textContent = laneDisplayName(lane);
+        if (item.claimed_by === lane) opt.selected = true;
+        select.appendChild(opt);
+      });
+      select.addEventListener('change', () => {
+        if (select.value) claimItem(item.plan_id, item.item_id, select.value);
+      });
+      actions.appendChild(select);
+
+      if (ACCEPTABLE_STATUSES.has(item.status)) {
+        actions.appendChild(createAcceptButton(item.plan_id, item.item_id));
+      }
+
+      row.append(main, actions);
+      list.appendChild(row);
+    });
+    readyRoot.appendChild(list);
+  }
+
+  async function loadReadyQueue() {
+    if (window.location.protocol === 'file:') return;
+    const lane = readyLaneFilter ? readyLaneFilter.value : '';
+    const url = lane ? `${READY_ENDPOINT}?lane=${encodeURIComponent(lane)}` : READY_ENDPOINT;
+    try {
+      const resp = await apiFetch(url, { cache: 'no-store' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      latestReadyData = data;
+      if (data && data.claims) latestClaims = data.claims;
+      renderReadyQueue(data);
+    } catch (err) {
+      if (readyRoot) {
+        readyRoot.textContent = '';
+        const panel = document.createElement('div');
+        panel.className = 'state-panel error';
+        panel.textContent = `Could not load ready queue: ${err && err.message ? err.message : String(err)}`;
+        readyRoot.appendChild(panel);
+      }
+    }
+  }
+
   function renderKanban(data) {
     const columns = new Map(STATUS_ORDER.map(status => [status, []]));
+    let totalItems = 0;
     (data.plans || []).forEach(plan => {
       (plan.items || []).map(item => normalizedItem(item, plan.id)).forEach(item => {
+        totalItems += 1;
         columns.get(item.status).push({ ...item, planId: String(plan.id || ''), planTitle: String(plan.title || plan.id || 'untitled plan') });
       });
     });
+    const tabKanbanCount = document.getElementById('tab-count-kanban');
+    if (tabKanbanCount) tabKanbanCount.textContent = String(totalItems);
+    renderWorkflowKanban(data);
     kanbanRoot.innerHTML = `<div class="kanban-board">${STATUS_ORDER.map(status => {
       const items = columns.get(status);
-      const cards = items.map(item => `
+      const cards = items.map(item => {
+        const claim = latestClaims && latestClaims[item.itemId];
+        const claimHtml = claim && claim.lane
+          ? `<span class="lane-badge" data-lane="${escapeHtml(String(claim.lane).toLowerCase())}">${escapeHtml(laneDisplayName(claim.lane))}</span>`
+          : '';
+        return `
         <article class="kanban-card" data-item-id="${escapeHtml(item.itemId)}">
           <span class="kanban-plan" title="${escapeHtml(item.planTitle)}">${escapeHtml(item.planId)}</span>
           <span class="kanban-name">${escapeHtml(item.name)}${assuranceTag(item)}</span>
-          <span class="kanban-meta">${item.priorityLane ? `<span class="priority-lane">${escapeHtml(item.priorityLane)}</span>` : ''}<span class="kanban-pct">${item.pct == null ? 'unknown' : item.pct + '%'}</span></span>
+          <span class="kanban-meta">${item.priorityLane ? `<span class="priority-lane">${escapeHtml(item.priorityLane)}</span>` : ''}${claimHtml}<span class="kanban-pct">${item.pct == null ? 'unknown' : item.pct + '%'}</span></span>
         </article>
-      `).join('');
+      `;
+      }).join('');
       return `<section class="kanban-column" data-status="${status}" aria-label="${escapeHtml(status)} items"><div class="kanban-column-head"><span class="kanban-status">${escapeHtml(status)}</span><span class="kanban-count">${items.length}</span></div><div class="kanban-items">${cards}</div></section>`;
     }).join('')}</div>`;
   }
 
   function renderPlans(data) {
     const plans = data.plans || [];
+    const tabPlansCount = document.getElementById('tab-count-plans');
+    if (tabPlansCount) tabPlansCount.textContent = String(plans.length);
     if (!plans.length) {
       plansRoot.innerHTML = '<div class="no-plans">No plans carry a <code>tracker.json</code> yet — nothing to project. See <code>.agents/plans/pm-tracker-standard/DESIGN.md</code>.</div>';
       renderKanban({ plans: [] });
@@ -820,14 +1415,21 @@
   }
 
   async function load() {
+    return loadWithOptions({});
+  }
+
+  async function loadWithOptions(opts) {
     if (window.location.protocol === 'file:') {
       renderError('Open the AI Command Center in your browser and select Program Progress, or open /assets/aqos-progress-tracker.html at your dashboard address.');
       return;
     }
     if (inFlight) return;
     inFlight = true;
+    if (refreshNowBtn) refreshNowBtn.disabled = true;
+    const url = opts && opts.refresh ? `${ENDPOINT}?refresh=1` : ENDPOINT;
+    const t0 = performance.now();
     try {
-      const resp = await fetch(ENDPOINT, { cache: 'no-store' });
+      const resp = await apiFetch(url, { cache: 'no-store' });
       if (!resp.ok) {
         let detail = `HTTP ${resp.status}`;
         try {
@@ -837,6 +1439,16 @@
         throw new Error(detail);
       }
       const data = await resp.json();
+      const dt = data.dev_tracker || {};
+      latestClaims = dt.claims || {};
+      const tabReadyCount = document.getElementById('tab-count-ready');
+      if (tabReadyCount && dt.ready_count != null) tabReadyCount.textContent = String(dt.ready_count);
+      if (cacheBadge) {
+        const ms = dt.latency_ms != null ? dt.latency_ms : Math.round(performance.now() - t0);
+        const hit = dt.cache_hit === true;
+        cacheBadge.textContent = `${hit ? 'cache hit' : 'fresh'} · ${ms}ms`;
+        cacheBadge.classList.toggle('hit', hit);
+      }
       renderProvenance(data);
       renderPortfolio(data.portfolio);
       window.latestProgramData = data;
@@ -844,6 +1456,7 @@
       footerFetchCount.textContent = fetchCount;
       renderStats(data);
       renderPlans(data);
+      if (activeView === 'ready') loadReadyQueue();
       setChip('live', 'Live');
       const generatedAt = data.generated_at ? new Date(data.generated_at) : new Date();
       updatedLabel.textContent = 'updated ' + generatedAt.toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
@@ -851,6 +1464,7 @@
       renderError(err && err.message ? err.message : String(err));
     } finally {
       inFlight = false;
+      if (refreshNowBtn) refreshNowBtn.disabled = false;
     }
   }
 
