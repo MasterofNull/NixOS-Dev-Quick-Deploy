@@ -63,8 +63,10 @@ in {
       # systemRamGb is floored from MemTotal; hosts below 32GB get Q4, below
       # 24GB the small gemma. Pin activeModel in host facts to override.
       activeModel = lib.mkDefault (
-        if cfg.hardware.systemRamGb >= 32 then "qwen3.6-35b-mtp-q5"
-        else if cfg.hardware.systemRamGb >= 24 then "qwen3.6-35b-mtp"
+        if cfg.hardware.systemRamGb >= 32
+        then "qwen3.6-35b-mtp-q5"
+        else if cfg.hardware.systemRamGb >= 24
+        then "qwen3.6-35b-mtp"
         else "gemma4-e4b"
       );
       inferenceTimeoutSeconds = lib.mkDefault 3600;
