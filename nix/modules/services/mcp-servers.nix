@@ -914,7 +914,7 @@ in {
     (lib.mkIf (active && mcp.postgres.enable) {
       services.postgresql = {
         enable = lib.mkDefault true;
-        extensions = ps: [pkgs.postgresql.pkgs.pgvector];
+        extensions = ps: [ps.pgvector];
         ensureDatabases = [mcp.postgres.database];
         ensureUsers = [
           {
@@ -2355,18 +2355,18 @@ in {
         wants = ["network-online.target" "ai-hybrid-coordinator.service"];
         serviceConfig = {
           Type = "oneshot";
-          User = "hyperd"; # needs ~/.continue/sessions access
+          User = svcUser; # needs ~/.continue/sessions access
           Group = aiGroup;
-          WorkingDirectory = "/home/hyperd";
+          WorkingDirectory = config.users.users.${svcUser}.home;
           ExecStart = lib.escapeShellArgs [
             "${pkgs.bash}/bin/bash"
             "${toString repoSource}/scripts/ai/aq-crystallize"
             "--session-dir"
-            "/home/hyperd/.continue/sessions"
+            "${config.users.users.${svcUser}.home}/.continue/sessions"
             "--session-dir"
-            "/home/hyperd/.claude/projects"
+            "${config.users.users.${svcUser}.home}/.claude/projects"
             "--session-dir"
-            "/home/hyperd/.codex/sessions"
+            "${config.users.users.${svcUser}.home}/.codex/sessions"
             "--since-hours"
             "25" # process sessions from last 25h (overlap buffer)
             "--max-sessions"
@@ -3113,13 +3113,13 @@ in {
             # journalctl — dashboard reads journal logs via subprocess exec
             /nix/store/**/bin/journalctl ix,
             # Dashboard keyword signals
-            /home/hyperd/.local/share/nixos-system-dashboard/** r,
+            ${config.users.users.${svcUser}.home}/.local/share/nixos-system-dashboard/** r,
             # Durable sweeper health (written by aq-durable-sweeper)
-            /home/hyperd/.local/share/aq-durable-agent/sweeper-state.json r,
+            ${config.users.users.${svcUser}.home}/.local/share/aq-durable-agent/sweeper-state.json r,
             /var/lib/aq-durable-agent/sweeper-state.json r,
             # Dashboard consensus/planning cache
-            /home/hyperd/.cache/ai-harness/ r,
-            /home/hyperd/.cache/ai-harness/** r,
+            ${config.users.users.${svcUser}.home}/.cache/ai-harness/ r,
+            ${config.users.users.${svcUser}.home}/.cache/ai-harness/** r,
             # auto-added by apparmor-fix-agent 2026-06-07
             /proc/@{pids}/stat r,  # /proc/<pid> → @{pids}
             # auto-added by apparmor-fix-agent 2026-06-12
