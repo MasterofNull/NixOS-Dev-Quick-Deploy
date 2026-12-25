@@ -81,6 +81,13 @@ _PROBE_STREAKS_PATH = Path(
         str(REPO_ROOT / ".agents" / "telemetry" / "health-spider-probe-streaks.json"),
     )
 )
+_RSI_RECONCILE_STATE_PATH = Path(
+    os.environ.get(
+        "HS_RSI_RECONCILE_STATE_PATH",
+        str(REPO_ROOT / ".agents" / "telemetry" / "health-spider-rsi-reconcile.json"),
+    )
+)
+_RSI_RECONCILE_INTERVAL_S = 600
 _AUTO_RESOLVE_CONSECUTIVE_PASSES = int(os.environ.get("HS_AUTO_RESOLVE_CONSECUTIVE_PASSES", "3"))
 _AUTO_RESOLVE_AUDIT_NOTE = "Auto-resolved by health-spider after 3 consecutive healthy checks"
 _PROTECTED_SOURCE_TOKENS = ("active-defense", "security", "canary", "aq-confine")
@@ -526,6 +533,89 @@ def _save_probe_streaks(path: Path, streaks: Dict[str, int]) -> None:
         os.replace(tmp, path)
     except Exception as e:
         logger.debug(f"probe streaks save failed: {e}")
+
+
+def _rsi_reconcile_suppressed(state_file: Path) -> bool:
+    """Suppress automatic aq-rsi reconcile/archive during tests or temp state dirs."""
+    if os.environ.get("AQ_HEALTH_SPIDER_NO_RSI_RECONCILE") == "1" or os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    for candidate in (
+        str(state_file),
+        str(_PROBE_STREAKS_PATH),
+        os.environ.get("ATTENTION_QUEUE_DIR", ""),
+    ):
+        if candidate.startswith(("/tmp/", "/var/tmp/")):
+            return True
+    return False
+
+
+def _maybe_run_rsi_reconcile_and_archive(
+    resolved_count: int = 0,
+    *,
+    state_path: Optional[Path] = None,
+    now: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Rate-limited (10m), fail-open hook to reconcile and archive resolved RSI incidents."""
+    state_file = state_path or _RSI_RECONCILE_STATE_PATH
+    if _rsi_reconcile_suppressed(state_file):
+        return {"ran": False, "reason": "suppressed"}
+
+    now_ts = float(now if now is not None else time.time())
+    last_ts = 0.0
+    try:
+        if state_file.exists():
+            data = json.loads(state_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                last_ts = float(data.get("last_run_ts", 0.0) or 0.0)
+    except Exception:
+        last_ts = 0.0
+
+    due = (now_ts - last_ts) >= _RSI_RECONCILE_INTERVAL_S
+    if resolved_count < 1 and not due:
+        return {"ran": False, "reason": "rate_limited", "next_in_s": round(_RSI_RECONCILE_INTERVAL_S - (now_ts - last_ts), 1)}
+
+    trigger = "alerts_resolved" if resolved_count >= 1 else "interval"
+    aq_rsi = REPO_ROOT / "scripts" / "ai" / "aq-rsi"
+    if not aq_rsi.exists():
+        return {"ran": False, "reason": "aq_rsi_missing"}
+
+    # Persist timestamp first so a slow/failing invocation still obeys the 10-minute backoff.
+    try:
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = state_file.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps({"last_run_ts": now_ts, "trigger": trigger, "resolved_count": int(resolved_count)}) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp, state_file)
+    except Exception as e:
+        logger.debug(f"rsi reconcile state save failed: {e}")
+
+    reconcile_rc: Optional[int] = None
+    archive_rc: Optional[int] = None
+    for subcmd in ("reconcile", "archive"):
+        try:
+            proc = subprocess.run(
+                [sys.executable, str(aq_rsi), subcmd, "--json"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+                cwd=str(REPO_ROOT),
+            )
+            if subcmd == "reconcile":
+                reconcile_rc = proc.returncode
+            else:
+                archive_rc = proc.returncode
+        except Exception as e:
+            logger.debug(f"aq-rsi {subcmd} hook failed (non-blocking): {e}")
+
+    return {
+        "ran": True,
+        "trigger": trigger,
+        "reconcile_rc": reconcile_rc,
+        "archive_rc": archive_rc,
+    }
 
 
 def reconcile_resolved_alerts(
@@ -1915,6 +2005,7 @@ class HealthSpider:
                     total += 1
         except Exception as e:
             logger.error(f"[deployed-revision] error: {e}")
+        reconciled: List[Dict[str, Any]] = []
         if os.environ.get("RSI_AUTO_RESOLVE") != "0":
             try:
                 reconciled = await asyncio.to_thread(
@@ -1929,6 +2020,20 @@ class HealthSpider:
                     )
             except Exception as e:
                 logger.debug(f"reconcile_resolved_alerts error: {e}")
+            try:
+                rsi_hook = await asyncio.to_thread(
+                    _maybe_run_rsi_reconcile_and_archive,
+                    len(reconciled),
+                )
+                if rsi_hook.get("ran"):
+                    logger.info(
+                        f"[rsi-reconcile] ran aq-rsi reconcile+archive "
+                        f"(trigger={rsi_hook.get('trigger')}, "
+                        f"reconcile_rc={rsi_hook.get('reconcile_rc')}, "
+                        f"archive_rc={rsi_hook.get('archive_rc')})"
+                    )
+            except Exception as e:
+                logger.debug(f"rsi reconcile/archive hook error: {e}")
         if self._rsi_auto_resolved:
             await self._queue_prsi({})  # prsi sync reconciles queue rows of the now-resolved incidents
         logger.info(f"[rsi] auto-resolved {self._rsi_auto_resolved} cleared health incident(s) this cycle")
