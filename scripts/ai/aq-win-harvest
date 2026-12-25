@@ -1,0 +1,497 @@
+#!/usr/bin/env python3
+"""aq-win-harvest — Harvest verified positive wins into AWM/GEPA golden exemplars.
+
+Extracts verified positive signals from:
+  1. Recent git commits (feat/perf/fix wins with scope, files changed, measured deltas)
+  2. Local benchmark reports (.reports/*.json if present)
+  3. Existing .agent/memory/golden-exemplars.jsonl (deduplicated by win_id)
+
+Computes Positive Momentum Metrics and optionally seeds MemoryBroker (:8003).
+Python 3 standard library only — zero external dependencies.
+"""
+
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import importlib.util as _aqu, os as _aqo
+    _aqs = _aqu.spec_from_file_location("aq_usage", _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"))
+    _aqm = _aqu.module_from_spec(_aqs); _aqs.loader.exec_module(_aqm); _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+GOLDEN_PATTERNS: dict[str, dict[str, Any]] = {
+    "GP-01": {
+        "title": "Declarative MoE + MTP + Hybrid-SSM Inference",
+        "keywords": ("moe", "mtp", "llama", "inference", "model-registry", "swap", "kv-cache", "spec-type", "cpu-moe"),
+        "rule": "Declare model flags (--cpu-moe --spec-type draft-mtp) in config/model-registry.json and pin MemorySwapMax=0.",
+    },
+    "GP-02": {
+        "title": "Mtime + Git-HEAD Fingerprinted Read Cache",
+        "keywords": ("cache", "mtime", "fingerprint", "speedup", "latency", "pm/progress", "dashboard", "cached"),
+        "rule": "Fingerprint expensive read endpoints by (git HEAD, file mtimes) and offload misses via asyncio.to_thread.",
+    },
+    "GP-03": {
+        "title": "Prototype-First Isolated Worktree Waves",
+        "keywords": ("worktree", "aq-land", "wave", "staging", "closure", "prototype", "branch"),
+        "rule": "Develop slices in disjoint git worktrees, stage one pre-built closure, validate live, and land via cross-model review.",
+    },
+    "GP-04": {
+        "title": "Fail-Closed Policy-as-Code with Path-Traversal Hardening",
+        "keywords": ("opa", "rego", "autonomy", "policy", "security", "traversal", "fail-closed", "codeql", "semgrep", "hardening"),
+        "rule": "Default-deny in Rego policy (config/opa/autonomy-tiers.rego) and validate all identifiers/paths before disk access.",
+    },
+    "GP-05": {
+        "title": "Active-Wiring + Live-Traffic Proof (Rules 15 & 23)",
+        "keywords": ("wiring", "aq-qa", "live", "qa", "phase", "observability", "health", "check-active-wiring", "tracker"),
+        "rule": "Ship every capability with an active caller, non-/health live traffic assertion, and offline regression test.",
+    },
+    "GP-06": {
+        "title": "Trace-to-Skill Positive Distillation (AWM + GEPA + RLVR)",
+        "keywords": ("gepa", "awm", "rlvr", "lora", "distill", "golden", "trajectory", "rsi", "bandit", "memory", "training"),
+        "rule": "Distill verified winning runs into structured AWM/GEPA exemplars and seed MemoryBroker for positive-trajectory reuse.",
+    },
+}
+
+CONVENTIONAL_RE = re.compile(
+    r"^(?P<type>feat|perf|fix)(?:\((?P<scope>[^)]+)\))?(?:!)?:\s*(?P<subject>.+)$",
+    re.IGNORECASE,
+)
+
+DELTA_PATTERNS = [
+    re.compile(r"\b\d+(?:\.\d+)?x\s*(?:speedup|faster|decode|prefill|throughput)?\b", re.IGNORECASE),
+    re.compile(r"\b\d+(?:\.\d+)?\s*(?:ms|s|s\s*->\s*\d+(?:\.\d+)?\s*ms|GiB|MB|%|tok/s)\b", re.IGNORECASE),
+    re.compile(r"\b\d+/\d+\s*(?:tests?|checks?|pass(?:ing|ed)?|OPA)\b", re.IGNORECASE),
+]
+
+
+def _utc_now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _parse_iso(ts: str) -> dt.datetime | None:
+    if not ts:
+        return None
+    raw = ts.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        parsed = dt.datetime.fromisoformat(raw)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.astimezone(dt.timezone.utc)
+    except ValueError:
+        return None
+
+
+def _classify_pattern(text: str, files: list[str] | None = None) -> str:
+    haystack = text.lower()
+    if files:
+        haystack += " " + " ".join(files).lower()
+    best_id = "GP-05"
+    best_score = 0
+    for gp_id, meta in GOLDEN_PATTERNS.items():
+        score = sum(1 for kw in meta["keywords"] if kw in haystack)
+        if score > best_score:
+            best_score = score
+            best_id = gp_id
+    return best_id if best_score > 0 else "GP-GENERAL"
+
+
+def _reusable_rule_for(pattern_id: str) -> str:
+    if pattern_id in GOLDEN_PATTERNS:
+        return str(GOLDEN_PATTERNS[pattern_id]["rule"])
+    return "Capture verified improvements with reproducible tests and register measurable wins in golden-exemplars.jsonl."
+
+
+def _extract_measured_delta(text: str, file_count: int = 0) -> str:
+    matches: list[str] = []
+    for rx in DELTA_PATTERNS:
+        for m in rx.finditer(text):
+            token = m.group(0).strip()
+            if token and token not in matches:
+                matches.append(token)
+            if len(matches) >= 3:
+                break
+        if len(matches) >= 3:
+            break
+    if matches:
+        return ", ".join(matches)
+    if file_count > 0:
+        return f"verified merge ({file_count} files)"
+    return "verified positive signal"
+
+
+def harvest_git_wins(repo_path: Path, limit: int) -> list[dict[str, Any]]:
+    """Parse recent git commits for feat/perf/fix wins."""
+    sentinel = "===AQ_WIN_COMMIT==="
+    cmd = [
+        "git",
+        "-C",
+        str(repo_path),
+        "log",
+        f"-n{max(limit * 3, 30)}",
+        "--date=iso-strict",
+        f"--pretty=format:{sentinel}%H%x1f%aI%x1f%s",
+        "--name-only",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0 or not proc.stdout:
+        return []
+
+    exemplars: list[dict[str, Any]] = []
+    chunks = proc.stdout.split(sentinel)
+    for chunk in chunks:
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        lines = [ln.strip() for ln in chunk.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        header_parts = lines[0].split("\x1f")
+        if len(header_parts) < 3:
+            continue
+        sha, iso_ts, subject = header_parts[0], header_parts[1], header_parts[2]
+        files = lines[1:]
+
+        match = CONVENTIONAL_RE.match(subject)
+        if not match:
+            continue
+
+        commit_type = match.group("type").lower()
+        scope = (match.group("scope") or commit_type).strip()
+        summary = match.group("subject").strip()
+        pattern_id = _classify_pattern(f"{scope} {summary}", files)
+        measured_delta = _extract_measured_delta(summary, file_count=len(files))
+
+        parsed_ts = _parse_iso(iso_ts)
+        ts_str = (
+            parsed_ts.strftime("%Y-%m-%dT%H:%M:%SZ")
+            if parsed_ts is not None
+            else _utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
+        )
+
+        exemplars.append(
+            {
+                "win_id": f"git:{sha[:12]}",
+                "timestamp": ts_str,
+                "pattern_id": pattern_id,
+                "scope": scope,
+                "summary": f"{commit_type}({scope}): {summary}",
+                "measured_delta": measured_delta,
+                "reusable_rule": _reusable_rule_for(pattern_id),
+                "source_ref": f"commit:{sha[:12]}",
+            }
+        )
+        if len(exemplars) >= limit:
+            break
+
+    return exemplars
+
+
+def harvest_benchmark_reports(repo_path: Path) -> list[dict[str, Any]]:
+    """Harvest positive benchmark signals from .reports/*.json if present."""
+    reports_dir = repo_path / ".reports"
+    if not reports_dir.is_dir():
+        return []
+
+    exemplars: list[dict[str, Any]] = []
+    for report_file in sorted(reports_dir.glob("*.json")):
+        try:
+            data = json.loads(report_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+
+        # Accept reports that indicate pass/success/speedup/metrics
+        status = str(data.get("status", "")).lower()
+        passed = data.get("passed")
+        if status in ("fail", "failed", "error") or passed is False:
+            continue
+
+        rel_ref = f"report:.reports/{report_file.name}"
+        stat = report_file.stat()
+        ts_str = data.get("timestamp")
+        if not isinstance(ts_str, str) or _parse_iso(ts_str) is None:
+            ts_str = dt.datetime.fromtimestamp(stat.st_mtime, tz=dt.timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+
+        scope = str(data.get("scope") or data.get("benchmark") or report_file.stem).strip()
+        summary = str(data.get("summary") or f"Benchmark report {report_file.stem} verified").strip()
+
+        delta_parts: list[str] = []
+        for key in ("measured_delta", "speedup", "decode_tps", "prefill_tps", "latency_ms", "pass_rate"):
+            if key in data and data[key] is not None:
+                delta_parts.append(f"{key}={data[key]}")
+        measured_delta = ", ".join(delta_parts) if delta_parts else _extract_measured_delta(summary)
+
+        pattern_id = str(data.get("pattern_id") or _classify_pattern(f"{scope} {summary} {measured_delta}"))
+        win_id = str(data.get("win_id") or f"bench:{report_file.stem}")
+
+        exemplars.append(
+            {
+                "win_id": win_id,
+                "timestamp": ts_str,
+                "pattern_id": pattern_id,
+                "scope": scope,
+                "summary": summary,
+                "measured_delta": measured_delta,
+                "reusable_rule": str(data.get("reusable_rule") or _reusable_rule_for(pattern_id)),
+                "source_ref": rel_ref,
+            }
+        )
+
+    return exemplars
+
+
+def load_existing_exemplars(output_path: Path) -> list[dict[str, Any]]:
+    if not output_path.is_file():
+        return []
+    records: list[dict[str, Any]] = []
+    try:
+        with output_path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict) and obj.get("win_id"):
+                    records.append(obj)
+    except OSError:
+        return []
+    return records
+
+
+def deduplicate_exemplars(
+    existing: list[dict[str, Any]],
+    harvested: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Merge exemplars deduplicated by win_id, preserving existing entries and returning (all, newly_added)."""
+    seen: set[str] = set()
+    merged: list[dict[str, Any]] = []
+    newly_added: list[dict[str, Any]] = []
+
+    for rec in existing:
+        wid = str(rec.get("win_id", "")).strip()
+        if wid and wid not in seen:
+            seen.add(wid)
+            merged.append(rec)
+
+    for rec in harvested:
+        wid = str(rec.get("win_id", "")).strip()
+        if wid and wid not in seen:
+            seen.add(wid)
+            merged.append(rec)
+            newly_added.append(rec)
+
+    return merged, newly_added
+
+
+def compute_momentum_metrics(
+    exemplars: list[dict[str, Any]],
+    now: dt.datetime | None = None,
+) -> dict[str, Any]:
+    """Compute Positive Momentum Metrics from deduplicated exemplars."""
+    ref_now = now or _utc_now()
+    cutoff_7d = ref_now - dt.timedelta(days=7)
+
+    recent_7d = 0
+    covered_patterns: set[str] = set()
+    scope_counts: Counter[str] = Counter()
+
+    for rec in exemplars:
+        ts = _parse_iso(str(rec.get("timestamp", "")))
+        if ts is not None and ts >= cutoff_7d:
+            recent_7d += 1
+        pid = str(rec.get("pattern_id", ""))
+        if pid in GOLDEN_PATTERNS:
+            covered_patterns.add(pid)
+        scope = str(rec.get("scope", "")).strip()
+        if scope:
+            scope_counts[scope] += 1
+
+    total = len(exemplars)
+    total_gp = len(GOLDEN_PATTERNS)
+    coverage_ratio = round(len(covered_patterns) / total_gp, 4) if total_gp else 0.0
+
+    # Transparent 0..100 score:
+    # - Up to 40 pts from Golden Pattern coverage
+    # - Up to 35 pts from recent 7-day wins (saturates at 10 wins)
+    # - Up to 25 pts from cumulative exemplar depth (saturates at 25 exemplars)
+    score = (
+        (coverage_ratio * 40.0)
+        + (min(recent_7d, 10) / 10.0 * 35.0)
+        + (min(total, 25) / 25.0 * 25.0)
+    )
+
+    top_scopes = [
+        {"scope": scope, "count": count}
+        for scope, count in scope_counts.most_common(5)
+    ]
+
+    return {
+        "total_exemplars": total,
+        "recent_7d_wins": recent_7d,
+        "golden_pattern_coverage": {
+            "covered": sorted(covered_patterns),
+            "total_patterns": total_gp,
+            "coverage_ratio": coverage_ratio,
+        },
+        "top_scopes": top_scopes,
+        "momentum_score": round(score, 2),
+    }
+
+
+def write_exemplars_atomic(output_path: Path, exemplars: list[dict[str, Any]]) -> None:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".golden-exemplars-", suffix=".tmp", dir=str(output_path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            for rec in exemplars:
+                fh.write(json.dumps(rec, sort_keys=False) + "\n")
+        os.replace(tmp_name, output_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def seed_memory_broker(exemplars: list[dict[str, Any]], base_url: str | None = None) -> dict[str, Any]:
+    """Optionally POST golden exemplars to MemoryBroker (:8003/api/memory/facts); graceful skip if unreachable."""
+    hybrid_url = (base_url or os.environ.get("HYBRID_URL") or "http://127.0.0.1:8003").rstrip("/")
+    endpoint = f"{hybrid_url}/api/memory/facts"
+    seeded = 0
+    skipped_reason = ""
+
+    for rec in exemplars:
+        payload = {
+            "fact": f"[{rec.get('pattern_id')}] {rec.get('summary')} (delta: {rec.get('measured_delta')}) — {rec.get('reusable_rule')}",
+            "tags": [
+                f"golden:{rec.get('pattern_id', 'GP-GENERAL')}",
+                f"scope:{rec.get('scope', 'general')}",
+                "golden:exemplar",
+            ],
+            "source": rec.get("source_ref", "aq-win-harvest"),
+            "win_id": rec.get("win_id"),
+        }
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=2) as resp:
+                if 200 <= resp.status < 300:
+                    seeded += 1
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            skipped_reason = f"memory broker unreachable at {endpoint}: {exc}"
+            break
+
+    return {"seeded": seeded, "endpoint": endpoint, "skipped_reason": skipped_reason}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-win-harvest",
+        description="Harvest verified positive wins into AWM/GEPA golden exemplars and compute Positive Momentum Metrics.",
+    )
+    parser.add_argument("--repo", default=".", help="Path to git repository (default: CWD)")
+    parser.add_argument("--limit", type=int, default=20, help="Max git commits to harvest (default: 20)")
+    parser.add_argument(
+        "--output",
+        default=".agent/memory/golden-exemplars.jsonl",
+        help="Output JSONL path (default: .agent/memory/golden-exemplars.jsonl)",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="Compute and print without writing output JSONL")
+    parser.add_argument("--summary", action="store_true", help="Print concise human-readable Positive Momentum summary")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON output")
+    parser.add_argument(
+        "--seed-memory",
+        action="store_true",
+        help="Optionally POST new golden exemplars to MemoryBroker (:8003/api/memory/facts); graceful skip if unreachable",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    repo_path = Path(args.repo).resolve()
+    out_raw = Path(args.output)
+    output_path = out_raw if out_raw.is_absolute() else (repo_path / out_raw)
+
+    existing = load_existing_exemplars(output_path)
+    git_wins = harvest_git_wins(repo_path, limit=max(1, args.limit))
+    bench_wins = harvest_benchmark_reports(repo_path)
+
+    merged, newly_added = deduplicate_exemplars(existing, git_wins + bench_wins)
+    metrics = compute_momentum_metrics(merged)
+
+    if not args.dry_run:
+        write_exemplars_atomic(output_path, merged)
+
+    seed_report: dict[str, Any] = {"seeded": 0, "endpoint": "", "skipped_reason": ""}
+    if args.seed_memory and not args.dry_run:
+        seed_report = seed_memory_broker(newly_added or merged[:5])
+
+    result = {
+        "repo": str(repo_path),
+        "output_path": str(output_path),
+        "dry_run": bool(args.dry_run),
+        "harvested_count": len(git_wins) + len(bench_wins),
+        "new_count": len(newly_added),
+        "metrics": metrics,
+        "seed_memory": seed_report,
+        "exemplars": merged,
+    }
+
+    if args.as_json:
+        print(json.dumps(result, indent=2))
+    elif args.summary or not args.as_json:
+        cov = metrics["golden_pattern_coverage"]
+        scopes_str = ", ".join(f"{s['scope']}({s['count']})" for s in metrics["top_scopes"]) or "none"
+        print(
+            f"Golden Pattern Win Harvest ({'DRY-RUN' if args.dry_run else 'WRITTEN'})\n"
+            f"  Momentum Score : {metrics['momentum_score']}/100\n"
+            f"  Total Exemplars: {metrics['total_exemplars']} (+{len(newly_added)} new)\n"
+            f"  Recent 7d Wins : {metrics['recent_7d_wins']}\n"
+            f"  GP Coverage    : {len(cov['covered'])}/{cov['total_patterns']} ({', '.join(cov['covered']) or 'none'})\n"
+            f"  Top Scopes     : {scopes_str}\n"
+            f"  Output         : {output_path}"
+        )
+        if args.seed_memory:
+            if seed_report["skipped_reason"]:
+                print(f"  Memory Seed    : skipped ({seed_report['skipped_reason']})")
+            else:
+                print(f"  Memory Seed    : seeded {seed_report['seeded']} facts")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
