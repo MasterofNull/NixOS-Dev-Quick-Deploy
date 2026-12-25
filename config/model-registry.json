@@ -139,7 +139,11 @@
         "--ubatch-size",
         "2048"
       ],
-      "forbidden_flags": []
+      "forbidden_flags": [],
+      "canary_gates": {
+        "require_json_valid": false,
+        "max_swap_mib": 256.0
+      }
     },
     "remote-architect": {
       "kind": "remote_api",

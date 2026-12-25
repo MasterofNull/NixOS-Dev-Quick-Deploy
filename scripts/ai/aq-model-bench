@@ -340,6 +340,64 @@ def run_benchmark(
     json_valid_overall: bool | None = None
     all_ok = True
 
+    if slot == "local-embed":
+        t0 = time.monotonic()
+        error_msg = None
+        response = None
+        embed_dim: int | None = None
+        try:
+            response = _http_json(
+                f"{base}/v1/embeddings",
+                payload={"input": ["NixOS declarative local inference benchmark probe."]},
+                timeout=timeout,
+            )
+        except (http.client.HTTPException, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+            error_msg = str(exc)
+            all_ok = False
+        wall_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        total_wall_ms = wall_ms
+        if isinstance(response, dict):
+            data = response.get("data")
+            if isinstance(data, list) and data and isinstance(data[0], dict):
+                vec = data[0].get("embedding")
+                if isinstance(vec, list) and vec:
+                    embed_dim = len(vec)
+        if embed_dim is None:
+            all_ok = False
+            error_msg = error_msg or "missing non-empty data[0].embedding vector"
+        prompt_results.append(
+            {
+                "id": "embedding_probe",
+                "kind": "embedding",
+                "ok": all_ok,
+                "error": error_msg,
+                "wall_latency_ms": wall_ms,
+                "embedding_dimensions": embed_dim,
+            }
+        )
+        proc_mem = sample_llama_proc_memory(target_port=target_port, proc_root=proc_root)
+        return {
+            "schema_version": "1.0",
+            "timestamp": started_at.isoformat(),
+            "slot": slot,
+            "target_url": base,
+            "status": "ok" if all_ok else "degraded",
+            "props": props,
+            "prompts": prompt_results,
+            "summary": {
+                "all_prompts_ok": all_ok,
+                "json_valid": None,
+                "embedding_dimensions": embed_dim,
+                "avg_prompt_per_second": None,
+                "avg_predicted_per_second": None,
+                "total_wall_latency_ms": round(total_wall_ms, 2),
+                "draft_n_total": None,
+                "draft_n_accepted_total": None,
+                "mtp_acceptance_rate": None,
+            },
+            "process_memory": proc_mem,
+        }
+
     for spec in DETERMINISTIC_PROMPTS:
         payload = build_prompt_payload(spec, max_tokens=max_tokens)
         t0 = time.monotonic()

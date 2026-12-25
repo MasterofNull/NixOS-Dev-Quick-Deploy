@@ -599,6 +599,16 @@ def test_aq_model_bench_cli_and_mocked_http() -> None:
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if self.path == "/v1/embeddings":
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = json.loads(self.rfile.read(length).decode("utf-8"))
+                body = json.dumps({"data": [{"embedding": [0.1, 0.2, 0.3, 0.4]}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             self.send_response(404)
             self.end_headers()
 
@@ -630,6 +640,16 @@ def test_aq_model_bench_cli_and_mocked_http() -> None:
                         },
                     }
                 ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/v1/embeddings":
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = json.loads(self.rfile.read(length).decode("utf-8"))
+                body = json.dumps({"data": [{"embedding": [0.1, 0.2, 0.3, 0.4]}]}).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -679,6 +699,26 @@ def test_aq_model_bench_cli_and_mocked_http() -> None:
                 p.get("chat_template_kwargs") == {"enable_thinking": False}
                 for p in captured_payloads
             )
+            embed_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(cli),
+                    "--slot",
+                    "local-embed",
+                    "--url",
+                    f"http://127.0.0.1:{port}",
+                    "--no-save",
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert embed_proc.returncode == 0, embed_proc.stderr
+            embed_receipt = json.loads(embed_proc.stdout)
+            assert embed_receipt["status"] == "ok", embed_receipt
+            assert embed_receipt["summary"]["all_prompts_ok"] is True, embed_receipt
+            assert embed_receipt["summary"]["embedding_dimensions"] == 4, embed_receipt
     finally:
         server.shutdown()
         server.server_close()

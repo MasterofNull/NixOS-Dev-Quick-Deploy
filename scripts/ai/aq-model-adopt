@@ -379,6 +379,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 try:
                     with os.fdopen(fd, "w", encoding="utf-8") as fh:
                         fh.write(payload_str)
+                    os.chmod(tmp_name, 0o644)
                     os.replace(tmp_name, reg_path)
                     applied = True
                 except Exception:
