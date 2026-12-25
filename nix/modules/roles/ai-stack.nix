@@ -3424,6 +3424,51 @@ in {
         };
       };
 
+      # Wave C3: Continuous notification-to-RSI feedback monitor. Reads recent desktop/HUD
+      # notification history, pending aq-alerts, and journalctl err..alert entries, filters
+      # benign noise, deduplicates by SHA-256 cursor, and emits new actionable errors to aq-rsi.
+      systemd.services.ai-notify-rsi-watch = {
+        description = "Continuous system notification-to-RSI feedback monitor";
+        after = ["ai-hybrid-coordinator.service"];
+        path = [pkgs.systemd pkgs.coreutils "/run/current-system/sw"];
+        serviceConfig = {
+          Type = "oneshot";
+          User = cfg.primaryUser;
+          WorkingDirectory = cfg.mcpServers.repoPath;
+          ExecStart = "/run/current-system/sw/bin/python3 ${cfg.mcpServers.repoPath}/scripts/ai/aq-notify-rsi-watch --json";
+          Nice = 19;
+          CPUSchedulingPolicy = "idle";
+          IOSchedulingClass = "idle";
+          TimeoutSec = "120";
+          StandardOutput = "journal";
+          StandardError = "journal";
+          NoNewPrivileges = true;
+          ProtectSystem = "strict";
+          ProtectHome = "read-only";
+          PrivateTmp = true;
+          MemoryMax = "256M";
+          Environment = [
+            "RSI_STATE_DIR=${mutableRsiDir}"
+            "AQ_NOTIFY_RSI_STATE=${mutableRsiDir}/notify-watch-cursor.json"
+          ];
+          ReadWritePaths = [
+            mutableRsiDir
+            "${cfg.mcpServers.repoPath}/.agent/collaboration/a2a-events.jsonl"
+            "${cfg.mcpServers.repoPath}/.agent/collaboration/a2a-events-fallback.jsonl"
+          ];
+        };
+      };
+
+      systemd.timers.ai-notify-rsi-watch = {
+        description = "Periodic notification-to-RSI feedback monitor";
+        wantedBy = ["timers.target"];
+        timerConfig = {
+          OnBootSec = "8min";
+          OnUnitActiveSec = "10min";
+          Persistent = true;
+        };
+      };
+
       # Daily capability audit: classifies every capability (ACTIVE / UNUSED-AVAILABLE /
       # UNDISCOVERABLE / STALE-CLAIM / DEAD-CANDIDATE / BROKEN) and keeps dated reports so the
       # RSI sweep's capability-audit adapter can detect class regressions. Reads only files,

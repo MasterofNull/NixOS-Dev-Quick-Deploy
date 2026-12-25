@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+"""aq-flywheels — Pillar 13 OPA-Gated Temporal Flywheel Registry CLI.
+
+Manages the 5 idle-priority autonomous Temporal flywheels and enforces the
+live `aq-autonomy` OPA gate fail-closed before any flywheel may execute:
+  1. self-heal                (Tier 0/1, 10m)
+  2. frontier-scout           (Tier 1, daily)
+  3. auto-upgrade             (Tier 1/2, 48h)
+  4. intelligence-flywheel    (Tier 1, nightly)
+  5. weekly-resilience-brief  (Tier 0, weekly)
+
+Usage:
+  aq-flywheels list [--json]
+  aq-flywheels status [--address HOST:PORT] [--json]
+  aq-flywheels check-gate <flywheel> [--action ACT] [--path PATH ...] [--enforce] [--json]
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+_TEMPORAL_DEFAULT_HOST = "127.0.0.1"
+_TEMPORAL_DEFAULT_PORT = 7233
+
+FLYWHEELS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "self-heal",
+        "tier_label": "Tier 0/1",
+        "allowed_tiers": [0, 1],
+        "default_tier": 0,
+        "cadence": "10m",
+        "priority": "idle",
+        "opa_action": "auto_heal",
+        "task_queue": "ouros-flywheel-idle",
+        "description": "Detect and heal wedged local services, stale locks, and transient alerts.",
+    },
+    {
+        "name": "frontier-scout",
+        "tier_label": "Tier 1",
+        "allowed_tiers": [1],
+        "default_tier": 1,
+        "cadence": "daily",
+        "priority": "idle",
+        "opa_action": "rag_seed",
+        "task_queue": "ouros-flywheel-idle",
+        "description": "Scout upstream releases/papers and seed curated findings into RAG/backlog.",
+    },
+    {
+        "name": "auto-upgrade",
+        "tier_label": "Tier 1/2",
+        "allowed_tiers": [1, 2],
+        "default_tier": 1,
+        "cadence": "48h",
+        "priority": "idle",
+        "opa_action": "pkg_bump",
+        "task_queue": "ouros-flywheel-idle",
+        "description": "Stage age-gated flake/package bumps and optional canary promotions.",
+    },
+    {
+        "name": "intelligence-flywheel",
+        "tier_label": "Tier 1",
+        "allowed_tiers": [1],
+        "default_tier": 1,
+        "cadence": "nightly",
+        "priority": "idle",
+        "opa_action": "gepa_prompt",
+        "task_queue": "ouros-flywheel-idle",
+        "description": "Distill trajectories and optimize prompts/routing rules nightly.",
+    },
+    {
+        "name": "weekly-resilience-brief",
+        "tier_label": "Tier 0",
+        "allowed_tiers": [0],
+        "default_tier": 0,
+        "cadence": "weekly",
+        "priority": "idle",
+        "opa_action": "reconcile_alerts",
+        "task_queue": "ouros-flywheel-idle",
+        "description": "Compile weekly DR, backup, autonomy, and SLO resilience brief.",
+    },
+)
+
+FLYWHEEL_MAP: dict[str, dict[str, Any]] = {fw["name"]: fw for fw in FLYWHEELS}
+
+
+def _find_repo_root() -> Path | None:
+    env_root = os.environ.get("REPO_ROOT", "").strip()
+    if env_root:
+        candidate = Path(env_root)
+        if candidate.is_dir():
+            return candidate
+    here = Path(__file__).resolve()
+    if len(here.parents) >= 3 and (here.parents[2] / "nix" / "modules").is_dir():
+        return here.parents[2]
+    if (Path.cwd() / "nix" / "modules").is_dir():
+        return Path.cwd()
+    return None
+
+
+def resolve_temporal_address(override: str | None = None) -> str:
+    if override and override.strip():
+        return override.strip()
+    env_addr = os.environ.get("TEMPORAL_ADDRESS", "").strip()
+    if env_addr:
+        return env_addr
+
+    host = _TEMPORAL_DEFAULT_HOST
+    port = _TEMPORAL_DEFAULT_PORT
+    repo_root = _find_repo_root()
+    if repo_root is not None:
+        nix_file = repo_root / "nix" / "modules" / "services" / "temporal.nix"
+        if nix_file.is_file():
+            try:
+                text = nix_file.read_text(encoding="utf-8")
+                m_host = re.search(r'listenAddress\s*=\s*lib\.mkOption\s*\{[^}]*default\s*=\s*"([^"]+)"', text, re.DOTALL)
+                m_port = re.search(r"port\s*=\s*lib\.mkOption\s*\{[^}]*default\s*=\s*(\d+)", text, re.DOTALL)
+                if m_host:
+                    host = m_host.group(1)
+                if m_port:
+                    port = int(m_port.group(1))
+            except OSError:
+                pass
+    return f"{host}:{port}"
+
+
+def probe_temporal_tcp(address: str, timeout_s: float = 1.0) -> dict[str, Any]:
+    if ":" not in address:
+        return {"address": address, "reachable": False, "error": "invalid_address"}
+    host, _, port_str = address.rpartition(":")
+    host = host.strip("[]") or _TEMPORAL_DEFAULT_HOST
+    try:
+        port = int(port_str)
+    except ValueError:
+        return {"address": address, "reachable": False, "error": "invalid_port"}
+
+    try:
+        with socket.create_connection((host, port), timeout=timeout_s):
+            return {"address": address, "reachable": True, "error": None}
+    except OSError as exc:
+        return {"address": address, "reachable": False, "error": str(exc)}
+
+
+def resolve_autonomy_cli() -> str | None:
+    env_bin = os.environ.get("AQ_AUTONOMY_BIN", "").strip()
+    if env_bin:
+        return env_bin if Path(env_bin).is_file() or shutil.which(env_bin) else None
+
+    sibling = Path(__file__).resolve().parent / "aq-autonomy"
+    if sibling.is_file():
+        return str(sibling)
+
+    found = shutil.which("aq-autonomy")
+    if found:
+        return found
+
+    repo_root = _find_repo_root()
+    if repo_root is not None:
+        repo_cli = repo_root / "scripts" / "ai" / "aq-autonomy"
+        if repo_cli.is_file():
+            return str(repo_cli)
+    return None
+
+
+def _fail_closed_gate(flywheel: dict[str, Any], action: str, reason: str, detail: str = "") -> dict[str, Any]:
+    res: dict[str, Any] = {
+        "flywheel": flywheel["name"],
+        "tier_label": flywheel["tier_label"],
+        "allowed_tiers": list(flywheel["allowed_tiers"]),
+        "cadence": flywheel["cadence"],
+        "priority": flywheel["priority"],
+        "action": action,
+        "allow": False,
+        "tier": 3,
+        "tier_name": "owner_gate",
+        "reason": reason,
+        "deny_reasons": [reason],
+        "current_mode": "unknown",
+        "evaluator": "fail_closed_fallback",
+    }
+    if detail:
+        res["error"] = detail
+    return res
+
+
+def check_flywheel_gate(
+    flywheel_name: str,
+    *,
+    action_override: str | None = None,
+    paths: list[str] | None = None,
+    actor: str = "agent",
+) -> dict[str, Any]:
+    """Evaluate a flywheel against live `aq-autonomy classify` (fail-closed)."""
+    if flywheel_name not in FLYWHEEL_MAP:
+        raise KeyError(f"unknown flywheel: {flywheel_name!r}")
+    fw = FLYWHEEL_MAP[flywheel_name]
+    action = (action_override or str(fw["opa_action"])).strip()
+
+    cli = resolve_autonomy_cli()
+    if not cli:
+        return _fail_closed_gate(
+            fw,
+            action,
+            "autonomy_cli_missing_fail_closed",
+            "aq-autonomy executable not found",
+        )
+
+    cmd = [sys.executable, cli, "classify", "--action", action, "--actor", actor, "--json"]
+    for p in paths or []:
+        cmd.extend(["--path", p])
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _fail_closed_gate(fw, action, "autonomy_cli_exec_error_fail_closed", str(exc))
+
+    if proc.returncode != 0:
+        return _fail_closed_gate(
+            fw,
+            action,
+            "autonomy_cli_nonzero_fail_closed",
+            (proc.stderr or proc.stdout).strip()[:400],
+        )
+
+    try:
+        decision = json.loads(proc.stdout)
+        if not isinstance(decision, dict) or "allow" not in decision or "tier" not in decision:
+            raise ValueError("unexpected aq-autonomy classify JSON")
+    except (ValueError, json.JSONDecodeError) as exc:
+        return _fail_closed_gate(fw, action, "autonomy_cli_parse_error_fail_closed", str(exc))
+
+    allow = bool(decision.get("allow", False))
+    classified_tier = int(decision.get("tier", 3))
+    reason = str(decision.get("reason", "denied"))
+    deny_reasons = list(decision.get("deny_reasons") or [])
+
+    max_allowed_tier = max(int(t) for t in fw["allowed_tiers"])
+    if allow and classified_tier > max_allowed_tier:
+        allow = False
+        reason = "flywheel_tier_cap_exceeded"
+        if reason not in deny_reasons:
+            deny_reasons.append(reason)
+
+    return {
+        "flywheel": fw["name"],
+        "tier_label": fw["tier_label"],
+        "allowed_tiers": list(fw["allowed_tiers"]),
+        "cadence": fw["cadence"],
+        "priority": fw["priority"],
+        "action": action,
+        "allow": allow,
+        "tier": classified_tier,
+        "tier_name": str(decision.get("tier_name", "owner_gate")),
+        "reason": reason,
+        "deny_reasons": deny_reasons,
+        "current_mode": str(decision.get("current_mode", "unknown")),
+        "evaluator": str(decision.get("evaluator", "unknown")),
+    }
+
+
+def build_status(*, address: str | None = None) -> dict[str, Any]:
+    """Check Temporal reachability and live aq-autonomy OPA gate for all 5 flywheels."""
+    temporal_addr = resolve_temporal_address(address)
+    temporal = probe_temporal_tcp(temporal_addr)
+
+    gates: list[dict[str, Any]] = []
+    observed_mode = "unknown"
+    for fw in FLYWHEELS:
+        gate = check_flywheel_gate(str(fw["name"]))
+        if observed_mode == "unknown" and gate.get("current_mode") != "unknown":
+            observed_mode = str(gate["current_mode"])
+        gates.append(
+            {
+                **gate,
+                "task_queue": fw["task_queue"],
+                "ready_to_run": bool(temporal["reachable"] and gate["allow"]),
+            }
+        )
+
+    return {
+        "schema_version": 1,
+        "autonomy_mode": observed_mode,
+        "temporal": temporal,
+        "flywheel_count": len(gates),
+        "allowed_count": sum(1 for g in gates if g["allow"]),
+        "ready_count": sum(1 for g in gates if g["ready_to_run"]),
+        "flywheels": gates,
+    }
+
+
+def _emit(payload: dict[str, Any], as_json: bool, summary: str) -> None:
+    if as_json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print(summary)
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    payload = {
+        "schema_version": 1,
+        "count": len(FLYWHEELS),
+        "flywheels": list(FLYWHEELS),
+    }
+    lines = ["Pillar 13 Temporal Flywheels (idle-priority, OPA-gated):"]
+    for fw in FLYWHEELS:
+        lines.append(
+            f"  - {fw['name']:24s} {fw['tier_label']:10s} cadence={fw['cadence']:8s} "
+            f"action={fw['opa_action']} ({fw['description']})"
+        )
+    _emit(payload, args.json, "\n".join(lines))
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    payload = build_status(address=args.address)
+    t = payload["temporal"]
+    lines = [
+        f"Temporal: {t['address']} ({'REACHABLE' if t['reachable'] else 'UNREACHABLE'})",
+        f"Autonomy mode: {payload['autonomy_mode']} "
+        f"(allowed={payload['allowed_count']}/{payload['flywheel_count']}, "
+        f"ready={payload['ready_count']}/{payload['flywheel_count']})",
+    ]
+    for fw in payload["flywheels"]:
+        verdict = "ALLOW" if fw["allow"] else "DENY"
+        lines.append(
+            f"  - {fw['flywheel']:24s} {verdict:5s} tier={fw['tier']} "
+            f"cadence={fw['cadence']:8s} reason={fw['reason']}"
+        )
+    _emit(payload, args.json, "\n".join(lines))
+    return 0
+
+
+def cmd_check_gate(args: argparse.Namespace) -> int:
+    gate = check_flywheel_gate(
+        args.flywheel,
+        action_override=args.action,
+        paths=list(args.path or []),
+        actor=args.actor,
+    )
+    verdict = "ALLOW" if gate["allow"] else "DENY"
+    summary = (
+        f"{verdict} flywheel={gate['flywheel']} action={gate['action']} "
+        f"tier={gate['tier']} ({gate['tier_name']}) reason={gate['reason']} "
+        f"mode={gate['current_mode']} evaluator={gate['evaluator']}"
+    )
+    _emit(gate, args.json, summary)
+    if args.enforce and not gate["allow"]:
+        return 2
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-flywheels",
+        description="Pillar 13 OPA-Gated Temporal Flywheel Registry CLI.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_list = sub.add_parser("list", help="List the 5 registered idle-priority Temporal flywheels.")
+    p_list.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_list.set_defaults(func=cmd_list)
+
+    p_status = sub.add_parser(
+        "status",
+        help="Check live Temporal reachability and OPA autonomy gate per flywheel.",
+    )
+    p_status.add_argument("--address", default=None, help="Override Temporal gRPC host:port.")
+    p_status.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_status.set_defaults(func=cmd_status)
+
+    p_gate = sub.add_parser(
+        "check-gate",
+        help="Check live aq-autonomy OPA gate for a specific flywheel.",
+    )
+    p_gate.add_argument("flywheel", choices=sorted(FLYWHEEL_MAP.keys()), help="Flywheel name.")
+    p_gate.add_argument("--action", default=None, help="Optional OPA action override.")
+    p_gate.add_argument("--path", action="append", default=[], help="Touched path (repeatable).")
+    p_gate.add_argument("--actor", default="agent", help="Actor initiating the flywheel (default: agent).")
+    p_gate.add_argument("--enforce", action="store_true", help="Exit 2 when gate denies execution.")
+    p_gate.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_gate.set_defaults(func=cmd_check_gate)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -83,6 +83,7 @@ in {
       type = lib.types.listOf lib.types.str;
       default = [
         "ai-rsi-sweep"
+        "ai-notify-rsi-watch"
         "ai-prsi-rsi-dispatch"
         "ai-auto-remediate"
         "ai-context-warmer"

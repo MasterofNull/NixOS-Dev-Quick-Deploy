@@ -32,5 +32,7 @@
     ./aq-help-center.nix
     ./activation-signing.nix
     ./restic-backups.nix
+    ./cluster-mesh.nix
+    ./fleet-gitops.nix
   ];
 }

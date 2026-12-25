@@ -939,6 +939,119 @@
           "ref": "aq-dr-drill"
         }
       ]
+    },
+    {
+      "feature": "Continuous System Notification-to-RSI Feedback Monitor (aq-notify-rsi-watch)",
+      "entrypoint": "scripts/ai/aq-notify-rsi-watch",
+      "live_caller": "nix/modules/roles/ai-stack.nix",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-notify-rsi-watch:run_watch",
+      "state": "on: wired via idle systemd oneshot+timer ai-notify-rsi-watch.service / ai-notify-rsi-watch.timer (every 10m, Nice=19, CPUSchedulingPolicy=idle) in nix/modules/roles/ai-stack.nix and packaged in nix/modules/core/ouros-branding.nix.",
+      "observed_by": "aq-notify-rsi-watch --dry-run --json; scripts/testing/test-notify-rsi-watch-and-sandbox.py",
+      "consumers": [
+        {
+          "path": "nix/modules/roles/ai-stack.nix",
+          "kind": "unit",
+          "ref": "ai-notify-rsi-watch"
+        },
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-notify-rsi-watch"
+        },
+        {
+          "path": "scripts/testing/test-notify-rsi-watch-and-sandbox.py",
+          "kind": "test-only",
+          "ref": "aq-notify-rsi-watch"
+        }
+      ]
+    },
+    {
+      "feature": "Declarative opt-in multi-host cluster mesh & remote GPU burst (mySystem.cluster -> /etc/ouros/cluster-gpu-nodes.json, Tailscale, nix.buildMachines)",
+      "entrypoint": "nix/modules/services/cluster-mesh.nix",
+      "live_caller": "nix/modules/services/default.nix",
+      "enable": "mySystem.cluster.enable",
+      "health_signal": "nix/modules/services/cluster-mesh.nix:ouros/cluster-gpu-nodes.json",
+      "deferral": {
+        "date": "2026-12-25",
+        "reason": "Strictly opt-in (default false) until owner configures multi-host Tailscale mesh peers, remote GPU burst nodes, or distributed Nix build machines.",
+        "tracking": "scripts/testing/test-cluster-mesh-and-batch-brief.py",
+        "review_by": "2027-01-25"
+      },
+      "consumers": [
+        {
+          "path": "nix/modules/services/default.nix",
+          "kind": "unit",
+          "ref": "cluster-mesh.nix"
+        },
+        {
+          "path": "scripts/testing/test-cluster-mesh-and-batch-brief.py",
+          "kind": "test-only",
+          "ref": "cluster-mesh.nix"
+        }
+      ]
+    },
+    {
+      "feature": "Remote 5-Minute Bare-Metal Installer Wrapper (aq-install-remote)",
+      "entrypoint": "scripts/deploy/aq-install-remote",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/deploy/aq-install-remote:build_plan",
+      "state": "on: packaged in ouros-branding.nix (ourosAssetsPkg, mySystem.branding.enable defaults to true); emits safe dry-run 2-step nixos-facter + nixos-anywhere/disko plans and refuses destructive execution unless both --execute and --confirm-wipe are supplied.",
+      "observed_by": "aq-install-remote plan --host <name> --target root@<ip> --json; scripts/testing/test-fleet-installer-and-flywheels.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-install-remote"
+        },
+        {
+          "path": "scripts/testing/test-fleet-installer-and-flywheels.py",
+          "kind": "test-only",
+          "ref": "aq-install-remote"
+        }
+      ]
+    },
+    {
+      "feature": "Opt-In Fleet GitOps & Attic Binary Cache Module (mySystem.fleet.atticCache + mySystem.fleet.cominGitOps)",
+      "entrypoint": "nix/modules/services/fleet-gitops.nix",
+      "live_caller": "nix/modules/services/default.nix",
+      "enable": "mySystem.fleet.cominGitOps.enable",
+      "health_signal": "nix/modules/services/fleet-gitops.nix:gitopsPolicy",
+      "deferral": {
+        "date": "2026-12-25",
+        "reason": "Strictly opt-in (atticCache.enable and cominGitOps.enable default to false) until owner configures a fleet Attic cache endpoint/public key and GitOps repository URL.",
+        "tracking": "scripts/testing/test-fleet-installer-and-flywheels.py",
+        "review_by": "2027-01-25"
+      },
+      "consumers": [
+        {
+          "path": "nix/modules/services/default.nix",
+          "kind": "unit",
+          "ref": "fleet-gitops.nix"
+        }
+      ]
+    },
+    {
+      "feature": "Pillar 13 OPA-Gated Temporal Flywheel Registry (aq-flywheels)",
+      "entrypoint": "scripts/ai/aq-flywheels",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-flywheels:build_status",
+      "state": "on: packaged in ouros-branding.nix (ourosAssetsPkg, mySystem.branding.enable defaults to true); manages the 5 idle-priority Temporal flywheels (self-heal, frontier-scout, auto-upgrade, intelligence-flywheel, weekly-resilience-brief) with live Temporal :7233 reachability probe and fail-closed aq-autonomy OPA gate enforcement.",
+      "observed_by": "aq-flywheels list --json; aq-flywheels status --json; aq-flywheels check-gate self-heal --json; scripts/testing/test-fleet-installer-and-flywheels.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-flywheels"
+        },
+        {
+          "path": "scripts/testing/test-fleet-installer-and-flywheels.py",
+          "kind": "test-only",
+          "ref": "aq-flywheels"
+        }
+      ]
     }
   ]
 }

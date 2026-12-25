@@ -19,8 +19,9 @@ import os
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 try:
     import nats_events as _nats_events
@@ -52,10 +53,30 @@ def _default_state_dir() -> Path:
 def _emit_event(subject: str, payload: dict[str, Any]) -> None:
     if _nats_events is None:
         return
-    try:
+    with contextlib.suppress(Exception):
         _nats_events.publish(subject, payload, source="control-plane")
-    except Exception:
-        pass
+
+
+def normalize_model_key(model_id: str, provider: str | None = None) -> tuple[str, str, str]:
+    """Normalize a concrete `(provider, model_id)` pair into `(provider, model_name, canonical_key)`.
+
+    Ensures Rule 18 per-model granularity:
+    - `("openai/gpt-5.3-codex", None)` -> `("openai", "gpt-5.3-codex", "openai/gpt-5.3-codex")`
+    - `("gpt-5.3-codex", "openai")` -> `("openai", "gpt-5.3-codex", "openai/gpt-5.3-codex")`
+    - `("openai/gpt-5.3-codex", "openai")` -> `("openai", "gpt-5.3-codex", "openai/gpt-5.3-codex")`
+    - `("claude-opus", None)` -> `("", "claude-opus", "claude-opus")`
+    """
+    raw_model = str(model_id).strip()
+    raw_provider = (provider or "").strip()
+    if "/" in raw_model:
+        prefix, rest = raw_model.split("/", 1)
+        prov = raw_provider or prefix.strip()
+        model_name = rest.strip()
+    else:
+        prov = raw_provider
+        model_name = raw_model
+    canonical_key = f"{prov}/{model_name}" if prov and model_name else (model_name or prov)
+    return prov, model_name, canonical_key
 
 
 @dataclasses.dataclass(frozen=True)
@@ -65,18 +86,22 @@ class ModelStatus:
     source: str
     reason: str = ""
     cooldown_until: float | None = None
+    provider: str = ""
+    canonical_key: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
 
 
 def _http_get_json(url: str, *, timeout: float = 1.0, api_key: str = "") -> dict[str, Any] | None:
+    if not url.startswith(("http://", "https://")):
+        return None
     headers = {"Accept": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    req = urllib.request.Request(url, headers=headers, method="GET")
+    req = urllib.request.Request(url, headers=headers, method="GET")  # noqa: S310
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
             if getattr(resp, "status", 200) != 200:
                 return None
             raw = resp.read().decode("utf-8", errors="replace")
@@ -145,27 +170,87 @@ class ModelAvailabilityRouter:
         model_id: str,
         reason: str,
         *,
+        provider: str | None = None,
         ttl_seconds: float = DEFAULT_COOLDOWN_SECONDS,
         now_ts: float | None = None,
+        kind: str = "cooldown",
     ) -> dict[str, Any]:
-        """Record a per-model cooldown without affecting sibling models on the same lane."""
+        """Record a per-model cooldown keyed by concrete `(provider, model_id)` without affecting siblings."""
+        prov, model_name, key = normalize_model_key(model_id, provider)
         now = time.time() if now_ts is None else now_ts
         until = now + max(1.0, float(ttl_seconds))
         cooldowns = self._load_cooldowns()
-        entry = {"reason": reason.strip() or "cooldown", "until": until, "recorded_at": now}
-        cooldowns[model_id] = entry
+        entry: dict[str, Any] = {
+            "provider": prov,
+            "model_id": model_name,
+            "canonical_key": key,
+            "kind": kind.strip() or "cooldown",
+            "reason": reason.strip() or "cooldown",
+            "until": until,
+            "recorded_at": now,
+        }
+        cooldowns[key] = entry
         self._save_cooldowns(cooldowns)
         _emit_event(
             "ouros.control_plane.model_cooldown",
-            {"model_id": model_id, "reason": entry["reason"], "until": until},
+            {
+                "provider": prov,
+                "model_id": key,
+                "kind": entry["kind"],
+                "reason": entry["reason"],
+                "until": until,
+            },
         )
         return entry
 
-    def clear_cooldown(self, model_id: str) -> None:
+    def record_quota_exhausted(
+        self,
+        model_id: str,
+        reason: str = "quota exhausted",
+        *,
+        provider: str | None = None,
+        ttl_seconds: float = DEFAULT_COOLDOWN_SECONDS,
+        now_ts: float | None = None,
+    ) -> dict[str, Any]:
+        """Mark one concrete `(provider, model_id)` quota-exhausted without blocking sibling models."""
+        return self.record_cooldown(
+            model_id,
+            reason,
+            provider=provider,
+            ttl_seconds=ttl_seconds,
+            now_ts=now_ts,
+            kind="quota",
+        )
+
+    def clear_cooldown(self, model_id: str, *, provider: str | None = None) -> None:
+        _prov, _model_name, key = normalize_model_key(model_id, provider)
         cooldowns = self._load_cooldowns()
-        if model_id in cooldowns:
-            del cooldowns[model_id]
+        if key in cooldowns:
+            del cooldowns[key]
             self._save_cooldowns(cooldowns)
+
+    def active_cooldowns(
+        self,
+        *,
+        provider: str | None = None,
+        now_ts: float | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Return currently active per-model cooldown/quota markers (optionally filtered by provider)."""
+        now = time.time() if now_ts is None else now_ts
+        target_prov = (provider or "").strip()
+        active: dict[str, dict[str, Any]] = {}
+        for key, entry in self._load_cooldowns().items():
+            if not isinstance(entry, dict):
+                continue
+            if float(entry.get("until", 0.0)) <= now:
+                continue
+            entry_prov = str(entry.get("provider") or "")
+            if not entry_prov and "/" in key:
+                entry_prov = key.split("/", 1)[0]
+            if target_prov and entry_prov != target_prov:
+                continue
+            active[key] = entry
+        return active
 
     def probe_litellm(self, *, timeout: float = 1.0) -> tuple[set[str], set[str], set[str], bool]:
         """Query LiteLLM `/health` and `/models`. Returns (healthy, unhealthy, registered, reachable)."""
@@ -181,14 +266,17 @@ class ModelAvailabilityRouter:
         self,
         model_id: str,
         *,
+        provider: str | None = None,
         timeout: float = 1.0,
         now_ts: float | None = None,
         probe_remote: bool = True,
     ) -> ModelStatus:
-        """Return per-model availability status (Rule 18)."""
+        """Return per-model availability status keyed strictly by `(provider, model_id)` (Rule 18)."""
+        prov, model_name, key = normalize_model_key(model_id, provider)
         now = time.time() if now_ts is None else now_ts
         cooldowns = self._load_cooldowns()
-        cd = cooldowns.get(model_id)
+        # Look up strictly by canonical `(provider, model_id)` key — never by bare provider/lane.
+        cd = cooldowns.get(key)
         if isinstance(cd, dict):
             until = float(cd.get("until", 0.0))
             if until > now:
@@ -198,24 +286,32 @@ class ModelAvailabilityRouter:
                     source="cooldown-ledger",
                     reason=str(cd.get("reason") or "model in cooldown"),
                     cooldown_until=until,
+                    provider=prov,
+                    canonical_key=key,
                 )
 
         if probe_remote:
             healthy, unhealthy, registered, reachable = self.probe_litellm(timeout=timeout)
             if reachable:
-                if model_id in unhealthy and model_id not in healthy:
+                known_exact = key in healthy or key in unhealthy or key in registered
+                probe_key = key if (known_exact or not model_name) else model_name
+                if probe_key in unhealthy and probe_key not in healthy:
                     return ModelStatus(
                         model_id=model_id,
                         available=False,
                         source="litellm-health",
                         reason="reported unhealthy by LiteLLM /health",
+                        provider=prov,
+                        canonical_key=key,
                     )
-                if model_id in healthy or model_id in registered:
+                if probe_key in healthy or probe_key in registered:
                     return ModelStatus(
                         model_id=model_id,
                         available=True,
-                        source="litellm-health" if model_id in healthy else "litellm-models",
+                        source="litellm-health" if probe_key in healthy else "litellm-models",
                         reason="healthy",
+                        provider=prov,
+                        canonical_key=key,
                     )
                 if registered or healthy:
                     return ModelStatus(
@@ -223,6 +319,8 @@ class ModelAvailabilityRouter:
                         available=False,
                         source="litellm-models",
                         reason="model not registered in LiteLLM Router",
+                        provider=prov,
+                        canonical_key=key,
                     )
 
         return ModelStatus(
@@ -230,12 +328,15 @@ class ModelAvailabilityRouter:
             available=True,
             source="local-fallback",
             reason="no active cooldown; LiteLLM probe unavailable or skipped",
+            provider=prov,
+            canonical_key=key,
         )
 
     def select_available_model(
         self,
-        candidates: list[str],
+        candidates: list[str] | list[str | tuple[str, str]],
         *,
+        provider: str | None = None,
         forbidden: set[str] | None = None,
         timeout: float = 1.0,
         now_ts: float | None = None,
@@ -245,22 +346,35 @@ class ModelAvailabilityRouter:
         blocked = forbidden or set()
         checks: list[ModelStatus] = []
         for candidate in candidates:
-            if candidate in blocked:
+            if isinstance(candidate, tuple):
+                cand_prov, cand_model = candidate
+                prov, _model_name, key = normalize_model_key(cand_model, cand_prov)
+                display_id = key
+            else:
+                prov, _model_name, key = normalize_model_key(candidate, provider)
+                display_id = candidate
+            if display_id in blocked or key in blocked:
                 checks.append(
                     ModelStatus(
-                        model_id=candidate,
+                        model_id=display_id,
                         available=False,
                         source="route-policy",
                         reason="forbidden by route policy",
+                        provider=prov,
+                        canonical_key=key,
                     )
                 )
                 continue
             status = self.check_model_available(
-                candidate, timeout=timeout, now_ts=now_ts, probe_remote=probe_remote
+                display_id,
+                provider=prov or None,
+                timeout=timeout,
+                now_ts=now_ts,
+                probe_remote=probe_remote,
             )
             checks.append(status)
             if status.available:
-                return candidate, checks
+                return display_id, checks
         return None, checks
 
     def resolve_route_plan(
@@ -329,7 +443,8 @@ class DistributedLock:
     def acquire(self, *, now_ts: float | None = None) -> dict[str, Any]:
         now = time.time() if now_ts is None else now_ts
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        fh = open(self._lock_path, "a+", encoding="utf-8")
+        # Handle stays open until release() unlocks fcntl.flock.
+        fh = self._lock_path.open("a+", encoding="utf-8")
         try:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
@@ -393,7 +508,7 @@ class DistributedLock:
                 {"resource": self.resource, "owner": self.owner, "fence_token": self.fence_token},
             )
 
-    def __enter__(self) -> "DistributedLock":
+    def __enter__(self) -> DistributedLock:
         self.acquire()
         return self
 
@@ -435,19 +550,21 @@ def acquire_land_queue_lock(
 def check_model_available(
     model_id: str,
     *,
+    provider: str | None = None,
     litellm_url: str | None = None,
     state_dir: Path | str | None = None,
     timeout: float = 1.0,
     probe_remote: bool = True,
 ) -> ModelStatus:
     return ModelAvailabilityRouter(litellm_url=litellm_url, state_dir=state_dir).check_model_available(
-        model_id, timeout=timeout, probe_remote=probe_remote
+        model_id, provider=provider, timeout=timeout, probe_remote=probe_remote
     )
 
 
 def select_available_model(
-    candidates: list[str],
+    candidates: list[str] | list[str | tuple[str, str]],
     *,
+    provider: str | None = None,
     litellm_url: str | None = None,
     state_dir: Path | str | None = None,
     forbidden: set[str] | None = None,
@@ -455,5 +572,5 @@ def select_available_model(
     probe_remote: bool = True,
 ) -> tuple[str | None, list[ModelStatus]]:
     return ModelAvailabilityRouter(litellm_url=litellm_url, state_dir=state_dir).select_available_model(
-        candidates, forbidden=forbidden, timeout=timeout, probe_remote=probe_remote
+        candidates, provider=provider, forbidden=forbidden, timeout=timeout, probe_remote=probe_remote
     )
