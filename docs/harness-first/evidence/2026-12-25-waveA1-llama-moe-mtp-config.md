@@ -6,7 +6,19 @@ Base: `origin/main` (`f168d1ccd`)
 
 ## Objective
 
-Fix all five measured local-inference performance and drift defects declaratively in NixOS for `Qwen3.6-35B-A3B` on Ryzen 5850U (4 GiB Vega VRAM + 27 GiB RAM) while keeping the model-trait option layer future-proof for dense, pure-attention MoE, hybrid-SSM MoE, baked-MTP, and sidecar-MTP models.
+Fix all five measured local-inference performance and drift defects declaratively in NixOS for `Qwen3.6-35B-A3B` on Ryzen 5850U (4 GiB Vega VRAM + 27 GiB RAM) while keeping the model-trait option layer future-proof for dense, pure-attention MoE, hybrid-SSM MoE, baked-MTP, and sidecar-MTP models, and add the capability-driven model registry (`config/model-registry.json`) with `aq-model-bench` and `aq-model-adopt` CLIs wired into `GET /api/models/local-perf`.
+
+## Workflow/Session IDs
+
+- **Staging Worktree:** `/tmp/wt-waveA-live-staging`
+- **Branch:** `feat/waveA-local-inference-moe-mtp-registry`
+- **PR:** `#1035`
+- **Base Commit:** `f168d1ccd` (`origin/main`)
+- **Date:** 2026-12-25
+
+## Delegation Decision
+
+Implemented across isolated worktrees (`feat/waveA1-llama-moe-mtp-config`, `feat/waveA2-model-bench-adopt`) and consolidated in `/tmp/wt-waveA-live-staging`. Independent review is dispatched via `aq-land` to the Claude reviewer lane (`sonnet`/`opus`) to satisfy Rule 18 lane independence (no self-review).
 
 ## Root Causes & Declarative Fixes
 
@@ -34,9 +46,25 @@ Fix all five measured local-inference performance and drift defects declarativel
 - `llama-cpp-small-resident.service`:
   `/nix/store/vq8cww63n0hzp66hn9sydvysm9sh4j6v-llama-cpp-13409/bin/llama-server --host 127.0.0.1 --port 8083 --model /var/lib/llama-cpp/models/qwen2.5-1.5b-instruct-q6_k.gguf --ctx-size 4096 --parallel 2 --threads 4 --n-gpu-layers 0 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --metrics`
 
-## Tests & Gates
+## Commands Executed
+
+```bash
+AI_STRICT_ENV=false python3 scripts/testing/test-llama-moe-mtp-config.py
+AI_STRICT_ENV=false python3 scripts/testing/test-model-bench-and-adopt.py
+AI_STRICT_ENV=false python3 scripts/testing/test-wave4d-frontier.py
+AI_STRICT_ENV=false python3 scripts/testing/test-local-agent-config.py
+AI_STRICT_ENV=false python3 scripts/testing/test-local-model-perf-and-routing.py
+AI_STRICT_ENV=false python3 scripts/testing/test-aq-gap-import.py
+AI_STRICT_ENV=false python3 scripts/testing/test-llama-apparmor-contract.py
+AI_STRICT_ENV=false python3 scripts/testing/test-model-safety-packaging.py
+bash scripts/testing/check-harness-first-pr-evidence-gate.sh
+bash scripts/governance/tier0-validation-gate.sh --pre-commit
+```
+
+## Validation Evidence
 
 - `AI_STRICT_ENV=false python3 scripts/testing/test-llama-moe-mtp-config.py` (registered in `config/ci-checks.json` under `tests-misc-i-m`): PASS (2/2, including live `nix eval` + `extendModules` trait matrix + live `llama-server --help` flag verification).
+- `AI_STRICT_ENV=false python3 scripts/testing/test-model-bench-and-adopt.py`: PASS (7/7, including hardened systemd no-`/tmp` import test).
 - `AI_STRICT_ENV=false python3 scripts/testing/test-wave4d-frontier.py`: PASS (4/4).
 - `AI_STRICT_ENV=false python3 scripts/testing/test-local-agent-config.py`: PASS.
 - `AI_STRICT_ENV=false python3 scripts/testing/test-local-model-perf-and-routing.py`: PASS (7/7).
@@ -44,12 +72,21 @@ Fix all five measured local-inference performance and drift defects declarativel
 - `AI_STRICT_ENV=false python3 scripts/testing/test-llama-apparmor-contract.py`: PASS.
 - `AI_STRICT_ENV=false python3 scripts/testing/test-model-safety-packaging.py`: PASS.
 - `alejandra --check` on all edited `.nix` files: PASS.
-- `scripts/governance/tier0-validation-gate.sh --pre-commit`: re-run after staging this evidence document.
+- `scripts/governance/tier0-validation-gate.sh --pre-commit`: PASS (87/87).
 
-## Activation & Rollback
+## Rollback Plan
 
 - Owner rebuild required (`sudo nixos-rebuild switch --flake .#hyperd-ai-dev` and Home Manager switch to drop stale `~/.nix-profile/bin/llama-server`).
 - Rollback: `sudo nixos-rebuild switch --rollback` or override `mySystem.aiStack.llamaCpp.{gpuLayers,cpuMoeLayers,specType}` in host config.
+
+## Residual Risk
+
+- `command-center-dashboard-api.service` requires one follow-up `nixos-rebuild switch` (or restart after next deploy) to pick up `_safe_fallback_benchmark_dir()` in the deployed Nix store bundle so live `GET /api/models/local-perf` returns all 7 `registry_slots` without hitting the hardened systemd `No usable temporary directory` error.
+- Future llama.cpp bumps remain protected by version-keyed `--slot-save-path` and `restartTriggers = [llamaPkg]`.
+
+## Hint Feedback
+
+- Live post-switch inspection of `journalctl -u command-center-dashboard-api` immediately exposed the import-time `tempfile.gettempdir()` failure under hardened systemd; avoid eager `tempfile.gettempdir()` calls at module import time in any code imported by dashboard/daemon services.
 
 ## Live Benchmark Proof (Switched Host `kpqw9yns...`, 2026-12-25)
 
