@@ -91,6 +91,24 @@ in {
         then "qwen3.6-35b-mtp"
         else "gemma4-e4b"
       );
+      modelArchitecture = lib.mkDefault (
+        if cfg.hardware.systemRamGb >= 24
+        then "moe_hybrid_ssm"
+        else "dense"
+      );
+      # Keep routed MoE experts in system RAM while all attention, router,
+      # shared-expert, and KV tensors reside in GPU VRAM via gpuLayers = 99.
+      cpuMoeLayers = lib.mkDefault "all";
+      gpuLayers = lib.mkDefault 99;
+      # Baked MTP speculative decoding on Qwen3.6-35B-A3B (blk.40.nextn.*);
+      # zero-VRAM ngram-mod fallback on smaller dense models.
+      specType = lib.mkDefault (
+        if cfg.hardware.systemRamGb >= 24
+        then "draft-mtp"
+        else "ngram-mod"
+      );
+      specDraftNMax = lib.mkDefault 2;
+      specDraftNMin = lib.mkDefault 1;
       inferenceTimeoutSeconds = lib.mkDefault 3600;
       # Large MoE on limited RAM is tight: model + KV + OS/services must fit.
       # 8192 is the proven ctx for the 35B (KV ~1GB at q8_0+flash-attn); the prior
@@ -118,6 +136,7 @@ in {
     mySystem.aiStack.embeddingServer = {
       enable = lib.mkDefault true;
       activeModel = lib.mkDefault "bge-m3";
+      gpuLayers = lib.mkDefault 0;
       extraArgs = lib.mkDefault [
         "--threads"
         "4"

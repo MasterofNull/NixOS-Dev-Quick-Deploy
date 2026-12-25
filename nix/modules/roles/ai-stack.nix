@@ -163,27 +163,27 @@ let
       printf '%s\n' "$2" > "$meta_tmp" && mv -fT -- "$meta_tmp" "$1"
     )
   '';
-  llamaHasCacheReuse = lib.versionAtLeast pkgs.llama-cpp.version "12503";
+  # Single resolved llama-cpp derivation shared by all daemons and system PATH.
+  llamaPkg = pkgs.llama-cpp;
+  llamaPkgTag = builtins.baseNameOf (toString llamaPkg);
+  llamaKvCacheRoot = "/var/lib/llama-cpp/kv-cache";
+  llamaKvCacheDir = "${llamaKvCacheRoot}/${llamaPkgTag}";
+  llamaHasCacheReuse = lib.versionAtLeast llamaPkg.version "12503";
   # Wave 4D: zero-VRAM n-gram speculative decoding (--spec-type ngram-mod)
   # verified supported in live llama-server --help (b12503+ / b13409).
-  llamaHasNgramMod = lib.versionAtLeast pkgs.llama-cpp.version "12503";
-  # Qwen3.6-35B MoE GGUF builds do not expose active draft-mtp heads on
-  # llama-server b13409 (/props reports speculative=null when draft-mtp is
-  # passed). Default to active zero-VRAM ngram-mod when specType is empty or
-  # draft-mtp is requested on qwen3.6-35b* with ngram-mod support.
+  llamaHasNgramMod = lib.versionAtLeast llamaPkg.version "12503";
+  # Respect explicit specType (e.g. "draft-mtp" for Qwen3.6 baked blk.40.nextn.*
+  # MTP weights or future sidecar MTP models); fall back to zero-VRAM ngram-mod
+  # only when specType is unset.
   effectiveLlamaSpecType =
-    if
-      llamaHasNgramMod
-      && (
-        llama.specType
-        == ""
-        || (llama.specType == "draft-mtp" && lib.hasPrefix "qwen3.6-35b" (llama.activeModel or ""))
-      )
+    if llama.specType != ""
+    then llama.specType
+    else if llamaHasNgramMod
     then "ngram-mod"
-    else llama.specType;
+    else "";
   # Top 10 #7 / FE-9 (SARIA): persistent NVMe KV slot-save (--slot-save-path PATH)
   # verified supported in live llama-server --help (b12503+ / b13409).
-  llamaHasSlotSavePath = lib.versionAtLeast pkgs.llama-cpp.version "12503";
+  llamaHasSlotSavePath = lib.versionAtLeast llamaPkg.version "12503";
   mutableOptimizerDir = cfg.deployment.mutableSpaces.aiStackOptimizerDir;
   mutableLogDir = cfg.deployment.mutableSpaces.aiStackLogDir;
   mutableRsiDir = cfg.deployment.mutableSpaces.aiStackRsiDir;
@@ -284,14 +284,28 @@ let
     )
     llama.extraArgs;
 
-  # GPU layer offloading: pass 99 when ROCm/CUDA is active and the user
-  # has not already supplied their own --n-gpu-layers flag.
+  # GPU layer offloading: emit --n-gpu-layers from llama.gpuLayers (default 99)
+  # when GPU acceleration is active and extraArgs does not already specify it.
   accelArgs = lib.optionals (resolvedAccel != "cpu" && !hasGpuLayersArg) [
     "--n-gpu-layers"
-    "99"
+    (toString (
+      if llama.gpuLayers != null
+      then llama.gpuLayers
+      else 99
+    ))
   ];
 
-  llamaArgs = accelArgs ++ llama.extraArgs;
+  # MoE routed-expert CPU placement: keep routed MoE experts in system RAM while
+  # attention, router, shared-expert, and KV tensors stay in VRAM.
+  moeArgs =
+    if lib.hasPrefix "moe_" llama.modelArchitecture && llama.cpuMoeLayers != null
+    then
+      if llama.cpuMoeLayers == "all"
+      then ["--cpu-moe"]
+      else ["--n-cpu-moe" (toString llama.cpuMoeLayers)]
+    else [];
+
+  llamaArgs = accelArgs ++ moeArgs ++ llama.extraArgs;
 
   # Vulkan environment for Mesa RADV/ANV on AMD/Intel GPUs.
   # Required for ggml-vulkan to find the ICD loader.
@@ -342,6 +356,12 @@ let
   llamaServerExec = "${pkgs.llama-cpp}/bin/llama-server";
 
   embed = ai.embeddingServer;
+  embedHasGpuLayersArg =
+    lib.any (
+      arg:
+        lib.hasPrefix "--n-gpu-layers" arg || lib.hasPrefix "--gpu-layers" arg
+    )
+    embed.extraArgs;
   sr = ai.smallResident;
   srModelPin = builtins.hashString "sha256" (builtins.toJSON [sr.sha256 sr.huggingFaceRepo sr.huggingFaceFile]);
 
@@ -1376,6 +1396,8 @@ in {
         description = "llama.cpp OpenAI-compatible inference server";
         wantedBy = ["multi-user.target"];
         after = ["network.target"];
+        # Always restart daemon cleanly when the pinned/overlaid llama-cpp derivation changes.
+        restartTriggers = [llamaPkg];
         # Skip cleanly until the GGUF model is fetched so fresh-host switch does not fail/timeout.
         unitConfig.ConditionPathExists = llama.model;
         partOf = ["ai-stack.target"];
@@ -1396,6 +1418,9 @@ in {
           # 180->300 for the 24.5GB Q5_K_S — a larger GGUF, and first load may page in
           # from disk under memory pressure, exceeding the old 90s/180s (22GB) budget.
           TimeoutStartSec = "300";
+          # Create the build-scoped KV slot cache dir (0750 llama:llama) so stale
+          # slot files from older llama-cpp builds never break startup.
+          ExecStartPre = "${pkgs.coreutils}/bin/install -d -m 0750 ${lib.escapeShellArg llamaKvCacheDir}";
           # Phase 172-B: poll /health until model is loaded and serving.
           # systemd marks the service active only after this probe succeeds,
           # so ai-hybrid-coordinator (after=llama-cpp.service) starts only when
@@ -1409,6 +1434,7 @@ in {
             done
           '';
           StateDirectory = ["llama-cpp/runtime" "llama-cpp/kv-cache"];
+          ReadWritePaths = [llamaKvCacheRoot];
           RuntimeDirectory = "llama-cpp";
           # Phase 5.2.2: allow model weights to be locked in RAM (mlockall).
           # Prevents OS from paging out model pages during inference under pressure.
@@ -1468,9 +1494,15 @@ in {
                   "--spec-type"
                   effectiveLlamaSpecType
                 ]
-                ++ (lib.optionals (effectiveLlamaSpecType != "none" && effectiveLlamaSpecType != "ngram-mod") [
+                ++ (lib.optionals (lib.hasPrefix "draft-" effectiveLlamaSpecType) [
                   "--spec-draft-n-max"
                   (toString llama.specDraftNMax)
+                  "--spec-draft-n-min"
+                  (toString llama.specDraftNMin)
+                ])
+                ++ (lib.optionals (lib.hasPrefix "draft-" effectiveLlamaSpecType && llama.specDraftModel != null) [
+                  "--spec-draft-model"
+                  (lib.escapeShellArg llama.specDraftModel)
                 ])
               else []
             )
@@ -1485,15 +1517,16 @@ in {
               "--cache-type-v"
               llama.kvCacheType
             ])
-            ++ (lib.optionals (llamaHasCacheReuse && llama.cacheReuse > 0) [
+            # Hybrid DeltaNet/SSM models do not support KV-shift --cache-reuse; omit it there.
+            ++ (lib.optionals (llamaHasCacheReuse && llama.cacheReuse != null && llama.cacheReuse > 0 && llama.modelArchitecture != "moe_hybrid_ssm") [
               "--cache-reuse"
               (toString llama.cacheReuse)
             ])
-            # Top 10 #7 / FE-9 (SARIA): persistent NVMe KV slot-save across restarts/idle
-            # (verified supported in live llama-server --help: --slot-save-path PATH).
+            # Top 10 #7 / FE-9 (SARIA): persistent NVMe KV slot-save across restarts/idle,
+            # version-keyed by llamaPkg store basename so stale slot files never mismatch.
             ++ (lib.optionals llamaHasSlotSavePath [
               "--slot-save-path"
-              "/var/lib/llama-cpp/kv-cache"
+              llamaKvCacheDir
             ])
             # b12503+ replaced --mmap/--mlock with --load-mode, and its "auto" mode drops
             # mmap when a device reports no mmap support (RADV Renoir iGPU does). The CPU
@@ -1502,7 +1535,7 @@ in {
             # Gated on the built package version: the b9222 fallback pin and nixpkgs' llama-cpp
             # reject --load-mode, mmap is their default, and they still take --mlock.
             ++ (
-              if lib.versionAtLeast pkgs.llama-cpp.version "12503"
+              if lib.versionAtLeast llamaPkg.version "12503"
               then [
                 "--load-mode"
                 (
@@ -1921,6 +1954,7 @@ in {
         description = "llama.cpp embedding server (:${toString embed.port})";
         wantedBy = ["multi-user.target"];
         after = ["network.target"];
+        restartTriggers = [llamaPkg];
         # Skip cleanly until the embedding GGUF model is fetched so fresh-host switch does not fail.
         unitConfig.ConditionPathExists = embed.model;
         partOf = ["ai-stack.target"];
@@ -1934,7 +1968,11 @@ in {
           RuntimeDirectory = "llama-cpp-embed";
           LimitMEMLOCK = "infinity";
           # Measured MemoryPeak 825 MB (bge-m3 Q8, parallel 4, 2026-12-03); 1536M is ~1.9x headroom.
+          # Keep weights resident and block swap-out (previously drifted to 184 MiB swap).
+          MemoryAccounting = true;
+          MemoryLow = "768M";
           MemoryMax = "1536M";
+          MemorySwapMax = 0;
           # Phase 13.1.3 — embedding server needs no internet access.
           IPAddressAllow = ["127.0.0.1/8" "::1/128"];
           IPAddressDeny = ["any"];
@@ -1952,7 +1990,7 @@ in {
           PrivateDevices = false;
           # Phase 21.2 — Enable Prometheus metrics endpoint on /metrics.
           ExecStart = lib.concatStringsSep " " ([
-              "${pkgs.llama-cpp}/bin/llama-server"
+              llamaServerExec
               "--host"
               (lib.escapeShellArg llama.host)
               "--port"
@@ -1966,6 +2004,10 @@ in {
               (toString embed.ctxSize)
               "--metrics"
             ]
+            ++ (lib.optionals (!embedHasGpuLayersArg) [
+              "--n-gpu-layers"
+              (toString embed.gpuLayers)
+            ])
             ++ (map lib.escapeShellArg embed.extraArgs));
         };
       };
@@ -2054,6 +2096,7 @@ in {
         description = "llama.cpp SMALL_RESIDENT tier server (:${toString sr.port}, CPU-only)";
         after = ["network.target"];
         partOf = ["ai-stack.target"];
+        restartTriggers = [llamaPkg];
         serviceConfig = {
           Type = "simple";
           User = "llama";
@@ -2073,7 +2116,11 @@ in {
           StateDirectory = "llama-cpp/runtime";
           RuntimeDirectory = "llama-cpp-small-resident";
           LimitMEMLOCK = "infinity";
+          # Keep SMALL_RESIDENT weights resident and prevent swap-out (previously drifted to 220 MiB swap).
+          MemoryAccounting = true;
+          MemoryLow = "1500M";
           MemoryMax = sr.memoryMax;
+          MemorySwapMax = 0;
           IPAddressAllow = ["127.0.0.1/8" "::1/128"];
           IPAddressDeny = ["any"];
           Environment = gpuEnvList;
@@ -2087,17 +2134,34 @@ in {
           RestrictNamespaces = true;
           RestrictSUIDSGID = true;
           PrivateDevices = false;
-          ExecStart = lib.concatStringsSep " " [
-            "${pkgs.llama-cpp}/bin/llama-server"
-            "--host 127.0.0.1"
-            "--port ${toString sr.port}"
-            "--model ${lib.escapeShellArg sr.model}"
-            "--ctx-size ${toString sr.ctxSize}"
-            "--parallel ${toString sr.parallel}"
-            "--threads ${toString sr.threads}"
-            "--n-gpu-layers ${toString sr.gpuLayers}"
-            "--metrics"
-          ];
+          ExecStart = lib.concatStringsSep " " ([
+              llamaServerExec
+              "--host"
+              "127.0.0.1"
+              "--port"
+              (toString sr.port)
+              "--model"
+              (lib.escapeShellArg sr.model)
+              "--ctx-size"
+              (toString sr.ctxSize)
+              "--parallel"
+              (toString sr.parallel)
+              "--threads"
+              (toString sr.threads)
+              "--n-gpu-layers"
+              (toString sr.gpuLayers)
+            ]
+            ++ (lib.optionals (sr.kvCacheType != "") [
+              "--flash-attn"
+              "on"
+              "--cache-type-k"
+              sr.kvCacheType
+              "--cache-type-v"
+              sr.kvCacheType
+            ])
+            ++ [
+              "--metrics"
+            ]);
         };
       };
     })
@@ -2116,6 +2180,7 @@ in {
         wantedBy = ["multi-user.target"];
         after = ["network.target"];
         partOf = ["ai-stack.target"];
+        restartTriggers = [llamaPkg];
         serviceConfig = {
           Type = "simple";
           User = "llama";
@@ -2139,7 +2204,7 @@ in {
           RestrictSUIDSGID = true;
           PrivateDevices = false;
           ExecStart = lib.concatStringsSep " " [
-            "${pkgs.llama-cpp}/bin/llama-server"
+            llamaServerExec
             "--host 127.0.0.1"
             "--port ${toString ai.aqDecide.embedder.port}"
             "--model /var/lib/llama-cpp/models/${ai.aqDecide.embedder.huggingFaceFile}"
@@ -2245,6 +2310,8 @@ in {
             /var/log/llama-cpp/** rw,
             # rwk: mesa_shader_cache/*.tmp SQLite-style locking requires k (file_lock)
             /var/lib/llama-cpp/** rwk,
+            /var/lib/llama-cpp/kv-cache/ rw,
+            /var/lib/llama-cpp/kv-cache/** rwk,
             /run/llama-cpp/ rw,
             /run/llama-cpp/** rw,
 
@@ -2303,6 +2370,9 @@ in {
     # from PATH when completions are disabled.
     (lib.mkIf roleEnabled {
       environment.systemPackages = [
+        # Single SSOT llama-cpp derivation matching llama-cpp/embed/small-resident daemons
+        # (replaces un-overlaid Home Manager nixpkgs llama-cpp to prevent PATH drift).
+        llamaPkg
         aiHarnessCliWrappers
         (pkgs.callPackage ../../pkgs/agentic-tools.nix {})
         # Rust owned-path scope gate used by tier0.d/check-owned-scope.sh

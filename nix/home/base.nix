@@ -3227,8 +3227,9 @@ in {
     # Agentic CLI tools (Token-optimized for AI agents)
     (pkgs.callPackage ../pkgs/agentic-tools.nix {})
 
-    # Native LLM CLI tools (Phase 36 restoration)
-    llama-cpp
+    # llama-cpp is provided at system level by nix/modules/roles/ai-stack.nix
+    # (environment.systemPackages) from the single overlaid llamaPkg derivation so
+    # user PATH never shadows the pinned Vulkan llama-server with un-overlaid nixpkgs.
 
     # Nix utilities
     nix-tree
