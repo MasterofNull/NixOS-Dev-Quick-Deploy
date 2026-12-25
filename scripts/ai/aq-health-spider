@@ -67,6 +67,13 @@ try:
 except ImportError:
     def publish_alert_event(*args, **kwargs): return False
 
+try:
+    from causal_context import build_remediation_context as _build_remediation_context
+    _REMEDIATION_CONTEXT_AVAILABLE = True
+except ImportError:
+    _build_remediation_context = None
+    _REMEDIATION_CONTEXT_AVAILABLE = False
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("health-spider")
 
@@ -192,8 +199,37 @@ def _in_rebuild_grace_window(
         return (False, float("inf"))
 
 
-def _trigger_alert_to_drop() -> None:
+def _build_alert_remediation_meta(title: str, detail: str) -> Dict[str, Any]:
+    """Build lightweight remediation context metadata for alerts (fail-open)."""
+    if not _REMEDIATION_CONTEXT_AVAILABLE or _build_remediation_context is None:
+        return {"remediation_context_available": False}
+    try:
+        ctx = _build_remediation_context(
+            f"{title}. {detail}".strip() or "health-spider alert",
+            max_tokens=800,
+            repo_root=REPO_ROOT,
+        )
+        raw_sources = ctx.get("sources_status") or {}
+        sources = {
+            str(k): str(v.get("status", "unknown"))
+            for k, v in raw_sources.items()
+            if isinstance(v, dict)
+        }
+        return {
+            "remediation_context_available": True,
+            "remediation_sources": sources,
+            "remediation_budget_tokens": int((ctx.get("budget_used") or {}).get("tokens", 0)),
+        }
+    except Exception as e:
+        logger.debug(f"remediation context enrichment skipped: {e}")
+        return {"remediation_context_available": False}
+
+
+def _trigger_alert_to_drop(remediation_meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Best-effort invoke `aq-alert-to-drop --once` (5s timeout, fail-safe)."""
+    meta = remediation_meta if isinstance(remediation_meta, dict) else {
+        "remediation_context_available": _REMEDIATION_CONTEXT_AVAILABLE,
+    }
     try:
         cmd: Optional[List[str]] = None
         on_path = shutil.which("aq-alert-to-drop")
@@ -204,28 +240,39 @@ def _trigger_alert_to_drop() -> None:
             if sibling.is_file():
                 cmd = [str(sibling), "--once"] if os.access(sibling, os.X_OK) else [sys.executable, str(sibling), "--once"]
         if not cmd:
-            return
+            return {"triggered": False, **meta}
+        env = dict(os.environ)
+        env.setdefault("REPO_ROOT", str(REPO_ROOT))
+        env["AQ_REMEDIATION_CONTEXT_AVAILABLE"] = "1" if meta.get("remediation_context_available") else "0"
         subprocess.run(
             cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=env,
             timeout=5,
             check=False,
         )
+        return {"triggered": True, **meta}
     except Exception as e:
         logger.debug(f"aq-alert-to-drop invocation skipped/failed: {e}")
+        return {"triggered": False, **meta}
 
 
 def _push_alert(*args, **kwargs):
     """Push alert to ATTENTION.json, emit NATS CloudEvent on new alerts, and best-effort flush."""
+    title = kwargs.get("title") if "title" in kwargs else (args[3] if len(args) > 3 else "")
+    detail = kwargs.get("detail") if "detail" in kwargs else (args[4] if len(args) > 4 else "")
+    remediation_meta = _build_alert_remediation_meta(str(title or ""), str(detail or ""))
+    if "payload" in kwargs and isinstance(kwargs["payload"], dict):
+        kwargs["payload"] = {**kwargs["payload"], **remediation_meta}
+    elif len(args) <= 6:
+        kwargs["payload"] = dict(remediation_meta)
     res = push(*args, **kwargs)
     if res:
         try:
             severity = kwargs.get("severity") if "severity" in kwargs else (args[1] if len(args) > 1 else "medium")
             source = kwargs.get("source") if "source" in kwargs else (args[0] if len(args) > 0 else "health-spider")
             boundary = kwargs.get("autonomy_boundary") if "autonomy_boundary" in kwargs else (args[2] if len(args) > 2 else "human_gate")
-            title = kwargs.get("title") if "title" in kwargs else (args[3] if len(args) > 3 else "")
-            detail = kwargs.get("detail") if "detail" in kwargs else (args[4] if len(args) > 4 else "")
             publish_alert_event(
                 str(severity or "medium"),
                 "raised",
@@ -235,12 +282,13 @@ def _push_alert(*args, **kwargs):
                     "autonomy_boundary": str(boundary or "human_gate"),
                     "title": str(title or ""),
                     "detail": str(detail or "")[:400],
+                    **remediation_meta,
                 },
                 source=str(source or "health-spider"),
             )
         except Exception as e:
             logger.debug(f"NATS alert publish skipped/failed: {e}")
-    _trigger_alert_to_drop()
+    _trigger_alert_to_drop(remediation_meta)
     return res
 
 
