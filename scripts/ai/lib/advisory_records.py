@@ -14,6 +14,7 @@ I4. Audit rows (event 'merge') are never evidence and never count as a hypothesi
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -524,21 +525,28 @@ def validate_promotion_candidate(
         raise ValueError(f"Refusing promotion with revoked receipt {receipt_id}")
     if verdict not in ALLOWED_RECEIPT_VERDICTS:
         raise ValueError(f"Receipt {receipt_id} verdict {verdict!r} is not eligible for promotion")
-    if "guard_passed" in receipt_obj and receipt_obj.get("guard_passed") is not True:
+    if receipt_obj.get("guard_passed") is not True:
         raise ValueError(f"Receipt {receipt_id} requires guard_passed=true")
+    if not re.fullmatch(r"[0-9a-f]{7,40}", merge_commit.lower()):
+        raise ValueError(f"Receipt {receipt_id} merge_commit {merge_commit!r} is not a valid git commit SHA")
 
-    author = receipt_obj.get("author") or lesson_obj.get("author")
-    if isinstance(author, str) and author.strip() and author.strip().lower() == reviewer.lower():
+    author_raw = receipt_obj.get("author") or lesson_obj.get("author")
+    if not isinstance(author_raw, str) or not author_raw.strip():
+        raise ValueError(f"Lesson {lesson_id} requires non-empty author for independent review verification")
+    author = author_raw.strip()
+    if author.lower() == reviewer.lower():
         raise ValueError(f"Self-review forbidden: reviewer {reviewer!r} matches author {author!r}")
 
     receipt_digest = _sha256_hex(receipt_obj.get("lesson_digest"), "receipt.lesson_digest")
 
+    has_verified_digest = False
     if "digest" in lesson_obj and lesson_obj.get("digest") is not None:
         lesson_digest = _sha256_hex(lesson_obj.get("digest"), "lesson.digest")
         if lesson_digest != receipt_digest:
             raise ValueError(
                 f"Lesson digest mismatch for {lesson_id}: lesson={lesson_digest[:12]} != receipt={receipt_digest[:12]}"
             )
+        has_verified_digest = True
 
     if lesson_path is not None:
         actual_digest = compute_lesson_digest(lesson_path)
@@ -546,6 +554,10 @@ def validate_promotion_candidate(
             raise ValueError(
                 f"On-disk lesson digest mismatch for {lesson_id}: file={actual_digest[:12]} != receipt={receipt_digest[:12]}"
             )
+        has_verified_digest = True
+
+    if not has_verified_digest:
+        raise ValueError(f"Lesson {lesson_id} requires either a verified lesson_path or matching lesson.digest")
 
     collection = str(lesson_obj.get("collection") or "error-solutions").strip() or "error-solutions"
     now_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
@@ -652,6 +664,9 @@ class AdvisoryPromotionLedger:
                 os.unlink(tmp_name)
             raise
 
+    def _lock_path(self) -> Path:
+        return self.path.with_suffix(f"{self.path.suffix}.lock")
+
     def promote(
         self,
         lesson: JsonObject,
@@ -661,39 +676,51 @@ class AdvisoryPromotionLedger:
     ) -> tuple[JsonObject, bool]:
         verified = validate_promotion_candidate(lesson, receipt, lesson_path=lesson_path)
         lesson_id = cast("str", verified["lesson_id"])
-        entries = self.load()
-        existing = entries.get(lesson_id)
-        if existing is not None:
-            if (
-                existing.get("state") == "promoted"
-                and existing.get("digest") == verified["digest"]
-                and existing.get("receipt_id") == verified["receipt_id"]
-            ):
-                return existing, False
-            if existing.get("state") == "revoked" and existing.get("receipt_id") == verified["receipt_id"]:
-                raise ValueError(
-                    f"Lesson {lesson_id} was revoked under receipt {verified['receipt_id']}; a new review receipt is required"
-                )
-        entries[lesson_id] = verified
-        self.save(entries)
-        return verified, True
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self._lock_path(), "a+", encoding="utf-8") as lock_fh:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                entries = self.load()
+                existing = entries.get(lesson_id)
+                if existing is not None:
+                    if (
+                        existing.get("state") == "promoted"
+                        and existing.get("digest") == verified["digest"]
+                        and existing.get("receipt_id") == verified["receipt_id"]
+                    ):
+                        return existing, False
+                    if existing.get("state") == "revoked" and existing.get("receipt_id") == verified["receipt_id"]:
+                        raise ValueError(
+                            f"Lesson {lesson_id} was revoked under receipt {verified['receipt_id']}; a new review receipt is required"
+                        )
+                entries[lesson_id] = verified
+                self.save(entries)
+                return verified, True
+            finally:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
     def revoke(self, lesson_id: str, *, reason: str, actor: str) -> JsonObject:
         lid = _text(lesson_id, "lesson_id").strip()
         why = _text(reason, "reason").strip()
         who = _text(actor, "actor").strip()
-        entries = self.load()
-        existing = entries.get(lid)
-        if existing is None:
-            raise ValueError(f"Cannot revoke unknown advisory lesson {lid}")
-        updated = dict(existing)
-        updated["state"] = "revoked"
-        updated["revoked_at"] = datetime.now(UTC).isoformat().replace("+00:00", "Z")
-        updated["revoke_reason"] = why
-        updated["revoked_by"] = who
-        entries[lid] = updated
-        self.save(entries)
-        return updated
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self._lock_path(), "a+", encoding="utf-8") as lock_fh:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                entries = self.load()
+                existing = entries.get(lid)
+                if existing is None:
+                    raise ValueError(f"Cannot revoke unknown advisory lesson {lid}")
+                updated = dict(existing)
+                updated["state"] = "revoked"
+                updated["revoked_at"] = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+                updated["revoke_reason"] = why
+                updated["revoked_by"] = who
+                entries[lid] = updated
+                self.save(entries)
+                return updated
+            finally:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
     def reconcile(self, *, repo_root: Path | None = None) -> dict[str, object]:
         entries = self.load()

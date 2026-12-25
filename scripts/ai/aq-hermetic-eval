@@ -94,13 +94,15 @@ def main() -> int:
                     cmd,
                     workspace_dir,
                     timeout_s=args.timeout,
+                    artifact_path=args.artifact,
                 )
                 containment = {
                     "backend": "bwrap",
                     "network": "none",
-                    "read_only_paths": ["/nix", "/etc", "/usr", "/bin", "/lib", "/lib64"],
+                    "read_only_paths": ["/nix", "/etc", "/usr", "/bin", "/lib", "/lib64", str(args.artifact.resolve())],
                     "writable_tmp": str(workspace_dir),
-                    "memory_limit_mb": 512,
+                    "memory_limit_mb": None,
+                    "memory_limit_enforced": False,
                     "timeout_seconds": int(args.timeout),
                 }
             else:

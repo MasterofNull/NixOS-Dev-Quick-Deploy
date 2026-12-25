@@ -83,7 +83,7 @@ def is_bwrap_executor_available(
     sandbox_script: Path | str | None = None,
     bwrap_bin: str | None = None,
 ) -> bool:
-    """Return True only when both aq-bwrap-sandbox and the bwrap binary are available."""
+    """Return True only when aq-bwrap-sandbox, bwrap, and unprivileged userns work."""
     if sandbox_script is not None:
         launcher = Path(sandbox_script)
     else:
@@ -91,7 +91,19 @@ def is_bwrap_executor_available(
         launcher = root / "scripts" / "security" / "aq-bwrap-sandbox"
     if not launcher.is_file():
         return False
-    return shutil.which(bwrap_bin or "bwrap") is not None
+    resolved = shutil.which(bwrap_bin or "bwrap")
+    if resolved is None:
+        return False
+    try:
+        probe = subprocess.run(
+            [resolved, "--ro-bind", "/", "/", "--unshare-pid", "--", "true"],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        return probe.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def _coerce_text(data: bytes | str | None) -> str:
@@ -110,11 +122,14 @@ def execute_in_bwrap_sandbox(
     sandbox_script: Path | str | None = None,
     bwrap_bin: str | None = None,
     no_net: bool = True,
+    artifact_path: Path | str | None = None,
 ) -> dict[str, Any]:
     """Execute a command inside scripts/security/aq-bwrap-sandbox (fail-closed).
 
     Enforces no shell=True, network-off by default (--no-net), strict timeout,
-    and returns a digest-bound execution_result dictionary for build_evaluation_receipt().
+    read-only artifact overlay + pre/post digest verification when artifact_path
+    is supplied, and returns a digest-bound execution_result dictionary for
+    build_evaluation_receipt().
     Raises HermeticEvalError("sandbox_unavailable", ...) if aq-bwrap-sandbox or bwrap
     cannot be resolved or launched.
     """
@@ -138,6 +153,12 @@ def execute_in_bwrap_sandbox(
     if not resolved_bwrap:
         raise HermeticEvalError("sandbox_unavailable", f"bwrap binary not found in PATH: {bwrap_bin or 'bwrap'}")
 
+    resolved_artifact: Path | None = None
+    pre_artifact_digest: str | None = None
+    if artifact_path is not None:
+        resolved_artifact = Path(artifact_path).resolve()
+        pre_artifact_digest = compute_file_digest(resolved_artifact)
+
     argv: list[str] = [
         sys.executable,
         str(launcher),
@@ -146,6 +167,8 @@ def execute_in_bwrap_sandbox(
     ]
     if no_net:
         argv.append("--no-net")
+    if resolved_artifact is not None:
+        argv.extend(["--ro-bind-file", str(resolved_artifact)])
     argv.append("--")
     argv.extend(cmd_list)
 
@@ -171,6 +194,15 @@ def execute_in_bwrap_sandbox(
     except OSError as exc:
         raise HermeticEvalError("sandbox_unavailable", f"Failed to execute aq-bwrap-sandbox: {exc}") from exc
 
+    post_artifact_digest: str | None = None
+    artifact_mutated = False
+    if resolved_artifact is not None:
+        try:
+            post_artifact_digest = compute_file_digest(resolved_artifact)
+            artifact_mutated = post_artifact_digest != pre_artifact_digest
+        except HermeticEvalError:
+            artifact_mutated = True
+
     duration_ms = round((time.monotonic() - start) * 1000.0, 3)
     stdout_digest = sha256_digest(stdout)
     stderr_digest = sha256_digest(stderr)
@@ -182,6 +214,9 @@ def execute_in_bwrap_sandbox(
         "sandbox_launcher": str(launcher),
         "exit_code": exit_code,
         "timeout_hit": timeout_hit,
+        "artifact_digest_pre": pre_artifact_digest,
+        "artifact_digest_post": post_artifact_digest,
+        "artifact_mutated": artifact_mutated,
         "stdout_digest": stdout_digest,
         "stderr_digest": stderr_digest,
     }
@@ -190,18 +225,25 @@ def execute_in_bwrap_sandbox(
     return {
         "exit_code": exit_code,
         "duration_ms": duration_ms,
-        "peak_memory_mb": 0.0,
+        "peak_memory_mb": None,
         "stdout": stdout,
         "stderr": stderr,
         "stdout_digest": stdout_digest,
         "stderr_digest": stderr_digest,
         "evidence_digest": evidence_digest,
+        "artifact_digest_pre": pre_artifact_digest,
+        "artifact_digest_post": post_artifact_digest,
         "sandbox_launcher": str(launcher),
         "sandbox_executed": True,
         "escape_detected": False,
         "network_attempted": False,
-        "write_violation": False,
+        "write_violation": artifact_mutated,
         "timeout_hit": timeout_hit,
+        "telemetry_notes": {
+            "escape_detection": "enforced_by_bwrap_namespaces_not_audited_by_seccomp_log",
+            "network_detection": "enforced_by_unshare_net_not_packet_captured",
+            "memory_limit": "not_measured_or_enforced_by_bwrap",
+        },
     }
 
 
@@ -213,7 +255,14 @@ def build_evaluation_receipt(
     reviewer_promotion: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Construct a canonical evaluation receipt binding containment, execution and review."""
-    artifact_digest = compute_file_digest(artifact_path)
+    current_digest = compute_file_digest(artifact_path)
+    pre_digest = execution_result.get("artifact_digest_pre")
+    post_digest = execution_result.get("artifact_digest_post")
+    artifact_digest = str(pre_digest) if isinstance(pre_digest, str) and len(pre_digest) == 64 else current_digest
+    artifact_mutated = bool(
+        (isinstance(pre_digest, str) and pre_digest != current_digest)
+        or (isinstance(pre_digest, str) and isinstance(post_digest, str) and pre_digest != post_digest)
+    )
 
     backend = containment_config.get("backend", "bwrap")
     if backend not in {"bwrap", "mock", "process"}:
@@ -230,7 +279,7 @@ def build_evaluation_receipt(
     secret_detected = scan_for_secrets(combined_output)
     escape_detected = bool(execution_result.get("escape_detected", False))
     network_attempted = bool(execution_result.get("network_attempted", False))
-    write_violation = bool(execution_result.get("write_violation", False))
+    write_violation = bool(execution_result.get("write_violation", False)) or artifact_mutated
     timeout_hit = bool(execution_result.get("timeout_hit", False))
     exit_code = int(execution_result.get("exit_code", 0))
 
@@ -251,13 +300,16 @@ def build_evaluation_receipt(
     else:
         verdict = "CANDIDATE_EXECUTED_PASS"
 
+    peak_mem_raw = execution_result.get("peak_memory_mb")
     execution_metrics: dict[str, Any] = {
         "exit_code": exit_code,
         "duration_ms": float(execution_result.get("duration_ms", 0.0)),
-        "peak_memory_mb": float(execution_result.get("peak_memory_mb", 0.0)),
+        "peak_memory_mb": float(peak_mem_raw) if peak_mem_raw is not None else None,
         "stdout_digest": sha256_digest(stdout),
         "stderr_digest": sha256_digest(stderr),
     }
+    if isinstance(execution_result.get("telemetry_notes"), dict):
+        execution_metrics["telemetry_notes"] = dict(execution_result["telemetry_notes"])
     if isinstance(execution_result.get("evidence_digest"), str):
         execution_metrics["evidence_digest"] = execution_result["evidence_digest"]
 
@@ -270,7 +322,12 @@ def build_evaluation_receipt(
             "network": network,
             "read_only_paths": list(containment_config.get("read_only_paths", ["/"])),
             "writable_tmp": str(containment_config.get("writable_tmp", "/tmp/sandbox")),
-            "memory_limit_mb": int(containment_config.get("memory_limit_mb", 512)),
+            "memory_limit_mb": (
+                int(containment_config["memory_limit_mb"])
+                if containment_config.get("memory_limit_mb") is not None
+                else None
+            ),
+            "memory_limit_enforced": bool(containment_config.get("memory_limit_enforced", False)),
             "timeout_seconds": int(containment_config.get("timeout_seconds", 30)),
         },
         "execution_metrics": execution_metrics,
@@ -347,8 +404,15 @@ def verify_evaluation_receipt(receipt: Mapping[str, Any], expected_artifact_path
     if reviewer_role not in ALLOWED_REVIEWER_ROLES:
         raise HermeticEvalError("reviewer_conflict", f"Reviewer role '{reviewer_role}' is not an allowed independent reviewer role")
 
-    if str(promotion.get("signature_ref", "")).startswith("unsigned:"):
+    sig_ref = str(promotion.get("signature_ref", "")).strip()
+    if not sig_ref or sig_ref.startswith("unsigned:"):
         raise HermeticEvalError("unsigned_review", "Reviewer promotion carries an unsigned signature_ref")
+    sig_parts = [p for p in sig_ref.split(":") if p]
+    if not sig_ref.startswith("sig:") or len(sig_parts) < 4:
+        raise HermeticEvalError(
+            "unverified_signature",
+            "Reviewer promotion signature_ref must follow structured format 'sig:<authority>:<candidate>:<status>'",
+        )
 
     verdict = promotion.get("reviewer_verdict")
     if verdict != "PROMOTED":

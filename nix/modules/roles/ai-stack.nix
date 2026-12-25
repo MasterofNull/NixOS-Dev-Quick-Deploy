@@ -2794,6 +2794,10 @@ in {
 
     # Milestone A (f3-s5-trajectory-collector) — Weekly idle-priority verified trajectory collector.
     (lib.mkIf roleEnabled {
+      systemd.tmpfiles.rules = [
+        "d /var/lib/ai-stack/trajectories 0750 ${cfg.primaryUser} users -"
+      ];
+
       systemd.services.ai-trajectory-collect = {
         description = "Collect attribution-gated verified ShareGPT trajectories (aq-trajectory-collect)";
         path = [pkgs.git pkgs.python3];
@@ -2802,7 +2806,7 @@ in {
           User = cfg.primaryUser;
           Group = "users";
           WorkingDirectory = cfg.mcpServers.repoPath;
-          ExecStart = "${pkgs.python3}/bin/python3 ${cfg.mcpServers.repoPath}/scripts/ai/aq-trajectory-collect --repo ${cfg.mcpServers.repoPath} --json";
+          ExecStart = "${pkgs.python3}/bin/python3 ${cfg.mcpServers.repoPath}/scripts/ai/aq-trajectory-collect --repo ${cfg.mcpServers.repoPath} --output /var/lib/ai-stack/trajectories/verified-trajectories.jsonl --json";
           CPUSchedulingPolicy = "idle";
           IOSchedulingClass = "idle";
           Nice = 19;

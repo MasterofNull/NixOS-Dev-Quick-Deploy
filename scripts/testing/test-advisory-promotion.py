@@ -331,6 +331,97 @@ class TestAdvisoryPromotion(unittest.TestCase):
         self.assertTrue(offline_out["memory_broker"]["offline"])
         self.assertFalse(offline_out["memory_broker"]["delivered"])
 
+    def test_fail_closed_missing_author_guard_fake_commit_dry_run_and_batching(self) -> None:
+        # Missing author rejected.
+        no_author_lesson = self._valid_lesson()
+        no_author_lesson.pop("author", None)
+        no_author_receipt = self._valid_receipt()
+        no_author_receipt.pop("author", None)
+        with self.assertRaisesRegex(ValueError, "author"):
+            validate_promotion_candidate(no_author_lesson, no_author_receipt, lesson_path=self.lesson_file)
+
+        # Missing guard_passed rejected.
+        no_guard_receipt = self._valid_receipt()
+        no_guard_receipt.pop("guard_passed", None)
+        with self.assertRaisesRegex(ValueError, "guard_passed"):
+            validate_promotion_candidate(self._valid_lesson(), no_guard_receipt, lesson_path=self.lesson_file)
+
+        # Non-SHA merge_commit rejected.
+        bad_commit_receipt = self._valid_receipt()
+        bad_commit_receipt["merge_commit"] = "not-a-commit"
+        with self.assertRaisesRegex(ValueError, "merge_commit"):
+            validate_promotion_candidate(self._valid_lesson(), bad_commit_receipt, lesson_path=self.lesson_file)
+
+        # --dry-run must NOT write the ledger file.
+        dry_ledger = self.tmp / "dry-ledger.json"
+        lesson_json = self.tmp / "dry-lesson.json"
+        receipt_json = self.tmp / "dry-receipt.json"
+        lesson_json.write_text(json.dumps(self._valid_lesson()), encoding="utf-8")
+        receipt_json.write_text(json.dumps(self._valid_receipt()), encoding="utf-8")
+        dry_proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "promote",
+                "--lesson",
+                str(lesson_json),
+                "--receipt",
+                str(receipt_json),
+                "--lesson-file",
+                str(self.lesson_file),
+                "--ledger",
+                str(dry_ledger),
+                "--dry-run",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertTrue(json.loads(dry_proc.stdout)["ok"])
+        self.assertFalse(dry_ledger.exists())
+
+        # Reconcile with >8 facts sends multiple batches and delivers all of them.
+        broker = _MockMemoryBroker()
+        try:
+            batch_ledger_path = self.tmp / "batch-ledger.json"
+            ledger = AdvisoryPromotionLedger(batch_ledger_path)
+            for i in range(10):
+                lf = self.tmp / "docs" / "security" / f"lesson-{i:03d}.md"
+                lf.write_text(f"# Lesson {i}\n", encoding="utf-8")
+                dg = hashlib.sha256(lf.read_bytes()).hexdigest()
+                ls = self._valid_lesson()
+                ls["lesson_id"] = f"LESSON-2026-{i:03d}"
+                ls["digest"] = dg
+                ls["repo_path"] = f"docs/security/lesson-{i:03d}.md"
+                rc = self._valid_receipt()
+                rc["receipt_id"] = f"rcpt-20261225-{i:03d}"
+                rc["lesson_digest"] = dg
+                ledger.promote(ls, rc, lesson_path=lf)
+            rec_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "reconcile",
+                    "--ledger",
+                    str(batch_ledger_path),
+                    "--repo-root",
+                    str(self.tmp),
+                    "--memory-url",
+                    broker.url,
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            rec_out = json.loads(rec_proc.stdout)
+            self.assertTrue(rec_out["memory_broker"]["delivered"])
+            self.assertEqual(rec_out["memory_broker"]["count"], 10)
+            self.assertEqual(len(broker.received), 2)
+        finally:
+            broker.close()
+
 
 if __name__ == "__main__":
     unittest.main()

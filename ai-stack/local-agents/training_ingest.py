@@ -272,7 +272,8 @@ class TrainingIngestor:
         # Optional fail-safe pass: fold verified agent trajectories into the dataset.
         try:
             traj_added = self._ingest_trajectories()
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            print(f"[training-ingest] WARNING: trajectory ingest failed: {exc}", file=sys.stderr)
             traj_added = 0
         report["trajectory_samples_added"] = traj_added
         report["samples_added"] = report["positive_samples_added"] + repair_added + traj_added
@@ -517,7 +518,7 @@ class TrainingIngestor:
                     continue
                 if not isinstance(entry, dict):
                     continue
-                if entry.get("poisoned") is True or entry.get("verified") is False:
+                if entry.get("poisoned") is True or entry.get("verified") is not True:
                     continue
 
                 prompt = ""

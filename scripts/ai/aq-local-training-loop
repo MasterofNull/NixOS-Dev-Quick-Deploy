@@ -586,7 +586,7 @@ def _run_correction_phase(
             1 for ln in stdout.splitlines() if "corrected -> repair pair" in ln
         )
         total_corrected += lane_corrected
-        if "0 pending failure(s)" in stdout:
+        if re.search(r"\b0 pending failure\(s\)", stdout):
             teacher_used = lane
             break
 

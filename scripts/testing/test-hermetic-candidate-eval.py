@@ -511,6 +511,43 @@ class TestRealBwrapSandboxEval(unittest.TestCase):
         self.assertEqual(fail_receipt["evaluation_verdict"], "FAIL_CLOSED")
         self.assertNotEqual(fail_receipt["reviewer_promotion"]["reviewer_verdict"], "PROMOTED")
 
+    def test_bwrap_artifact_ro_bind_and_unverified_signature_rejected(self) -> None:
+        # Arbitrary unstructured signature_ref must be rejected fail-closed.
+        bad_sig_promo = dict(self.reviewer_promotion, signature_ref="anything")
+        receipt = hce.build_evaluation_receipt(
+            artifact_path=self.artifact,
+            candidate_id="bwrap-sig-001",
+            containment_config={"backend": "bwrap", "network": "none", "writable_tmp": str(self.tmp_path), "timeout_seconds": 5},
+            execution_result={
+                "exit_code": 0,
+                "duration_ms": 5.0,
+                "stdout": "ok\n",
+                "stderr": "",
+                "sandbox_executed": True,
+                "escape_detected": False,
+                "network_attempted": False,
+                "write_violation": False,
+                "timeout_hit": False,
+            },
+            reviewer_promotion=bad_sig_promo,
+        )
+        with self.assertRaises(hce.HermeticEvalError) as ctx:
+            hce.verify_evaluation_receipt(receipt, expected_artifact_path=self.artifact)
+        self.assertEqual(ctx.exception.reason, "unverified_signature")
+
+        if not hce.is_bwrap_executor_available(REPO_ROOT):
+            self.skipTest("bwrap not available in this environment")
+
+        # Candidate attempting to overwrite its own artifact inside bwrap must fail (RO bind).
+        overwrite_result = hce.execute_in_bwrap_sandbox(
+            ["python3", "-c", f"open({str(self.artifact)!r}, 'w').write('pwned')"],
+            self.tmp_path,
+            timeout_s=15,
+            artifact_path=self.artifact,
+        )
+        self.assertNotEqual(overwrite_result["exit_code"], 0)
+        self.assertEqual(overwrite_result["artifact_digest_pre"], overwrite_result["artifact_digest_post"])
+
 
 if __name__ == "__main__":
     unittest.main()

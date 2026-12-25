@@ -39,6 +39,7 @@ except ImportError:
 from advisory_records import (  # type: ignore[import-not-found]
     AdvisoryPromotionLedger,
     build_memory_broker_fact,
+    validate_promotion_candidate,
 )
 
 
@@ -48,7 +49,7 @@ DEFAULT_PROMOTION_LEDGER = REPO / ".agent" / "state" / "advisory-promotions.json
 
 
 def _default_memory_facts_url() -> str:
-    base = (os.environ.get("HYBRID_URL") or "").strip().rstrip("/")
+    base = (os.environ.get("HYBRID_URL") or "").strip().rstrip("/")  # contract: D18
     if base:
         return base if base.endswith("/api/memory/facts") else f"{base}/api/memory/facts"
     port = (os.environ.get("HYBRID_PORT") or "8003").strip() or "8003"
@@ -60,41 +61,68 @@ def emit_memory_broker_facts(
     *,
     memory_url: str | None = None,
     timeout_s: float = 5.0,
+    batch_size: int = 8,
 ) -> dict[str, Any]:
-    """Emit structured advisory lesson facts to MemoryBroker with graceful offline reporting."""
+    """Emit all structured advisory lesson facts to MemoryBroker in batches with graceful offline reporting."""
     url = memory_url or _default_memory_facts_url()
     if not facts:
-        return {"delivered": True, "offline": False, "url": url, "count": 0}
-    payload = json.dumps({"facts": facts[:8]}).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            try:
-                body: Any = json.loads(raw) if raw.strip() else {}
-            except ValueError:
-                body = {"raw": raw}
+        return {"delivered": True, "offline": False, "url": url, "count": 0, "batches": 0}
+    step = max(1, int(batch_size))
+    delivered_count = 0
+    batches = 0
+    responses: list[Any] = []
+    last_status = 0
+    for idx in range(0, len(facts), step):
+        chunk = facts[idx : idx + step]
+        batches += 1
+        payload = json.dumps({"facts": chunk}).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                try:
+                    body: Any = json.loads(raw) if raw.strip() else {}
+                except ValueError:
+                    body = {"raw": raw}
+                last_status = int(resp.status)
+                responses.append(body)
+                if not (200 <= last_status < 300):
+                    return {
+                        "delivered": False,
+                        "offline": False,
+                        "url": url,
+                        "status": last_status,
+                        "count": delivered_count,
+                        "total": len(facts),
+                        "batches": batches,
+                        "responses": responses,
+                    }
+                delivered_count += len(chunk)
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
             return {
-                "delivered": 200 <= resp.status < 300,
-                "offline": False,
+                "delivered": False,
+                "offline": True,
                 "url": url,
-                "status": resp.status,
-                "count": len(facts[:8]),
-                "response": body,
+                "count": delivered_count,
+                "total": len(facts),
+                "batches": batches,
+                "error": str(exc),
             }
-    except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        return {
-            "delivered": False,
-            "offline": True,
-            "url": url,
-            "count": len(facts[:8]),
-            "error": str(exc),
-        }
+    return {
+        "delivered": delivered_count == len(facts),
+        "offline": False,
+        "url": url,
+        "status": last_status,
+        "count": delivered_count,
+        "total": len(facts),
+        "batches": batches,
+        "response": responses[-1] if len(responses) == 1 else responses,
+    }
 
 
 def _cmd_promote(argv: list[str]) -> int:
@@ -111,8 +139,12 @@ def _cmd_promote(argv: list[str]) -> int:
     try:
         lesson_obj = json.loads(args.lesson.read_text(encoding="utf-8"))
         receipt_obj = json.loads(args.receipt.read_text(encoding="utf-8"))
-        ledger = AdvisoryPromotionLedger(args.ledger)
-        record, changed = ledger.promote(lesson_obj, receipt_obj, lesson_path=args.lesson_file)
+        if args.dry_run:
+            record = validate_promotion_candidate(lesson_obj, receipt_obj, lesson_path=args.lesson_file)
+            changed = False
+        else:
+            ledger = AdvisoryPromotionLedger(args.ledger)
+            record, changed = ledger.promote(lesson_obj, receipt_obj, lesson_path=args.lesson_file)
     except (OSError, ValueError) as exc:
         err = {"ok": False, "action": "promote", "error": str(exc)}
         if args.json:

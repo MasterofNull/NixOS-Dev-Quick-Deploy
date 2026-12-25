@@ -110,6 +110,7 @@ class TestTrainingPipelineHealth(unittest.TestCase):
                     {"role": "user", "content": "Implement PR #42: fix RAGAS parsing"},
                     {"role": "assistant", "content": "Updated get_training_health to read nested ragas_metrics."},
                 ],
+                "verified": True,
                 "metadata": {
                     "source": "review_receipt",
                     "receipt_sha": "abc123def456",
@@ -122,19 +123,27 @@ class TestTrainingPipelineHealth(unittest.TestCase):
                 "prompt": "Explain how to check systemd timer cadence.",
                 "completion": "Run systemctl list-timers --all and inspect OnCalendar.",
                 "timestamp": "2026-12-25T07:05:00+00:00",
+                "verified": True,
             }
             # 3. Poisoned row (must be skipped)
             poisoned_row = {
                 "trace_id": "trace-poison",
                 "prompt": "bad prompt",
                 "completion": "bad completion",
+                "verified": True,
                 "poisoned": True,
             }
-            # 4. Duplicate of flat_row in same file (must be deduped)
+            # 4. Unverified row (lacking verified=True; must be skipped)
+            unverified_row = {
+                "trace_id": "trace-unverified",
+                "prompt": "unverified prompt",
+                "completion": "unverified completion",
+            }
+            # 5. Duplicate of flat_row in same file (must be deduped)
             dup_row = dict(flat_row)
 
             (traj_dir / "verified-sharegpt.jsonl").write_text(
-                "\n".join(json.dumps(r) for r in (sharegpt_row, flat_row, poisoned_row, dup_row)) + "\n",
+                "\n".join(json.dumps(r) for r in (sharegpt_row, flat_row, poisoned_row, unverified_row, dup_row)) + "\n",
                 encoding="utf-8",
             )
 

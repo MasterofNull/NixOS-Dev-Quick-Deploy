@@ -9,7 +9,7 @@
 ## Objective
 
 Consolidate and validate Waves 6, 7, 8, and 9 in an isolated Prototype-First staging worktree (`/tmp/wt-wave678-live-staging`) prior to live host switch and PR merge:
-1. **Wave 6.1 (OSI Dashboard-Safe QA):** Eliminate 15 false-positive host-only `0.10.*` fixture failures (and the 10s-timeout `0.10.2` telemetry scan) when `GET /api/health/layered` runs `aq-qa 0 --json` with `AQ_QA_DASHBOARD_SAFE=1`, while keeping live runtime OSI probes (`0.10.40`, `0.10.44`) active; add `Delegate=true` to `ai-health-monitor.service` so `0.10.44` cgroup attach succeeds under systemd.
+1. **Wave 6.1 (OSI Dashboard-Safe QA):** Eliminate 15 false-positive host-only `0.10.*` fixture failures (and the 10s-timeout `0.10.2` telemetry scan) when `GET /api/health/layered` runs `aq-qa 0 --json` with `AQ_QA_DASHBOARD_SAFE=1`, while keeping live runtime OSI probe `0.10.40` active (note: `0.10.44` is skipped in dashboard-safe mode; `Delegate=true` on `ai-health-monitor.service` fixes host-level `0.10.44` cgroup attach under systemd).
 2. **Wave 6.2 (Training Pipeline Health):** Parse nested `ragas_metrics` in `GET /api/training/health`, add bounded slot-contention retries and Rule 18 teacher fallback (`codex -> claude -> gemini -> local`) to `aq-local-training-loop` / `aq-correct-failures`, wire fail-safe trajectory ingestion into `training_ingest.py`, and bump `ai-training-ingest.timer` to every 6 hours.
 3. **Wave 6.3 (Unified Owner Brief & Governance Card):** Add read-only `GET /api/pm/owner-brief` and `aq-owner-brief` CLI backed by `scripts/ai/lib/owner_brief.py`, upgrade `_decision_governance_summary()` with `source_round`/`legacy_rounds`/`owner_brief_url`, and upgrade the Dashboard Collaboration & Decision Governance card using safe DOM construction only (zero `innerHTML`, zero false numeric literals).
 4. **Wave 6.4 (Governance Guards & SOTA Loop):** Add `.agent/SOTA-CONTINUOUS-IMPROVEMENT-LOOP.md`, `scripts/testing/test-dashboard-onclick-exports.py`, deduplicate `window.*` exports in `assets/dashboard.js`, and fix `aq-research` coordinator auth/timeout handling.
@@ -87,7 +87,7 @@ bash scripts/testing/check-harness-first-pr-evidence-gate.sh
 
 Per Prototype-First SOP, the PR remains **DRAFT** until live verification completes on the switched `hyperd-ai-dev` host:
 1. Owner switches to pre-built `/tmp/wt-wave678-live-staging` closure.
-2. Verify `GET http://127.0.0.1:8889/api/health/layered` returns 0 false-positive host-only failures and `0.10.44` cgroup attach succeeds under `ai-health-monitor.service` (`Delegate=true`).
+2. Verify `GET http://127.0.0.1:8889/api/health/layered` returns 0 false-positive host-only failures, and verify host-level `aq-qa 0` `0.10.44` cgroup attach succeeds under `ai-health-monitor.service` (`Delegate=true`).
 3. Verify `GET http://127.0.0.1:8889/api/training/health` reports live nested `ragas_metrics` and honest `ragas_status`.
 4. Verify `GET http://127.0.0.1:8889/api/pm/owner-brief` and `aq-owner-brief --json` return `<50ms` live summary and Dashboard governance card renders cleanly with zero console errors.
 5. Verify `aq-hermetic-eval evaluate --backend bwrap` runs confined with `--no-net` and emits SHA-256 digest; verify `aq-advisory-sync reconcile` runs fail-closed.
