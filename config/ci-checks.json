@@ -2159,7 +2159,14 @@
         "scripts/testing/test-small-resident-embedder-consumers.py",
         "scripts/testing/test-learning-attribution-and-experience.py",
         "scripts/testing/test-litellm-routing.py",
-        "scripts/testing/test-mcp-pin-gate.py"
+        "scripts/testing/test-mcp-pin-gate.py",
+        "config/model-registry.json",
+        "scripts/ai/lib/model_registry.py",
+        "scripts/ai/aq-model-bench",
+        "scripts/ai/aq-model-adopt",
+        "dashboard/backend/api/routes/models.py",
+        "nix/modules/core/ouros-branding.nix",
+        "scripts/testing/test-model-bench-and-adopt.py"
       ],
       "needs": [
         "python3",
@@ -2227,7 +2234,8 @@
         "scripts/testing/test-multi-agent-coordination.py",
         "scripts/testing/test-multi-modal-retrieval-ranking.py",
         "scripts/testing/test-multidomain-sweeper.py",
-        "scripts/testing/test-small-resident-embedder-consumers.py"
+        "scripts/testing/test-small-resident-embedder-consumers.py",
+        "scripts/testing/test-model-bench-and-adopt.py"
       ]
     },
     {

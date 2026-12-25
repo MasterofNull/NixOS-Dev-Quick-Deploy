@@ -24,8 +24,9 @@ from loopback.
 from __future__ import annotations
 
 import asyncio
-import hmac
 import datetime as dt
+import hmac
+import importlib.util
 import json
 import logging
 import os
@@ -360,6 +361,52 @@ def _inspect_kv_cache_sync(kv_dir: Path) -> dict[str, Any]:
     return out
 
 
+_CAPABILITY_REGISTRY_STATE: dict[str, Any] = {"mod": None}
+
+
+def _load_capability_model_registry() -> Any:
+    """Load `scripts/ai/lib/model_registry.py` without colliding with coordinator `model_registry`."""
+    if _CAPABILITY_REGISTRY_STATE["mod"] is not None:
+        return _CAPABILITY_REGISTRY_STATE["mod"]
+    # Prefer deployed store bundle (parents[4]) before mutable REPO_ROOT checkout
+    # so newly switched dashboard generations work even before main fast-forwards.
+    code_lib = Path(__file__).resolve().parents[4] / "scripts" / "ai" / "lib" / "model_registry.py"
+    env_root = os.getenv("REPO_ROOT", "").strip()
+    repo_lib = Path(env_root) / "scripts" / "ai" / "lib" / "model_registry.py" if env_root else None
+    mod_path = next((p for p in (code_lib, repo_lib) if p is not None and p.is_file()), None)
+    if mod_path is None:
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("aq_capability_model_registry", str(mod_path))
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception as exc:
+        logger.warning("models route: failed to load capability model_registry: %s", exc)
+        return None
+    _CAPABILITY_REGISTRY_STATE["mod"] = mod
+    return mod
+
+
+def _load_registry_and_bench_sync() -> dict[str, Any]:
+    """Read-only capability registry slots and latest benchmark receipt."""
+    mod = _load_capability_model_registry()
+    if mod is None:
+        return {"registry_slots": {}, "latest_benchmark": None}
+    code_root = Path(__file__).resolve().parents[4]
+    repo_root = code_root if (code_root / "config" / "model-registry.json").is_file() else None
+    try:
+        summary = mod.summarize_registry_for_dashboard(repo_root=repo_root)
+        return {
+            "registry_slots": summary.get("registry_slots") or {},
+            "latest_benchmark": summary.get("latest_benchmark"),
+        }
+    except Exception as exc:
+        logger.debug("models.local_perf: capability registry summary failed: %s", exc)
+        return {"registry_slots": {}, "latest_benchmark": None}
+
+
 @router.get("/models/local-perf")
 async def get_local_model_perf(request: Request):
     """Read-only telemetry for primary llama-cpp and fast small-resident lanes."""
@@ -378,10 +425,11 @@ async def get_local_model_perf(request: Request):
     )
     kv_dir = Path(os.getenv("LLAMA_KV_CACHE_DIR", "/var/lib/llama-cpp/kv-cache"))
 
-    primary, fast, kv_cache = await asyncio.gather(
+    primary, fast, kv_cache, reg_info = await asyncio.gather(
         asyncio.to_thread(_probe_llama_lane_sync, llama_url, "llama-cpp.service"),
         asyncio.to_thread(_probe_llama_lane_sync, small_url, "llama-cpp-small-resident.service"),
         asyncio.to_thread(_inspect_kv_cache_sync, kv_dir),
+        asyncio.to_thread(_load_registry_and_bench_sync),
     )
     return {
         "timestamp": dt.datetime.now(tz=dt.UTC).isoformat(),
@@ -390,6 +438,8 @@ async def get_local_model_perf(request: Request):
             "fast": fast,
         },
         "kv_cache": kv_cache,
+        "registry_slots": reg_info.get("registry_slots", {}),
+        "latest_benchmark": reg_info.get("latest_benchmark"),
     }
 
 

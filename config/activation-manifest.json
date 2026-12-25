@@ -698,6 +698,48 @@
           "ref": "/pm/owner-brief"
         }
       ]
+    },
+    {
+      "feature": "Local Inference Benchmarker (aq-model-bench + GET /api/models/local-perf latest_benchmark)",
+      "entrypoint": "scripts/ai/aq-model-bench",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/ai/lib/model_registry.py:load_latest_benchmark",
+      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true), writes structured receipts to AI_BENCHMARK_DIR with /tmp fallback, and surfaced via GET /api/models/local-perf.",
+      "observed_by": "aq-model-bench --dry-run --json; scripts/testing/test-model-bench-and-adopt.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-model-bench"
+        },
+        {
+          "path": "dashboard/backend/api/routes/models.py",
+          "kind": "route",
+          "ref": "latest_benchmark"
+        }
+      ]
+    },
+    {
+      "feature": "Capability Model Registry & GGUF Onboarding Tool (config/model-registry.json + aq-model-adopt + GET /api/models/local-perf registry_slots)",
+      "entrypoint": "scripts/ai/aq-model-adopt",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/ai/lib/model_registry.py:inspect_gguf_header",
+      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true), inspects GGUF v2/v3 headers + derives optimal llama.cpp flags, plans declarative config/model-registry.json onboarding, and exposes capability slots via GET /api/models/local-perf.",
+      "observed_by": "aq-model-adopt slots --json; scripts/testing/test-model-bench-and-adopt.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-model-adopt"
+        },
+        {
+          "path": "dashboard/backend/api/routes/models.py",
+          "kind": "route",
+          "ref": "registry_slots"
+        }
+      ]
     }
   ]
 }
