@@ -1049,6 +1049,7 @@
         "scripts/testing/test-aq-pin-watch.py",
         "scripts/testing/test-aq-qa-delegate-window.py",
         "scripts/testing/test-aq-qa-progress-heartbeat.py",
+        "scripts/testing/test-aq-race.py",
         "scripts/testing/test-aq-rag-prewarm-selection.sh",
         "scripts/testing/test-aq-report-attention-contention.py",
         "scripts/testing/test-aq-report-continuation-downshift.py",
@@ -1099,7 +1100,10 @@
         "scripts/testing/test-aq-agent-panel.py",
         "scripts/testing/test-aq-live-oracle-and-yield.py",
         "scripts/testing/test-aq-research-v2.py",
-        "scripts/testing/test-aq-topbar-tray.py"
+        "scripts/testing/test-aq-topbar-tray.py",
+        "scripts/ai/aq-race",
+        "scripts/ai/lib/speculative_race.py",
+        "scripts/testing/test-aq-race.py"
       ],
       "needs": [
         "python3",
@@ -1173,6 +1177,7 @@
         "scripts/testing/test-aq-pin-watch.py",
         "scripts/testing/test-aq-qa-delegate-window.py",
         "scripts/testing/test-aq-qa-progress-heartbeat.py",
+        "scripts/testing/test-aq-race.py",
         "scripts/testing/test-aq-rag-prewarm-selection.sh",
         "scripts/testing/test-aq-report-attention-contention.py",
         "scripts/testing/test-aq-report-continuation-downshift.py",

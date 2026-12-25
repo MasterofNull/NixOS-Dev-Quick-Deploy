@@ -163,6 +163,8 @@
       install -m 0755 ${../../../scripts/ai/aq-autonomy} "$out/bin/aq-autonomy"
       install -m 0755 ${../../../scripts/ai/aq-flywheels} "$out/bin/aq-flywheels"
       install -m 0644 ${../../../config/opa/autonomy-tiers.rego} "$out/share/ouros/opa/autonomy-tiers.rego"
+      install -m 0755 ${../../../scripts/ai/aq-race} "$out/bin/aq-race"
+      install -m 0644 ${../../../scripts/ai/lib/speculative_race.py} "$out/bin/lib/speculative_race.py"
     '';
   };
 in {
@@ -200,6 +202,7 @@ in {
     systemd.tmpfiles.rules = [
       "d /var/lib/ouros-boot-verify 0755 root root -"
       "d /var/lib/ai-stack/autonomy 0755 root root -"
+      "d /var/lib/ai-stack/races 0755 root root -"
     ];
 
     systemd.services.ouros-boot-verify = {

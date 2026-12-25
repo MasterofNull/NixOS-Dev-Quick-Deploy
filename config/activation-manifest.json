@@ -1052,6 +1052,27 @@
           "ref": "aq-flywheels"
         }
       ]
+    },
+    {
+      "feature": "Best-of-N multi-model speculative worktree racing CLI (aq-race)",
+      "entrypoint": "scripts/ai/aq-race",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-race:cmd_run",
+      "state": "on: packaged in ouros-branding.nix (ourosAssetsPkg, mySystem.branding.enable defaults to true) alongside scripts/ai/lib/speculative_race.py; runs N isolated candidate worktrees with deterministic fail-closed objective scoring and race receipt persistence.",
+      "observed_by": "aq-race run --dry-run --json; aq-race list --json; scripts/testing/test-aq-race.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-race"
+        },
+        {
+          "path": "scripts/testing/test-aq-race.py",
+          "kind": "test-only",
+          "ref": "aq-race"
+        }
+      ]
     }
   ]
 }
