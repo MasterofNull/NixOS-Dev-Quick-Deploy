@@ -3197,6 +3197,20 @@
         "python3"
       ],
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "contextual-bandit-router-test",
+      "cmd": "scripts/testing/test-contextual-bandit-router.py",
+      "paths": [
+        "ai-stack/mcp-servers/hybrid-coordinator/contextual_bandit.py",
+        "ai-stack/mcp-servers/hybrid-coordinator/knowledge/llm_router_handlers.py",
+        "ai-stack/mcp-servers/hybrid-coordinator/middleware/auth.py",
+        "scripts/testing/test-contextual-bandit-router.py"
+      ],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     }
   ],
   "ci_exempt": [
