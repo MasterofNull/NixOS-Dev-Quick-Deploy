@@ -761,6 +761,27 @@
           "ref": "aq-pkg-upgrade"
         }
       ]
+    },
+    {
+      "feature": "Qdrant int8 scalar quantization optimizer & scratch hygiene CLI (aq-qdrant-optimize)",
+      "entrypoint": "scripts/data/aq-qdrant-optimize",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/data/aq-qdrant-optimize:audit_collections",
+      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true); audits float32 vs int8 RAM, applies idempotent int8 scalar quantization via Qdrant REST API, and delegates agent-ctx-* scratch pruning to scripts/ai/qdrant-scratch-gc.py.",
+      "observed_by": "aq-qdrant-optimize audit --json; scripts/testing/test-qdrant-optimize.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-qdrant-optimize"
+        },
+        {
+          "path": "scripts/testing/test-qdrant-optimize.py",
+          "kind": "test-only",
+          "ref": "aq-qdrant-optimize"
+        }
+      ]
     }
   ]
 }

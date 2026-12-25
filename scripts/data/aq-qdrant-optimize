@@ -1,0 +1,459 @@
+#!/usr/bin/env python3
+"""
+scripts/data/aq-qdrant-optimize
+
+Audit and optimize Qdrant collections with int8 scalar quantization
+(`always_ram: true`, `quantile: 0.99`) and report/delegate orphaned
+`agent-ctx-*` scratch collections to `scripts/ai/qdrant-scratch-gc.py`.
+
+Pure stdlib Python. Read-only by default (`audit`); `apply` supports
+`--dry-run` and skips already-quantized collections idempotently.
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(
+        0,
+        _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "..", "ai", "lib"),
+    )
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:  # noqa: S110
+    pass
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+_DEFAULT_QDRANT_PORT = os.environ.get("QDRANT_PORT", "6333")
+DEFAULT_QDRANT_URL = os.environ.get("QDRANT_URL", f"http://127.0.0.1:{_DEFAULT_QDRANT_PORT}").rstrip("/")
+SCRATCH_PREFIX = "agent-ctx-"
+DEFAULT_MIN_POINTS = 100
+DEFAULT_TIMEOUT_S = 15.0
+
+SCALAR_INT8_PAYLOAD: dict[str, Any] = {
+    "quantization_config": {
+        "scalar": {
+            "type": "int8",
+            "quantile": 0.99,
+            "always_ram": True,
+        }
+    }
+}
+
+
+@dataclass(frozen=True)
+class CollectionAudit:
+    name: str
+    status: str
+    points_count: int
+    vector_dims: int
+    quantized: bool
+    quantization_type: str | None
+    is_scratch: bool
+    float32_bytes: int
+    int8_bytes: int
+    estimated_savings_bytes: int
+
+
+def _validate_http_url(url: str) -> str:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"Unsupported Qdrant URL (expected http/https): {url!r}")
+    return url.rstrip("/")
+
+
+def _qdrant_request(
+    base_url: str,
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+    timeout: float = DEFAULT_TIMEOUT_S,
+) -> dict[str, Any]:
+    root = _validate_http_url(base_url)
+    url = f"{root}{path}"
+    headers: dict[str, str] = {"Accept": "application/json"}
+    api_key = os.environ.get("QDRANT_API_KEY", "").strip()
+    if api_key:
+        headers["api-key"] = api_key
+    data: bytes | None = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            raw = resp.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")[:400]
+        raise RuntimeError(f"Qdrant {method} {path} failed (HTTP {exc.code}): {body}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Qdrant {method} {path} unreachable: {exc.reason}") from exc
+
+    parsed = json.loads(raw) if raw else {}
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"Unexpected non-object Qdrant response from {method} {path}")
+    return parsed
+
+
+def _extract_vector_dims(vectors_cfg: Any) -> int:
+    if not isinstance(vectors_cfg, dict):
+        return 0
+    size = vectors_cfg.get("size")
+    if isinstance(size, int) and size > 0:
+        return size
+    total = 0
+    for val in vectors_cfg.values():
+        if isinstance(val, dict):
+            sub_size = val.get("size")
+            if isinstance(sub_size, int) and sub_size > 0:
+                total += sub_size
+    return total
+
+
+def _extract_quantization(qcfg: Any) -> tuple[bool, str | None]:
+    if not isinstance(qcfg, dict) or not qcfg:
+        return False, None
+    scalar = qcfg.get("scalar")
+    if isinstance(scalar, dict):
+        stype = str(scalar.get("type") or "int8")
+        return True, f"scalar:{stype}"
+    if isinstance(qcfg.get("product"), dict):
+        return True, "product"
+    if isinstance(qcfg.get("binary"), dict):
+        return True, "binary"
+    return False, None
+
+
+def audit_collections(base_url: str, timeout: float = DEFAULT_TIMEOUT_S) -> dict[str, Any]:
+    root = _validate_http_url(base_url)
+    listing = _qdrant_request(root, "GET", "/collections", timeout=timeout)
+    raw_cols = listing.get("result", {}).get("collections", [])
+    names = sorted(
+        str(c["name"]) for c in raw_cols if isinstance(c, dict) and isinstance(c.get("name"), str)
+    )
+
+    items: list[CollectionAudit] = []
+    for name in names:
+        encoded = urllib.parse.quote(name, safe="")
+        detail = _qdrant_request(root, "GET", f"/collections/{encoded}", timeout=timeout)
+        res = detail.get("result", {}) if isinstance(detail.get("result"), dict) else {}
+        cfg = res.get("config", {}) if isinstance(res.get("config"), dict) else {}
+        params = cfg.get("params", {}) if isinstance(cfg.get("params"), dict) else {}
+
+        points_raw = res.get("points_count")
+        points = int(points_raw) if isinstance(points_raw, int) and points_raw >= 0 else 0
+        dims = _extract_vector_dims(params.get("vectors"))
+        quantized, qtype = _extract_quantization(cfg.get("quantization_config"))
+        is_scratch = name.startswith(SCRATCH_PREFIX)
+
+        f32_bytes = points * dims * 4
+        i8_bytes = points * dims
+        savings = 0 if quantized else max(0, f32_bytes - i8_bytes)
+
+        items.append(
+            CollectionAudit(
+                name=name,
+                status=str(res.get("status") or "unknown"),
+                points_count=points,
+                vector_dims=dims,
+                quantized=quantized,
+                quantization_type=qtype,
+                is_scratch=is_scratch,
+                float32_bytes=f32_bytes,
+                int8_bytes=i8_bytes,
+                estimated_savings_bytes=savings,
+            )
+        )
+
+    total_points = sum(c.points_count for c in items)
+    quantized_count = sum(1 for c in items if c.quantized)
+    unquantized_count = len(items) - quantized_count
+    total_f32 = sum(c.float32_bytes for c in items)
+    total_i8 = sum(c.int8_bytes for c in items)
+    total_savings = sum(c.estimated_savings_bytes for c in items)
+    scratch_items = [c for c in items if c.is_scratch]
+
+    return {
+        "qdrant_url": root,
+        "collections_total": len(items),
+        "quantized_count": quantized_count,
+        "unquantized_count": unquantized_count,
+        "total_points": total_points,
+        "estimated_float32_mb": round(total_f32 / (1024 * 1024), 2),
+        "estimated_int8_mb": round(total_i8 / (1024 * 1024), 2),
+        "estimated_savings_mb": round(total_savings / (1024 * 1024), 2),
+        "scratch_collections_count": len(scratch_items),
+        "scratch_collections": [
+            {"name": c.name, "points_count": c.points_count} for c in scratch_items
+        ],
+        "scratch_gc_delegate": "scripts/ai/qdrant-scratch-gc.py",
+        "collections": [asdict(c) for c in items],
+    }
+
+
+def apply_quantization(
+    base_url: str,
+    *,
+    min_points: int = DEFAULT_MIN_POINTS,
+    dry_run: bool = False,
+    include_scratch: bool = False,
+    timeout: float = DEFAULT_TIMEOUT_S,
+) -> dict[str, Any]:
+    audit = audit_collections(base_url, timeout=timeout)
+    root = audit["qdrant_url"]
+
+    applied: list[dict[str, Any]] = []
+    would_apply: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+
+    for col in audit["collections"]:
+        name = str(col["name"])
+        points = int(col["points_count"])
+        if col["quantized"]:
+            skipped.append(
+                {
+                    "name": name,
+                    "points_count": points,
+                    "reason": "already_quantized",
+                    "quantization_type": col["quantization_type"],
+                }
+            )
+            continue
+        if col["is_scratch"] and not include_scratch:
+            skipped.append(
+                {
+                    "name": name,
+                    "points_count": points,
+                    "reason": "scratch_collection",
+                }
+            )
+            continue
+        if points < min_points:
+            skipped.append(
+                {
+                    "name": name,
+                    "points_count": points,
+                    "reason": "below_min_points",
+                    "min_points": min_points,
+                }
+            )
+            continue
+
+        savings_mb = round(int(col["estimated_savings_bytes"]) / (1024 * 1024), 2)
+        entry = {
+            "name": name,
+            "points_count": points,
+            "estimated_savings_mb": savings_mb,
+            "payload": SCALAR_INT8_PAYLOAD,
+        }
+        if dry_run:
+            would_apply.append(entry)
+            continue
+
+        encoded = urllib.parse.quote(name, safe="")
+        resp = _qdrant_request(
+            root,
+            "PATCH",
+            f"/collections/{encoded}",
+            payload=SCALAR_INT8_PAYLOAD,
+            timeout=timeout,
+        )
+        applied.append({**entry, "status": resp.get("status", "ok")})
+
+    return {
+        "qdrant_url": root,
+        "dry_run": dry_run,
+        "min_points": min_points,
+        "include_scratch": include_scratch,
+        "applied_count": len(applied),
+        "would_apply_count": len(would_apply),
+        "skipped_count": len(skipped),
+        "applied": applied,
+        "would_apply": would_apply,
+        "skipped": skipped,
+    }
+
+
+def _find_scratch_gc_script() -> Path | None:
+    here = Path(__file__).resolve()
+    candidate = here.parent.parent / "ai" / "qdrant-scratch-gc.py"
+    if candidate.is_file():
+        return candidate
+    repo_root = os.environ.get("REPO_ROOT", "").strip()
+    if repo_root:
+        env_candidate = Path(repo_root) / "scripts" / "ai" / "qdrant-scratch-gc.py"
+        if env_candidate.is_file():
+            return env_candidate
+    return None
+
+
+def delegate_prune_scratch(
+    base_url: str,
+    *,
+    retention_days: float | None = None,
+    dry_run: bool = True,
+) -> int:
+    script = _find_scratch_gc_script()
+    if script is None:
+        print(
+            "ERROR: scripts/ai/qdrant-scratch-gc.py not found; run from repo or set REPO_ROOT.",
+            file=sys.stderr,
+        )
+        return 1
+    cmd = [sys.executable, str(script)]
+    if dry_run:
+        cmd.append("--dry-run")
+    if retention_days is not None:
+        cmd.extend(["--retention-days", str(retention_days)])
+    env = dict(os.environ)
+    env["QDRANT_URL"] = _validate_http_url(base_url)
+    proc = subprocess.run(cmd, env=env, check=False)
+    return int(proc.returncode)
+
+
+def _print_audit_human(report: dict[str, Any]) -> None:
+    print(f"Qdrant URL:           {report['qdrant_url']}")
+    print(
+        f"Collections:          {report['collections_total']} total "
+        f"({report['quantized_count']} quantized, {report['unquantized_count']} unquantized)"
+    )
+    print(f"Total points:         {report['total_points']:,}")
+    print(
+        f"Vector RAM estimate:  float32={report['estimated_float32_mb']:.2f} MiB -> "
+        f"int8={report['estimated_int8_mb']:.2f} MiB "
+        f"(savings={report['estimated_savings_mb']:.2f} MiB)"
+    )
+    print(
+        f"Scratch collections:  {report['scratch_collections_count']} "
+        f"(prefix '{SCRATCH_PREFIX}'; prune via {report['scratch_gc_delegate']})"
+    )
+    print("")
+    print(f"{'COLLECTION':<46} {'POINTS':>10} {'DIMS':>6} {'QUANT':<14} {'SAVE MiB':>9}")
+    print("-" * 89)
+    for col in report["collections"]:
+        qlabel = col["quantization_type"] or "none"
+        save_mb = int(col["estimated_savings_bytes"]) / (1024 * 1024)
+        print(
+            f"{col['name']:<46} {int(col['points_count']):>10,} "
+            f"{int(col['vector_dims']):>6} {qlabel:<14} {save_mb:>9.2f}"
+        )
+
+
+def _print_apply_human(result: dict[str, Any]) -> None:
+    mode = "DRY-RUN" if result["dry_run"] else "APPLIED"
+    print(
+        f"[{mode}] Qdrant int8 scalar quantization "
+        f"(url={result['qdrant_url']}, min_points={result['min_points']})"
+    )
+    targets = result["would_apply"] if result["dry_run"] else result["applied"]
+    for item in targets:
+        verb = "would-quantize" if result["dry_run"] else "quantized"
+        print(
+            f"  + {verb:<15} {item['name']} "
+            f"(points={item['points_count']:,}, est_savings={item['estimated_savings_mb']:.2f} MiB)"
+        )
+    for item in result["skipped"]:
+        print(
+            f"  - skipped         {item['name']} "
+            f"(points={item['points_count']:,}, reason={item['reason']})"
+        )
+    print(
+        f"Summary: applied={result['applied_count']} "
+        f"would_apply={result['would_apply_count']} skipped={result['skipped_count']}"
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-qdrant-optimize",
+        description="Audit and enable Qdrant int8 scalar quantization and inspect agent-ctx-* scratch hygiene.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_audit = sub.add_parser("audit", help="Inspect Qdrant collections and estimated int8 RAM savings.")
+    p_audit.add_argument("--url", default=DEFAULT_QDRANT_URL, help=f"Qdrant base URL (default: {DEFAULT_QDRANT_URL})")
+    p_audit.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+
+    p_apply = sub.add_parser("apply", help="Enable int8 scalar quantization on unquantized collections.")
+    p_apply.add_argument("--url", default=DEFAULT_QDRANT_URL, help=f"Qdrant base URL (default: {DEFAULT_QDRANT_URL})")
+    p_apply.add_argument(
+        "--min-points",
+        type=int,
+        default=DEFAULT_MIN_POINTS,
+        help=f"Minimum points required to quantize a collection (default: {DEFAULT_MIN_POINTS})",
+    )
+    p_apply.add_argument("--dry-run", action="store_true", help="Report planned PATCH operations without mutating Qdrant")
+    p_apply.add_argument(
+        "--include-scratch",
+        action="store_true",
+        help=f"Also quantize {SCRATCH_PREFIX}* scratch collections (skipped by default)",
+    )
+    p_apply.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+
+    p_prune = sub.add_parser(
+        "prune-scratch",
+        help="Delegate orphaned agent-ctx-* scratch pruning to scripts/ai/qdrant-scratch-gc.py.",
+    )
+    p_prune.add_argument("--url", default=DEFAULT_QDRANT_URL, help=f"Qdrant base URL (default: {DEFAULT_QDRANT_URL})")
+    p_prune.add_argument("--retention-days", type=float, default=None, help="Override retention days for qdrant-scratch-gc.py")
+    p_prune.add_argument(
+        "--execute",
+        action="store_true",
+        help="Actually delete expired scratch collections (defaults to --dry-run)",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "audit":
+            report = audit_collections(args.url)
+            if args.as_json:
+                print(json.dumps(report, indent=2))
+            else:
+                _print_audit_human(report)
+            return 0
+
+        if args.command == "apply":
+            result = apply_quantization(
+                args.url,
+                min_points=args.min_points,
+                dry_run=args.dry_run,
+                include_scratch=args.include_scratch,
+            )
+            if args.as_json:
+                print(json.dumps(result, indent=2))
+            else:
+                _print_apply_human(result)
+            return 0
+
+        if args.command == "prune-scratch":
+            return delegate_prune_scratch(
+                args.url,
+                retention_days=args.retention_days,
+                dry_run=not args.execute,
+            )
+    except (RuntimeError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
