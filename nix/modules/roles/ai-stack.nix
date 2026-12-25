@@ -1414,6 +1414,7 @@ in {
           # dashboard worker instead of killing the model mid-load. NOT mlock: locking
           # 24.5GB on 27GB would guarantee a desktop OOM; OOM-protection is the safe lever.
           OOMScoreAdjust = -900;
+          ManagedOOMPreference = "omit";
           # Phase 172-B + P1: startup timeout covers full model-load time. Raised
           # 180->300 for the 24.5GB Q5_K_S — a larger GGUF, and first load may page in
           # from disk under memory pressure, exceeding the old 90s/180s (22GB) budget.
@@ -3693,6 +3694,7 @@ in {
         partOf = ["ai-stack.target"];
         after = ["network-online.target"];
         wants = ["network-online.target"];
+        serviceConfig.ManagedOOMPreference = "omit";
       };
     })
   ];

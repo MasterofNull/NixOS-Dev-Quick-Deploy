@@ -26,17 +26,18 @@ in {
     # password. Unattended privilege goes through exact store-path rules only
     # (see command-center-dashboard.nix).
 
-    boot.kernelParams = lib.mkAfter [
-      # This platform repeatedly marks TSC unstable during boot; telling the
-      # kernel up front avoids the watchdog warning and switches directly to the
-      # fallback clocksource.
-      "tsc=unstable"
-      # Genesys Logic GL9750 [17a0:9750]: its DMA/ADMA path produces tuning
-      # timeouts and card I/O errors on this host. Disable SDHCI DMA + ADMA
-      # (0x20 | 0x40) so the reader uses the slower, data-safe PIO path.
-      # Remove only after a replacement upstream fix is verified on this device.
-      "sdhci.debug_quirks=0x60"
-    ];
+    boot.kernelParams = lib.mkAfter (
+      # Opt-in HPET fallback if a BIOS S3 resume quirk causes TSC instability;
+      # defaults to false so Zen 3 constant_tsc/nonstop_tsc keeps fast vDSO TSC.
+      lib.optional cfg.hardware.forceHpetClocksource "tsc=unstable"
+      ++ [
+        # Genesys Logic GL9750 [17a0:9750]: its DMA/ADMA path produces tuning
+        # timeouts and card I/O errors on this host. Disable SDHCI DMA + ADMA
+        # (0x20 | 0x40) so the reader uses the slower, data-safe PIO path.
+        # Remove only after a replacement upstream fix is verified on this device.
+        "sdhci.debug_quirks=0x60"
+      ]
+    );
 
     environment.sessionVariables = {
       # Keep the desktop stack on the conservative display path here. Recent

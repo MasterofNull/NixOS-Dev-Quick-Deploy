@@ -2646,6 +2646,7 @@
         "scripts/testing/test-topic-drift.py",
         "scripts/testing/test-wave4c-security.py",
         "scripts/testing/test-wave4d-frontier.py",
+        "scripts/testing/test-waveB1-os-kernel-mem.py",
         "scripts/testing/test-local-model-perf-and-routing.py"
       ],
       "needs": [
@@ -2750,6 +2751,7 @@
         "scripts/testing/test-vscodium-gpu-mitigation.py",
         "scripts/testing/test-wave4c-security.py",
         "scripts/testing/test-wave4d-frontier.py",
+        "scripts/testing/test-waveB1-os-kernel-mem.py",
         "scripts/testing/test-local-model-perf-and-routing.py",
         "scripts/testing/test-workflow-automation.py",
         "scripts/testing/test-workflow-blueprints.py",

@@ -291,6 +291,13 @@
                 ++ lib.optional hasDiskoModule inputs.disko.nixosModules.disko
                 ++ lib.optional hasLanzabooteModule inputs.lanzaboote.nixosModules.lanzaboote
                 ++ lib.optional hasImpermanenceModule inputs.impermanence.nixosModules.impermanence;
+              # nix/modules/hardware/cpu/amd.nix is the SSOT for amd_pstate=<mode>
+              # (mySystem.hardware.amdPstateMode); disable upstream nixos-hardware
+              # pstate.nix so boot.kernelParams never emits duplicate/conflicting
+              # amd_pstate entries.
+              disabledModules =
+                lib.optional (hasNixosHardwareInput && moduleExists)
+                "${inputs."nixos-hardware"}/common/cpu/amd/pstate.nix";
               warnings =
                 lib.optional (moduleName != null && !hasNixosHardwareInput)
                 "nixos-hardware module '${moduleName}' requested but flake input 'nixos-hardware' is not configured."

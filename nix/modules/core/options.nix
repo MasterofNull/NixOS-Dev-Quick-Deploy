@@ -151,6 +151,27 @@
         '';
       };
 
+      amdPstateMode = lib.mkOption {
+        type = lib.types.enum ["active" "guided" "passive"];
+        default = "active";
+        description = ''
+          AMD P-state driver operating mode emitted as amd_pstate=<mode>.
+          "active" uses hardware EPP for fastest frequency scaling; "guided"
+          lets the kernel bound P-states; "passive" uses legacy cpufreq.
+        '';
+      };
+
+      forceHpetClocksource = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Pass tsc=unstable on the kernel command line to force fallback to
+          HPET. Defaults to false so Zen 3+ CPUs with constant_tsc/nonstop_tsc
+          keep fast vDSO TSC; set true as an opt-in fallback if a BIOS S3 quirk
+          recurs.
+        '';
+      };
+
       storageType = lib.mkOption {
         type = lib.types.enum ["nvme" "ssd" "hdd" "sd"];
         default = "ssd";

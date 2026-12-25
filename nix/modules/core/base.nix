@@ -248,12 +248,23 @@ in {
       http2 = lib.mkDefault false;
       download-attempts = lib.mkDefault 5;
       connect-timeout = lib.mkDefault 30;
+      # Automatic store GC guardrails during builds: trigger below 10 GiB free
+      # and reclaim until at least 30 GiB is available.
+      min-free = lib.mkDefault 10737418240;
+      max-free = lib.mkDefault 32212254720;
       substituters = lib.mkDefault cfg.deployment.nixBinaryCaches;
       # Phase 11.2.1 — audited cache keys (verified in-repo on 2026-02-26)
       # cache.nixos.org: official NixOS binary cache
       # nix-community.cachix.org: community-maintained cache (overlays/tools)
       # devenv.cachix.org: devenv cache used by developer environments
       trusted-public-keys = lib.mkDefault cfg.deployment.nixTrustedPublicKeys;
+      # nixpkgs's nix.nix sets substituters/trusted-public-keys at normal priority
+      # (shadowing mkDefault above); append nix-community via extra-* so community
+      # binary artifacts are substituted instead of rebuilt from source.
+      extra-substituters = lib.mkAfter ["https://nix-community.cachix.org"];
+      extra-trusted-public-keys = lib.mkAfter [
+        "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
+      ];
       # Phase 11.2.3 — restrict eval-time fetch URLs for AI stack hosts.
       # Keep this allowlist centralized in mySystem.deployment.nixAllowedUris.
       allowed-uris = lib.mkDefault (
