@@ -531,6 +531,100 @@
           "ref": "aq-llama-warm"
         }
       ]
+    },
+    {
+      "feature": "Live Temporal durable agent runner (aq-temporal-run / temporal_runner.py)",
+      "entrypoint": "scripts/ai/aq-temporal-run",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": "mySystem.aiStack.temporal.enable",
+      "health_signal": "scripts/ai/lib/temporal_runner.py:TemporalAgentRunner",
+      "state": "live: packaged in ouros-branding.nix and connects to ai-temporal.service (TEMPORAL_ADDRESS / nix/modules/services/temporal.nix) with explicit durable_step_journal_fallback when offline.",
+      "observed_by": "aq-temporal-run status --json; aq-temporal-run list --json; scripts/testing/test-temporal-and-trajectories.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-temporal-run"
+        },
+        {
+          "path": "nix/modules/services/temporal.nix",
+          "kind": "unit",
+          "ref": "ai-temporal"
+        },
+        {
+          "path": "scripts/testing/test-temporal-and-trajectories.py",
+          "kind": "test-only",
+          "ref": "aq-temporal-run"
+        }
+      ]
+    },
+    {
+      "feature": "Attribution-gated verified trajectory collector (aq-trajectory-collect / ai-trajectory-collect.timer)",
+      "entrypoint": "scripts/ai/aq-trajectory-collect",
+      "live_caller": "nix/modules/roles/ai-stack.nix",
+      "enable": "mySystem.roles.aiStack.enable",
+      "health_signal": "scripts/ai/lib/trajectory_collector.py:collect_verified_trajectories",
+      "state": "live: packaged in ouros-branding.nix and scheduled weekly at idle priority via ai-trajectory-collect.timer; enforces evaluate_learning_sink_gate() and 0600 secret-scrubbed ShareGPT JSONL export.",
+      "observed_by": "systemctl status ai-trajectory-collect.timer; aq-trajectory-collect --dry-run --json; scripts/testing/test-temporal-and-trajectories.py",
+      "consumers": [
+        {
+          "path": "nix/modules/roles/ai-stack.nix",
+          "kind": "timer",
+          "ref": "ai-trajectory-collect"
+        },
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-trajectory-collect"
+        },
+        {
+          "path": "scripts/testing/test-temporal-and-trajectories.py",
+          "kind": "test-only",
+          "ref": "aq-trajectory-collect"
+        }
+      ]
+    },
+    {
+      "feature": "Atomic A/B boot-verified updater (ouros-update --boot-verify + ouros-boot-verify.service)",
+      "entrypoint": "scripts/system/ouros-boot-verify",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/system/ouros-boot-verify:verify_boot",
+      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true) and wired to systemd.services.ouros-boot-verify (Type=oneshot, Restart=no, After=multi-user/dashboard/hybrid-coordinator/llama-cpp); zero-overhead noop unless ouros-update --boot-verify writes /var/lib/ouros-boot-verify/pending.json.",
+      "observed_by": "ouros-boot-verify --status --json; systemctl status ouros-boot-verify; scripts/testing/test-boot-verify-and-owner-sign.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "unit",
+          "ref": "ouros-boot-verify"
+        },
+        {
+          "path": "scripts/system/ouros-update",
+          "kind": "caller",
+          "ref": "ouros-boot-verify"
+        }
+      ]
+    },
+    {
+      "feature": "Cryptographic FIDO2 / Ed25519 owner sign-off (aq-owner-sign + dev_tracker.verify_owner_signature)",
+      "entrypoint": "scripts/security/aq-owner-sign",
+      "live_caller": "scripts/ai/aq-dev-tracker",
+      "enable": null,
+      "health_signal": "scripts/security/aq-owner-sign:verify_payload",
+      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true) using upstream OpenSSH ssh-keygen -Y sign/verify (hardware FIDO2 sk-ssh-ed25519@openssh.com and ssh-ed25519) with fail-closed dev_tracker.verify_owner_signature integration on aq-dev-tracker accept.",
+      "observed_by": "aq-owner-sign status --json; scripts/testing/test-boot-verify-and-owner-sign.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-owner-sign"
+        },
+        {
+          "path": "scripts/ai/aq-dev-tracker",
+          "kind": "caller",
+          "ref": "aq-owner-sign"
+        }
+      ]
     }
   ]
 }

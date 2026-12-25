@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
-"""aq-context-packet -- deterministic context packet (<= 2,500 est. tokens) for a local model.
+"""aq-context-packet -- deterministic context packet (v1 symbol/diff + v2 causal context).
 
-  aq-context-packet [FILE ...] [-s SYMBOL ...] [--max-tokens N] [--json]
-                    [--diff-file PATH] [--invariants-file PATH] [--enforce-quotas]
+  v1 (file/symbol mode, <= 2,500 est. tokens):
+    aq-context-packet [FILE ...] [-s SYMBOL ...] [--max-tokens N] [--json]
+                      [--diff-file PATH] [--invariants-file PATH] [--enforce-quotas]
 
-Python files are parsed with `ast`: target symbol bodies in full, signatures + line ranges for the rest.
-Other languages fall back to plain line ranges. Direct callers/callees come from aq-graph-query when a
-graph exists and answers within the timeout; otherwise the header says why it was skipped.
-Over the cap: bodies degrade to signatures + line ranges ("degraded": true); if the requested target
-itself cannot fit, exit 1 (refuse). Quota enforcement reserves output headroom and refuses
-oversized diffs and invariants. Tokens are estimated as chars/4 of the rendered text.
+  v2 (causal context packet mode, <= 2,000 est. tokens):
+    aq-context-packet --task "<task>" [--files a.py,b.py] [--max-tokens 2000] [--json|--markdown]
 """
 try:  # aq-usage-hook
     import importlib.util as _aqu, os as _aqo
@@ -244,21 +241,80 @@ def render_symbols(pk):
     return "".join(line + "\n" for line in out)
 
 
+def _parse_files_arg(raw_list, positional_files):
+    out = []
+    for item in raw_list or []:
+        for part in str(item).split(","):
+            part = part.strip()
+            if part:
+                out.append(part)
+    for f in positional_files or []:
+        f = str(f).strip()
+        if f:
+            out.append(f)
+    return out
+
+
+def _run_causal_mode(a) -> int:
+    lib_dir = HERE / "lib"
+    if str(lib_dir) not in sys.path:
+        sys.path.insert(0, str(lib_dir))
+    try:
+        import causal_context  # type: ignore
+    except Exception as ex:
+        print(f"aq-context-packet: causal_context unavailable: {ex}", file=sys.stderr)
+        return 1
+
+    max_tokens = a.max_tokens if a.max_tokens is not None else causal_context.DEFAULT_MAX_TOKENS
+    if max_tokens <= 0:
+        print("aq-context-packet: --max-tokens must be positive", file=sys.stderr)
+        return 2
+    cap = min(max_tokens, causal_context.DEFAULT_MAX_TOKENS)
+    file_list = _parse_files_arg(a.opt_files, a.files)
+    try:
+        packet = causal_context.build_causal_context_packet(
+            a.task,
+            file_list,
+            max_tokens=cap,
+            repo_root=ROOT,
+        )
+    except ValueError as ex:
+        print(f"aq-context-packet: invalid input: {ex}", file=sys.stderr)
+        return 2
+    except Exception as ex:
+        print(f"aq-context-packet: error: {ex}", file=sys.stderr)
+        return 1
+
+    if a.json:
+        print(json.dumps(packet, indent=2, sort_keys=True))
+    else:
+        sys.stdout.write(packet["markdown"])
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("files", nargs="*")
+    ap.add_argument("--task", default=None, help="v2 causal context packet mode: task description")
+    ap.add_argument("--files", dest="opt_files", action="append", default=[],
+                    help="comma-separated repo-relative files for --task mode (repeatable)")
     ap.add_argument("-s", "--symbol", action="append", default=[], help="target symbol (repeatable)")
-    ap.add_argument("--max-tokens", type=int, default=MAX_TOKENS)
-    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--max-tokens", type=int, default=None)
+    fmt_group = ap.add_mutually_exclusive_group()
+    fmt_group.add_argument("--json", action="store_true", help="emit JSON packet")
+    fmt_group.add_argument("--markdown", action="store_true", help="emit Markdown packet (default)")
     ap.add_argument("--diff-file", type=Path, help="file containing the unified diff")
     ap.add_argument("--invariants-file", type=Path, help="file containing review invariants")
     ap.add_argument("--enforce-quotas", action="store_true", help="enforce per-section token budgets")
     a = ap.parse_args(argv)
+    if a.task is not None:
+        return _run_causal_mode(a)
     if not (a.files or a.diff_file or a.invariants_file):
-        ap.error("provide at least one source file, --diff-file or --invariants-file")
-    if a.max_tokens <= 0:
+        ap.error("provide --task or at least one source file, --diff-file or --invariants-file")
+    max_tokens = a.max_tokens if a.max_tokens is not None else MAX_TOKENS
+    if max_tokens <= 0:
         ap.error("--max-tokens must be positive")
-    cap = a.max_tokens if a.enforce_quotas else min(a.max_tokens, MAX_TOKENS)
+    cap = max_tokens if a.enforce_quotas else min(max_tokens, MAX_TOKENS)
     try:
         attachments = {name: path.read_text(encoding="utf-8")
                        for name, path in (("diff", a.diff_file), ("invariants", a.invariants_file))

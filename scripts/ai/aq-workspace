@@ -85,6 +85,7 @@ Usage:
   aq-workspace tools              List declared tools & readiness via aq-capabilities
   aq-workspace plan               Show live program progress rollup via aq-pm-tracker
   aq-workspace tracker [sub]      Beads/OpenSpec dev tracker (status|ready|sync|claim|accept|archive)
+  aq-workspace context [args]     Unified causal context packet (--task "..." --files ... --json|--markdown)
   aq-workspace factory [args]     Run SOTA 20-Layer Factory QA suite (aq-factory-qa)
   aq-workspace run [track]        Trigger durable factory run (software | game | security) via Temporal+NATS
   aq-workspace gamedev [args]     Verify Game-Dev Cell (Godot 4 headless, glslc SPIR-V, Vulkan ICD)
@@ -197,6 +198,9 @@ case "${1:-}" in
     ;;
   tracker)
     exec "${SCRIPT_DIR}/aq-dev-tracker" "${2:-status}" "${@:3}"
+    ;;
+  context|causal-context)
+    exec python3 "${SCRIPT_DIR}/aq-context-packet" "${@:2}"
     ;;
   factory)
     exec "${SCRIPT_DIR}/aq-factory-qa" --repo-root "${REPO_ROOT}" "${@:2}"

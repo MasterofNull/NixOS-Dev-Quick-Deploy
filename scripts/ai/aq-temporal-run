@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""aq-temporal-run — Live Temporal durable agent workflow CLI.
+
+Subcommands:
+  status     Inspect Temporal server reachability, SDK/CLI backend, and step journals
+  submit     Start a durable agent workflow on Temporal (or explicit journal fallback)
+  list       List active/recent workflows from Temporal (or explicit journal fallback)
+  describe   Describe a workflow execution by ID
+  reconcile  Reconcile interrupted local step journals and report Temporal workflow count
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+for _candidate in (
+    _HERE / "lib",
+    Path(os.environ.get("REPO_ROOT", "")).joinpath("scripts", "ai", "lib") if os.environ.get("REPO_ROOT") else None,
+):
+    if _candidate is not None and _candidate.is_dir() and str(_candidate) not in sys.path:
+        sys.path.insert(0, str(_candidate))
+
+import temporal_runner
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-temporal-run",
+        description="Live Temporal durable agent workflow runner with honest step-journal fallback.",
+    )
+    parser.add_argument("--address", default=None, help="Override Temporal gRPC address (default: TEMPORAL_ADDRESS or Nix SSOT).")
+    parser.add_argument("--namespace", default=None, help="Override Temporal namespace (default: TEMPORAL_NAMESPACE or 'default').")
+    parser.add_argument("--task-queue", default=None, help="Override Temporal task queue (default: 'ouros-agent-tasks').")
+    parser.add_argument("--journal-dir", default=None, help="Override local durable step journal directory.")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_status = sub.add_parser("status", help="Show Temporal backend & durability status.")
+    p_status.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_submit = sub.add_parser("submit", help="Submit a durable agent workflow.")
+    p_submit.add_argument("--task", required=True, help="Task prompt/description for the durable workflow.")
+    p_submit.add_argument("--lane", required=True, help="Target execution lane (claude|gemini|codex|qwen|local).")
+    p_submit.add_argument("--workflow-id", default=None, help="Explicit workflow ID (auto-generated if omitted).")
+    p_submit.add_argument("--fail-closed", action="store_true", help="Fail instead of falling back when Temporal is unreachable.")
+    p_submit.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_list = sub.add_parser("list", help="List Temporal or fallback-journaled workflows.")
+    p_list.add_argument("--limit", type=int, default=50, help="Maximum workflows to return.")
+    p_list.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_desc = sub.add_parser("describe", help="Describe a workflow by ID.")
+    p_desc.add_argument("workflow_id", help="Workflow ID to describe.")
+    p_desc.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_rec = sub.add_parser("reconcile", help="Reconcile interrupted local step journals and inspect Temporal.")
+    p_rec.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    return parser
+
+
+def _print_result(data: dict, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(data, indent=2, sort_keys=True, default=str))
+        return
+    backend = data.get("backend", "unknown")
+    print(f"backend: {backend}")
+    for key in ("temporal_address", "namespace", "workflow_id", "run_id", "status", "count", "fallback_reason"):
+        if key in data and data[key] not in (None, ""):
+            print(f"{key}: {data[key]}")
+    if "workflows" in data:
+        for wf in data["workflows"]:
+            wid = wf.get("workflow_id", "?")
+            st = wf.get("status") or f"completed={wf.get('completed_steps', 0)}"
+            print(f"  - {wid} ({st})")
+    if "journal_reconcile" in data:
+        jr = data["journal_reconcile"]
+        print(f"reconciled_count: {jr.get('reconciled_count', 0)}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    runner = temporal_runner.TemporalAgentRunner(
+        address=args.address,
+        namespace=args.namespace,
+        task_queue=args.task_queue,
+        journal_dir=args.journal_dir,
+    )
+
+    try:
+        if args.command == "status":
+            res = runner.status()
+            _print_result(res, args.as_json)
+            return 0
+        if args.command == "submit":
+            res = runner.submit(
+                task=args.task,
+                lane=args.lane,
+                workflow_id=args.workflow_id,
+                fail_closed=args.fail_closed,
+            )
+            _print_result(res, args.as_json)
+            return 0
+        if args.command == "list":
+            res = runner.list_workflows(limit=args.limit)
+            _print_result(res, args.as_json)
+            return 0
+        if args.command == "describe":
+            res = runner.describe(args.workflow_id)
+            _print_result(res, args.as_json)
+            return 0 if res.get("ok") else 1
+        if args.command == "reconcile":
+            res = runner.reconcile()
+            _print_result(res, args.as_json)
+            return 0
+    except temporal_runner.TemporalUnavailableError as exc:
+        err_payload = {"ok": False, "error": str(exc), "backend": "unavailable"}
+        if getattr(args, "as_json", False):
+            print(json.dumps(err_payload, indent=2, sort_keys=True))
+        else:
+            print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
