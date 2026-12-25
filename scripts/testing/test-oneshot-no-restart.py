@@ -88,6 +88,8 @@ def test_oneshot_services():
         ('nix/modules/services/mcp-servers.nix', 'ai-sync-knowledge-sources'),
         ('nix/modules/services/mcp-servers.nix', 'ai-mcp-integrity-check'),
         ('nix/modules/services/mcp-servers.nix', 'ai-mcp-process-watch'),
+        ('nix/modules/roles/ai-stack.nix', 'ai-boot-reconcile'),
+        ('nix/modules/roles/ai-stack.nix', 'ai-journal-retention'),
     ]
 
     passed = 0

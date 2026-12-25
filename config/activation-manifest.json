@@ -625,6 +625,32 @@
           "ref": "aq-owner-sign"
         }
       ]
+    },
+    {
+      "feature": "Agent step-journal boot reconciliation & weekly zstd retention (aq-boot-reconcile / ai-boot-reconcile / ai-journal-retention.timer)",
+      "entrypoint": "scripts/ai/aq-boot-reconcile",
+      "live_caller": "nix/modules/roles/ai-stack.nix",
+      "enable": "mySystem.roles.aiStack.enable",
+      "health_signal": "nix/modules/roles/ai-stack.nix:ai-boot-reconcile",
+      "state": "on: boot-time Type=oneshot Restart=no ai-boot-reconcile (After=local-fs.target) reconciles phantom running journals and checks non-tmpfs coordinator state; weekly idle-priority ai-journal-retention.timer archives aged completed journals with verified zstd",
+      "observed_by": "systemctl status ai-boot-reconcile ai-journal-retention.timer; aq-boot-reconcile --reconcile --coordinator-state-check --json; scripts/testing/test-agent-work-durability.py",
+      "consumers": [
+        {
+          "path": "nix/modules/roles/ai-stack.nix",
+          "kind": "unit",
+          "ref": "ai-boot-reconcile"
+        },
+        {
+          "path": "nix/modules/roles/ai-stack.nix",
+          "kind": "timer",
+          "ref": "ai-journal-retention"
+        },
+        {
+          "path": "scripts/testing/test-agent-work-durability.py",
+          "kind": "test-only",
+          "ref": "aq-boot-reconcile"
+        }
+      ]
     }
   ]
 }

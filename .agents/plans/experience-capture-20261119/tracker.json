@@ -121,8 +121,8 @@
       ],
       "detection": {
         "wired_caller": {
-          "file": "ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py",
-          "pattern": "def emit_experience_yield_span"
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/extensions/interaction_tracker.py",
+          "pattern": "yield_span = emit_experience_yield_span\\("
         },
         "tests": [
           "scripts/testing/test-learning-attribution-and-experience.py"
@@ -141,8 +141,8 @@
       ],
       "detection": {
         "wired_caller": {
-          "file": "ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py",
-          "pattern": "author_run_ids"
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/extensions/interaction_tracker.py",
+          "pattern": "_emit_learning_and_experience_telemetry\\(interaction_id"
         },
         "tests": [
           "scripts/testing/test-learning-attribution-and-experience.py"
@@ -162,8 +162,8 @@
       ],
       "detection": {
         "wired_caller": {
-          "file": "ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py",
-          "pattern": "def compute_experience_yield_card"
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/extensions/interaction_tracker.py",
+          "pattern": "emit_experience_yield_span\\("
         },
         "tests": [
           "scripts/testing/test-learning-attribution-and-experience.py"
