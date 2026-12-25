@@ -21,6 +21,8 @@ import os
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,9 +36,233 @@ except ImportError:
     def load_origins() -> dict[str, bool]:  # type: ignore[misc]
         return {"osv": False, "nixos-security": False, "internal-scan": False}
 
+from advisory_records import (  # type: ignore[import-not-found]
+    AdvisoryPromotionLedger,
+    build_memory_broker_fact,
+    validate_promotion_candidate,
+)
+
 
 CYCLONEDX_SPEC_VERSION = "1.5"
 VEX_STATES = frozenset({"in_triage", "exploitable", "resolved", "not_affected", "false_positive"})
+DEFAULT_PROMOTION_LEDGER = REPO / ".agent" / "state" / "advisory-promotions.json"
+
+
+def _default_memory_facts_url() -> str:
+    base = (os.environ.get("HYBRID_URL") or "").strip().rstrip("/")  # contract: D18
+    if base:
+        return base if base.endswith("/api/memory/facts") else f"{base}/api/memory/facts"
+    port = (os.environ.get("HYBRID_PORT") or "8003").strip() or "8003"
+    return f"http://127.0.0.1:{port}/api/memory/facts"
+
+
+def emit_memory_broker_facts(
+    facts: list[dict[str, Any]],
+    *,
+    memory_url: str | None = None,
+    timeout_s: float = 5.0,
+    batch_size: int = 8,
+) -> dict[str, Any]:
+    """Emit all structured advisory lesson facts to MemoryBroker in batches with graceful offline reporting."""
+    url = memory_url or _default_memory_facts_url()
+    if not facts:
+        return {"delivered": True, "offline": False, "url": url, "count": 0, "batches": 0}
+    step = max(1, int(batch_size))
+    delivered_count = 0
+    batches = 0
+    responses: list[Any] = []
+    last_status = 0
+    for idx in range(0, len(facts), step):
+        chunk = facts[idx : idx + step]
+        batches += 1
+        payload = json.dumps({"facts": chunk}).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                try:
+                    body: Any = json.loads(raw) if raw.strip() else {}
+                except ValueError:
+                    body = {"raw": raw}
+                last_status = int(resp.status)
+                responses.append(body)
+                if not (200 <= last_status < 300):
+                    return {
+                        "delivered": False,
+                        "offline": False,
+                        "url": url,
+                        "status": last_status,
+                        "count": delivered_count,
+                        "total": len(facts),
+                        "batches": batches,
+                        "responses": responses,
+                    }
+                delivered_count += len(chunk)
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            return {
+                "delivered": False,
+                "offline": True,
+                "url": url,
+                "count": delivered_count,
+                "total": len(facts),
+                "batches": batches,
+                "error": str(exc),
+            }
+    return {
+        "delivered": delivered_count == len(facts),
+        "offline": False,
+        "url": url,
+        "status": last_status,
+        "count": delivered_count,
+        "total": len(facts),
+        "batches": batches,
+        "response": responses[-1] if len(responses) == 1 else responses,
+    }
+
+
+def _cmd_promote(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="aq-advisory-sync promote")
+    ap.add_argument("--lesson", type=Path, required=True, help="Path to lesson metadata JSON")
+    ap.add_argument("--receipt", type=Path, required=True, help="Path to independent review receipt JSON")
+    ap.add_argument("--lesson-file", type=Path, help="Optional on-disk lesson file to hash-verify against receipt")
+    ap.add_argument("--ledger", type=Path, default=DEFAULT_PROMOTION_LEDGER, help="Promotion ledger JSON path")
+    ap.add_argument("--memory-url", default=None, help="MemoryBroker /api/memory/facts URL")
+    ap.add_argument("--dry-run", action="store_true", help="Validate without emitting to MemoryBroker")
+    ap.add_argument("--json", action="store_true", help="Emit JSON result")
+    args = ap.parse_args(argv)
+
+    try:
+        lesson_obj = json.loads(args.lesson.read_text(encoding="utf-8"))
+        receipt_obj = json.loads(args.receipt.read_text(encoding="utf-8"))
+        if args.dry_run:
+            record = validate_promotion_candidate(lesson_obj, receipt_obj, lesson_path=args.lesson_file)
+            changed = False
+        else:
+            ledger = AdvisoryPromotionLedger(args.ledger)
+            record, changed = ledger.promote(lesson_obj, receipt_obj, lesson_path=args.lesson_file)
+    except (OSError, ValueError) as exc:
+        err = {"ok": False, "action": "promote", "error": str(exc)}
+        if args.json:
+            print(json.dumps(err))
+        else:
+            print(f"aq-advisory-sync promote: REJECTED — {exc}", file=sys.stderr)
+        return 1
+
+    fact = build_memory_broker_fact(record, revoked=False)
+    if args.dry_run:
+        broker_result: dict[str, Any] = {"delivered": False, "dry_run": True, "offline": False, "fact": fact}
+    else:
+        broker_result = emit_memory_broker_facts([fact], memory_url=args.memory_url)
+
+    out = {
+        "ok": True,
+        "action": "promote",
+        "changed": changed,
+        "record": record,
+        "memory_broker": broker_result,
+    }
+    if args.json:
+        print(json.dumps(out))
+    else:
+        status = "delivered" if broker_result.get("delivered") else ("dry-run" if args.dry_run else "offline")
+        print(f"aq-advisory-sync promote: {record['lesson_id']} promoted (changed={changed}, broker={status})")
+    return 0
+
+
+def _cmd_reconcile(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="aq-advisory-sync reconcile")
+    ap.add_argument("--ledger", type=Path, default=DEFAULT_PROMOTION_LEDGER, help="Promotion ledger JSON path")
+    ap.add_argument("--repo-root", type=Path, default=None, help="Optional repo root for on-disk digest verification")
+    ap.add_argument("--memory-url", default=None, help="MemoryBroker /api/memory/facts URL")
+    ap.add_argument("--dry-run", action="store_true", help="Do not emit facts to MemoryBroker")
+    ap.add_argument("--json", action="store_true", help="Emit JSON result")
+    args = ap.parse_args(argv)
+
+    try:
+        ledger = AdvisoryPromotionLedger(args.ledger)
+        report = ledger.reconcile(repo_root=args.repo_root)
+        entries = ledger.load()
+    except (OSError, ValueError) as exc:
+        err = {"ok": False, "action": "reconcile", "error": str(exc)}
+        if args.json:
+            print(json.dumps(err))
+        else:
+            print(f"aq-advisory-sync reconcile: FAILED — {exc}", file=sys.stderr)
+        return 1
+
+    facts: list[dict[str, Any]] = []
+    for lid in report["promoted"]:  # type: ignore[union-attr]
+        facts.append(build_memory_broker_fact(entries[str(lid)], revoked=False))
+    for lid in report["revoked"]:  # type: ignore[union-attr]
+        facts.append(build_memory_broker_fact(entries[str(lid)], revoked=True))
+
+    if args.dry_run or not report["ok"]:
+        broker_result: dict[str, Any] = {"delivered": False, "dry_run": args.dry_run, "offline": False, "count": len(facts)}
+    else:
+        broker_result = emit_memory_broker_facts(facts, memory_url=args.memory_url)
+
+    out = {
+        "ok": bool(report["ok"]),
+        "action": "reconcile",
+        "promoted": report["promoted"],
+        "revoked": report["revoked"],
+        "drifted": report["drifted"],
+        "memory_broker": broker_result,
+    }
+    if args.json:
+        print(json.dumps(out))
+    else:
+        print(
+            f"aq-advisory-sync reconcile: ok={out['ok']} "
+            f"promoted={len(out['promoted'])} revoked={len(out['revoked'])} drifted={len(out['drifted'])}"
+        )
+    return 0 if out["ok"] else 1
+
+
+def _cmd_revoke(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="aq-advisory-sync revoke")
+    ap.add_argument("--lesson-id", required=True, help="Advisory lesson ID to revoke")
+    ap.add_argument("--reason", required=True, help="Revocation rationale")
+    ap.add_argument("--actor", default="operator", help="Actor recording the revocation")
+    ap.add_argument("--ledger", type=Path, default=DEFAULT_PROMOTION_LEDGER, help="Promotion ledger JSON path")
+    ap.add_argument("--memory-url", default=None, help="MemoryBroker /api/memory/facts URL")
+    ap.add_argument("--dry-run", action="store_true", help="Record revocation without emitting to MemoryBroker")
+    ap.add_argument("--json", action="store_true", help="Emit JSON result")
+    args = ap.parse_args(argv)
+
+    try:
+        ledger = AdvisoryPromotionLedger(args.ledger)
+        record = ledger.revoke(args.lesson_id, reason=args.reason, actor=args.actor)
+    except (OSError, ValueError) as exc:
+        err = {"ok": False, "action": "revoke", "error": str(exc)}
+        if args.json:
+            print(json.dumps(err))
+        else:
+            print(f"aq-advisory-sync revoke: REJECTED — {exc}", file=sys.stderr)
+        return 1
+
+    fact = build_memory_broker_fact(record, revoked=True)
+    if args.dry_run:
+        broker_result: dict[str, Any] = {"delivered": False, "dry_run": True, "offline": False, "fact": fact}
+    else:
+        broker_result = emit_memory_broker_facts([fact], memory_url=args.memory_url)
+
+    out = {
+        "ok": True,
+        "action": "revoke",
+        "record": record,
+        "memory_broker": broker_result,
+    }
+    if args.json:
+        print(json.dumps(out))
+    else:
+        print(f"aq-advisory-sync revoke: {record['lesson_id']} revoked (reason={record['revoke_reason']})")
+    return 0
 
 
 def _sha256_json(obj: Any) -> str:
@@ -372,6 +598,15 @@ def render_summary_md(doc: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] in {"promote", "reconcile", "revoke"}:
+        subcmd, rest = raw_argv[0], raw_argv[1:]
+        if subcmd == "promote":
+            return _cmd_promote(rest)
+        if subcmd == "reconcile":
+            return _cmd_reconcile(rest)
+        return _cmd_revoke(rest)
+
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--osv-json", type=Path, help="Path to upstream `osv-scanner --format=json` output")
     ap.add_argument("--vulnix-json", type=Path, help="Path to upstream `vulnix --json` output")

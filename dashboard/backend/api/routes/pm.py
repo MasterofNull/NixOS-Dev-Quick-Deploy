@@ -70,8 +70,33 @@ _PROGRESS_CACHE: dict[str, Any] = {
     "subprocess_fn": None,
 }
 _DEV_TRACKER_STATE: dict[str, Any] = {"mod": None}
+_OWNER_BRIEF_STATE: dict[str, Any] = {"mod": None}
 
 router = APIRouter(tags=["pm"])
+
+
+def _load_owner_brief() -> Any:
+    if _OWNER_BRIEF_STATE["mod"] is not None:
+        return _OWNER_BRIEF_STATE["mod"]
+    # Prefer deployed store bundle (parents[4]) before mutable REPO_ROOT checkout
+    # so newly switched dashboard generations work even before main fast-forwards.
+    code_lib_dir = Path(__file__).resolve().parents[4] / "scripts" / "ai" / "lib"
+    lib_dir = next(
+        (d for d in (code_lib_dir, _DEV_TRACKER_LIB_DIR) if (d / "owner_brief.py").is_file()),
+        None,
+    )
+    if lib_dir is None:
+        return None
+    lib_str = str(lib_dir)
+    if lib_str not in sys.path:
+        sys.path.insert(0, lib_str)
+    try:
+        import owner_brief  # type: ignore[import-not-found]
+    except Exception as exc:
+        logger.warning("failed to import owner_brief: %s", exc)
+        return None
+    _OWNER_BRIEF_STATE["mod"] = owner_brief
+    return owner_brief
 
 
 def _invalidate_progress_cache() -> None:
@@ -324,3 +349,21 @@ async def post_pm_claim(payload: dict[str, Any], request: Request) -> dict[str, 
         "ok": True,
         "claim": claim,
     }
+
+
+@router.get("/pm/owner-brief")
+async def get_pm_owner_brief() -> dict[str, Any]:
+    """Fast, strictly read-only summary of all items awaiting owner authorization."""
+    mod = _load_owner_brief()
+    if mod is None:
+        raise HTTPException(status_code=503, detail="owner-brief library unavailable")
+    cached_progress = _PROGRESS_CACHE["data"] if isinstance(_PROGRESS_CACHE["data"], dict) else None
+    try:
+        return await asyncio.to_thread(
+            mod.build_owner_brief,
+            repo_root=_REPO_ROOT,
+            projected_progress=cached_progress,
+        )
+    except Exception as exc:
+        logger.error("failed to build owner brief: %s", exc)
+        raise HTTPException(status_code=500, detail="failed to build owner brief") from None

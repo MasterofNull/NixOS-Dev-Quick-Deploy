@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -46,7 +47,10 @@ SPOOLS = [
 ]
 OUT_SPOOL = Path(os.getenv("AQ_TRAINING_SAMPLES", str(REPO / ".agents" / "telemetry" / "training-samples.jsonl")))
 SWITCHBOARD = os.getenv("SWITCHBOARD_URL", "http://127.0.0.1:8085")
+LLAMA_URL = os.getenv("LLAMA_URL") or os.getenv("LLAMA_CPP_BASE_URL") or "http://127.0.0.1:8080"
 CODEX_BIN = os.getenv("CODEX_BIN", str(Path.home() / ".npm-global" / "bin" / "codex"))
+CLAUDE_BIN = os.getenv("CLAUDE_BIN", shutil.which("claude") or "claude")
+GEMINI_BIN = os.getenv("GEMINI_BIN", shutil.which("gemini") or "gemini")
 
 
 def _sig(rec: dict) -> str:
@@ -178,10 +182,83 @@ def _extract_correction(raw: str, record: dict) -> str:
     return raw
 
 
+def _ask_claude(prompt: str, timeout: float) -> str:
+    """Ask Claude CLI (own OAuth login) in read-only print mode."""
+    bin_path = shutil.which(CLAUDE_BIN) or (CLAUDE_BIN if Path(CLAUDE_BIN).exists() else "")
+    if not bin_path:
+        print(f"  teacher error: claude not found ({CLAUDE_BIN})", file=sys.stderr)
+        return ""
+    try:
+        proc = subprocess.run(
+            [bin_path, "-p", prompt, "--output-format", "text"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
+        )
+        out = (proc.stdout or "").strip()
+        if not out and proc.returncode != 0:
+            print(f"  teacher error: claude exit={proc.returncode}: {proc.stderr[-200:]}", file=sys.stderr)
+        return out
+    except subprocess.TimeoutExpired:
+        print(f"  teacher error: claude timed out after {timeout}s", file=sys.stderr)
+        return ""
+    except Exception as e:  # noqa: BLE001
+        print(f"  teacher error: {e}", file=sys.stderr)
+        return ""
+
+
+def _ask_gemini(prompt: str, timeout: float) -> str:
+    """Ask Gemini CLI (own OAuth login) in non-interactive prompt mode."""
+    bin_path = shutil.which(GEMINI_BIN) or (GEMINI_BIN if Path(GEMINI_BIN).exists() else "")
+    if not bin_path:
+        print(f"  teacher error: gemini not found ({GEMINI_BIN})", file=sys.stderr)
+        return ""
+    try:
+        proc = subprocess.run(
+            [bin_path, "-p", prompt],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
+        )
+        out = (proc.stdout or "").strip()
+        if not out and proc.returncode != 0:
+            print(f"  teacher error: gemini exit={proc.returncode}: {proc.stderr[-200:]}", file=sys.stderr)
+        return out
+    except subprocess.TimeoutExpired:
+        print(f"  teacher error: gemini timed out after {timeout}s", file=sys.stderr)
+        return ""
+    except Exception as e:  # noqa: BLE001
+        print(f"  teacher error: {e}", file=sys.stderr)
+        return ""
+
+
+def _ask_local(prompt: str, timeout: float) -> str:
+    """Fallback teacher: local llama.cpp server (always-available floor per Rule 18)."""
+    body = json.dumps({
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": 512,
+        "temperature": 0.0,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }).encode()
+    req = urllib.request.Request(
+        f"{LLAMA_URL.rstrip('/')}/v1/chat/completions", data=body,
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode())
+        return data.get("choices", [{}])[0].get("message", {}).get("content", "") or ""
+    except Exception as e:  # noqa: BLE001
+        print(f"  teacher error: local {e}", file=sys.stderr)
+        return ""
+
+
 def _ask_teacher(prompt: str, teacher: str, profile: str, timeout: float, record: dict) -> str:
     """Dispatch to the chosen teacher lane, then extract a clean correction candidate."""
     if teacher == "codex":
         raw = _ask_codex(prompt, timeout)
+    elif teacher == "claude":
+        raw = _ask_claude(prompt, timeout)
+    elif teacher == "gemini":
+        raw = _ask_gemini(prompt, timeout)
+    elif teacher == "local":
+        raw = _ask_local(prompt, timeout)
     else:
         raw = _ask_switchboard(prompt, profile, timeout)
     return _extract_correction(raw, record)
@@ -190,9 +267,9 @@ def _ask_teacher(prompt: str, teacher: str, profile: str, timeout: float, record
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--max", type=int, default=20, help="max pending failures to correct")
-    ap.add_argument("--teacher", choices=("codex", "switchboard"),
+    ap.add_argument("--teacher", choices=("codex", "claude", "gemini", "local", "switchboard"),
                     default=os.getenv("AQ_TEACHER", "codex"),
-                    help="teacher lane: codex (own login, free, default) | switchboard (needs credits)")
+                    help="teacher lane: codex (default) | claude | gemini | local | switchboard")
     ap.add_argument("--profile", default=os.getenv("AQ_TEACHER_PROFILE", "remote-coding"),
                     help="switchboard X-AI-Profile (only used with --teacher switchboard)")
     ap.add_argument("--timeout", type=float, default=120.0)
@@ -208,13 +285,17 @@ def main() -> int:
         return 0
 
     corrected = 0
-    for rec in pending[: args.max]:
+    empty_teacher_replies = 0
+    batch = pending[: args.max]
+    for rec in batch:
         prompt = fc.build_correction_prompt(rec)
         if args.dry_run:
             print(f"\n--- pending [{rec.get('failure_class')}] sig={_sig(rec)} ---")
             print(prompt[:400] + ("…" if len(prompt) > 400 else ""))
             continue
         teacher_out = _ask_teacher(prompt, args.teacher, args.profile, args.timeout, rec)
+        if not teacher_out:
+            empty_teacher_replies += 1
         new_rec = fc.corrected_record(rec, teacher_out)
         if new_rec is None:
             print(f"  [{rec.get('failure_class')}] sig={_sig(rec)}: teacher output rejected (invalid)")
@@ -227,6 +308,8 @@ def main() -> int:
 
     if not args.dry_run:
         print(f"[aq-correct-failures] wrote {corrected} correction(s); run training-ingest to fold into dataset")
+        if batch and corrected == 0 and empty_teacher_replies == len(batch):
+            return 2
     return 0
 
 

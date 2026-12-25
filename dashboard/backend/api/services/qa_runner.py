@@ -17,6 +17,7 @@ _RUNNING_TASKS: Dict[str, "asyncio.Task[Dict[str, Any]]"] = {}
 _TASKS_LOCK = asyncio.Lock()
 
 _SYSTEM_BIN = "/run/current-system/sw/bin"
+_PYTHON_BIN_DIR = str(Path(sys.executable).resolve().parent)
 _DASHBOARD_QA_TMPDIR = "qa-runner-tmp"
 _DASHBOARD_QA_PYCACHE = "qa-runner-pycache"
 _DASHBOARD_QA_CARGO_TARGET = "qa-runner-cargo-target"
@@ -180,7 +181,7 @@ async def _execute_phase(phase: str, *, timeout_s: float, cwd: Optional[Path]) -
         path.mkdir(parents=True, exist_ok=True)
 
     env = dict(os.environ)
-    env["PATH"] = f"{Path(sys.executable).resolve().parent}:{_SYSTEM_BIN}:" + env.get("PATH", "")
+    env["PATH"] = f"{_PYTHON_BIN_DIR}:{_SYSTEM_BIN}:" + env.get("PATH", "")
     env.setdefault("PYTHONUNBUFFERED", "1")
     env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     env["PYTHONPYCACHEPREFIX"] = str(pycache_dir)

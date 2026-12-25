@@ -64,15 +64,70 @@ _ROUND_STAGES = {
 }
 
 
-def _decision_governance_summary() -> Dict[str, str]:
-    """Project bounded, fixed-cardinality decision health from existing round artifacts."""
-    result = {
-        "decision_stage": "UNKNOWN",
-        "evidence_condition": "UNKNOWN",
-        "block_reason": "NO_DECISION_EVIDENCE",
-    }
+def _relative_source_file(path: Path) -> str:
+    try:
+        return path.relative_to(_REPO_ROOT).as_posix()
+    except ValueError:
+        return path.name
+
+
+def _scan_legacy_rounds() -> tuple[int, list[dict[str, str]]]:
+    """Count all non-CLOSED schema 1.0 round.json files and return up to 10 entries."""
     if not _ROUND_ROOT.is_dir():
-        return result
+        return 0, []
+    round_paths = list(_ROUND_ROOT.glob("*/round.json"))
+    try:
+        round_paths.sort(key=lambda p: p.stat().st_mtime_ns, reverse=True)
+    except OSError:
+        round_paths.sort()
+    count = 0
+    legacy_rounds: list[dict[str, str]] = []
+    for path in round_paths[:256]:
+        try:
+            if path.stat().st_size > 1_048_576:
+                continue
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        state = str(payload.get("state", "")).upper() or "UNKNOWN"
+        schema_ver = str(payload.get("schema_version", "") or "1.0")
+        if state == "CLOSED" or schema_ver.startswith("2."):
+            continue
+        count += 1
+        if len(legacy_rounds) < 10:
+            legacy_rounds.append({
+                "round_id": path.parent.name,
+                "state": state,
+                "schema_version": schema_ver,
+            })
+    return count, legacy_rounds
+
+
+def _decision_governance_summary() -> dict[str, Any]:
+    """Project bounded, fixed-cardinality decision health from existing round artifacts."""
+    legacy_count, legacy_rounds = _scan_legacy_rounds()
+
+    def _with_meta(
+        decision_stage: str,
+        evidence_condition: str,
+        block_reason: str,
+        trigger: Path | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "decision_stage": decision_stage,
+            "evidence_condition": evidence_condition,
+            "block_reason": block_reason,
+            "source_round": trigger.parent.name if trigger is not None else "",
+            "source_file": _relative_source_file(trigger) if trigger is not None else "",
+            "legacy_round_count": legacy_count,
+            "legacy_rounds": legacy_rounds,
+            "owner_brief_url": "/api/pm/owner-brief",
+        }
+
+    if not _ROUND_ROOT.is_dir():
+        return _with_meta("UNKNOWN", "UNKNOWN", "NO_DECISION_EVIDENCE")
 
     candidates: list[Path] = []
     for pattern in ("*/authorization*.json", "*/decision*.json", "*/assignment*.json", "*/round.json"):
@@ -80,38 +135,39 @@ def _decision_governance_summary() -> Dict[str, str]:
     try:
         candidates = sorted(candidates, key=lambda path: path.stat().st_mtime_ns, reverse=True)[:128]
     except OSError:
-        return {"decision_stage": "CORRUPT", "evidence_condition": "INVALID", "block_reason": "EVIDENCE_IO_ERROR"}
+        return _with_meta("CORRUPT", "INVALID", "EVIDENCE_IO_ERROR")
 
     for path in candidates:
         try:
             if path.stat().st_size > 1_048_576:
-                return {"decision_stage": "CORRUPT", "evidence_condition": "INVALID", "block_reason": "EVIDENCE_TOO_LARGE"}
+                return _with_meta("CORRUPT", "INVALID", "EVIDENCE_TOO_LARGE", path)
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError):
-            return {"decision_stage": "CORRUPT", "evidence_condition": "INVALID", "block_reason": "CORRUPT_EVIDENCE"}
+            return _with_meta("CORRUPT", "INVALID", "CORRUPT_EVIDENCE", path)
         if not isinstance(payload, dict):
             continue
         state = str(payload.get("state", "")).upper()
         if state in _DECISION_STAGES:
             evidence = "VALID" if str(payload.get("schema_version", "")).startswith("2.") else "LEGACY_UNTRUSTED"
             if evidence != "VALID":
-                return {"decision_stage": state, "evidence_condition": evidence, "block_reason": "LEGACY_EVIDENCE"}
+                return _with_meta(state, evidence, "LEGACY_EVIDENCE", path)
             if state in {"AUTHORIZED", "CONSUMED", "ASSIGNED", "IMPLEMENTING", "VALIDATING", "CLOSED"}:
-                return {"decision_stage": state, "evidence_condition": evidence, "block_reason": "NONE"}
+                return _with_meta(state, evidence, "NONE", path)
             reason = {
                 "EXPIRED": "AUTHORIZATION_EXPIRED",
                 "REVOKED": "AUTHORIZATION_REVOKED",
                 "SUSPENDED": "AUTHORIZATION_SUSPENDED",
                 "CORRUPT": "CORRUPT_EVIDENCE",
             }.get(state, "OWNER_AUTHORIZATION_REQUIRED")
-            return {"decision_stage": state, "evidence_condition": evidence, "block_reason": reason}
+            return _with_meta(state, evidence, reason, path)
         if state in _ROUND_STAGES:
-            return {
-                "decision_stage": state,
-                "evidence_condition": "LEGACY_UNTRUSTED",
-                "block_reason": "ROUND_ABORTED" if state == "ABORTED" else "OWNER_AUTHORIZATION_REQUIRED",
-            }
-    return result
+            return _with_meta(
+                state,
+                "LEGACY_UNTRUSTED",
+                "ROUND_ABORTED" if state == "ABORTED" else "OWNER_AUTHORIZATION_REQUIRED",
+                path,
+            )
+    return _with_meta("UNKNOWN", "UNKNOWN", "NO_DECISION_EVIDENCE")
 
 
 # Pydantic models for API

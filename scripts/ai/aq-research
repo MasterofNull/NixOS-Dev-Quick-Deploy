@@ -102,10 +102,11 @@ def _resolve_coordinator_url(repo_root: Path) -> str:
 
 
 def _load_api_key() -> str:
-    key = os.getenv("HYBRID_API_KEY", "").strip()
-    if key:
-        return key
-    key_file = os.getenv("HYBRID_API_KEY_FILE", "/run/secrets/hybrid_coordinator_api_key")
+    for env_name in ("HYBRID_API_KEY", "HYBRID_COORDINATOR_API_KEY"):
+        key = os.getenv(env_name, "").strip()
+        if key:
+            return key
+    key_file = (os.getenv("HYBRID_API_KEY_FILE") or "").strip() or "/run/secrets/hybrid_coordinator_api_key"
     try:
         return Path(key_file).read_text(encoding="utf-8").strip()
     except OSError:
@@ -999,26 +1000,31 @@ def run_research(args: argparse.Namespace) -> dict[str, Any]:
     facts_ok, facts_raw = (False, {"error": "coordinator URL unresolved"})
 
     if coord_url:
-        rag_ok, rag_raw = _http_json(
-            f"{coord_url}/query",
-            method="POST",
-            payload={
-                "query": topic,
-                "mode": "retrieval",
-                "prefer_local": True,
-                "limit": 5,
-                "generate_response": False,
-            },
-            api_key=api_key,
-            timeout=3.0,
-        )
         encoded_q = urllib.parse.quote(topic)
-        facts_ok, facts_raw = _http_json(
-            f"{coord_url}/api/memory/facts?query={encoded_q}&limit=6",
-            method="GET",
-            api_key=api_key,
-            timeout=3.0,
-        )
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_rag = pool.submit(
+                _http_json,
+                f"{coord_url}/query",
+                method="POST",
+                payload={
+                    "query": topic,
+                    "mode": "retrieval",
+                    "prefer_local": True,
+                    "limit": 5,
+                    "generate_response": False,
+                },
+                api_key=api_key,
+                timeout=10.0,
+            )
+            f_facts = pool.submit(
+                _http_json,
+                f"{coord_url}/api/memory/facts?query={encoded_q}&limit=6",
+                method="GET",
+                api_key=api_key,
+                timeout=6.0,
+            )
+            rag_ok, rag_raw = f_rag.result()
+            facts_ok, facts_raw = f_facts.result()
 
     rag_hits = _extract_rag_hits(rag_raw) if rag_ok else []
     mem_facts = facts_raw.get("facts", []) if (facts_ok and isinstance(facts_raw, dict)) else []

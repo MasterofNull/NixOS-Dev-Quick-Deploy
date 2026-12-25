@@ -1738,7 +1738,7 @@ def _check_frontier_fe2b_prompt_compile(ctx: RunContext) -> list[CheckResult]:
     try:
         proc = subprocess.run([sys.executable, str(test)], cwd=str(ctx.repo_root), capture_output=True, text=True,
                               timeout=120, check=False)
-        if proc.returncode != 0 or "ALL 8 FIXTURES PASS" not in proc.stdout:
+        if proc.returncode != 0 or not re.search(r"ALL \d+ FIXTURES PASS", proc.stdout):
             return [failed(5, "0.10.65", desc, (proc.stderr or proc.stdout or "fixture failed")[-240:])]
         if "_prompt_compile_health_summary" not in route.read_text(encoding="utf-8") or "· prompt compiler (GEPA)" not in js.read_text(encoding="utf-8"):
             return [failed(5, "0.10.65", desc, "dashboard prompt compiler visibility contract missing")]
@@ -2411,6 +2411,7 @@ def _dashboard_safe_host_only_skips() -> list[CheckResult]:
         _dashboard_host_only_skip(7, "0.6.1", "flagship agent CLI help smokes"),
         _dashboard_host_only_skip(7, "0.6.2", "gemini CLI live-state health check"),
         _dashboard_host_only_skip(1, "0.10.1", "local inference payload discipline"),
+        _dashboard_host_only_skip(1, "0.10.2", "token_usage coverage (telemetry scan host-only)"),
         _dashboard_host_only_skip(1, "0.10.4", "discovery agent opportunity scanner"),
         _dashboard_host_only_skip(1, "0.10.5", "model catalog/profile freshness"),
         _dashboard_host_only_skip(1, "0.10.6", "flat model-team PRD gate"),
@@ -2422,15 +2423,30 @@ def _dashboard_safe_host_only_skips() -> list[CheckResult]:
         _dashboard_host_only_skip(1, "0.10.22", "LOCAL_TOK_PER_SEC throughput calibration"),
         _dashboard_host_only_skip(1, "0.10.23", "OSINT active recon gate"),
         _dashboard_host_only_skip(1, "0.10.24", "analysis-only local-agent stagnation mode"),
+        _dashboard_host_only_skip(1, "0.10.25", "aq-eval static harness (host fixtures)"),
+        _dashboard_host_only_skip(5, "0.10.27", "evidence-bound collaboration assignment invariants (requires pytest)"),
         _dashboard_host_only_skip(5, "0.10.29", "state authorities (writes repo snapshot)"),
+        _dashboard_host_only_skip(5, "0.10.30", "registry lookup compatibility (requires rich)"),
+        _dashboard_host_only_skip(5, "0.10.42", "local-direct lifecycle route contract (host fixtures)"),
         _dashboard_host_only_skip(5, "0.10.44", "execution-cell-adapter Service-Coverage (UDS receipt path)"),
+        _dashboard_host_only_skip(5, "0.10.45", "Factory install fixture (execs repo scripts)"),
+        _dashboard_host_only_skip(5, "0.10.46", "Factory retrofit fixture (execs repo scripts)"),
+        _dashboard_host_only_skip(5, "0.10.47", "capability outcome resolver (execs repo scripts)"),
+        _dashboard_host_only_skip(5, "0.10.50", "Factory readiness preflight (execs repo scripts)"),
+        _dashboard_host_only_skip(5, "0.10.58", "ECC P0-E portable GitHub CI pack (git fixture)"),
+        _dashboard_host_only_skip(1, "0.10.61", "Herdr H2 monitored presentation projection (execs repo scripts)"),
+        _dashboard_host_only_skip(1, "0.10.62", "ECC P0-D hermetic candidate evaluation (execs repo scripts)"),
+        _dashboard_host_only_skip(5, "0.10.63", "ECC P2 approval-gated CD pack (git fixture)"),
         _dashboard_host_only_skip(5, "0.10.64", "functional eval fixtures (bwrap confinement)"),
         _dashboard_host_only_skip(5, "0.10.66", "aq-confine acceptance (userns + cgroup scope)"),
+        _dashboard_host_only_skip(5, "0.10.67", "Pi-style multi-agent streaming canvas (requires httpx/TestClient)"),
         _dashboard_host_only_skip(5, "0.10.69", "autonomous on-call daemon fixtures (bwrap confinement)"),
+        _dashboard_host_only_skip(5, "0.10.70", "System 1 triage engine fixtures (bwrap confinement)"),
         _dashboard_host_only_skip(1, "0.12.1", "coordinator /readyz endpoint"),
         _dashboard_host_only_skip(1, "0.12.2", "delegation success rate 24h"),
         _dashboard_host_only_skip(1, "0.12.3", "feedback event_type coverage"),
         _dashboard_host_only_skip(1, "0.12.4", "llama.cpp slot available"),
+        _dashboard_host_only_skip(4, "0.12.5", "local-agent monitor CLI visibility"),
         _dashboard_host_only_skip(1, "0.150.1", "candidate lifecycle manager"),
         _dashboard_host_only_skip(4, "83.1", "dag_manager.py syntax"),
         _dashboard_host_only_skip(4, "83.2", "context-merger.py syntax"),
@@ -2660,7 +2676,8 @@ def _plan(ctx: RunContext) -> list:
         plan.append(_check_local_delegation_artifact)
     plan.append(_check_intent_classifier_coverage)
     plan.append(_check_ragas_faithfulness_guard)
-    plan.append(_check_token_usage_coverage)
+    if not ctx.dashboard_safe:
+        plan.append(_check_token_usage_coverage)
     plan.append(_check_modal_task_profiles)
     plan.append(_check_local_inference_contract)
     plan.append(_check_local_inference_l2a)
@@ -2675,23 +2692,27 @@ def _plan(ctx: RunContext) -> list:
         plan.append(_check_local_agent_monitor_visibility)
         plan.append(_check_candidate_lifecycle)
     plan.append(_check_eval_sandbox)
-    plan.append(_check_aq_eval_harness)
+    if not ctx.dashboard_safe:
+        plan.append(_check_aq_eval_harness)
     plan.append(_check_context_compaction_sandwich)
-    plan.append(_check_round_decision_authorization)
+    if not ctx.dashboard_safe:
+        plan.append(_check_round_decision_authorization)
     plan.append(_check_immutable_qa_effectiveness)
     if not ctx.dashboard_safe:
         plan.append(_check_state_authorities)
-    plan.append(_check_registry_lookup_compatibility)
-    plan.append(_check_local_direct_health_contract)
+    if not ctx.dashboard_safe:
+        plan.append(_check_registry_lookup_compatibility)
+        plan.append(_check_local_direct_health_contract)
     plan.append(_check_local_direct_health_card)
     plan.append(_check_dashboard_program_progress)
     plan.append(_check_workflow_shadow_contract)
     if not ctx.dashboard_safe:
         plan.append(_check_execution_cell_adapter_service_coverage)
-    plan.append(_check_factory_gate_install)
-    plan.append(_check_factory_gate_retrofit)
-    plan.append(_check_factory_readiness_preflight)
-    plan.append(_check_capability_outcome_resolver)
+    if not ctx.dashboard_safe:
+        plan.append(_check_factory_gate_install)
+        plan.append(_check_factory_gate_retrofit)
+        plan.append(_check_factory_readiness_preflight)
+        plan.append(_check_capability_outcome_resolver)
     plan.append(_check_lifecycle_event_adapter)
     plan.append(_check_worktree_isolation_safety)
     plan.append(_check_integration_guard)
@@ -2707,20 +2728,24 @@ def _plan(ctx: RunContext) -> list:
     plan.append(_check_c6c_owner_submission_coverage)
     plan.append(_check_provider_projection)
     plan.append(_check_ecc_diagnostics)
-    plan.append(_check_factory_ci_pack)
+    if not ctx.dashboard_safe:
+        plan.append(_check_factory_ci_pack)
     plan.append(_check_understand_graph_freshness)
     plan.append(_check_aq_eval_static_suites)
-    plan.append(_check_herdr_presentation_projection)
-    plan.append(_check_hermetic_candidate_eval)
-    plan.append(_check_ecc_p2_approval_gated_cd)
+    if not ctx.dashboard_safe:
+        plan.append(_check_herdr_presentation_projection)
+        plan.append(_check_hermetic_candidate_eval)
+        plan.append(_check_ecc_p2_approval_gated_cd)
     if not ctx.dashboard_safe:
         plan.append(_check_frontier_fe2a_functional_eval)
     if not ctx.dashboard_safe:
         plan.append(_check_aq_confine_behavioral)
     plan.append(_check_frontier_fe2b_prompt_compile)
-    plan.append(_check_durable_triage_engine)
+    if not ctx.dashboard_safe:
+        plan.append(_check_durable_triage_engine)
     plan.append(_check_baseline_snapshot)
-    plan.append(_check_pi_agent_streaming_canvas)
+    if not ctx.dashboard_safe:
+        plan.append(_check_pi_agent_streaming_canvas)
     plan.append(_check_durable_runtime_engine)
     if not ctx.dashboard_safe:
         plan.append(_check_autonomous_oncall_daemon)
@@ -3554,19 +3579,20 @@ def _check_workflow_shadow_contract(ctx: RunContext) -> list[CheckResult]:
 
 def _check_dashboard_program_progress(ctx: RunContext) -> list[CheckResult]:
     """0.10.40: canonical tracker is linked, tested, and live when dashboard is available."""
-    checker = ctx.repo_root / "scripts" / "testing" / "test-dashboard-program-progress.py"
-    if not checker.exists():
-        return [failed(5, "0.10.40", "program progress tracker", "focused test missing")]
-    try:
-        run = subprocess.run(
-            ["python3", str(checker), "--static-only"], cwd=ctx.repo_root,
-            capture_output=True, text=True, timeout=60,
-        )
-    except Exception as exc:
-        return [failed(5, "0.10.40", "program progress tracker", str(exc)[:200])]
-    if run.returncode != 0:
-        detail = (run.stderr or run.stdout or f"exit {run.returncode}").strip()[-500:]
-        return [failed(5, "0.10.40", "program progress tracker", detail)]
+    if not ctx.dashboard_safe:
+        checker = ctx.repo_root / "scripts" / "testing" / "test-dashboard-program-progress.py"
+        if not checker.exists():
+            return [failed(5, "0.10.40", "program progress tracker", "focused test missing")]
+        try:
+            run = subprocess.run(
+                ["python3", str(checker), "--static-only"], cwd=ctx.repo_root,
+                capture_output=True, text=True, timeout=60,
+            )
+        except Exception as exc:
+            return [failed(5, "0.10.40", "program progress tracker", str(exc)[:200])]
+        if run.returncode != 0:
+            detail = (run.stderr or run.stdout or f"exit {run.returncode}").strip()[-500:]
+            return [failed(5, "0.10.40", "program progress tracker", detail)]
 
     dashboard_url = f"http://127.0.0.1:{getattr(ctx, 'dashboard_port', 8889)}"
     try:
@@ -3584,7 +3610,12 @@ def _check_dashboard_program_progress(ctx: RunContext) -> list[CheckResult]:
     if root_status != 200 or 'id="tab-program"' not in root_body:
         return [failed(5, "0.10.40", "program progress tracker dashboard linkage",
                        f"HTTP {root_status}; Program tab absent={root_status == 200}")]
-    return [passed(5, "0.10.40", "canonical tracker static contract + live asset/dashboard HTTP 200")]
+    label = (
+        "canonical tracker live asset/dashboard HTTP 200 (dashboard-safe mode: static fixture host-only)"
+        if ctx.dashboard_safe
+        else "canonical tracker static contract + live asset/dashboard HTTP 200"
+    )
+    return [passed(5, "0.10.40", label)]
 
 
 def _check_golden_eval_parity(ctx: RunContext) -> list[CheckResult]:

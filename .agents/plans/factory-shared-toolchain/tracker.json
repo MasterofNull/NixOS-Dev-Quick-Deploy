@@ -105,8 +105,14 @@
         "command": "scripts/ai/aq-capabilities",
         "commit_match": [
           "aq-capabilities",
-          "ST-3 capability manifest"
+          "ST-3 capability manifest",
+          "(?m)^[0-9a-f]+ feat\\(dashboard\\): capability readiness, workflow routes, ACP execute, workspace layout$",
+          "(?m)^[0-9a-f]+ fix\\(factory\\): declare shared-engine capability manifest"
         ],
+        "wired_caller": {
+          "file": "scripts/ai/lib/factory_gate_install.py",
+          "pattern": "capability-manifest\\.json"
+        },
         "tests": [
           "scripts/testing/test-factory-gate-capability-manifest.py",
           "scripts/testing/test-aq-capabilities.py"
@@ -133,8 +139,13 @@
         "command": "scripts/ai/aq-capabilities",
         "commit_match": [
           "ST-4",
-          "toolchain contribution"
+          "toolchain contribution",
+          "(?m)^[0-9a-f]+ feat\\(dashboard\\): capability readiness, workflow routes, ACP execute, workspace layout$"
         ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-workspace",
+          "pattern": "aq-capabilities"
+        },
         "tests": [
           "scripts/testing/test-aq-capabilities.py"
         ]

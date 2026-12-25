@@ -672,6 +672,32 @@
           "ref": "cachyosPerf"
         }
       ]
+    },
+    {
+      "feature": "Unified Owner Authorization Brief (GET /api/pm/owner-brief + aq-owner-brief + Governance card)",
+      "entrypoint": "scripts/ai/aq-owner-brief",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/ai/lib/owner_brief.py:build_owner_brief",
+      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true), exposed via GET /api/pm/owner-brief, and rendered in the Dashboard Collaboration & Decision Governance card.",
+      "observed_by": "aq-owner-brief --json; scripts/testing/test-owner-brief.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-owner-brief"
+        },
+        {
+          "path": "dashboard/backend/api/routes/pm.py",
+          "kind": "caller",
+          "ref": "build_owner_brief"
+        },
+        {
+          "path": "assets/dashboard.js",
+          "kind": "caller",
+          "ref": "/pm/owner-brief"
+        }
+      ]
     }
   ]
 }

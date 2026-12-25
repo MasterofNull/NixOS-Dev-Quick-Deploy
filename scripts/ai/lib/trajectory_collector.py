@@ -483,6 +483,7 @@ def collect_verified_trajectories(
             assistant_parts.append(f"Changed files:\n{stat}")
 
         row = {
+            "verified": True,
             "messages": [
                 {"role": "system", "content": _SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
@@ -544,6 +545,7 @@ def collect_verified_trajectories(
                 prompt_text = str(rec.get("prompt") or f"Execute verified task for run {run_id}.")
                 response_text = str(rec.get("response") or rec.get("summary") or f"Completed verified run {run_id}.")
                 row = {
+                    "verified": True,
                     "messages": [
                         {"role": "system", "content": _SYSTEM_PROMPT},
                         {"role": "user", "content": prompt_text},

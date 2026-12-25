@@ -35,7 +35,8 @@
       "deps": [],
       "detection": {
         "commit_match": [
-          "G0-MERGE-FRESHNESS "
+          "G0-MERGE-FRESHNESS ",
+          "(?m)\\(#1024\\)$"
         ],
         "wired_caller": {
           "file": "scripts/ai/aq-land",
@@ -105,7 +106,8 @@
       ],
       "detection": {
         "commit_match": [
-          "G3-LAND-MODES "
+          "G3-LAND-MODES ",
+          "(?m)\\(#1024\\)$"
         ],
         "wired_caller": {
           "file": "scripts/ai/aq-land",
@@ -127,7 +129,8 @@
       "deps": [],
       "detection": {
         "commit_match": [
-          "G4-LOCAL-CI-PARITY "
+          "G4-LOCAL-CI-PARITY ",
+          "(?m)\\(#1024\\)$"
         ],
         "wired_caller": {
           "file": "scripts/ai/aq-greenlight",

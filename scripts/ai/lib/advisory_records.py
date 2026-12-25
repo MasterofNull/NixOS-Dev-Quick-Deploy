@@ -14,11 +14,15 @@ I4. Audit rows (event 'merge') are never evidence and never count as a hypothesi
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 import re
+import tempfile
+import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from psycopg import connect as pg_connect
@@ -34,6 +38,9 @@ JsonObject = dict[str, object]
 KINDS = frozenset({"upstream-fact", "local-observation", "agent-hypothesis"})
 STATES = frozenset({"reported", "unresolved", "disputed", "mitigated", "false-positive", "fixed"})
 CLOSED = frozenset({"mitigated", "false-positive", "fixed"})
+PROMOTION_STATES = frozenset({"draft", "promoted", "revoked"})
+ALLOWED_RECEIPT_VERDICTS = frozenset({"APPROVED", "PASS", "PASS_WITH_FOLLOWUPS"})
+RAG_LESSON_NAMESPACE = uuid.UUID("6f18d328-71a5-4d8e-99b8-8a77f2449cd2")
 
 
 def connect() -> Connection[TupleRow]:
@@ -464,3 +471,292 @@ class AdvisoryStore:
                 """
             ).fetchall()
         return {"schema_version": 1, "records": [cast("JsonObject", row[0]) for row in rows]}
+
+
+def lesson_rag_point_id(lesson_id: str, collection: str) -> str:
+    """Deterministic UUIDv5 point ID for advisory lessons in RAG collections (PRD-rev3)."""
+    lid = _text(lesson_id, "lesson_id").strip()
+    col = _text(collection, "collection").strip()
+    name = json.dumps([lid, col], ensure_ascii=False, separators=(",", ":"))
+    return str(uuid.uuid5(RAG_LESSON_NAMESPACE, name))
+
+
+def compute_lesson_digest(lesson_path: Path) -> str:
+    """Return lowercase SHA-256 hex digest of a merged advisory lesson file."""
+    if not lesson_path.is_file():
+        raise ValueError(f"Lesson file does not exist: {lesson_path}")
+    return hashlib.sha256(lesson_path.read_bytes()).hexdigest()
+
+
+def _sha256_hex(value: object, label: str) -> str:
+    digest = _text(value, label).strip().removeprefix("sha256:")
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError(f"{label} must be a lowercase 64-char SHA-256 hex digest")
+    return digest
+
+
+def validate_promotion_candidate(
+    lesson: JsonObject,
+    receipt: JsonObject,
+    *,
+    lesson_path: Path | None = None,
+) -> JsonObject:
+    """Fail-closed validation of an advisory lesson and its independent review receipt."""
+    lesson_obj = _mapping(lesson, "lesson")
+    receipt_obj = _mapping(receipt, "receipt")
+
+    lesson_id = _text(lesson_obj.get("lesson_id"), "lesson.lesson_id").strip()
+    aq_id = _text(lesson_obj.get("aq_id"), "lesson.aq_id").strip()
+    summary = _text(lesson_obj.get("summary"), "lesson.summary").strip()
+    repo_path = _text(lesson_obj.get("repo_path"), "lesson.repo_path").strip()
+
+    raw_state = _text(lesson_obj.get("state"), "lesson.state").strip().lower()
+    if raw_state == "draft":
+        raise ValueError(f"Refusing to promote draft advisory lesson {lesson_id}")
+    if raw_state not in {"approved", "ready"}:
+        raise ValueError(f"Lesson {lesson_id} state must be 'approved' or 'ready', got {raw_state!r}")
+
+    receipt_id = _text(receipt_obj.get("receipt_id"), "receipt.receipt_id").strip()
+    reviewer = _text(receipt_obj.get("reviewer"), "receipt.reviewer").strip()
+    merge_commit = _text(receipt_obj.get("merge_commit"), "receipt.merge_commit").strip()
+    verdict = _text(receipt_obj.get("verdict"), "receipt.verdict").strip().upper()
+
+    if bool(receipt_obj.get("revoked", False)):
+        raise ValueError(f"Refusing promotion with revoked receipt {receipt_id}")
+    if verdict not in ALLOWED_RECEIPT_VERDICTS:
+        raise ValueError(f"Receipt {receipt_id} verdict {verdict!r} is not eligible for promotion")
+    if receipt_obj.get("guard_passed") is not True:
+        raise ValueError(f"Receipt {receipt_id} requires guard_passed=true")
+    if not re.fullmatch(r"[0-9a-f]{7,40}", merge_commit.lower()):
+        raise ValueError(f"Receipt {receipt_id} merge_commit {merge_commit!r} is not a valid git commit SHA")
+
+    author_raw = receipt_obj.get("author") or lesson_obj.get("author")
+    if not isinstance(author_raw, str) or not author_raw.strip():
+        raise ValueError(f"Lesson {lesson_id} requires non-empty author for independent review verification")
+    author = author_raw.strip()
+    if author.lower() == reviewer.lower():
+        raise ValueError(f"Self-review forbidden: reviewer {reviewer!r} matches author {author!r}")
+
+    receipt_digest = _sha256_hex(receipt_obj.get("lesson_digest"), "receipt.lesson_digest")
+
+    has_verified_digest = False
+    if "digest" in lesson_obj and lesson_obj.get("digest") is not None:
+        lesson_digest = _sha256_hex(lesson_obj.get("digest"), "lesson.digest")
+        if lesson_digest != receipt_digest:
+            raise ValueError(
+                f"Lesson digest mismatch for {lesson_id}: lesson={lesson_digest[:12]} != receipt={receipt_digest[:12]}"
+            )
+        has_verified_digest = True
+
+    if lesson_path is not None:
+        actual_digest = compute_lesson_digest(lesson_path)
+        if actual_digest != receipt_digest:
+            raise ValueError(
+                f"On-disk lesson digest mismatch for {lesson_id}: file={actual_digest[:12]} != receipt={receipt_digest[:12]}"
+            )
+        has_verified_digest = True
+
+    if not has_verified_digest:
+        raise ValueError(f"Lesson {lesson_id} requires either a verified lesson_path or matching lesson.digest")
+
+    collection = str(lesson_obj.get("collection") or "error-solutions").strip() or "error-solutions"
+    now_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    return {
+        "lesson_id": lesson_id,
+        "aq_id": aq_id,
+        "state": "promoted",
+        "digest": receipt_digest,
+        "repo_path": repo_path,
+        "summary": summary[:320],
+        "collection": collection,
+        "receipt_id": receipt_id,
+        "merge_commit": merge_commit,
+        "reviewer": reviewer,
+        "verdict": verdict,
+        "promoted_at": now_iso,
+        "fact_key": f"advisory-lesson:{lesson_id}",
+        "rag_point_id": lesson_rag_point_id(lesson_id, collection),
+    }
+
+
+def build_memory_broker_fact(record: JsonObject, *, revoked: bool = False) -> JsonObject:
+    """Build a bounded (<=500 char) MemoryBroker /api/memory/facts entry for a promoted/revoked lesson."""
+    lesson_id = _text(record.get("lesson_id"), "record.lesson_id")
+    aq_id = _text(record.get("aq_id"), "record.aq_id")
+    digest = _sha256_hex(record.get("digest"), "record.digest")
+    repo_path = _text(record.get("repo_path"), "record.repo_path")
+    receipt_id = _text(record.get("receipt_id"), "record.receipt_id")
+    now_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+    if revoked:
+        reason = str(record.get("revoke_reason") or "revoked").strip()
+        fact_text = (
+            f"[REVOKED] Advisory lesson {lesson_id} ({aq_id}) revoked: {reason}. "
+            f"path={repo_path} digest={digest[:16]} receipt={receipt_id}"
+        )[:500]
+        return {
+            "fact": fact_text,
+            "scope": "security-advisory",
+            "confidence": 0.1,
+            "source": "aq-advisory-sync",
+            "fact_key": f"advisory-lesson:{lesson_id}",
+            "valid_from": str(record.get("promoted_at") or now_iso),
+            "valid_until": str(record.get("revoked_at") or now_iso),
+        }
+
+    summary = str(record.get("summary") or "").strip()
+    fact_text = (
+        f"Advisory lesson {lesson_id} ({aq_id}): {summary} "
+        f"[path={repo_path} digest={digest[:16]} receipt={receipt_id}]"
+    )[:500]
+    return {
+        "fact": fact_text,
+        "scope": "security-advisory",
+        "confidence": 0.95,
+        "source": "aq-advisory-sync",
+        "fact_key": f"advisory-lesson:{lesson_id}",
+        "valid_from": str(record.get("promoted_at") or now_iso),
+    }
+
+
+class AdvisoryPromotionLedger:
+    """Atomic file-backed ledger for promoted and revoked security advisory lessons."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def load(self) -> dict[str, JsonObject]:
+        if not self.path.exists():
+            return {}
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"Corrupt advisory promotion ledger {self.path}: {exc}") from exc
+        if not isinstance(raw, dict):
+            raise ValueError(f"Advisory promotion ledger {self.path} must be a JSON object")
+        entries_raw = raw.get("entries", {})
+        if not isinstance(entries_raw, dict):
+            raise ValueError(f"Advisory promotion ledger {self.path} 'entries' must be an object")
+        entries: dict[str, JsonObject] = {}
+        for key, value in cast("dict[object, object]", entries_raw).items():
+            if not isinstance(key, str) or not isinstance(value, dict):
+                raise ValueError(f"Invalid ledger entry for key {key!r}")
+            entries[key] = cast("JsonObject", value)
+        return entries
+
+    def save(self, entries: dict[str, JsonObject]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema_version": 1,
+            "updated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            "entries": entries,
+        }
+        fd, tmp_name = tempfile.mkstemp(prefix=".advisory-ledger-", suffix=".tmp", dir=str(self.path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, indent=2, sort_keys=True)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, self.path)
+        except Exception:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+            raise
+
+    def _lock_path(self) -> Path:
+        return self.path.with_suffix(f"{self.path.suffix}.lock")
+
+    def promote(
+        self,
+        lesson: JsonObject,
+        receipt: JsonObject,
+        *,
+        lesson_path: Path | None = None,
+    ) -> tuple[JsonObject, bool]:
+        verified = validate_promotion_candidate(lesson, receipt, lesson_path=lesson_path)
+        lesson_id = cast("str", verified["lesson_id"])
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self._lock_path(), "a+", encoding="utf-8") as lock_fh:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                entries = self.load()
+                existing = entries.get(lesson_id)
+                if existing is not None:
+                    if (
+                        existing.get("state") == "promoted"
+                        and existing.get("digest") == verified["digest"]
+                        and existing.get("receipt_id") == verified["receipt_id"]
+                    ):
+                        return existing, False
+                    if existing.get("state") == "revoked" and existing.get("receipt_id") == verified["receipt_id"]:
+                        raise ValueError(
+                            f"Lesson {lesson_id} was revoked under receipt {verified['receipt_id']}; a new review receipt is required"
+                        )
+                entries[lesson_id] = verified
+                self.save(entries)
+                return verified, True
+            finally:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+    def revoke(self, lesson_id: str, *, reason: str, actor: str) -> JsonObject:
+        lid = _text(lesson_id, "lesson_id").strip()
+        why = _text(reason, "reason").strip()
+        who = _text(actor, "actor").strip()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self._lock_path(), "a+", encoding="utf-8") as lock_fh:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                entries = self.load()
+                existing = entries.get(lid)
+                if existing is None:
+                    raise ValueError(f"Cannot revoke unknown advisory lesson {lid}")
+                updated = dict(existing)
+                updated["state"] = "revoked"
+                updated["revoked_at"] = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+                updated["revoke_reason"] = why
+                updated["revoked_by"] = who
+                entries[lid] = updated
+                self.save(entries)
+                return updated
+            finally:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+    def reconcile(self, *, repo_root: Path | None = None) -> dict[str, object]:
+        entries = self.load()
+        promoted: list[str] = []
+        revoked: list[str] = []
+        drifted: list[dict[str, str]] = []
+        for lid, rec in sorted(entries.items()):
+            state = str(rec.get("state") or "")
+            if state == "revoked":
+                revoked.append(lid)
+                continue
+            if state != "promoted":
+                drifted.append({"lesson_id": lid, "reason": f"unexpected state {state!r}"})
+                continue
+            digest = str(rec.get("digest") or "")
+            receipt_id = str(rec.get("receipt_id") or "")
+            repo_path = str(rec.get("repo_path") or "")
+            if not re.fullmatch(r"[0-9a-f]{64}", digest) or not receipt_id or not repo_path:
+                drifted.append({"lesson_id": lid, "reason": "missing provenance digest, receipt_id, or repo_path"})
+                continue
+            if repo_root is not None:
+                disk_path = repo_root / repo_path
+                if not disk_path.is_file():
+                    drifted.append({"lesson_id": lid, "reason": f"lesson file missing: {repo_path}"})
+                    continue
+                actual = compute_lesson_digest(disk_path)
+                if actual != digest:
+                    drifted.append({
+                        "lesson_id": lid,
+                        "reason": f"digest drift: disk={actual[:12]} != ledger={digest[:12]}",
+                    })
+                    continue
+            promoted.append(lid)
+        return {
+            "ok": len(drifted) == 0,
+            "promoted": promoted,
+            "revoked": revoked,
+            "drifted": drifted,
+        }

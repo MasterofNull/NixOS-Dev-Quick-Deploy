@@ -2147,6 +2147,7 @@ in {
             Environment = [
               "TELEMETRY_DIR=/var/lib/ai-stack/hybrid/telemetry"
               "FINE_TUNING_DATASET=/var/lib/ai-stack/hybrid/fine-tuning/dataset.jsonl"
+              "AI_TRAJECTORY_DIR=/var/lib/ai-stack/trajectories"
               # REPO_ROOT needed so _REPO_ROOT resolves to live checkout (not read-only Nix store)
               "REPO_ROOT=${mcp.repoPath}"
               # ATTENTION_QUEUE_DIR: attention_queue.py resolves from __file__ (Nix store)
@@ -2170,11 +2171,11 @@ in {
       };
 
       systemd.timers.ai-training-ingest = {
-        description = "Daily AI training data ingest timer";
+        description = "Every-6h AI training data ingest timer";
         wantedBy = ["timers.target"];
         partOf = ["ai-stack.target"];
         timerConfig = {
-          OnCalendar = "*-*-* 03:00:00";
+          OnCalendar = "*-*-* 00/6:06:40";
           Persistent = true;
           RandomizedDelaySec = "10min";
         };

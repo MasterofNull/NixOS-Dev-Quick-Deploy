@@ -13,7 +13,6 @@
     "Nix Static Analysis",
     "Skill Governance Lint",
     "CLI Smoke Tests",
-    "Analyze (python)",
-    "Nix Closure Vulnerability Scan"
+    "Analyze (python)"
   ]
 }

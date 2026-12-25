@@ -1367,6 +1367,8 @@
       "id": "tests-dashboard",
       "cmd": "scripts/testing/run-test-group.py tests-dashboard",
       "paths": [
+        "dashboard.html",
+        "assets/dashboard.js",
         "scripts/testing/run-test-group.py",
         "scripts/testing/test-dashboard-agent-replay.py",
         "scripts/testing/test-dashboard-ai-metrics-switchboard-local-runtime.py",
@@ -1383,10 +1385,12 @@
         "scripts/testing/test-dashboard-layered-health-precedence.py",
         "scripts/testing/test-dashboard-loop-status-fallback.py",
         "scripts/testing/test-dashboard-no-false-values.py",
+        "scripts/testing/test-dashboard-onclick-exports.py",
         "scripts/testing/test-dashboard-orchestration-events.py",
         "scripts/testing/test-dashboard-qa-runner-runtime-env.py",
         "scripts/testing/test-dashboard-qa-singleflight.py",
         "scripts/testing/test-dashboard-runtime-controls.py",
+        "scripts/testing/test-dashboard-safe-osi-layered.py",
         "scripts/testing/test-dashboard-search-filter-logic.py",
         "scripts/testing/test-dashboard-security-scan-automation.py",
         "scripts/testing/test-dashboard-sota-cards.py",
@@ -1414,10 +1418,12 @@
         "scripts/testing/test-dashboard-layered-health-precedence.py",
         "scripts/testing/test-dashboard-loop-status-fallback.py",
         "scripts/testing/test-dashboard-no-false-values.py",
+        "scripts/testing/test-dashboard-onclick-exports.py",
         "scripts/testing/test-dashboard-orchestration-events.py",
         "scripts/testing/test-dashboard-qa-runner-runtime-env.py",
         "scripts/testing/test-dashboard-qa-singleflight.py",
         "scripts/testing/test-dashboard-runtime-controls.py",
+        "scripts/testing/test-dashboard-safe-osi-layered.py",
         "scripts/testing/test-dashboard-search-filter-logic.py",
         "scripts/testing/test-dashboard-security-scan-automation.py",
         "scripts/testing/test-dashboard-sota-cards.py",
@@ -1578,7 +1584,8 @@
         "scripts/testing/test-local-slot-busy-fast-fail.py",
         "scripts/testing/test-local-surface-scan.py",
         "scripts/testing/test-local-system-prompt-env-sanitization.py",
-        "scripts/testing/test-local-training-loop-timeout-task-id.py"
+        "scripts/testing/test-local-training-loop-timeout-task-id.py",
+        "scripts/testing/test-training-pipeline-health.py"
       ],
       "needs": [
         "python3",
@@ -1608,7 +1615,8 @@
         "scripts/testing/test-local-slot-busy-fast-fail.py",
         "scripts/testing/test-local-surface-scan.py",
         "scripts/testing/test-local-system-prompt-env-sanitization.py",
-        "scripts/testing/test-local-training-loop-timeout-task-id.py"
+        "scripts/testing/test-local-training-loop-timeout-task-id.py",
+        "scripts/testing/test-training-pipeline-health.py"
       ]
     },
     {
@@ -1617,6 +1625,8 @@
       "paths": [
         "scripts/testing/run-test-group.py",
         "scripts/testing/test-advisory-records.py",
+        "scripts/testing/test-advisory-promotion.py",
+        "scripts/security/aq-advisory-sync",
         "scripts/ai/lib/advisory_*.py",
         "scripts/governance/tier0.d/check-advisory-catalog.sh",
         "ai-stack/migrations/versions/20261209_01_advisory_catalog.py",
@@ -1626,6 +1636,7 @@
       ],
       "tests": [
         "scripts/testing/test-advisory-records.py",
+        "scripts/testing/test-advisory-promotion.py",
         "scripts/testing/test-security-advisory-catalog.py"
       ],
       "needs": [
@@ -1681,6 +1692,7 @@
         "scripts/testing/test-asymmetric-lease-authority.py",
         "scripts/testing/test-attention-queue-env-override.py",
         "scripts/testing/test-boot-verify-and-owner-sign.py",
+        "scripts/testing/test-owner-brief.py",
         "scripts/testing/test-audit-defaults.py",
         "scripts/testing/test-auto-assign.py",
         "scripts/testing/test-auto-deployer-error-threshold.py",
@@ -1807,6 +1819,7 @@
         "scripts/testing/test-athena-patterns.py",
         "scripts/testing/test-attention-queue-env-override.py",
         "scripts/testing/test-boot-verify-and-owner-sign.py",
+        "scripts/testing/test-owner-brief.py",
         "scripts/testing/test-audit-defaults.py",
         "scripts/testing/test-auto-assign.py",
         "scripts/testing/test-auto-deployer-error-threshold.py",

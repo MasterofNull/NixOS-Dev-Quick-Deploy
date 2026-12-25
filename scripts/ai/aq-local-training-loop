@@ -483,6 +483,136 @@ def _slot_contended() -> "tuple[bool, str]":
     return False, "slot free"
 
 
+def _wait_for_slot_free(
+    retries: Optional[int] = None,
+    sleep_s: Optional[float] = None,
+) -> "tuple[bool, str]":
+    """Retry slot-contention check with bounded backoff before deferring the run."""
+    max_retries = (
+        int(os.getenv("TRAINING_LOOP_SLOT_RETRIES", "3"))
+        if retries is None
+        else int(retries)
+    )
+    backoff_s = (
+        float(os.getenv("TRAINING_LOOP_SLOT_RETRY_SLEEP_S", "15"))
+        if sleep_s is None
+        else float(sleep_s)
+    )
+    contended, why = _slot_contended()
+    if not contended:
+        return False, why
+    for attempt in range(1, max(0, max_retries) + 1):
+        print(
+            f"[training-loop] slot contended ({why}) — retry {attempt}/{max_retries} in {backoff_s:g}s",
+            file=sys.stderr,
+        )
+        if backoff_s > 0:
+            time.sleep(backoff_s)
+        contended, why = _slot_contended()
+        if not contended:
+            print(f"[training-loop] slot cleared on retry {attempt}/{max_retries} ({why})")
+            return False, why
+    return True, why
+
+
+_DEFAULT_TEACHER_LANES = ("codex", "claude", "gemini", "local")
+_TEACHER_FAILURE_MARKERS = (
+    "teacher error:",
+    "quota",
+    "rate limit",
+    "429",
+    "exhausted",
+    "not found",
+    "unauthorized",
+    "authentication",
+)
+
+
+def _resolve_teacher_lanes() -> "list[str]":
+    """Rule 18 teacher fallback order (override via TRAINING_TEACHER_LANES)."""
+    raw = os.getenv("TRAINING_TEACHER_LANES", "").strip()
+    if not raw:
+        return list(_DEFAULT_TEACHER_LANES)
+    lanes = [item.strip().lower() for item in raw.split(",") if item.strip()]
+    return lanes or list(_DEFAULT_TEACHER_LANES)
+
+
+def _run_correction_phase(
+    correct_bin: Path,
+    max_items: Optional[str] = None,
+    timeout_s: Optional[int] = None,
+    lanes: Optional["list[str]"] = None,
+) -> "tuple[int, Optional[str]]":
+    """Run Phase 0 failure correction with Rule 18 teacher lane fallback."""
+    lane_list = lanes if lanes is not None else _resolve_teacher_lanes()
+    max_arg = max_items if max_items is not None else os.getenv("AQ_LOOP_CORRECT_MAX", "10")
+    timeout_val = (
+        timeout_s
+        if timeout_s is not None
+        else int(os.getenv("AQ_LOOP_CORRECT_TIMEOUT", "600"))
+    )
+    print(
+        f"[training-loop] Phase 0: correcting pending failures "
+        f"(teacher fallback: {' -> '.join(lane_list)})"
+    )
+    total_corrected = 0
+    teacher_used: Optional[str] = None
+    for idx, lane in enumerate(lane_list):
+        try:
+            cproc = subprocess.run(
+                [sys.executable, str(correct_bin), "--max", str(max_arg), "--teacher", lane],
+                capture_output=True,
+                text=True,
+                timeout=timeout_val,
+            )
+        except subprocess.TimeoutExpired:
+            print(
+                f"[training-loop] WARNING: correction teacher={lane} timed out"
+                + (" — trying next lane" if idx + 1 < len(lane_list) else " — continuing to ingest"),
+                file=sys.stderr,
+            )
+            continue
+        except Exception as exc:  # noqa: BLE001
+            print(
+                f"[training-loop] WARNING: correction teacher={lane} failed: {exc}"
+                + (" — trying next lane" if idx + 1 < len(lane_list) else " — continuing"),
+                file=sys.stderr,
+            )
+            continue
+
+        stdout = cproc.stdout or ""
+        stderr = cproc.stderr or ""
+        lane_corrected = sum(
+            1 for ln in stdout.splitlines() if "corrected -> repair pair" in ln
+        )
+        total_corrected += lane_corrected
+        if re.search(r"\b0 pending failure\(s\)", stdout):
+            teacher_used = lane
+            break
+
+        combined_lower = f"{stdout}\n{stderr}".lower()
+        had_teacher_error = (
+            cproc.returncode != 0
+            or any(marker in combined_lower for marker in _TEACHER_FAILURE_MARKERS)
+        )
+        if lane_corrected > 0 or not had_teacher_error:
+            teacher_used = lane
+            break
+
+        if idx + 1 < len(lane_list):
+            print(
+                f"[training-loop] WARNING: correction teacher={lane} unavailable/quota-exhausted "
+                f"(exit={cproc.returncode}) — falling back to {lane_list[idx + 1]}",
+                file=sys.stderr,
+            )
+
+    print(
+        f"[training-loop]   corrected {total_corrected} pending failure(s)"
+        + (f" via {teacher_used}" if teacher_used else "")
+    )
+    return total_corrected, teacher_used
+
+
 def _wait_for_model_ready(timeout_s: int = MODEL_READY_TIMEOUT_S) -> bool:
     """True once llama.cpp is serving (not mid-reload). Probes /health then confirms it can generate
     with a 1-token completion — a healthy /health can still precede a model that isn't loaded. Bounded
@@ -818,31 +948,14 @@ class TrainingLoop:
         _write_progress(run_id, "ingest", reaped_orphans=reaped)
 
         # ── 0. CORRECT ─────────────────────────────────────────────────────────
-        # Close the loop's LEARNING step: turn PENDING local failures into repair pairs via the codex
-        # teacher (own login, no API key) BEFORE ingest, so this run's ingest folds them into the
-        # dataset. Skipped in dry-run and if AQ_LOOP_CORRECT=0. Best-effort — a teacher/quota hiccup
-        # must never abort a training run (ingest still processes any already-corrected samples).
+        # Close the loop's LEARNING step: turn PENDING local failures into repair pairs via Rule 18
+        # teacher fallback (codex -> claude -> gemini -> local, or TRAINING_TEACHER_LANES) BEFORE
+        # ingest, so this run's ingest folds them into the dataset. Skipped in dry-run and if
+        # AQ_LOOP_CORRECT=0. Best-effort — a teacher/quota hiccup must never abort a training run.
         corrected_count = 0
         if not self.dry_run and os.getenv("AQ_LOOP_CORRECT", "1") != "0":
-            print("[training-loop] Phase 0: correcting pending failures (codex teacher)")
             correct_bin = _SCRIPT_DIR / "aq-correct-failures"
-            try:
-                cproc = subprocess.run(
-                    [sys.executable, str(correct_bin), "--max",
-                     os.getenv("AQ_LOOP_CORRECT_MAX", "10")],
-                    capture_output=True, text=True,
-                    timeout=int(os.getenv("AQ_LOOP_CORRECT_TIMEOUT", "600")),
-                )
-                for ln in (cproc.stdout or "").splitlines():
-                    if "corrected -> repair pair" in ln:
-                        corrected_count += 1
-                print(f"[training-loop]   corrected {corrected_count} pending failure(s)")
-            except subprocess.TimeoutExpired:
-                print("[training-loop] WARNING: correction phase timed out — continuing to ingest",
-                      file=sys.stderr)
-            except Exception as exc:  # noqa: BLE001
-                print(f"[training-loop] WARNING: correction phase failed: {exc} — continuing",
-                      file=sys.stderr)
+            corrected_count, _teacher_used = _run_correction_phase(correct_bin)
         _write_progress(run_id, "ingest", reaped_orphans=reaped, corrected=corrected_count)
 
         # ── 1. INGEST ──────────────────────────────────────────────────────────
@@ -875,7 +988,7 @@ class TrainingLoop:
         # direct dispatch would queue and time out, scoring a false 0/N that
         # alarms as a model regression (the real 0/12 incident). Defer honestly.
         if not self.dry_run:
-            contended, why = _slot_contended()
+            contended, why = _wait_for_slot_free()
             if contended:
                 print(f"[training-loop] slot contended ({why}) — DEFERRING eval this run",
                       file=sys.stderr)

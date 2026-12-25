@@ -4351,54 +4351,201 @@ async function loadWorkflowStats() {
 }
 
 // ─── OPERATIONS: COLLABORATION METRICS ───────────────────────────────────────
+function _makeGovRow(label, value, cls = "") {
+  const row = document.createElement("div");
+  row.className = "fw-row";
+  const k = document.createElement("span");
+  k.className = "fk";
+  k.textContent = label;
+  const v = document.createElement("span");
+  const resolvedCls = cls || statusColor(value);
+  v.className = resolvedCls ? `fv ${resolvedCls}` : "fv";
+  v.textContent = value == null ? "--" : String(value);
+  row.append(k, v);
+  return row;
+}
+
+function _buildOwnerBriefSection(brief) {
+  const summary = (brief && brief.summary) || {};
+  const totalActions = Number(summary.total_action_items || 0);
+  const details = document.createElement("details");
+  details.style.marginTop = "8px";
+  details.style.borderTop = "1px solid var(--border)";
+  details.style.paddingTop = "6px";
+
+  const sumEl = document.createElement("summary");
+  sumEl.style.cursor = "pointer";
+  sumEl.style.fontSize = ".68rem";
+  sumEl.style.fontWeight = "600";
+  sumEl.style.color = totalActions > 0 ? "var(--warn)" : "var(--fg2)";
+  sumEl.textContent = `Owner Authorization Summary (${totalActions} item${totalActions === 1 ? "" : "s"})`;
+  details.appendChild(sumEl);
+
+  const body = document.createElement("div");
+  body.style.marginTop = "6px";
+  body.style.display = "flex";
+  body.style.flexDirection = "column";
+  body.style.gap = "4px";
+  body.style.fontSize = ".65rem";
+
+  const shipped = Array.isArray(brief && brief.shipped_awaiting_acceptance)
+    ? brief.shipped_awaiting_acceptance
+    : [];
+  const alerts = Array.isArray(brief && brief.pending_alerts) ? brief.pending_alerts : [];
+  const legacy = Array.isArray(brief && brief.legacy_rounds) ? brief.legacy_rounds : [];
+
+  if (shipped.length > 0) {
+    const hdr = document.createElement("div");
+    hdr.style.color = "var(--fg2)";
+    hdr.style.fontWeight = "600";
+    hdr.textContent = "Shipped Ready to Accept:";
+    body.appendChild(hdr);
+    for (const item of shipped.slice(0, 5)) {
+      const line = document.createElement("div");
+      line.style.color = "var(--fg)";
+      const sample = Array.isArray(item.sample_titles) && item.sample_titles.length
+        ? ` — ${item.sample_titles[0].slice(0, 48)}`
+        : "";
+      line.textContent = `• ${item.plan_id} (${item.count})${sample}`;
+      body.appendChild(line);
+    }
+  }
+
+  if (alerts.length > 0) {
+    const hdr = document.createElement("div");
+    hdr.style.color = "var(--warn)";
+    hdr.style.fontWeight = "600";
+    hdr.style.marginTop = "4px";
+    hdr.textContent = "Pending Alerts:";
+    body.appendChild(hdr);
+    for (const a of alerts.slice(0, 5)) {
+      const line = document.createElement("div");
+      line.style.color = "var(--fg)";
+      const sev = String(a.severity || "info").toUpperCase();
+      line.textContent = `• [${sev}] ${a.title || a.id || "alert"} (${a.id || "--"})`;
+      body.appendChild(line);
+    }
+  }
+
+  if (legacy.length > 0) {
+    const hdr = document.createElement("div");
+    hdr.style.color = "var(--fg3)";
+    hdr.style.fontWeight = "600";
+    hdr.style.marginTop = "4px";
+    hdr.textContent = `Legacy Unclosed Rounds (${legacy.length}):`;
+    body.appendChild(hdr);
+    for (const r of legacy.slice(0, 3)) {
+      const line = document.createElement("div");
+      line.style.color = "var(--fg2)";
+      line.textContent = `• ${r.round_id} [${r.state || "UNKNOWN"}]`;
+      body.appendChild(line);
+    }
+  }
+
+  if (shipped.length === 0 && alerts.length === 0 && legacy.length === 0) {
+    const empty = document.createElement("div");
+    empty.style.color = "var(--fg3)";
+    empty.textContent = "No pending owner authorization items.";
+    body.appendChild(empty);
+  }
+
+  const linkWrap = document.createElement("div");
+  linkWrap.style.marginTop = "6px";
+  const link = document.createElement("a");
+  link.href = "/assets/aqos-progress-tracker.html";
+  link.textContent = "Open Progress Tracker (One-click ✓ Accept) →";
+  link.style.color = "var(--accent, #58a6ff)";
+  link.style.textDecoration = "underline";
+  linkWrap.appendChild(link);
+  body.appendChild(linkWrap);
+
+  details.appendChild(body);
+  return details;
+}
+
 async function loadCollaborationMetrics() {
-  const d = await apiFetch("/collaboration/metrics/summary");
+  const [d, brief] = await Promise.all([
+    apiFetch("/collaboration/metrics/summary"),
+    apiFetch("/pm/owner-brief"),
+  ]);
   const el = document.getElementById("collaborationDetails");
   const badge = document.getElementById("collaborationBadge");
   if (!el) return;
-  if (!d) {
-    el.innerHTML = fwRow("Status", "Unavailable", "warn");
+  if (!d && !brief) {
+    el.replaceChildren(_makeGovRow("Status", "Unavailable", "warn"));
     return;
   }
-  const teams = d.teams_tracked ?? 0;
-  const tasks = d.total_tasks ?? 0;
-  const gov = d.decision_governance || {};
+  const teams = (d && d.teams_tracked) ?? 0;
+  const tasks = (d && d.total_tasks) ?? 0;
+  const gov = (d && d.decision_governance) || {};
   const decisionStage = gov.decision_stage || "UNKNOWN";
   const evidenceCondition = gov.evidence_condition || "UNKNOWN";
   const blockReason = gov.block_reason || "NO_DECISION_EVIDENCE";
   const assignmentBlocked = blockReason !== "NONE";
+  const sourceRound = gov.source_round || "";
+  const legacyCount = Number(gov.legacy_round_count || 0);
+  const sourceRoundLabel = sourceRound
+    ? (legacyCount > 1 ? `${sourceRound} (+${legacyCount - 1} legacy)` : sourceRound)
+    : (legacyCount > 0 ? `${legacyCount} legacy round(s)` : "--");
+
+  const summary = (brief && brief.summary) || null;
   if (badge) {
-    badge.textContent = assignmentBlocked ? "assignment blocked" : decisionStage.toLowerCase();
+    const actionCount = summary ? Number(summary.total_action_items || 0) : 0;
+    badge.textContent = assignmentBlocked
+      ? (actionCount > 0 ? `${actionCount} awaiting owner` : "assignment blocked")
+      : decisionStage.toLowerCase();
     badge.className = `card-badge ${assignmentBlocked ? "badge-warn" : "badge-ok"}`;
   }
-  const cmp = d.comparison || {};
-  el.innerHTML = [
-    fwRow("Decision Stage", decisionStage, assignmentBlocked ? "warn" : "ok"),
-    fwRow("Evidence", evidenceCondition, evidenceCondition === "VALID" ? "ok" : "warn"),
-    fwRow("Assignment Block", blockReason, assignmentBlocked ? "err" : "ok"),
-    fwRow("Teams Tracked", teams, teams > 0 ? "ok" : "info"),
-    fwRow("Individual Agents", d.individual_agents ?? 0, "info"),
-    fwRow("Total Tasks", tasks, tasks > 0 ? "ok" : "info"),
-    tasks > 0
-      ? fwRow(
-        "Team Success",
-        `${(cmp.team_success_rate * 100).toFixed(0)}%`,
-        "ok"
-      )
-      : "",
-    tasks > 0
-      ? fwRow(
-        "Indiv Success",
-        `${(cmp.individual_success_rate * 100).toFixed(0)}%`,
-        "info"
-      )
-      : "",
-    cmp.recommendation
-      ? fwRow("Recommendation", cmp.recommendation.slice(0, 30), "info")
-      : "",
-  ]
-    .filter(Boolean)
-    .join("");
+
+  const nodes = [
+    _makeGovRow("Decision Stage", decisionStage, assignmentBlocked ? "warn" : "ok"),
+    _makeGovRow("Evidence", evidenceCondition, evidenceCondition === "VALID" ? "ok" : "warn"),
+    _makeGovRow("Assignment Block", blockReason, assignmentBlocked ? "err" : "ok"),
+    _makeGovRow("Source Round", sourceRoundLabel, sourceRound ? "warn" : "info"),
+  ];
+
+  if (summary) {
+    const plansTracked = Number(summary.active_plans || 0);
+    const shippedReady = Number(summary.shipped_count || 0);
+    const pendingAlerts = Number(summary.pending_alerts_count || 0);
+    const openTasks = Number(summary.open_beads_tasks || 0);
+    nodes.push(
+      _makeGovRow("Plans Tracked", plansTracked, plansTracked > 0 ? "ok" : "info"),
+      _makeGovRow("Shipped Ready to Accept", shippedReady, shippedReady > 0 ? "warn" : "ok"),
+      _makeGovRow("Pending Alerts", pendingAlerts, pendingAlerts > 0 ? "err" : "ok"),
+      _makeGovRow("Open Tasks", openTasks, openTasks > 0 ? "info" : "ok"),
+    );
+  } else {
+    nodes.push(
+      _makeGovRow("Teams Tracked", teams, teams > 0 ? "ok" : "info"),
+      _makeGovRow("Individual Agents", (d && d.individual_agents) ?? 0, "info"),
+      _makeGovRow("Total Tasks", tasks, tasks > 0 ? "ok" : "info"),
+    );
+  }
+
+  const cmp = (d && d.comparison) || {};
+  if (teams > 0 || tasks > 0) {
+    if (summary) {
+      nodes.push(
+        _makeGovRow("Teams Tracked", teams, "ok"),
+        _makeGovRow("Total Tasks", tasks, "ok"),
+      );
+    }
+    if (tasks > 0) {
+      nodes.push(
+        _makeGovRow("Team Success", `${((cmp.team_success_rate || 0) * 100).toFixed(0)}%`, "ok"),
+        _makeGovRow("Indiv Success", `${((cmp.individual_success_rate || 0) * 100).toFixed(0)}%`, "info"),
+      );
+    }
+  }
+  if (cmp.recommendation) {
+    nodes.push(_makeGovRow("Recommendation", String(cmp.recommendation).slice(0, 30), "info"));
+  }
+  if (brief) {
+    nodes.push(_buildOwnerBriefSection(brief));
+  }
+
+  el.replaceChildren(...nodes);
 }
 
 // ─── SECURITY ─────────────────────────────────────────────────────────────────

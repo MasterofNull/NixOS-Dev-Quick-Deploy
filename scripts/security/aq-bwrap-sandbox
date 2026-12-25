@@ -36,6 +36,7 @@ def build_bwrap_argv(
     *,
     no_net: bool = False,
     bwrap_bin: str = "bwrap",
+    ro_bind_files: list[str] | None = None,
 ) -> list[str]:
     wt_path = Path(worktree).resolve()
     if not wt_path.exists() or not wt_path.is_dir():
@@ -81,6 +82,12 @@ def build_bwrap_argv(
 
     # RW bind ONLY the declared worktree
     argv.extend(["--bind", wt_str, wt_str])
+    # Optional read-only overlays (e.g. candidate artifact mounted RO inside the worktree)
+    for ro_file in ro_bind_files or []:
+        ro_path = Path(ro_file).resolve()
+        if not ro_path.exists():
+            raise ValueError(f"--ro-bind-file does not exist: {ro_path}")
+        argv.extend(["--ro-bind", str(ro_path), str(ro_path)])
     argv.extend(["--chdir", wt_str])
 
     # Minimal /proc and /dev
@@ -110,6 +117,12 @@ def parse_args(raw_argv: list[str]) -> argparse.Namespace:
         help="Disable network access inside the sandbox (--unshare-net).",
     )
     parser.add_argument(
+        "--ro-bind-file",
+        action="append",
+        default=[],
+        help="File to overlay read-only inside the sandbox (repeatable).",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print the exact bwrap argv without executing.",
@@ -136,6 +149,7 @@ def main(raw_argv: list[str] | None = None) -> int:
             args.command,
             no_net=args.no_net,
             bwrap_bin=bwrap_bin,
+            ro_bind_files=args.ro_bind_file,
         )
     except ValueError as exc:
         print(f"aq-bwrap-sandbox: {exc}", file=sys.stderr)

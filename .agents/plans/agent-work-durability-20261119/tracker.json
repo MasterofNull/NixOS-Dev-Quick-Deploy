@@ -52,7 +52,9 @@
       ],
       "detection": {
         "commit_match": [
-          "S0b "
+          "S0b ",
+          "(?m)\\(#1024\\)$",
+          "(?m)\\(#1032\\)$"
         ],
         "wired_caller": {
           "file": "nix/modules/roles/ai-stack.nix",
@@ -105,7 +107,9 @@
       ],
       "detection": {
         "commit_match": [
-          "S3-BOOT-RESUME "
+          "S3-BOOT-RESUME ",
+          "(?m)\\(#1024\\)$",
+          "(?m)\\(#1032\\)$"
         ],
         "wired_caller": {
           "file": "nix/modules/roles/ai-stack.nix",
@@ -156,7 +160,9 @@
       "deps": [],
       "detection": {
         "commit_match": [
-          "S6-COORDINATOR-STATE "
+          "S6-COORDINATOR-STATE ",
+          "(?m)\\(#1024\\)$",
+          "(?m)\\(#1032\\)$"
         ],
         "wired_caller": {
           "file": "ai-stack/mcp-servers/hybrid-coordinator/core/config.py",
@@ -180,7 +186,9 @@
       ],
       "detection": {
         "commit_match": [
-          "S7-COORDINATOR-RECONCILE "
+          "S7-COORDINATOR-RECONCILE ",
+          "(?m)\\(#1024\\)$",
+          "(?m)\\(#1032\\)$"
         ],
         "wired_caller": {
           "file": "nix/modules/roles/ai-stack.nix",
