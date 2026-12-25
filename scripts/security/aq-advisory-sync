@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -261,6 +262,95 @@ def _run_live_scanners(repo_root: Path) -> list[dict[str, Any]]:
             except ValueError:
                 pass
     return collected
+
+
+def summarize_advisory_catalog(
+    repo_root: Path | None = None,
+    vex_path: Path | None = None,
+) -> dict[str, Any]:
+    """Bounded, fail-open visibility summary for /durable/sweeper (SAC-S3).
+
+    Reads config/advisory-origins.json and an optional pre-generated local
+    CycloneDX 1.5 VEX snapshot without spawning network calls or scanners.
+    """
+    root = (repo_root or REPO).resolve()
+    origins_path = root / "config" / "advisory-origins.json"
+    origins: dict[str, bool] = {}
+    if origins_path.is_file():
+        try:
+            raw_origins = json.loads(origins_path.read_text(encoding="utf-8"))
+            if isinstance(raw_origins, dict):
+                origins = {str(k): bool(v) for k, v in raw_origins.items()}
+        except (OSError, json.JSONDecodeError):
+            origins = {}
+    if not origins:
+        origins = load_origins()
+
+    enabled_origins = sorted(k for k, v in origins.items() if v)
+    disabled_origins = sorted(k for k, v in origins.items() if not v)
+
+    candidates: list[Path] = []
+    if vex_path is not None:
+        candidates.append(vex_path)
+    else:
+        env_vex = os.environ.get("AQ_ADVISORY_VEX_PATH", "").strip()
+        if env_vex:
+            candidates.append(Path(env_vex))
+        candidates.extend([
+            Path("/var/lib/aq-advisory/latest.vex.json"),
+            Path.home() / ".local" / "share" / "aq-advisory" / "latest.vex.json",
+            root / ".reports" / "advisory" / "latest.vex.json",
+        ])
+
+    found_vex = next((p for p in candidates if p.is_file()), None)
+    by_origin: dict[str, int] = {}
+    by_state: dict[str, int] = {}
+    revoked_count = 0
+    total_vulns = 0
+    vex_valid = False
+    vex_timestamp: str | None = None
+
+    if found_vex is not None:
+        try:
+            doc = json.loads(found_vex.read_text(encoding="utf-8"))
+            if isinstance(doc, dict):
+                vex_valid = len(validate_cyclonedx_vex(doc)) == 0
+                meta = doc.get("metadata")
+                if isinstance(meta, dict) and isinstance(meta.get("timestamp"), str):
+                    vex_timestamp = meta["timestamp"]
+                for vuln in doc.get("vulnerabilities") or []:
+                    if not isinstance(vuln, dict):
+                        continue
+                    total_vulns += 1
+                    src = str((vuln.get("source") or {}).get("name") or "unknown")
+                    st = str((vuln.get("analysis") or {}).get("state") or "unknown")
+                    by_origin[src] = by_origin.get(src, 0) + 1
+                    by_state[st] = by_state.get(st, 0) + 1
+                    props = {
+                        p.get("name"): p.get("value")
+                        for p in (vuln.get("properties") or [])
+                        if isinstance(p, dict)
+                    }
+                    if props.get("aq:revoked") == "true":
+                        revoked_count += 1
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            vex_valid = False
+
+    return {
+        "available": True,
+        "status": "active" if (found_vex is not None and vex_valid) else "configured",
+        "origins_total": len(origins),
+        "enabled_origins": enabled_origins,
+        "disabled_origins": disabled_origins,
+        "vex_loaded": found_vex is not None,
+        "vex_valid": vex_valid,
+        "vex_path": str(found_vex) if found_vex is not None else None,
+        "vex_timestamp": vex_timestamp,
+        "total_vulnerabilities": total_vulns,
+        "by_origin": by_origin,
+        "by_state": by_state,
+        "revoked_count": revoked_count,
+    }
 
 
 def render_summary_md(doc: dict[str, Any]) -> str:

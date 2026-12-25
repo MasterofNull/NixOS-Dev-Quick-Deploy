@@ -80,6 +80,7 @@ Usage:
   aq-workspace research [args]    Run research workflow (aq-research)
   aq-workspace skills [args]      Audit skills (aq-skill-audit)
   aq-workspace sandbox [args]     Run a command in the bubblewrap sandbox (aq-bwrap-sandbox)
+  aq-workspace sandbox-pane [opts] -- <cmd>  Launch confined agent pane (--no-net default; --allow-net opt-in; HERDR_* scrubbed)
   aq-workspace traces [sub]       Tempo traces: search [limit] | get <trace-id> | open (Command Center #logic/#observe)
   aq-workspace litellm [sub]      LiteLLM gateway (:4000): health | models
   aq-workspace tools              List declared tools & readiness via aq-capabilities
@@ -279,6 +280,52 @@ case "${1:-}" in
     ;;
   sandbox)
     exec "${REPO_ROOT}/scripts/security/aq-bwrap-sandbox" "${@:2}"
+    ;;
+  sandbox-pane)
+    shift
+    PANE_WORKTREE="$PWD"
+    PANE_ALLOW_NET=0
+    PANE_DRY_RUN=0
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --worktree)
+          [[ $# -ge 2 ]] || { echo "Usage: aq-workspace sandbox-pane [--worktree <dir>] [--allow-net] [--dry-run] -- <cmd>" >&2; exit 2; }
+          PANE_WORKTREE="$2"
+          shift 2
+          ;;
+        --allow-net)
+          PANE_ALLOW_NET=1
+          shift
+          ;;
+        --dry-run)
+          PANE_DRY_RUN=1
+          shift
+          ;;
+        --)
+          shift
+          break
+          ;;
+        *)
+          break
+          ;;
+      esac
+    done
+    if [[ $# -eq 0 ]]; then
+      echo "Usage: aq-workspace sandbox-pane [--worktree <dir>] [--allow-net] [--dry-run] -- <cmd>" >&2
+      exit 2
+    fi
+    # Scrub HERDR_* control variables so confined worker panes cannot reach Herdr control sockets (H3)
+    while IFS= read -r _herdr_var; do
+      [[ -n "$_herdr_var" ]] && unset "$_herdr_var"
+    done < <(compgen -v HERDR_ || true)
+    SANDBOX_ARGS=(--worktree "$PANE_WORKTREE")
+    if [[ "$PANE_ALLOW_NET" -eq 0 ]]; then
+      SANDBOX_ARGS+=(--no-net)
+    fi
+    if [[ "$PANE_DRY_RUN" -eq 1 ]]; then
+      SANDBOX_ARGS+=(--dry-run)
+    fi
+    exec "${REPO_ROOT}/scripts/security/aq-bwrap-sandbox" "${SANDBOX_ARGS[@]}" -- "$@"
     ;;
   traces)
     TEMPO_URL="${TEMPO_URL:-http://127.0.0.1:${TEMPO_PORT:-3200}}"
