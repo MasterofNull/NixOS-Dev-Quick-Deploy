@@ -15,7 +15,6 @@ availability in `sources_status` (never fakes unreachable services).
 """
 from __future__ import annotations
 
-import contextlib
 import fnmatch
 import json
 import os
@@ -77,32 +76,45 @@ def estimate_tokens(text: str) -> int:
     return (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN
 
 
+def _is_nix_store_path(path: Path) -> bool:
+    raw = str(path)
+    return raw == "/nix/store" or raw.startswith("/nix/store/")
+
+
+def _resolve_default_repo_root() -> Path:
+    """Resolve the default repository root, avoiding /nix/store package paths.
+
+    Resolution order:
+    1. ``os.environ["REPO_ROOT"]`` if it names an existing directory outside ``/nix/store``.
+    2. ``Path.cwd()`` walking upward to find ``.git`` or ``config/ci-checks.json`` (excluding ``/nix/store``).
+    3. ``Path(__file__).resolve().parents[3]`` fallback.
+    """
+    env_root = os.environ.get("REPO_ROOT", "").strip()
+    if env_root:
+        env_path = Path(env_root).resolve()
+        if env_path.is_dir() and not _is_nix_store_path(env_path):
+            return env_path
+
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        cwd = None
+    if cwd is not None:
+        for candidate in (cwd, *cwd.parents):
+            if _is_nix_store_path(candidate):
+                continue
+            if (candidate / ".git").exists() or (candidate / "config" / "ci-checks.json").is_file():
+                return candidate
+
+    parents = Path(__file__).resolve().parents
+    return parents[3] if len(parents) > 3 else parents[-1]
+
+
 def resolve_repo_root(repo_root: Path | str | None = None) -> Path:
     """Resolve the repository root deterministically."""
     if repo_root is not None:
         return Path(repo_root).resolve()
-    env_root = os.environ.get("REPO_ROOT", "").strip()
-    if env_root and Path(env_root).is_dir():
-        return Path(env_root).resolve()
-    if _dev_tracker is not None:
-        with contextlib.suppress(Exception):
-            return _dev_tracker.resolve_repo_root()
-    candidate = _HERE.parents[2]
-    if (candidate / "config" / "ci-checks.json").is_file():
-        return candidate.resolve()
-    try:
-        proc = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            return Path(proc.stdout.strip()).resolve()
-    except OSError:
-        pass
-    return candidate.resolve()
+    return _resolve_default_repo_root()
 
 
 def _parse_port(env_key: str, default: int) -> int:

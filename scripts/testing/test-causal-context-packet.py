@@ -22,6 +22,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -461,6 +462,75 @@ class CausalContextPacketTests(unittest.TestCase):
                 sys.modules.pop("fastapi", None)
             else:
                 sys.modules["fastapi"] = prev
+
+
+    def test_resolve_default_repo_root_prefers_repo_root_over_nix_store(self) -> None:
+        from unittest import mock
+
+        # 1. REPO_ROOT pointing to a real checkout wins even when cwd is outside the repo
+        #    and __file__ appears to live inside /nix/store.
+        tmp_dir = Path(tempfile.gettempdir())
+        with mock.patch.dict(os.environ, {"REPO_ROOT": str(REPO)}, clear=False), \
+             mock.patch.object(causal_context, "__file__", "/nix/store/fake-ouros-assets/bin/lib/causal_context.py"), \
+             mock.patch.object(Path, "cwd", return_value=tmp_dir):
+            self.assertEqual(causal_context._resolve_default_repo_root(), REPO.resolve())
+
+        # 2. A /nix/store REPO_ROOT is rejected and cwd walk-up resolves the real repo root.
+        with mock.patch.dict(os.environ, {"REPO_ROOT": "/nix/store"}, clear=False), \
+             mock.patch.object(causal_context, "__file__", "/nix/store/fake-ouros-assets/bin/lib/causal_context.py"), \
+             mock.patch.object(Path, "cwd", return_value=REPO / "scripts" / "ai"):
+            self.assertEqual(causal_context._resolve_default_repo_root(), REPO.resolve())
+
+    def test_observability_causal_packet_respects_repo_root_env(self) -> None:
+        from unittest import mock
+
+        old_mem = os.environ.get("MEMORY_BROKER_URL")
+        old_tempo = os.environ.get("TEMPO_URL")
+        old_repo = os.environ.get("REPO_ROOT")
+        os.environ["MEMORY_BROKER_URL"] = f"http://127.0.0.1:{_unused_local_port()}"
+        os.environ["TEMPO_URL"] = f"http://127.0.0.1:{_unused_local_port()}"
+        os.environ["REPO_ROOT"] = str(REPO)
+        try:
+            try:
+                from fastapi import FastAPI
+                from fastapi.testclient import TestClient
+            except ImportError:
+                self._run_direct_route_fallback()
+                return
+
+            obs = self._load_observability_module()
+            tmp_dir = Path(tempfile.gettempdir())
+            with mock.patch.object(
+                obs,
+                "__file__",
+                "/nix/store/fake-aq-dashboard-src/dashboard/backend/api/routes/observability.py",
+            ), mock.patch.object(Path, "cwd", return_value=tmp_dir):
+                self.assertEqual(obs._resolve_causal_repo_root(), REPO.resolve())
+                app = FastAPI()
+                app.include_router(obs.router, prefix="/api")
+                client = TestClient(app)
+                resp = client.get(
+                    "/api/observability/causal-packet",
+                    params={"task": "live check", "files": "scripts/ai/aq-context-packet"},
+                )
+                self.assertEqual(resp.status_code, 200, resp.text)
+                body = resp.json()
+                self.assertEqual(body["schema_version"], "causal-context-packet/v2")
+                self.assertEqual(body["files"], ["scripts/ai/aq-context-packet"])
+                self.assertEqual(body["sources_status"]["code_ownership"]["status"], "ok")
+        finally:
+            if old_mem is None:
+                os.environ.pop("MEMORY_BROKER_URL", None)
+            else:
+                os.environ["MEMORY_BROKER_URL"] = old_mem
+            if old_tempo is None:
+                os.environ.pop("TEMPO_URL", None)
+            else:
+                os.environ["TEMPO_URL"] = old_tempo
+            if old_repo is None:
+                os.environ.pop("REPO_ROOT", None)
+            else:
+                os.environ["REPO_ROOT"] = old_repo
 
 
 if __name__ == "__main__":
