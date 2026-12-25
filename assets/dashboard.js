@@ -4453,7 +4453,7 @@ function _buildOwnerBriefSection(brief) {
   linkWrap.style.marginTop = "6px";
   const link = document.createElement("a");
   link.href = "/assets/aqos-progress-tracker.html";
-  link.textContent = "Open Progress Tracker (1-click ✓ Accept) →";
+  link.textContent = "Open Progress Tracker (One-click ✓ Accept) →";
   link.style.color = "var(--accent, #58a6ff)";
   link.style.textDecoration = "underline";
   linkWrap.appendChild(link);
