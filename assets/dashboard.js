@@ -1661,15 +1661,17 @@ window.copyRawTelemetryJson = copyRawTelemetryJson;
 
 // ─── OVERVIEW: AI SERVICES ────────────────────────────────────────────────────
 async function loadServices() {
+  const grid = document.getElementById("svcGrid");
+  if (!grid) return;
   try {
-    const [svc, aiM] = await Promise.all([
-      apiFetch("/services"),
+    const [svcRes, aiMRes] = await Promise.allSettled([
+      apiFetch("/services", {}, 8000),
       window._aiMetrics
         ? Promise.resolve(window._aiMetrics)
-        : apiFetch("/ai/metrics"),
+        : apiFetch("/ai/metrics", {}, 8000),
     ]);
-    const grid = document.getElementById("svcGrid");
-    if (!grid) return;
+    const svc = svcRes.status === "fulfilled" ? svcRes.value : null;
+    const aiM = aiMRes.status === "fulfilled" ? aiMRes.value : null;
     const services = Array.isArray(svc) ? svc : [];
     const aiSvcs = aiM && aiM.services ? aiM.services : {};
 
@@ -1677,15 +1679,19 @@ async function loadServices() {
     const degraded = services.filter(
       (s) => s && s.status === "degraded"
     ).length;
-    setText("svcCount", `${up}/${services.length}`);
+    setText("svcCount", services.length > 0 ? `${up}/${services.length}` : "0");
     const svcBadge = document.getElementById("svcCount");
-    if (svcBadge)
-      svcBadge.className = `card-badge ${up === services.length && up > 0
+    if (svcBadge) {
+      svcBadge.className = `card-badge ${
+        up === services.length && up > 0
           ? "badge-ok"
           : degraded > 0
             ? "badge-warn"
-            : "badge-err"
-        }`;
+            : services.length === 0
+              ? "badge-warn"
+              : "badge-err"
+      }`;
+    }
     if (services.length > 0) {
       setText("cockpitApiHealth", `${up}/${services.length} UP`);
       const opsSvcEl = document.getElementById("opsHeroServices");
@@ -1700,7 +1706,6 @@ async function loadServices() {
       }
     }
 
-    // Build port map from ai/metrics.services (keyed by service name like 'aidb', 'hybrid_coordinator')
     const portMap = {};
     Object.entries(aiSvcs).forEach(([k, v]) => {
       if (v && v.port) {
@@ -1708,7 +1713,6 @@ async function loadServices() {
         portMap[v.service || ""] = v.port;
       }
     });
-    // Known port mappings by id
     const knownPorts = {
       "ai-aidb": 8002,
       "ai-hybrid-coordinator": 8003,
@@ -1718,36 +1722,53 @@ async function loadServices() {
       "command-center-dashboard-api": 8889,
     };
     const cleanName = (id) =>
-      (id || "unknown")
+      String(id || "unknown")
         .replace(/^ai-/, "")
         .replace(/-/g, " ")
         .replace(/\b\w/g, (c) => c.toUpperCase());
 
-    grid.innerHTML =
-      services
-        .filter((s) => !!s)
-        .map((s) => {
-          const ok = s.status === "running";
-          const col = ok
-            ? "var(--grn)"
-            : s.status === "degraded"
-              ? "var(--yel)"
-              : "var(--red)";
-          const port = portMap[s.id] || knownPorts[s.id] || "";
-          return `<div class="svc">
-        <div class="svc-dot" style="background:${col}; box-shadow:0 0 4px ${col}"></div>
-        <span class="svc-name">${cleanName(s.id)}</span>
-        <span class="svc-port">${port ? `:${port}` : ""}</span>
-      </div>`;
-        })
-        .join("") ||
-      '<div style="color:var(--fg3);font-size:.62rem;padding:.5rem">No services</div>';
+    grid.replaceChildren();
+    const valid = services.filter((s) => !!s);
+    if (!valid.length) {
+      const empty = document.createElement("div");
+      empty.style.cssText = "color:var(--fg3);font-size:.62rem;padding:.5rem";
+      empty.textContent = svcRes.status === "rejected"
+        ? "Unavailable — click Refresh"
+        : "Idle — 0 services reported";
+      grid.appendChild(empty);
+      return;
+    }
+
+    valid.forEach((s) => {
+      const ok = s.status === "running";
+      const col = ok
+        ? "var(--grn)"
+        : s.status === "degraded"
+          ? "var(--yel)"
+          : "var(--red)";
+      const port = portMap[s.id] || knownPorts[s.id] || "";
+      const row = document.createElement("div");
+      row.className = "svc";
+      const dot = document.createElement("div");
+      dot.className = "svc-dot";
+      dot.style.background = col;
+      dot.style.boxShadow = `0 0 4px ${col}`;
+      const name = document.createElement("span");
+      name.className = "svc-name";
+      name.textContent = cleanName(s.id);
+      const portEl = document.createElement("span");
+      portEl.className = "svc-port";
+      portEl.textContent = port ? `:${port}` : "";
+      row.append(dot, name, portEl);
+      grid.appendChild(row);
+    });
   } catch (err) {
     console.error("loadServices failed:", err);
-    setHtml(
-      "svcGrid",
-      `<div style="color:var(--red);font-size:.6rem;padding:.5rem">Error: ${err.message}</div>`
-    );
+    grid.replaceChildren();
+    const errEl = document.createElement("div");
+    errEl.style.cssText = "color:var(--red);font-size:.6rem;padding:.5rem";
+    errEl.textContent = `Unavailable — click Refresh (${err && err.message ? err.message : "error"})`;
+    grid.appendChild(errEl);
   }
 }
 
@@ -2095,89 +2116,121 @@ function drillLayer(id) {
 
 // ─── OVERVIEW: ISSUES / AUDIT ─────────────────────────────────────────────────
 async function loadRemediations() {
-  const d = await apiFetch("/ai/remediation/latest");
   const el = document.getElementById("remediationList");
   if (!el) return;
-  // Schema: {status, timestamp} when no active remediation; or {issues:[...]} when active
-  const items = Array.isArray(d)
-    ? d
-    : d && Array.isArray(d.issues)
-      ? d.issues
-      : [];
-  const statusMsg = d && d.status ? d.status.replace(/_/g, " ") : null;
   const badge = document.getElementById("remedBadge");
-  if (badge) {
-    badge.textContent = `${items.length} issue${items.length !== 1 ? "s" : ""}`;
-    badge.className = `card-badge ${items.length ? "badge-warn" : "badge-ok"}`;
+  try {
+    const d = await apiFetch("/ai/remediation/latest", {}, 8000);
+    // Schema: {status, timestamp} when no active remediation; or {issues:[...]} when active
+    const items = Array.isArray(d)
+      ? d
+      : d && Array.isArray(d.issues)
+        ? d.issues
+        : [];
+    const statusMsg = d && d.status ? String(d.status).replace(/_/g, " ") : null;
+    if (badge) {
+      badge.textContent = `${items.length} issue${items.length !== 1 ? "s" : ""}`;
+      badge.className = `card-badge ${items.length ? "badge-warn" : "badge-ok"}`;
+    }
+    el.replaceChildren();
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.style.cssText = `color:${statusMsg ? "var(--grn)" : "var(--fg3)"};font-size:.62rem;padding:.45rem`;
+      empty.textContent = statusMsg || "Idle — 0 open issues";
+      el.appendChild(empty);
+      return;
+    }
+    items.slice(0, 12).forEach((i) => {
+      const row = document.createElement("div");
+      row.className = `check-item ${i.severity === "critical" ? "fail" : "skip"}`;
+      const st = document.createElement("span");
+      st.className = "ci-status";
+      st.style.color = i.severity === "critical" ? "var(--red)" : "var(--yel)";
+      st.textContent = String(i.severity || "warn").toUpperCase();
+      const idEl = document.createElement("span");
+      idEl.className = "ci-id";
+      idEl.textContent = String(i.id || "--");
+      const desc = document.createElement("span");
+      desc.className = "ci-desc";
+      desc.textContent = String(i.description || i.message || "");
+      row.append(st, idEl, desc);
+      el.appendChild(row);
+    });
+  } catch (err) {
+    if (badge) {
+      badge.textContent = "unavailable";
+      badge.className = "card-badge badge-warn";
+    }
+    el.replaceChildren();
+    const errEl = document.createElement("div");
+    errEl.style.cssText = "color:var(--fg3);font-size:.62rem;padding:.45rem";
+    errEl.textContent = "Unavailable — click Refresh";
+    el.appendChild(errEl);
   }
-  if (!items.length && statusMsg) {
-    el.innerHTML = `<div style="color:var(--grn);font-size:.62rem;padding:.4rem">${statusMsg}</div>`;
-    return;
-  }
-  el.innerHTML =
-    items
-      .slice(0, 12)
-      .map(
-        (i) =>
-          `<div class="check-item ${i.severity === "critical" ? "fail" : "skip"
-          }">
-      <span class="ci-status" style="color:${i.severity === "critical" ? "var(--red)" : "var(--yel)"
-          }">${(i.severity || "warn").toUpperCase()}</span>
-      <span class="ci-id">${i.id || "--"}</span>
-      <span class="ci-desc">${i.description || i.message || ""}</span>
-    </div>`
-      )
-      .join("") ||
-    '<div style="color:var(--fg3);font-size:.62rem;padding:.5rem">No open issues.</div>';
 }
 
 async function loadAuditLog() {
-  const d = await apiFetch("/audit/operator/events");
   const el = document.getElementById("auditList");
   if (!el) return;
-  const events = Array.isArray(d) ? d : d && d.events ? d.events : [];
-  // Verify chain integrity: each event should have prev_hash pointing to previous hash
-  const chainOk =
-    events.length > 1
-      ? events.slice(1).every((e, i) => e.prev_hash === events[i].hash)
-      : true;
-  const chainBadge = chainOk
-    ? `<span style="color:var(--grn);font-size:.55rem">✓ chain intact</span>`
-    : `<span style="color:var(--yel);font-size:.55rem">⚠ chain gap</span>`;
-  const header = events.length
-    ? `<div style="font-size:.56rem;color:var(--fg3);margin-bottom:.3rem;display:flex;gap:.6rem">
-    <span>${events.length} events</span>${chainBadge}
-    ${d.path
-      ? `<span style="overflow:hidden;text-overflow:ellipsis;max-width:160px" title="${d.path
-      }">${d.path.split("/").pop()}</span>`
-      : ""
+  try {
+    const d = await apiFetch("/audit/operator/events", {}, 8000);
+    const events = Array.isArray(d) ? d : d && Array.isArray(d.events) ? d.events : [];
+    const chainOk =
+      events.length > 1
+        ? events.slice(1).every((e, i) => e.prev_hash === events[i].hash)
+        : true;
+    el.replaceChildren();
+    if (!events.length) {
+      const empty = document.createElement("div");
+      empty.style.cssText = "color:var(--fg3);font-size:.62rem;padding:.5rem";
+      empty.textContent = "Idle — 0 recent audit events";
+      el.appendChild(empty);
+      return;
     }
-  </div>`
-    : "";
-  el.innerHTML =
-    header +
-    (events
-      .slice(0, 10)
-      .map((e) => {
-        const cat = e.category || "";
-        const catColor =
-          cat === "mutation"
-            ? "var(--yel)"
-            : cat === "disabled"
-              ? "var(--fg3)"
-              : "var(--fg3)";
-        return `<div class="check-item pass">
-      <span class="ci-status" style="color:${catColor};width:44px">${relTime(
-          e.ts || e.timestamp || e.created_at
-        )}</span>
-      <span class="ci-id">${e.method ? `${e.method} ` : ""}${e.path || e.action || "--"
-          }</span>
-      <span class="ci-desc" style="color:${e.status_code >= 400 ? "var(--red)" : "var(--fg3)"
-          }">${e.status_code || e.message || ""}</span>
-    </div>`;
-      })
-      .join("") ||
-      '<div style="color:var(--fg3);font-size:.62rem;padding:.5rem">No recent audit events.</div>');
+    const header = document.createElement("div");
+    header.style.cssText = "font-size:.56rem;color:var(--fg3);margin-bottom:.3rem;display:flex;gap:.6rem;flex-wrap:wrap";
+    const cntSpan = document.createElement("span");
+    cntSpan.textContent = `${events.length} events`;
+    const chainSpan = document.createElement("span");
+    chainSpan.style.cssText = `color:${chainOk ? "var(--grn)" : "var(--yel)"};font-size:.55rem`;
+    chainSpan.textContent = chainOk ? "✓ chain intact" : "⚠ chain gap";
+    header.append(cntSpan, chainSpan);
+    if (d && d.path) {
+      const pathSpan = document.createElement("span");
+      pathSpan.style.cssText = "overflow:hidden;text-overflow:ellipsis;max-width:160px";
+      pathSpan.title = String(d.path);
+      pathSpan.textContent = String(d.path).split("/").pop();
+      header.appendChild(pathSpan);
+    }
+    el.appendChild(header);
+
+    events.slice(0, 10).forEach((e) => {
+      const cat = e.category || "";
+      const catColor = cat === "mutation" ? "var(--yel)" : "var(--fg3)";
+      const row = document.createElement("div");
+      row.className = "check-item pass";
+      const st = document.createElement("span");
+      st.className = "ci-status";
+      st.style.color = catColor;
+      st.style.width = "44px";
+      st.textContent = relTime(e.ts || e.timestamp || e.created_at);
+      const idEl = document.createElement("span");
+      idEl.className = "ci-id";
+      idEl.textContent = `${e.method ? `${e.method} ` : ""}${e.path || e.action || "--"}`;
+      const desc = document.createElement("span");
+      desc.className = "ci-desc";
+      desc.style.color = e.status_code >= 400 ? "var(--red)" : "var(--fg3)";
+      desc.textContent = String(e.status_code || e.message || "");
+      row.append(st, idEl, desc);
+      el.appendChild(row);
+    });
+  } catch (err) {
+    el.replaceChildren();
+    const errEl = document.createElement("div");
+    errEl.style.cssText = "color:var(--fg3);font-size:.62rem;padding:.5rem";
+    errEl.textContent = "Unavailable — click Refresh";
+    el.appendChild(errEl);
+  }
 }
 
 // ─── INTELLIGENCE: COORDINATOR ────────────────────────────────────────────────
@@ -8972,50 +9025,198 @@ async function forceLayerRefresh() {
   await loadOSI();
 }
 
-// ─── OVERVIEW: INFERENCE SLOTS ────────────────────────────────────────────────
+// ─── OVERVIEW: INFERENCE SLOTS (Live /api/models/local-perf) ─────────────────
+function formatBytesCompact(bytes) {
+  if (bytes == null || !Number.isFinite(Number(bytes))) return "--";
+  const b = Number(bytes);
+  if (b === 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let idx = 0;
+  let val = b;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return idx === 0 ? `${Math.round(val)} B` : `${val.toFixed(val >= 10 ? 1 : 2)} ${units[idx]}`;
+}
+
+async function fetchLocalModelPerf(force = false) {
+  const now = Date.now();
+  if (!force && window._localModelPerf && now - (window._localModelPerfAt || 0) < 4000) {
+    return window._localModelPerf;
+  }
+  if (!force && window._localModelPerfInFlight) {
+    return window._localModelPerfInFlight;
+  }
+  const req = apiFetch("/models/local-perf", {}, 8000)
+    .then((data) => {
+      if (data && typeof data === "object") {
+        window._localModelPerf = data;
+        window._localModelPerfAt = Date.now();
+      }
+      return data;
+    })
+    .catch(() => null)
+    .finally(() => {
+      window._localModelPerfInFlight = null;
+    });
+  window._localModelPerfInFlight = req;
+  return req;
+}
+
+function _shortModelLabel(modelPath, fallback) {
+  if (!modelPath) return fallback;
+  const base = String(modelPath).split("/").pop() || fallback;
+  return base.replace(/\.gguf$/i, "");
+}
+
 async function loadInferenceSlots() {
-  const d = window._lastHwState; // Use state already fetched by loadHardwareState
   const el = document.getElementById("slotBody");
   const badge = document.getElementById("slotBadge");
-  if (!el || !d) return;
+  if (!el) return;
 
-  const slots = d.slots || [];
-  const active = slots.filter((s) => s.is_processing || s.id_task);
-  if (badge) {
-    badge.textContent = `${active.length} active`;
-    badge.className = `card-badge ${active.length > 0 ? "badge-info" : "badge-ok"
-      }`;
-  }
+  const perf = await fetchLocalModelPerf();
+  const lanes = perf && perf.lanes ? perf.lanes : null;
+  const primary = lanes ? lanes.primary : null;
+  const smallResident = lanes ? (lanes.small_resident || lanes.fast) : null;
+  const kvCache = perf && perf.kv_cache ? perf.kv_cache : null;
 
-  if (active.length === 0) {
-    el.innerHTML =
-      '<tr><td colspan="4" style="color:var(--fg3);padding:.5rem">No active tasks</td></tr>';
+  el.replaceChildren();
+
+  if (lanes && (primary || smallResident)) {
+    const laneSpecs = [
+      { key: "primary", label: "Primary", data: primary },
+      { key: "small_resident", label: "Small Resident", data: smallResident },
+    ].filter((x) => x.data);
+
+    let totalSlots = 0;
+    let busySlots = 0;
+    let totalSwap = 0;
+    let anyReachable = false;
+
+    const rowsToAppend = [];
+    laneSpecs.forEach(({ label, data }) => {
+      if (data.reachable) anyReachable = true;
+      const modelName = _shortModelLabel(data.model_path, label);
+      const laneSlots = Array.isArray(data.slots) ? data.slots : [];
+      const laneTotal = laneSlots.length || Number(data.total_slots || 0);
+      const laneBusy = laneSlots.filter((s) => s && s.is_processing).length;
+      totalSlots += laneTotal;
+      busySlots += laneBusy;
+      if (Number.isFinite(Number(data.memory_swap_current_bytes))) {
+        totalSwap += Number(data.memory_swap_current_bytes);
+      }
+
+      const ramTxt = formatBytesCompact(data.memory_current_bytes);
+      const swapTxt = formatBytesCompact(data.memory_swap_current_bytes);
+      const specTxt = data.speculative ? `spec:${data.speculative}` : "spec:none";
+
+      if (laneSlots.length > 0) {
+        laneSlots.forEach((s) => {
+          const tr = document.createElement("tr");
+          const tdSrv = document.createElement("td");
+          tdSrv.textContent = `${label} · ${modelName}`;
+          tdSrv.title = data.unit || label;
+          const tdSlot = document.createElement("td");
+          tdSlot.textContent = `#${s.id ?? 0} (${s.n_ctx ? `${Math.round(s.n_ctx / 1024)}k` : "--"})`;
+          const tdTask = document.createElement("td");
+          tdTask.className = `fv ${s.is_processing ? "info" : "ok"}`;
+          tdTask.textContent = s.is_processing ? "processing" : "idle";
+          const tdUsage = document.createElement("td");
+          tdUsage.style.fontSize = ".52rem";
+          tdUsage.textContent = `RAM ${ramTxt} · swap ${swapTxt} · ${specTxt}`;
+          tr.append(tdSrv, tdSlot, tdTask, tdUsage);
+          rowsToAppend.push(tr);
+        });
+      } else {
+        const tr = document.createElement("tr");
+        const tdSrv = document.createElement("td");
+        tdSrv.textContent = `${label} · ${modelName}`;
+        const tdSlot = document.createElement("td");
+        tdSlot.textContent = data.reachable ? `${laneTotal} slots` : "offline";
+        const tdTask = document.createElement("td");
+        tdTask.className = `fv ${data.reachable ? "ok" : "warn"}`;
+        tdTask.textContent = data.reachable ? "idle" : (data.active_state || "inactive");
+        const tdUsage = document.createElement("td");
+        tdUsage.style.fontSize = ".52rem";
+        tdUsage.textContent = `RAM ${ramTxt} · swap ${swapTxt} · ${specTxt}`;
+        tr.append(tdSrv, tdSlot, tdTask, tdUsage);
+        rowsToAppend.push(tr);
+      }
+    });
+
+    if (kvCache) {
+      const trKv = document.createElement("tr");
+      const tdKv = document.createElement("td");
+      tdKv.colSpan = 4;
+      tdKv.style.cssText = "color:var(--fg3);font-size:.52rem;padding:.35rem .4rem";
+      tdKv.textContent = `KV Cache: ${kvCache.exists ? `${kvCache.file_count || 0} files (${formatBytesCompact(kvCache.total_bytes || 0)})` : "not initialized"} · swap ${formatBytesCompact(totalSwap)}`;
+      trKv.appendChild(tdKv);
+      rowsToAppend.push(trKv);
+    }
+
+    rowsToAppend.forEach((tr) => el.appendChild(tr));
+    if (badge) {
+      badge.textContent = anyReachable
+        ? `${busySlots}/${totalSlots} active · swap ${formatBytesCompact(totalSwap)}`
+        : "offline";
+      badge.className = `card-badge ${!anyReachable ? "badge-warn" : busySlots > 0 ? "badge-info" : "badge-ok"}`;
+    }
     return;
   }
 
-  el.innerHTML = active
-    .map((s) => {
-      const server = s.server || "unknown";
-      const sid = s.id ?? "?";
-      const tid = s.id_task ?? "-";
-      const n_ctx = s.n_ctx || 0;
-      let n_past = s.n_past || 0;
-      if (!n_past && s.next_token) n_past = s.next_token[0].n_decoded || 0;
+  // Fallback to hardware state slots if /api/models/local-perf is unreachable
+  const d = window._lastHwState;
+  const slots = d && Array.isArray(d.slots) ? d.slots : [];
+  const active = slots.filter((s) => s.is_processing || s.id_task);
+  if (badge) {
+    badge.textContent = d ? `${active.length} active` : "unavailable";
+    badge.className = `card-badge ${!d ? "badge-warn" : active.length > 0 ? "badge-info" : "badge-ok"}`;
+  }
 
-      const pct = n_ctx > 0 ? Math.round((n_past / n_ctx) * 100) : 0;
-      const status_cls = s.is_processing ? "ok" : "info";
+  if (active.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 4;
+    td.style.cssText = "color:var(--fg3);padding:.5rem";
+    td.textContent = d ? "Idle — 0 active slots" : "Unavailable — click Refresh";
+    tr.appendChild(td);
+    el.appendChild(tr);
+    return;
+  }
 
-      return `<tr>
-      <td>${server}</td>
-      <td>${sid}</td>
-      <td class="fv ${status_cls}">${tid}</td>
-      <td>
-        <div class="coll-bar-wrap" title="${n_past}/${n_ctx} tokens"><div class="coll-bar" style="width:${pct}%"></div></div>
-        <span style="font-size:.52rem;margin-left:.2rem">${pct}%</span>
-      </td>
-    </tr>`;
-    })
-    .join("");
+  active.forEach((s) => {
+    const server = s.server || "local";
+    const sid = s.id ?? "?";
+    const tid = s.id_task ?? "-";
+    const n_ctx = s.n_ctx || 0;
+    let n_past = s.n_past || 0;
+    if (!n_past && s.next_token && s.next_token[0]) n_past = s.next_token[0].n_decoded || 0;
+    const pct = n_ctx > 0 ? Math.round((n_past / n_ctx) * 100) : 0;
+
+    const tr = document.createElement("tr");
+    const td1 = document.createElement("td");
+    td1.textContent = String(server);
+    const td2 = document.createElement("td");
+    td2.textContent = String(sid);
+    const td3 = document.createElement("td");
+    td3.className = `fv ${s.is_processing ? "ok" : "info"}`;
+    td3.textContent = String(tid);
+    const td4 = document.createElement("td");
+    const wrap = document.createElement("div");
+    wrap.className = "coll-bar-wrap";
+    wrap.title = `${n_past}/${n_ctx} tokens`;
+    const bar = document.createElement("div");
+    bar.className = "coll-bar";
+    bar.style.width = `${pct}%`;
+    wrap.appendChild(bar);
+    const pctSpan = document.createElement("span");
+    pctSpan.style.cssText = "font-size:.52rem;margin-left:.2rem";
+    pctSpan.textContent = `${pct}%`;
+    td4.append(wrap, pctSpan);
+    tr.append(td1, td2, td3, td4);
+    el.appendChild(tr);
+  });
 }
 
 // ─── Phase 115.6 — System Navigator ──────────────────────────────────────────
@@ -9135,34 +9336,65 @@ async function loadActiveAgentTasks() {
     clearTimeout(tid);
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const data = await r.json();
-    const tasks = data.tasks || [];
+    const tasks = Array.isArray(data && data.tasks) ? data.tasks : [];
     if (badge) {
       badge.textContent = tasks.length > 0 ? `${tasks.length} running` : "idle";
       badge.className = `card-badge ${tasks.length > 0 ? "badge-info" : "badge-ok"}`;
     }
+    el.replaceChildren();
     if (tasks.length === 0) {
-      el.innerHTML = '<tr><td colspan="5" style="color:var(--fg3);padding:.5rem">No active tasks</td></tr>';
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 5;
+      td.style.cssText = "color:var(--fg3);padding:.5rem";
+      td.textContent = "Idle — 0 active tasks";
+      tr.appendChild(td);
+      el.appendChild(tr);
       return;
     }
-    el.innerHTML = tasks.map(t => {
-      const shortId = t.task_id.slice(-8);
+    tasks.forEach((t) => {
+      const shortId = String(t.task_id || "--").slice(-8);
       const stepCls = t.last_tool_success === false ? "warn" : "ok";
-      const elapsedMin = t.elapsed_s >= 60 ? `${Math.floor(t.elapsed_s / 60)}m ${t.elapsed_s % 60}s` : `${t.elapsed_s}s`;
-      const obj = t.objective_preview ? t.objective_preview.slice(0, 60) + (t.objective_preview.length > 60 ? "…" : "") : "—";
-      return `<tr>
-        <td style="font-family:monospace;font-size:.55rem">${shortId}</td>
-        <td class="fv ${stepCls}">${t.tool_call_count}</td>
-        <td style="font-size:.55rem">${t.last_tool || "—"}</td>
-        <td>${elapsedMin}</td>
-        <td style="font-size:.52rem;color:var(--fg2);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${t.objective_preview || ""}">${obj}</td>
-      </tr>`;
-    }).join("");
+      const elapsedS = Number(t.elapsed_s || 0);
+      const elapsedMin = elapsedS >= 60 ? `${Math.floor(elapsedS / 60)}m ${elapsedS % 60}s` : `${elapsedS}s`;
+      const rawObj = String(t.objective_preview || "");
+      const obj = rawObj ? rawObj.slice(0, 60) + (rawObj.length > 60 ? "…" : "") : "—";
+
+      const tr = document.createElement("tr");
+      const tdId = document.createElement("td");
+      tdId.style.cssText = "font-family:monospace;font-size:.55rem";
+      tdId.textContent = shortId;
+      const tdStep = document.createElement("td");
+      tdStep.className = `fv ${stepCls}`;
+      tdStep.textContent = String(t.tool_call_count ?? 0);
+      const tdTool = document.createElement("td");
+      tdTool.style.fontSize = ".55rem";
+      tdTool.textContent = String(t.last_tool || "—");
+      const tdElap = document.createElement("td");
+      tdElap.textContent = elapsedMin;
+      const tdObj = document.createElement("td");
+      tdObj.style.cssText = "font-size:.52rem;color:var(--fg2);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+      tdObj.title = rawObj;
+      tdObj.textContent = obj;
+      tr.append(tdId, tdStep, tdTool, tdElap, tdObj);
+      el.appendChild(tr);
+    });
   } catch (e) {
     clearTimeout(tid);
-    if (e.name !== "AbortError") {
-      if (badge) { badge.textContent = "err"; badge.className = "card-badge badge-warn"; }
-      el.innerHTML = `<tr><td colspan="5" style="color:var(--fg3)">${e.message}</td></tr>`;
+    if (badge) {
+      badge.textContent = "unavailable";
+      badge.className = "card-badge badge-warn";
     }
+    el.replaceChildren();
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 5;
+    td.style.cssText = "color:var(--fg3);padding:.5rem";
+    td.textContent = e && e.name === "AbortError"
+      ? "Unavailable — timed out (click Refresh)"
+      : "Unavailable — click Refresh";
+    tr.appendChild(td);
+    el.appendChild(tr);
   }
 }
 
@@ -9181,14 +9413,12 @@ async function loadAgentCollabState() {
     clearTimeout(tid);
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const data = await r.json();
-    const resume = data.resume || {};
-    const pulse = data.pulse || [];
+    const resume = (data && data.resume) || {};
+    const pulse = Array.isArray(data && data.pulse) ? data.pulse : [];
 
-    if (elObjective) {
-      elObjective.textContent = resume.current_objective || "No active objective";
-    }
+    elObjective.textContent = resume.current_objective || "Idle — no active objective";
     if (elPhase) {
-      elPhase.textContent = resume.phase ? `phase: ${resume.phase}` : "phase --";
+      elPhase.textContent = resume.phase ? `phase: ${resume.phase}` : "phase: idle";
     }
     const elExecPhase = document.getElementById("execActivePhase");
     if (elExecPhase && resume.phase) {
@@ -9200,51 +9430,149 @@ async function loadAgentCollabState() {
     }
 
     if (elTodo) {
-      const todos = resume.todo_snapshot || [];
+      elTodo.replaceChildren();
+      const todos = Array.isArray(resume.todo_snapshot) ? resume.todo_snapshot : [];
       if (todos.length === 0) {
-        elTodo.innerHTML = '<div style="color:var(--fg3)">No pending targets</div>';
+        const empty = document.createElement("div");
+        empty.style.color = "var(--fg3)";
+        empty.textContent = "Idle — 0 pending targets";
+        elTodo.appendChild(empty);
       } else {
-        elTodo.innerHTML = todos.map(t => {
-          let clean = t.replace(/^[-*]\s*\[([ x/])\]\s*/, "");
-          let checked = t.includes("[x]");
-          let inProgress = t.includes("[/]");
-          let mark = checked ? "✓" : inProgress ? "▶" : "☐";
-          let color = checked ? "var(--grn)" : inProgress ? "var(--cyan)" : "var(--fg3)";
-          let strike = checked ? ' style="text-decoration:line-through;opacity:0.6"' : "";
-          return `<div style="display:flex;align-items:baseline;gap:.3rem;margin-bottom:.2rem">
-            <span style="color:${color};font-family:monospace;font-weight:bold">${mark}</span>
-            <span${strike}>${clean}</span>
-          </div>`;
-        }).join("");
+        todos.forEach((raw) => {
+          const t = String(raw || "");
+          const clean = t.replace(/^[-*]\s*\[([ x/])\]\s*/, "");
+          const checked = t.includes("[x]");
+          const inProgress = t.includes("[/]");
+          const mark = checked ? "✓" : inProgress ? "▶" : "☐";
+          const color = checked ? "var(--grn)" : inProgress ? "var(--cyan)" : "var(--fg3)";
+          const row = document.createElement("div");
+          row.style.cssText = "display:flex;align-items:baseline;gap:.3rem;margin-bottom:.2rem";
+          const markSpan = document.createElement("span");
+          markSpan.style.cssText = `color:${color};font-family:monospace;font-weight:bold`;
+          markSpan.textContent = mark;
+          const textSpan = document.createElement("span");
+          if (checked) {
+            textSpan.style.textDecoration = "line-through";
+            textSpan.style.opacity = "0.6";
+          }
+          textSpan.textContent = clean;
+          row.append(markSpan, textSpan);
+          elTodo.appendChild(row);
+        });
       }
     }
 
     if (elPulse) {
+      elPulse.replaceChildren();
       if (pulse.length === 0) {
-        elPulse.innerHTML = '<div style="color:var(--fg3)">No recent telemetry events</div>';
+        const empty = document.createElement("div");
+        empty.style.color = "var(--fg3)";
+        empty.textContent = "Idle — 0 recent pulse events";
+        elPulse.appendChild(empty);
       } else {
-        elPulse.innerHTML = pulse.map(logLine => {
+        pulse.forEach((rawLine) => {
+          const logLine = String(rawLine || "");
           const match = logLine.match(/^\[([^\]]+)\]\s+\[([^\]]+)\]\s+\[([^\]]+)\]:\s+(.*)$/);
+          const row = document.createElement("div");
+          row.style.cssText = "margin-bottom:.25rem;border-bottom:1px solid rgba(255,255,255,0.02);padding-bottom:.15rem";
           if (match) {
             const [, ts, agentName, actionName, outcomeDetail] = match;
-            const shortTs = ts.split("T").pop().slice(0, 8);
-            return `<div style="margin-bottom:.25rem;border-bottom:1px solid rgba(255,255,255,0.02);padding-bottom:.15rem">
-              <span style="color:var(--fg3)">${shortTs}</span>
-              <span style="color:var(--mag)">[${agentName}]</span>
-              <span style="color:var(--cyan)">${actionName}</span>:
-              <span style="color:var(--fg2)">${outcomeDetail}</span>
-            </div>`;
+            const shortTs = (ts.split("T").pop() || ts).slice(0, 8);
+            const sTs = document.createElement("span");
+            sTs.style.color = "var(--fg3)";
+            sTs.textContent = `${shortTs} `;
+            const sAgent = document.createElement("span");
+            sAgent.style.color = "var(--mag)";
+            sAgent.textContent = `[${agentName}] `;
+            const sAct = document.createElement("span");
+            sAct.style.color = "var(--cyan)";
+            sAct.textContent = `${actionName}: `;
+            const sOut = document.createElement("span");
+            sOut.style.color = "var(--fg2)";
+            sOut.textContent = outcomeDetail;
+            row.append(sTs, sAgent, sAct, sOut);
+          } else {
+            row.style.color = "var(--fg3)";
+            row.textContent = logLine;
           }
-          return `<div style="margin-bottom:.2rem;color:var(--fg3);">${logLine}</div>`;
-        }).join("");
+          elPulse.appendChild(row);
+        });
       }
     }
   } catch (e) {
     clearTimeout(tid);
-    if (e.name !== "AbortError") {
-      if (elObjective) elObjective.textContent = `Error: ${e.message}`;
+    const msg = e && e.name === "AbortError"
+      ? "Unavailable — timed out (click Refresh)"
+      : "Unavailable — click Refresh";
+    if (elBadge) {
+      elBadge.textContent = "unavailable";
+      elBadge.className = "card-badge badge-warn";
     }
+    elObjective.textContent = msg;
+    if (elTodo) elTodo.textContent = "Idle — 0 pending targets";
+    if (elPulse) elPulse.textContent = "Idle — 0 recent pulse events";
   }
+}
+
+// ─── 5-Second Loading Watchdog (eliminates stuck "Loading..." cards) ─────────
+const _LOADING_WATCHDOG_TARGETS = [
+  { id: "svcGrid", mode: "div", fallback: "Unavailable — click Refresh", badgeId: "svcCount", badgeText: "0" },
+  { id: "remediationList", mode: "div", fallback: "Idle — 0 active", badgeId: "remedBadge", badgeText: "0 issues" },
+  { id: "auditList", mode: "div", fallback: "Idle — 0 active" },
+  { id: "slotBody", mode: "tbody", cols: 4, fallback: "Idle — 0 active", badgeId: "slotBadge", badgeText: "idle" },
+  { id: "agentTaskBody", mode: "tbody", cols: 5, fallback: "Idle — 0 active", badgeId: "agentTaskBadge", badgeText: "idle" },
+  { id: "collabObjective", mode: "text", fallback: "Idle — 0 active", badgeId: "collabStateBadge", badgeText: "idle" },
+  { id: "collabTodo", mode: "div", fallback: "Idle — 0 active" },
+  { id: "collabPulse", mode: "div", fallback: "Idle — 0 active" },
+  { id: "localAgentMonitorDetails", mode: "div", fallback: "Unavailable — click Refresh", badgeId: "localAgentMonitorBadge", badgeText: "IDLE" },
+  { id: "swimlaneDetails", mode: "div", fallback: "Idle — 0 active", badgeId: "swimlaneBadge", badgeText: "0 lanes" },
+  { id: "raceDetails", mode: "div", fallback: "Idle — 0 active", badgeId: "raceBadge", badgeText: "0 runs" },
+  { id: "dbDetails", mode: "div", fallback: "Unavailable — click Refresh" },
+  { id: "hwStateDetails", mode: "div", fallback: "Unavailable — click Refresh" },
+];
+
+let _loadingWatchdogTimer = null;
+
+function sweepStuckLoadingCards() {
+  const ts = new Date().toTimeString().slice(0, 8);
+  _LOADING_WATCHDOG_TARGETS.forEach((spec) => {
+    const el = document.getElementById(spec.id);
+    if (!el) return;
+    const raw = (el.textContent || "").trim().toLowerCase();
+    if (raw === "loading..." || raw === "loading" || raw.startsWith("loading...")) {
+      const msg = `${spec.fallback} · ${ts}`;
+      if (spec.mode === "tbody") {
+        el.replaceChildren();
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = spec.cols || 4;
+        td.style.cssText = "color:var(--fg3);font-size:.6rem;padding:.45rem";
+        td.textContent = msg;
+        tr.appendChild(td);
+        el.appendChild(tr);
+      } else if (spec.mode === "text") {
+        el.textContent = msg;
+      } else {
+        el.replaceChildren();
+        const div = document.createElement("div");
+        div.style.cssText = "color:var(--fg3);font-size:.6rem;padding:.4rem";
+        div.textContent = msg;
+        el.appendChild(div);
+      }
+      if (spec.badgeId) {
+        const badge = document.getElementById(spec.badgeId);
+        if (badge && (badge.textContent === "--" || badge.textContent.toLowerCase().includes("loading"))) {
+          badge.textContent = spec.badgeText || "idle";
+          badge.className = "card-badge badge-info";
+        }
+      }
+    }
+  });
+}
+
+function scheduleLoadingWatchdog(delayMs = 5000) {
+  if (_loadingWatchdogTimer) clearTimeout(_loadingWatchdogTimer);
+  _loadingWatchdogTimer = setTimeout(sweepStuckLoadingCards, delayMs);
 }
 
 async function refreshAll() {
@@ -9252,6 +9580,8 @@ async function refreshAll() {
   lazyLoaded.add("overview");
   window._aiMetrics = null;
   window._aiMetricsFetchedAt = 0;
+  window._localModelPerf = null;
+  scheduleLoadingWatchdog(5000);
   await Promise.allSettled([
     loadKPIs(),
     loadRagQuality(),
@@ -9262,18 +9592,19 @@ async function refreshAll() {
     loadRemediations(),
     loadAuditLog(),
     loadHardwareState(),
+    loadInferenceSlots(),
+    loadActiveAgentTasks(),
+    loadAgentCollabState(),
+    updateNetworkResilience(),
+    loadAgenticGoldenSignals(),
     loadDropZone(),
     loadAlerts(),
     loadApprovalInbox(),
     loadSystemNavigator(),
   ]);
-  // Dependents
-  loadInferenceSlots();
   loadAIDB();
   loadObservability();
   loadLens(activeLens);
-  loadActiveAgentTasks();
-  loadAgentCollabState();
 }
 
 // ─── INIT ────────────────────────────────────────────────────────────────────
@@ -9287,40 +9618,45 @@ window.addEventListener("error", (e) => {
 
 document.addEventListener("DOMContentLoaded", () => {
   initLensTabs();
-  // Immediate: fast data (hardware state included — thermal is real-time critical)
+  scheduleLoadingWatchdog(5000);
+  // Explicit, independent initial hydration for all overview & golden-signal cards
   Promise.allSettled([
     loadKPIs(),
     loadRagQuality(),
     loadSystem(),
     loadServices(),
     loadHardwareState(),
+    loadInferenceSlots(),
+    loadActiveAgentTasks(),
+    loadAgentCollabState(),
+    loadRemediations(),
+    loadAuditLog(),
+    updateNetworkResilience(),
+    loadAgenticGoldenSignals(),
     loadDropZone(),
     loadAlerts(),
     loadApprovalInbox(),
     loadSystemNavigator(),
   ]).then(() => {
-    loadInferenceSlots();
     loadAIDB();
-    loadActiveAgentTasks();
-    loadAgentCollabState();
   });
-  // Deferred: DB metrics + slow OSI health + audit + observability panels
+  // Deferred: DB metrics + slow OSI health + observability panels
   setTimeout(() => {
     loadDatabase();
     loadOSI();
-    loadRemediations();
-    loadAuditLog();
     loadObservability();
-    updateNetworkResilience();
   }, 400);
   // Periodic refresh
   setInterval(loadKPIs, 30_000);
   setInterval(updateNetworkResilience, 30_000);
+  setInterval(loadAgenticGoldenSignals, 30_000);
   setInterval(loadRagQuality, 60_000);
   setInterval(loadAqDecide, 60_000);
   loadAqDecide();
   setInterval(loadSystem, 30_000);
   setInterval(loadServices, 30_000);
+  setInterval(loadRemediations, 60_000);
+  setInterval(loadAuditLog, 30_000);
   setInterval(loadDropZone, 30_000);
   setInterval(loadAlerts, 30_000);
   setInterval(loadApprovalInbox, 30_000);
@@ -9671,22 +10007,108 @@ function _obsScoreDim(label, dim) {
   </div>`;
 }
 
+function _mkFwRowDom(label, value, statusCls = "") {
+  const row = document.createElement("div");
+  row.className = "fw-row";
+  const k = document.createElement("span");
+  k.className = "fk";
+  k.textContent = String(label);
+  const v = document.createElement("span");
+  v.className = statusCls ? `fv ${statusCls}` : "fv";
+  v.textContent = String(value ?? "--");
+  row.append(k, v);
+  return row;
+}
+
 async function loadLocalAgentMonitor() {
   const el = document.getElementById("localAgentMonitorDetails");
   const badge = document.getElementById("localAgentMonitorBadge");
   if (!el) return;
-  const d = await apiFetch("/aistack/local-agent/monitor", {}, 10000).catch(
-    () => null
-  );
+
+  const [monRes, perfRes] = await Promise.allSettled([
+    apiFetch("/aistack/local-agent/monitor", {}, 10000),
+    fetchLocalModelPerf(),
+  ]);
+  const d = monRes.status === "fulfilled" ? monRes.value : null;
+  const perf = perfRes.status === "fulfilled" ? perfRes.value : null;
+  const lanes = perf && perf.lanes ? perf.lanes : null;
+  const primary = lanes ? lanes.primary : null;
+  const smallResident = lanes ? (lanes.small_resident || lanes.fast) : null;
+  const kvCache = perf && perf.kv_cache ? perf.kv_cache : null;
+
+  const perfRows = [];
+  if (lanes && (primary || smallResident)) {
+    const pSlots = Array.isArray(primary && primary.slots) ? primary.slots : [];
+    const pBusy = pSlots.filter((s) => s && s.is_processing).length;
+    const pTotal = pSlots.length || Number((primary && primary.total_slots) || 0);
+    const fSlots = Array.isArray(smallResident && smallResident.slots) ? smallResident.slots : [];
+    const fBusy = fSlots.filter((s) => s && s.is_processing).length;
+    const fTotal = fSlots.length || Number((smallResident && smallResident.total_slots) || 0);
+    const totalBusy = pBusy + fBusy;
+    const totalSlots = pTotal + fTotal;
+
+    const pName = _shortModelLabel(primary && primary.model_path, "Qwen3.6-35B");
+    const fName = _shortModelLabel(smallResident && smallResident.model_path, "small_resident");
+    const pSwap = primary ? primary.memory_swap_current_bytes : null;
+    const fSwap = smallResident ? smallResident.memory_swap_current_bytes : null;
+    const swapSum = (Number.isFinite(Number(pSwap)) ? Number(pSwap) : 0) +
+      (Number.isFinite(Number(fSwap)) ? Number(fSwap) : 0);
+
+    perfRows.push(
+      _mkFwRowDom(
+        "Primary Lane",
+        primary && primary.reachable
+          ? `${pName} · ${pBusy}/${pTotal} slots · spec:${primary.speculative || "none"}`
+          : `offline (${(primary && primary.active_state) || "inactive"})`,
+        primary && primary.reachable ? "ok" : "warn"
+      ),
+      _mkFwRowDom(
+        "Small Resident Lane",
+        smallResident && smallResident.reachable
+          ? `${fName} · ${fBusy}/${fTotal} slots · spec:${smallResident.speculative || "none"}`
+          : `standby (${(smallResident && smallResident.active_state) || "inactive"})`,
+        smallResident && smallResident.reachable ? "ok" : "info"
+      ),
+      _mkFwRowDom(
+        "Live Slot Queue",
+        `${totalBusy} processing / ${totalSlots} total slots`,
+        totalBusy > 0 ? "info" : "ok"
+      ),
+      _mkFwRowDom(
+        "Local Model Memory / Swap",
+        `RAM ${formatBytesCompact(primary && primary.memory_current_bytes)} · swap ${formatBytesCompact(swapSum)}`,
+        swapSum > 0 ? "warn" : "ok"
+      ),
+      _mkFwRowDom(
+        "KV Cache",
+        kvCache && kvCache.exists
+          ? `${kvCache.file_count || 0} files · ${formatBytesCompact(kvCache.total_bytes || 0)}`
+          : "not initialized",
+        kvCache && kvCache.exists ? "ok" : "info"
+      )
+    );
+  }
+
+  el.replaceChildren();
+
   if (!d || d.available === false) {
-    if (badge) {
-      badge.textContent = "BLOCKED";
-      badge.className = "card-badge badge-err";
+    if (perfRows.length > 0) {
+      if (badge) {
+        badge.textContent = primary && primary.reachable ? "LIVE PERF" : "IDLE";
+        badge.className = `card-badge ${primary && primary.reachable ? "badge-ok" : "badge-info"}`;
+      }
+      perfRows.forEach((r) => el.appendChild(r));
+      el.appendChild(
+        _mkFwRowDom("Queue Monitor", (d && (d.reason || d.status)) || "idle — no queued tasks", "info")
+      );
+      return;
     }
-    el.innerHTML = fwRow(
-      "Status",
-      (d && (d.reason || d.status)) || "monitor unavailable",
-      "err"
+    if (badge) {
+      badge.textContent = "UNAVAILABLE";
+      badge.className = "card-badge badge-warn";
+    }
+    el.appendChild(
+      _mkFwRowDom("Status", (d && (d.reason || d.status)) || "Unavailable — click Refresh", "warn")
     );
     return;
   }
@@ -9736,70 +10158,37 @@ async function loadLocalAgentMonitor() {
   const pipelineElapsed = Number.isFinite(latest.pipeline_elapsed_seconds)
     ? `${latest.pipeline_elapsed_seconds.toFixed(1)}s`
     : "--";
-  const decomposition = latest.pipeline_decomposition === "unavailable"
-    ? "unavailable (not recorded)"
-    : "unavailable";
   const latestCall = latest.latest_call_timing;
   const latestCallObserved = latest.latest_call_timing_status === "observed" && latestCall;
   const timingSeconds = (value) =>
-    Number.isFinite(value) ? `${value.toFixed(1)}s` : "unavailable";
+    Number.isFinite(value) ? `${value.toFixed(1)}s` : "--";
   const callIdentity = latestCallObserved
-    ? `${latestCall.producer}${latestCall.call_number != null ? ` logical turn #${latestCall.call_number}` : ""}${latestCall.invocation_sequence != null ? ` · attempt #${latestCall.invocation_sequence} (executor-local)` : ""}`
-    : "unavailable (no valid producer receipt)";
+    ? `${latestCall.producer}${latestCall.call_number != null ? ` logical turn #${latestCall.call_number}` : ""}${latestCall.invocation_sequence != null ? ` · attempt #${latestCall.invocation_sequence}` : ""}`
+    : "idle — no recent producer receipt";
   const callPhase = latestCallObserved
-    ? latestCall.terminal_state.replaceAll("_", " ")
-    : "unavailable";
-  const localAdmission = latestCallObserved && Number.isFinite(latestCall.local_admission_wait_seconds)
-    ? `${timingSeconds(latestCall.local_admission_wait_seconds)} client-side admission (not server queue)`
-    : "unavailable (not observed by this producer)";
+    ? String(latestCall.terminal_state || "").replaceAll("_", " ")
+    : "idle";
   const requestElapsed = latestCallObserved
     ? timingSeconds(latestCall.request_elapsed_seconds)
-    : "unavailable";
-  const firstVisible = latestCallObserved && Number.isFinite(latestCall.time_to_first_visible_content_seconds)
-    ? `${timingSeconds(latestCall.time_to_first_visible_content_seconds)} from request (${latestCall.first_visible_content_observation.replaceAll("_", " ")})`
-    : latestCallObserved && latestCall.timing_mode === "replay"
-      ? "unavailable (replay has no live request)"
-      : latestCallObserved && latestCall.timing_mode === "buffered"
-        ? "unavailable (buffered response is not streaming TTFT)"
-        : "unavailable (no nonblank visible-content receipt)";
+    : "--";
 
-  el.innerHTML = [
-    fwRow("State", status, status === "healthy" ? "ok" : status === "stale" ? "warn" : "err"),
-    fwRow("Running", running, running > 0 ? "info" : "ok"),
-    fwRow("Inferred Stale", stale, stale > 0 ? "warn" : "ok"),
-    fwRow("Failed", failed, failed > 0 ? "warn" : "ok"),
-    fwRow("Repair Candidates", repair, repair > 0 ? "warn" : "ok"),
-    fwRow(
-      "Delegated Worktrees",
-      delegatedWorktreeCount === 0 ? "none active" : `${delegatedWorktreeCount} active`,
-      delegatedWorktreeCount > 0 ? "info" : ""
-    ),
-    fwRow(
+  const rows = [
+    ...perfRows,
+    _mkFwRowDom("State", status, status === "healthy" ? "ok" : status === "stale" ? "warn" : "err"),
+    _mkFwRowDom("Running / Stale / Failed", `${running} / ${stale} / ${failed}`, running > 0 ? "info" : failed > 0 ? "warn" : "ok"),
+    _mkFwRowDom("Repair Candidates", repair, repair > 0 ? "warn" : "ok"),
+    _mkFwRowDom("Delegated Worktrees", delegatedWorktreeCount === 0 ? "none active" : `${delegatedWorktreeCount} active`, delegatedWorktreeCount > 0 ? "info" : ""),
+    _mkFwRowDom(
       "Local Preflight Refusals",
-      (d.dispatch_evidence || {}).local_refusals ?? "unavailable",
+      (d.dispatch_evidence || {}).local_refusals ?? 0,
       ((d.dispatch_evidence || {}).local_refusals || 0) > 0 ? "warn" : "ok"
     ),
-    fwRow(
-      "Dispatch Coverage (source)",
-      d.dispatch_evidence
-        ? `${d.dispatch_evidence.with_normalized_evidence}/${d.dispatch_evidence.total} normalized; ` +
-          Object.entries(d.dispatch_evidence.by_source || {}).map(([k, v]) => `${k}=${v}`).join(" ")
-        : "unavailable",
-      "info"
-    ),
-    fwRow("Latest Task", latestId),
-    fwRow("Artifact Age", latestAge, latestAge === "--" ? "info" : ""),
-    fwRow("Pipeline Elapsed", pipelineElapsed, pipelineElapsed === "--" ? "info" : ""),
-    fwRow("Queue / Prefill / Generation", decomposition, "info"),
-    fwRow("Latest Model Call", callIdentity, latestCallObserved ? "info" : ""),
-    fwRow("Call Phase", callPhase, latestCallObserved ? "info" : ""),
-    fwRow("Local Admission", localAdmission, "info"),
-    fwRow("Request Duration", requestElapsed, requestElapsed === "unavailable" ? "info" : ""),
-    fwRow("First Visible Content", firstVisible, "info"),
-    fwRow("Server Queue", "unavailable (not observed)", "info"),
-    fwRow("Timing Clock", "per-call monotonic elapsed; suspend excluded", "info"),
-    fwRow("Reason", String(reason).slice(0, 48), status === "stale" ? "warn" : "info"),
-  ].join("");
+    _mkFwRowDom("Latest Task / Age", `${latestId} (${latestAge})`, latestAge === "--" ? "info" : ""),
+    _mkFwRowDom("Pipeline / Request Elapsed", `${pipelineElapsed} / ${requestElapsed}`, "info"),
+    _mkFwRowDom("Latest Model Call", `${callIdentity} (${callPhase})`, latestCallObserved ? "info" : ""),
+    _mkFwRowDom("Reason", String(reason).slice(0, 48), status === "stale" ? "warn" : "info"),
+  ];
+  rows.forEach((r) => el.appendChild(r));
 }
 
 async function loadEffectivenessScorecard() {
@@ -10172,171 +10561,309 @@ async function loadAgentReplay(runId) {
     ${truncNote}`;
 }
 
+function _buildSwimlaneRowDom(lane) {
+  const tr = document.createElement("tr");
+  const tdAgent = document.createElement("td");
+  tdAgent.style.cssText = "font-size:.58rem;font-family:var(--hud);padding:.3rem .5rem;color:var(--cyan);white-space:nowrap;border-bottom:1px solid rgba(255,255,255,.06)";
+  tdAgent.textContent = `${lane.agent_id || "?"}/${lane.spec_variant || "?"}`;
+
+  const tdEvents = document.createElement("td");
+  tdEvents.style.cssText = "font-size:.55rem;color:var(--fg3);padding:.3rem .5rem;border-bottom:1px solid rgba(255,255,255,.06)";
+  tdEvents.textContent = `${lane.total_events || 0} events`;
+
+  const tdRuns = document.createElement("td");
+  tdRuns.style.cssText = "padding:.25rem .4rem;border-bottom:1px solid rgba(255,255,255,.06)";
+  const runs = Array.isArray(lane.runs) ? lane.runs : [];
+  runs.slice(0, 10).forEach((r) => {
+    const color = r.accepted
+      ? "var(--grn)"
+      : r.status === "failed"
+        ? "var(--red)"
+        : "var(--yel)";
+    const pill = document.createElement("span");
+    pill.style.cssText = `display:inline-block;padding:.2rem .4rem;background:rgba(0,0,0,.3);border-left:3px solid ${color};font-size:.53rem;color:${color};margin-right:.3rem;border-radius:0 2px 2px 0;cursor:pointer`;
+    pill.title = `${r.run_id || "?"} - Click to replay`;
+    const ratio = r.useful_ratio != null ? ` ${(r.useful_ratio * 100).toFixed(0)}% useful` : "";
+    pill.textContent = `${r.status || "?"}${ratio}`;
+    if (r.rework_tokens) {
+      const waste = document.createElement("span");
+      waste.style.cssText = "color:var(--red);font-weight:bold;margin-left:.25rem";
+      waste.textContent = `-${r.rework_tokens}t waste`;
+      pill.appendChild(waste);
+    }
+    pill.addEventListener("click", () => {
+      const input = document.getElementById("replayRunId");
+      if (input) input.value = String(r.run_id || "");
+      loadAgentReplay();
+    });
+    tdRuns.appendChild(pill);
+  });
+
+  tr.append(tdAgent, tdEvents, tdRuns);
+  return tr;
+}
+
 async function loadSwimlane() {
   const el = document.getElementById("swimlaneDetails");
   const badge = document.getElementById("swimlaneBadge");
+  const toggleBtn = document.getElementById("swimlaneToggleIdleBtn");
   if (!el) return;
   const d = await apiFetch(
     "/aistack/agent-runs/swimlane?limit=200",
     {},
     15000
   ).catch(() => null);
+
+  el.replaceChildren();
+  if (toggleBtn) toggleBtn.style.display = "none";
+
   if (!d || !d.available) {
     if (badge) {
       badge.textContent = "NO DATA";
       badge.className = "card-badge badge-info";
     }
-    el.innerHTML =
-      '<div style="color:var(--fg3);font-size:.6rem">No swimlane data — run race-harness or trigger agent runs with a shared experiment_id.</div>';
+    const empty = document.createElement("div");
+    empty.style.cssText = "color:var(--fg3);font-size:.6rem";
+    empty.textContent = "No swimlane data — run race-harness or trigger agent runs with a shared experiment_id.";
+    el.appendChild(empty);
     return;
   }
-  const lanes = d.lanes || [];
+  const lanes = Array.isArray(d.lanes) ? d.lanes : [];
   if (!lanes.length) {
     if (badge) {
       badge.textContent = "0 lanes";
       badge.className = "card-badge badge-info";
     }
-    el.innerHTML =
-      '<div style="color:var(--fg3);font-size:.6rem">No lanes in swimlane data.</div>';
+    const empty = document.createElement("div");
+    empty.style.cssText = "color:var(--fg3);font-size:.6rem";
+    empty.textContent = "No lanes in swimlane data.";
+    el.appendChild(empty);
     return;
   }
+
+  const activeLanes = lanes.filter((l) => Number(l && l.total_events ? l.total_events : 0) > 0);
+  const idleLanes = lanes.filter((l) => Number(l && l.total_events ? l.total_events : 0) === 0);
+
   if (badge) {
-    badge.textContent = `${lanes.length} lanes · exp ${(
-      d.experiment_id || "?"
-    ).slice(0, 8)}`;
-    badge.className = "card-badge badge-info";
+    badge.textContent = `${activeLanes.length} active / ${lanes.length} lanes · exp ${String(d.experiment_id || "?").slice(0, 8)}`;
+    badge.className = `card-badge ${activeLanes.length > 0 ? "badge-ok" : "badge-info"}`;
   }
 
-  const rows = lanes
-    .map((lane) => {
-      const agentLabel = `${lane.agent_id || "?"}/${lane.spec_variant || "?"}`;
-      const runs = lane.runs || [];
-      const runBars = runs
-        .slice(0, 10)
-        .map((r) => {
-          const color = r.accepted
-            ? "var(--grn)"
-            : r.status === "failed"
-              ? "var(--red)"
-              : "var(--yel)";
-          const ratio =
-            r.useful_ratio != null
-              ? ` ${(r.useful_ratio * 100).toFixed(0)}% useful`
-              : "";
-          const waste = r.rework_tokens
-            ? ` <span style="color:var(--red);font-weight:bold;">-${r.rework_tokens}t waste</span>`
-            : "";
-          return `<span onclick="document.getElementById('replayRunId').value='${r.run_id
-            }'; loadAgentReplay();" style="display:inline-block;padding:.2rem .4rem;background:rgba(0,0,0,.3);border-left:3px solid ${color};font-size:.53rem;color:${color};margin-right:.3rem;border-radius:0 2px 2px 0;cursor:pointer" title="${r.run_id
-            } - Click to replay">${r.status || "?"}${ratio}${waste}</span>`;
-        })
-        .join("");
-      return `<tr>
-      <td style="font-size:.58rem;font-family:var(--hud);padding:.3rem .5rem;color:var(--cyan);white-space:nowrap;border-bottom:1px solid rgba(255,255,255,.06)">${agentLabel}</td>
-      <td style="font-size:.55rem;color:var(--fg3);padding:.3rem .5rem;border-bottom:1px solid rgba(255,255,255,.06)">${lane.total_events || 0
-        } events</td>
-      <td style="padding:.25rem .4rem;border-bottom:1px solid rgba(255,255,255,.06)">${runBars}</td>
-    </tr>`;
-    })
-    .join("");
+  const makeTable = (laneList) => {
+    const tbl = document.createElement("table");
+    tbl.style.cssText = "width:100%;border-collapse:collapse";
+    const thead = document.createElement("thead");
+    const hdrRow = document.createElement("tr");
+    ["Agent / Variant", "Events", "Runs"].forEach((col) => {
+      const th = document.createElement("th");
+      th.style.cssText = "font-size:.55rem;color:var(--fg3);text-align:left;padding:.25rem .5rem";
+      th.textContent = col;
+      hdrRow.appendChild(th);
+    });
+    thead.appendChild(hdrRow);
+    const tbody = document.createElement("tbody");
+    laneList.forEach((lane) => tbody.appendChild(_buildSwimlaneRowDom(lane)));
+    tbl.append(thead, tbody);
+    return tbl;
+  };
 
-  el.innerHTML = `<table style="width:100%;border-collapse:collapse">
-    <thead><tr>
-      <th style="font-size:.55rem;color:var(--fg3);text-align:left;padding:.25rem .5rem">Agent / Variant</th>
-      <th style="font-size:.55rem;color:var(--fg3);text-align:left;padding:.25rem .5rem">Events</th>
-      <th style="font-size:.55rem;color:var(--fg3);text-align:left;padding:.25rem .5rem">Runs</th>
-    </tr></thead>
-    <tbody>${rows}</tbody>
-  </table>`;
+  if (activeLanes.length > 0) {
+    el.appendChild(makeTable(activeLanes));
+  } else {
+    const banner = document.createElement("div");
+    banner.className = "prog-disclosure-banner";
+    const msg = document.createElement("span");
+    msg.textContent = `No active swimlane events yet (${idleLanes.length} idle lanes hidden)`;
+    banner.appendChild(msg);
+    el.appendChild(banner);
+  }
+
+  if (idleLanes.length > 0) {
+    const idleWrap = document.createElement("div");
+    idleWrap.id = "swimlaneIdleWrap";
+    idleWrap.style.display = "none";
+    idleWrap.style.marginTop = ".45rem";
+    idleWrap.appendChild(makeTable(idleLanes));
+    el.appendChild(idleWrap);
+
+    let expanded = false;
+    const syncToggle = (btn) => {
+      btn.textContent = expanded
+        ? `Hide idle lanes (${idleLanes.length})`
+        : `Show idle lanes (${idleLanes.length})`;
+      idleWrap.style.display = expanded ? "block" : "none";
+    };
+    const btn = toggleBtn || document.createElement("button");
+    btn.className = "mini-btn";
+    btn.type = "button";
+    btn.style.display = "inline-block";
+    syncToggle(btn);
+    btn.onclick = () => {
+      expanded = !expanded;
+      syncToggle(btn);
+    };
+    if (!toggleBtn) {
+      el.insertBefore(btn, idleWrap);
+    }
+  }
+}
+
+function _buildRaceRowDom(r, winner) {
+  const isWinner = r.run_id && r.run_id === winner;
+  const color = isWinner
+    ? "var(--grn)"
+    : r.accepted
+      ? "var(--cyan)"
+      : "var(--fg3)";
+  const tr = document.createElement("tr");
+  tr.style.background = isWinner ? "rgba(76,175,80,.08)" : "transparent";
+
+  const tdAgent = document.createElement("td");
+  tdAgent.style.cssText = `font-size:.58rem;color:${color};padding:.3rem .5rem;border-bottom:1px solid rgba(255,255,255,.06)`;
+  if (isWinner) {
+    const star = document.createElement("span");
+    star.style.cssText = "color:var(--grn);margin-right:.4rem;font-size:.8rem";
+    star.textContent = "★";
+    tdAgent.appendChild(star);
+  }
+  tdAgent.appendChild(document.createTextNode(String(r.agent_id || "?")));
+
+  const tdVar = document.createElement("td");
+  tdVar.style.cssText = "font-size:.55rem;color:var(--fg3);padding:.3rem .5rem;border-bottom:1px solid rgba(255,255,255,.06)";
+  tdVar.textContent = String(r.spec_variant || "?");
+
+  const tdStatus = document.createElement("td");
+  const stColor = r.status === "succeeded"
+    ? "var(--grn)"
+    : r.status === "failed"
+      ? "var(--red)"
+      : "var(--yel)";
+  tdStatus.style.cssText = `font-size:.58rem;color:${stColor};padding:.3rem .5rem;border-bottom:1px solid rgba(255,255,255,.06)`;
+  tdStatus.textContent = String(r.status || "--");
+
+  const tdAcc = document.createElement("td");
+  tdAcc.style.cssText = `font-size:.55rem;color:${r.accepted ? "var(--grn)" : "var(--fg3)"};padding:.3rem .5rem;border-bottom:1px solid rgba(255,255,255,.06)`;
+  tdAcc.textContent = r.accepted != null ? String(r.accepted) : "--";
+
+  const tdRatio = document.createElement("td");
+  const ratioColor = r.useful_ratio != null && r.useful_ratio >= 0.7
+    ? "var(--grn)"
+    : r.useful_ratio != null && r.useful_ratio < 0.4
+      ? "var(--red)"
+      : color;
+  tdRatio.style.cssText = `font-size:.58rem;font-weight:700;color:${ratioColor};padding:.3rem .5rem;border-bottom:1px solid rgba(255,255,255,.06)`;
+  tdRatio.textContent = r.useful_ratio != null ? `${(r.useful_ratio * 100).toFixed(0)}%` : "--";
+
+  tr.append(tdAgent, tdVar, tdStatus, tdAcc, tdRatio);
+  return tr;
 }
 
 async function loadRaceComparison() {
   const el = document.getElementById("raceDetails");
   const badge = document.getElementById("raceBadge");
+  const toggleBtn = document.getElementById("raceToggleInactiveBtn");
   if (!el) return;
   const d = await apiFetch(
     "/aistack/agent-runs/race?limit=50",
     {},
     15000
   ).catch(() => null);
+
+  el.replaceChildren();
+  if (toggleBtn) toggleBtn.style.display = "none";
+
   if (!d || !d.available) {
     if (badge) {
       badge.textContent = "NO DATA";
       badge.className = "card-badge badge-info";
     }
-    el.innerHTML =
-      '<div style="color:var(--fg3);font-size:.6rem">No race data — run race-harness to generate spec-variant comparison runs.</div>';
+    const empty = document.createElement("div");
+    empty.style.cssText = "color:var(--fg3);font-size:.6rem";
+    empty.textContent = "No race data — run race-harness to generate spec-variant comparison runs.";
+    el.appendChild(empty);
     return;
   }
-  const runs = d.runs || [];
+  const runs = Array.isArray(d.runs) ? d.runs : [];
   const winner = d.winner;
+  const isNoDataRow = (r) => {
+    const st = String((r && r.status) || "").trim().toLowerCase();
+    return !st || st === "no_data" || st === "nodata";
+  };
+  const activeRuns = runs.filter((r) => !isNoDataRow(r));
+  const inactiveRuns = runs.filter((r) => isNoDataRow(r));
+
   if (badge) {
     badge.textContent = winner
       ? `winner: ${d.winner_agent || "?"}/${d.winner_variant || "?"}`
-      : `${runs.length} runs`;
+      : `${activeRuns.length} active / ${runs.length} total`;
     badge.className = winner ? "card-badge badge-ok" : "card-badge badge-info";
   }
 
   if (!runs.length) {
-    el.innerHTML =
-      '<div style="color:var(--fg3);font-size:.6rem">No runs in race data yet.</div>';
+    const empty = document.createElement("div");
+    empty.style.cssText = "color:var(--fg3);font-size:.6rem";
+    empty.textContent = "No active spec-variant races yet";
+    el.appendChild(empty);
     return;
   }
 
-  const rows = runs
-    .map((r) => {
-      const isWinner = r.run_id === winner;
-      const color = isWinner
-        ? "var(--grn)"
-        : r.accepted
-          ? "var(--cyan)"
-          : "var(--fg3)";
-      const rowBg = isWinner ? "rgba(76,175,80,.08)" : "transparent";
-      const winMark = isWinner
-        ? '<span style="color:var(--grn);margin-right:.4rem;font-size:.8rem;">★</span>'
-        : "";
-      const ratioColor =
-        r.useful_ratio != null && r.useful_ratio >= 0.7
-          ? "var(--grn)"
-          : r.useful_ratio != null && r.useful_ratio < 0.4
-            ? "var(--red)"
-            : color;
-      const ratio =
-        r.useful_ratio != null
-          ? `<span style="color:${ratioColor}">${(r.useful_ratio * 100).toFixed(
-            0
-          )}%</span>`
-          : "--";
-      return `<tr style="background:${rowBg}">
-      <td style="font-size:.58rem;color:${color};padding:.3rem .5rem;border-bottom:1px solid rgba(255,255,255,.06)">${winMark}${r.agent_id || "?"
-        }</td>
-      <td style="font-size:.55rem;color:var(--fg3);padding:.3rem .5rem;border-bottom:1px solid rgba(255,255,255,.06)">${r.spec_variant || "?"
-        }</td>
-      <td style="font-size:.58rem;color:${r.status === "succeeded"
-          ? "var(--grn)"
-          : r.status === "failed"
-            ? "var(--red)"
-            : "var(--yel)"
-        };padding:.3rem .5rem;border-bottom:1px solid rgba(255,255,255,.06)">${r.status || "--"
-        }</td>
-      <td style="font-size:.55rem;color:${r.accepted ? "var(--grn)" : "var(--fg3)"
-        };padding:.3rem .5rem;border-bottom:1px solid rgba(255,255,255,.06)">${r.accepted != null ? String(r.accepted) : "--"
-        }</td>
-      <td style="font-size:.58rem;font-weight:700;color:${color};padding:.3rem .5rem;border-bottom:1px solid rgba(255,255,255,.06)">${ratio}</td>
-    </tr>`;
-    })
-    .join("");
+  const makeTable = (runList) => {
+    const tbl = document.createElement("table");
+    tbl.style.cssText = "width:100%;border-collapse:collapse";
+    const thead = document.createElement("thead");
+    const hdrRow = document.createElement("tr");
+    ["Agent", "Variant", "Status", "Accepted", "Useful ratio"].forEach((col) => {
+      const th = document.createElement("th");
+      th.style.cssText = "font-size:.54rem;color:var(--fg3);text-align:left;padding:.25rem .5rem";
+      th.textContent = col;
+      hdrRow.appendChild(th);
+    });
+    thead.appendChild(hdrRow);
+    const tbody = document.createElement("tbody");
+    runList.forEach((r) => tbody.appendChild(_buildRaceRowDom(r, winner)));
+    tbl.append(thead, tbody);
+    return tbl;
+  };
 
-  el.innerHTML = `<table style="width:100%;border-collapse:collapse">
-    <thead><tr>
-      <th style="font-size:.54rem;color:var(--fg3);text-align:left;padding:.25rem .5rem">Agent</th>
-      <th style="font-size:.54rem;color:var(--fg3);text-align:left;padding:.25rem .5rem">Variant</th>
-      <th style="font-size:.54rem;color:var(--fg3);text-align:left;padding:.25rem .5rem">Status</th>
-      <th style="font-size:.54rem;color:var(--fg3);text-align:left;padding:.25rem .5rem">Accepted</th>
-      <th style="font-size:.54rem;color:var(--fg3);text-align:left;padding:.25rem .5rem">Useful ratio</th>
-    </tr></thead>
-    <tbody>${rows}</tbody>
-  </table>`;
+  if (activeRuns.length > 0) {
+    el.appendChild(makeTable(activeRuns));
+  } else {
+    const banner = document.createElement("div");
+    banner.className = "prog-disclosure-banner";
+    const msg = document.createElement("span");
+    msg.textContent = `No active spec-variant races yet (${inactiveRuns.length} no_data rows hidden)`;
+    banner.appendChild(msg);
+    el.appendChild(banner);
+  }
+
+  if (inactiveRuns.length > 0) {
+    const inactiveWrap = document.createElement("div");
+    inactiveWrap.id = "raceInactiveWrap";
+    inactiveWrap.style.display = "none";
+    inactiveWrap.style.marginTop = ".45rem";
+    inactiveWrap.appendChild(makeTable(inactiveRuns));
+    el.appendChild(inactiveWrap);
+
+    let expanded = false;
+    const syncToggle = (btn) => {
+      btn.textContent = expanded
+        ? `Hide inactive / no_data rows (${inactiveRuns.length})`
+        : `Show inactive / no_data rows (${inactiveRuns.length})`;
+      inactiveWrap.style.display = expanded ? "block" : "none";
+    };
+    const btn = toggleBtn || document.createElement("button");
+    btn.className = "mini-btn";
+    btn.type = "button";
+    btn.style.display = "inline-block";
+    syncToggle(btn);
+    btn.onclick = () => {
+      expanded = !expanded;
+      syncToggle(btn);
+    };
+    if (!toggleBtn) {
+      el.insertBefore(btn, inactiveWrap);
+    }
+  }
 }
 
 async function loadTokenContention() {
@@ -12120,8 +12647,127 @@ function closeObsWaterfallDrawer() {
   if (drawer) drawer.style.display = "none";
 }
 
+// ─── TIER-1 AGENTIC GOLDEN SIGNALS HERO STRIP ───────────────────────────────
+async function loadAgenticGoldenSignals() {
+  const badge = document.getElementById("agsOverallBadge");
+  const setTile = (prefix, val, sub, color) => {
+    const valEl = document.getElementById(`ags${prefix}Val`);
+    const subEl = document.getElementById(`ags${prefix}Sub`);
+    const dotEl = document.getElementById(`ags${prefix}Dot`);
+    if (valEl) valEl.textContent = val;
+    if (subEl) subEl.textContent = sub;
+    if (dotEl) {
+      dotEl.style.background = color;
+      dotEl.style.boxShadow = `0 0 5px ${color}`;
+    }
+  };
+
+  if (!document.getElementById("section-agentic-golden-signals")) return;
+
+  const [perfRes, sgRes, wfRes, scRes, fsRes, ragRes] = await Promise.allSettled([
+    fetchLocalModelPerf(),
+    apiFetch("/observability/service-graph", {}, 8000),
+    apiFetch("/observability/live-workflow-traces", {}, 8000),
+    apiFetch("/aistack/effectiveness/scorecard", {}, 8000),
+    apiFetch("/factory/scorecard", {}, 8000),
+    apiFetch("/insights/rag-quality", {}, 8000),
+  ]);
+
+  const perf = perfRes.status === "fulfilled" ? perfRes.value : null;
+  const sg = sgRes.status === "fulfilled" ? sgRes.value : null;
+  const wf = wfRes.status === "fulfilled" ? wfRes.value : null;
+  const sc = scRes.status === "fulfilled" ? scRes.value : null;
+  const fs = fsRes.status === "fulfilled" ? fsRes.value : null;
+  const rag = ragRes.status === "fulfilled" ? ragRes.value : null;
+
+  // 1. Traffic & Fleet Pulse
+  const nodes = Array.isArray(sg && sg.nodes) ? sg.nodes : [];
+  const healthyNodes = nodes.filter((n) => n && n.status === "healthy").length;
+  const natsIn = Number(wf && wf.nats && wf.nats.in_msgs != null ? wf.nats.in_msgs : 0);
+  const trafficOk = nodes.length > 0 && healthyNodes > 0;
+  setTile(
+    "Traffic",
+    nodes.length > 0 ? `${healthyNodes}/${nodes.length} active` : "0/0 active",
+    `NATS in_msgs: ${natsIn.toLocaleString()} · source: ${(sg && sg.source) || "probe"}`,
+    trafficOk ? "var(--grn)" : "var(--yel)"
+  );
+
+  // 2. Latency & Local KV
+  const durations = [];
+  nodes.forEach((n) => {
+    if (n && Number.isFinite(Number(n.avg_ms)) && Number(n.avg_ms) > 0) {
+      durations.push(Number(n.avg_ms));
+    }
+  });
+  durations.sort((a, b) => a - b);
+  const p95Ms = durations.length
+    ? durations[Math.min(durations.length - 1, Math.floor(durations.length * 0.95))]
+    : null;
+  const avgMs = durations.length
+    ? durations.reduce((a, b) => a + b, 0) / durations.length
+    : null;
+  const primary = perf && perf.lanes ? perf.lanes.primary : null;
+  const pSlots = Array.isArray(primary && primary.slots) ? primary.slots : [];
+  const pBusy = pSlots.filter((s) => s && s.is_processing).length;
+  const pTotal = pSlots.length || Number((primary && primary.total_slots) || 0);
+  const pSwapBytes = primary && Number.isFinite(Number(primary.memory_swap_current_bytes))
+    ? Number(primary.memory_swap_current_bytes)
+    : null;
+  const latencyPrimaryTxt = p95Ms != null
+    ? `P95 ${Math.round(p95Ms)}ms (avg ${Math.round(avgMs)}ms)`
+    : primary && primary.reachable
+      ? `${pBusy}/${pTotal} slots · online`
+      : "idle";
+  setTile(
+    "Latency",
+    latencyPrimaryTxt,
+    `llama-cpp: ${primary && primary.reachable ? `${pBusy}/${pTotal} slots` : "offline"} · swap ${formatBytesCompact(pSwapBytes)}`,
+    primary && primary.reachable && (pSwapBytes === null || pSwapBytes === 0) ? "var(--grn)" : "var(--yel)"
+  );
+
+  // 3. Explicit vs. Semantic Health
+  const secPosture = (fs && fs.security_posture) || {};
+  const pendingAlerts = secPosture.alerts_available ? Number(secPosture.pending_alerts || 0) : null;
+  const effStatus = sc && sc.available && sc.effectiveness_scorecard
+    ? String(sc.effectiveness_scorecard.overall_status || "unknown").toUpperCase()
+    : "NO DATA";
+  const ragFaith = rag && rag.faithfulness != null
+    ? `${(Number(rag.faithfulness) * 100).toFixed(0)}%`
+    : rag && rag.summary && rag.summary.faithfulness != null
+      ? `${(Number(rag.summary.faithfulness) * 100).toFixed(0)}%`
+      : "--";
+  const healthWarn = (pendingAlerts != null && pendingAlerts > 0) || effStatus === "BLOCKED" || effStatus === "FAIL";
+  setTile(
+    "Health",
+    `${effStatus} · ${pendingAlerts != null ? `${pendingAlerts} alerts` : "0 alerts"}`,
+    `Effectiveness: ${effStatus} · RAGAS faithfulness: ${ragFaith}`,
+    healthWarn ? "var(--yel)" : "var(--grn)"
+  );
+
+  // 4. Saturation & Thermal
+  const hw = window._lastHwState || {};
+  const thermalTier = hw.thermal_tier || hw.thermal_state || (hw.thermal && hw.thermal.tier) || "nominal";
+  const ramTxt = formatBytesCompact(primary && primary.memory_current_bytes);
+  const swapTxt = formatBytesCompact(pSwapBytes != null ? pSwapBytes : 0);
+  const thermalHot = /crit|hot|throttle|high/i.test(String(thermalTier));
+  const swapWarn = pSwapBytes != null && pSwapBytes > 0;
+  setTile(
+    "Thermal",
+    `swap ${swapTxt} · ${String(thermalTier).toUpperCase()}`,
+    `llama-cpp RAM: ${ramTxt} · swap pressure: ${swapTxt}`,
+    thermalHot ? "var(--red)" : swapWarn ? "var(--yel)" : "var(--grn)"
+  );
+
+  if (badge) {
+    const degraded = thermalHot || healthWarn || !trafficOk;
+    badge.textContent = degraded ? "WATCH" : "NOMINAL";
+    badge.className = `card-badge ${degraded ? "badge-warn" : "badge-ok"}`;
+  }
+}
+
 async function loadObservability() {
   await Promise.allSettled([
+    loadAgenticGoldenSignals(),
     loadObservabilityServiceGraph(),
     loadSotaObservability(),
     loadLocalAgentMonitor(),
@@ -12204,6 +12850,9 @@ window.toggleObsEmbeddedConsole = toggleObsEmbeddedConsole;
 window.switchObsEmbeddedTarget = switchObsEmbeddedTarget;
 window.sendControl = sendControl;
 window.updateNetworkResilience = updateNetworkResilience;
+window.loadAgenticGoldenSignals = loadAgenticGoldenSignals;
+window.sweepStuckLoadingCards = sweepStuckLoadingCards;
+window.fetchLocalModelPerf = fetchLocalModelPerf;
 
 // ─── Network Profile Interoperability — Network Resilience Card ────────────
 function _ensureNetworkResilienceCard() {
@@ -12214,48 +12863,57 @@ function _ensureNetworkResilienceCard() {
   card = document.createElement("div");
   card.id = "networkResilienceCard";
   card.className = "card";
-  card.innerHTML = `
-    <div class="card-head" style="display:flex;justify-content:space-between;align-items:center;">
-      <span class="card-title" style="font-weight:600;font-size:0.95rem;">Network Resilience</span>
-      <span id="networkResilienceBadge" class="card-badge badge-info">UNAVAILABLE</span>
-    </div>
-    <div id="networkResilienceDetails" class="card-body" style="margin-top:0.5rem;font-size:0.85rem;">
-      <div class="fw-row"><span class="fk">State</span><span id="netPolicyState" class="fv">unavailable</span></div>
-      <div class="fw-row"><span class="fk">Connectivity</span><span id="netPolicyConn" class="fv">unknown</span></div>
-      <div class="fw-row"><span class="fk">Reason</span><span id="netPolicyReason" class="fv">unknown_state</span></div>
-      <div class="fw-row"><span class="fk">Freshness</span><span id="netPolicyFreshness" class="fv">unknown</span></div>
-      <div class="fw-row"><span class="fk">Lease</span><span id="netPolicyLease" class="fv">unknown</span></div>
-      <div class="fw-row"><span class="fk">Age</span><span id="netPolicyAge" class="fv">unknown</span></div>
-      <div class="fw-row" style="margin-top:0.4rem;border-top:1px solid rgba(255,255,255,0.05);padding-top:0.3rem;">
-        <span class="fk">Runbook</span>
-        <span class="fv"><a href="file:///home/hyperd/Documents/NixOS-Dev-Quick-Deploy/docs/operations/network-profile-interoperability.md" target="_blank" style="color:#58a6ff;text-decoration:none;">Diagnostics &amp; Runbook</a></span>
-      </div>
-    </div>
-  `;
+
+  const head = document.createElement("div");
+  head.className = "card-hd";
+  const title = document.createElement("span");
+  title.className = "card-title";
+  title.textContent = "Network Resilience";
+  const badge = document.createElement("span");
+  badge.id = "networkResilienceBadge";
+  badge.className = "card-badge badge-info";
+  badge.textContent = "LOOPBACK";
+  head.append(title, badge);
+
+  const body = document.createElement("div");
+  body.id = "networkResilienceDetails";
+  body.className = "card-body";
+  body.style.cssText = "margin-top:0.35rem;font-size:0.62rem;";
+
+  card.append(head, body);
   container.appendChild(card);
   return card;
+}
+
+function _renderNetworkResilienceCompact(detailsEl, badgeEl) {
+  if (badgeEl) {
+    badgeEl.textContent = "LOOPBACK";
+    badgeEl.className = "card-badge badge-info";
+  }
+  if (!detailsEl) return;
+  detailsEl.replaceChildren();
+  const pill = document.createElement("div");
+  pill.className = "net-resil-pill";
+  const dot = document.createElement("span");
+  dot.style.cssText = "width:6px;height:6px;border-radius:50%;background:var(--cyan);flex-shrink:0";
+  const txt = document.createElement("span");
+  txt.textContent = "Unconfigured — default loopback profile";
+  pill.append(dot, txt);
+  detailsEl.appendChild(pill);
 }
 
 async function updateNetworkResilience() {
   _ensureNetworkResilienceCard();
   const badge = document.getElementById("networkResilienceBadge");
+  const details = document.getElementById("networkResilienceDetails");
   try {
-    const d = await apiFetch("/aistack/network-policy");
-    if (!d || !d.policy_state) {
-      if (badge) {
-        badge.textContent = "UNAVAILABLE";
-        badge.className = "card-badge badge-err";
-      }
-      setText("netPolicyState", "unavailable");
-      setText("netPolicyConn", "unknown");
-      setText("netPolicyReason", "unknown_state");
-      setText("netPolicyFreshness", "unknown");
-      setText("netPolicyLease", "unknown");
-      setText("netPolicyAge", "unknown");
+    const d = await apiFetch("/aistack/network-policy", {}, 6000);
+    const st = d && d.policy_state ? String(d.policy_state).trim().toLowerCase() : "";
+    if (!d || !st || st === "unavailable" || st === "unknown") {
+      _renderNetworkResilienceCompact(details, badge);
       return;
     }
 
-    const st = d.policy_state;
     if (badge) {
       badge.textContent = st.toUpperCase();
       if (st === "preserving" || st === "overriding") {
@@ -12267,17 +12925,21 @@ async function updateNetworkResilience() {
       }
     }
 
-    setText("netPolicyState", st);
-    setText("netPolicyConn", d.connectivity || "unknown");
-    setText("netPolicyReason", d.reason || "unknown_state");
-    setText("netPolicyFreshness", d.freshness || "unknown");
-    setText("netPolicyLease", d.lease || "unknown");
-    setText("netPolicyAge", d.last_transition_age || "unknown");
-  } catch (err) {
-    if (badge) {
-      badge.textContent = "UNAVAILABLE";
-      badge.className = "card-badge badge-err";
+    if (details) {
+      details.replaceChildren();
+      [
+        ["State", st],
+        ["Connectivity", d.connectivity || "--"],
+        ["Reason", d.reason || "--"],
+        ["Freshness", d.freshness || "--"],
+        ["Lease", d.lease || "--"],
+        ["Age", d.last_transition_age || "--"],
+      ].forEach(([label, val]) => {
+        details.appendChild(_mkFwRowDom(label, val));
+      });
     }
+  } catch (err) {
+    _renderNetworkResilienceCompact(details, badge);
   }
 }
 

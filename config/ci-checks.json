@@ -1371,6 +1371,7 @@
         "scripts/testing/test-dashboard-runtime-controls.py",
         "scripts/testing/test-dashboard-search-filter-logic.py",
         "scripts/testing/test-dashboard-security-scan-automation.py",
+        "scripts/testing/test-dashboard-sota-cards.py",
         "scripts/testing/test-dashboard-testing-execution.py",
         "scripts/testing/test-dashboard-workflow-graphs.py"
       ],
@@ -1401,6 +1402,7 @@
         "scripts/testing/test-dashboard-runtime-controls.py",
         "scripts/testing/test-dashboard-search-filter-logic.py",
         "scripts/testing/test-dashboard-security-scan-automation.py",
+        "scripts/testing/test-dashboard-sota-cards.py",
         "scripts/testing/test-dashboard-testing-execution.py",
         "scripts/testing/test-dashboard-workflow-graphs.py"
       ]
