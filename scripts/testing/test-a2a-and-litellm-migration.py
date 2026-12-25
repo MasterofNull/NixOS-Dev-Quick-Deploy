@@ -15,10 +15,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-HYBRID_DIR = REPO_ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator"
+MCP_SERVERS_DIR = REPO_ROOT / "ai-stack" / "mcp-servers"
+HYBRID_DIR = MCP_SERVERS_DIR / "hybrid-coordinator"
 SCRIPTS_LIB_DIR = REPO_ROOT / "scripts" / "ai" / "lib"
 
-for p in (str(HYBRID_DIR), str(SCRIPTS_LIB_DIR)):
+for p in (str(MCP_SERVERS_DIR), str(HYBRID_DIR), str(SCRIPTS_LIB_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
 

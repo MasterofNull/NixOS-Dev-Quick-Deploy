@@ -30,7 +30,7 @@
         ],
         "wired_caller": {
           "file": "ai-stack/mcp-servers/hybrid-coordinator/extensions/interaction_tracker.py",
-          "pattern": "def build_learning_lineage_event"
+          "pattern": "_emit_learning_and_experience_telemetry\\("
         },
         "tests": [
           "scripts/testing/test-learning-attribution-and-experience.py",
@@ -52,8 +52,8 @@
           "interaction tracker"
         ],
         "wired_caller": {
-          "file": "ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py",
-          "pattern": "def evaluate_learning_sink_gate"
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/extensions/interaction_tracker.py",
+          "pattern": "lineage_event = build_learning_lineage_event\\("
         },
         "tests": [
           "scripts/testing/test-learning-attribution-and-experience.py",
@@ -75,8 +75,8 @@
           "python -m py_compile edited modules"
         ],
         "wired_caller": {
-          "file": "ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py",
-          "pattern": "def build_openlineage_learning_event"
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/extensions/interaction_tracker.py",
+          "pattern": "_emit_learning_and_experience_telemetry\\(interaction_id"
         },
         "tests": [
           "scripts/testing/test-learning-attribution-and-experience.py",

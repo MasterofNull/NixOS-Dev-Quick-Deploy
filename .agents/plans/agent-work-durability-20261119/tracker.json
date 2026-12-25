@@ -55,8 +55,8 @@
           "S0b "
         ],
         "wired_caller": {
-          "file": "scripts/ai/aq-boot-reconcile",
-          "pattern": "archive_old_journals_zstd"
+          "file": "nix/modules/roles/ai-stack.nix",
+          "pattern": "systemd\\.timers\\.ai-journal-retention"
         },
         "tests": [
           "scripts/testing/test-agent-work-durability.py"
@@ -108,8 +108,8 @@
           "S3-BOOT-RESUME "
         ],
         "wired_caller": {
-          "file": "scripts/ai/aq-boot-reconcile",
-          "pattern": "reconcile_boot_journals"
+          "file": "nix/modules/roles/ai-stack.nix",
+          "pattern": "systemd\\.services\\.ai-boot-reconcile"
         },
         "tests": [
           "scripts/testing/test-agent-work-durability.py"
@@ -159,8 +159,8 @@
           "S6-COORDINATOR-STATE "
         ],
         "wired_caller": {
-          "file": "scripts/ai/aq-boot-reconcile",
-          "pattern": "default_coordinator_state_dir"
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/core/config.py",
+          "pattern": "resolve_coordinator_data_dir\\(\\)"
         },
         "tests": [
           "scripts/testing/test-agent-work-durability.py"
@@ -183,8 +183,8 @@
           "S7-COORDINATOR-RECONCILE "
         ],
         "wired_caller": {
-          "file": "scripts/ai/lib/durable_step_journal.py",
-          "pattern": "def reconcile_boot_journals"
+          "file": "nix/modules/roles/ai-stack.nix",
+          "pattern": "aq-boot-reconcile --reconcile"
         },
         "tests": [
           "scripts/testing/test-agent-work-durability.py"

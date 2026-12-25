@@ -38,6 +38,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Optional
@@ -1355,7 +1356,7 @@ def _default_litellm_url() -> str:
 
 def _is_tcp_reachable(url: str, timeout: float = 0.5) -> bool:
     try:
-        parsed = urllib.request.urlparse(url)
+        parsed = urllib.parse.urlparse(url)
         host = parsed.hostname
         if not host:
             return False
@@ -1368,8 +1369,8 @@ def _is_tcp_reachable(url: str, timeout: float = 0.5) -> bool:
 
 def resolve_switchboard_or_litellm_url(
     *,
-    switchboard_url: Optional[str] = None,
-    litellm_url: Optional[str] = None,
+    switchboard_url: str | None = None,
+    litellm_url: str | None = None,
     check_reachable: bool = True,
     timeout: float = 0.5,
 ) -> str:
@@ -1406,11 +1407,11 @@ def resolve_switchboard_or_litellm_url(
 def select_available_dispatch_model(
     candidates: list[str],
     *,
-    litellm_url: Optional[str] = None,
-    forbidden: Optional[set[str]] = None,
+    litellm_url: str | None = None,
+    forbidden: set[str] | None = None,
     timeout: float = 1.0,
     probe_remote: bool = True,
-) -> tuple[Optional[str], list[dict]]:
+) -> tuple[str | None, list[dict]]:
     """Per-model availability admission via LiteLLM Router (Rule 18)."""
     try:
         from model_availability import ModelAvailabilityRouter
@@ -1427,8 +1428,8 @@ def resolve_dispatch_route_plan(
     task_class: str,
     candidates: list[str],
     *,
-    litellm_url: Optional[str] = None,
-    forbidden: Optional[set[str]] = None,
+    litellm_url: str | None = None,
+    forbidden: set[str] | None = None,
     timeout: float = 1.0,
     probe_remote: bool = True,
 ) -> dict:
@@ -1447,8 +1448,8 @@ def classify_work_class(
     role: str = "implementer",
     complexity: str = "medium",
     modality: str = "code",
-    diff_stats: Optional[dict] = None,
-    claimed: Optional[str] = None,
+    diff_stats: dict | None = None,
+    claimed: str | None = None,
     check_reachable: bool = False,
 ) -> dict:
     """Build a versioned work-class record wired to LiteLLM Router / switchboard (agentic-routing S2/S3)."""
@@ -1468,7 +1469,7 @@ def classify_work_class(
 
 def _embedded_assist_prefetch(
     prompt: str,
-    switchboard_url: Optional[str] = None,
+    switchboard_url: str | None = None,
     timeout: float = 8.0,
 ) -> str:
     """Query embedded-assist for relevant skill/pattern context before main inference.
@@ -1557,7 +1558,8 @@ def _embedded_assist_prefetch(
             text = "".join(chunks).strip()
             if text:
                 return f"[embedded-assist context]\n{text}\n[/embedded-assist context]\n\n"
-        except Exception:
+        except Exception as exc:
+            _ = exc
             continue
     return ""
 
@@ -1934,6 +1936,46 @@ def dispatch_task(
     url, svc_name = _service_urls[config.mode]
     if not _wait_for_service(url, svc_name):
         msg = f"Error: {svc_name} is not reachable at {url}/health (waited for it to come back)"
+        output_file.write_text(msg)
+        registry.update_status(task_id, "failed")
+        registry.record_completion(task_id, "failed")
+        return False
+
+    # Control-plane S3/S4: single routing owner + per-model availability admission.
+    # Degrades gracefully to local-fallback when LiteLLM is offline in unit tests.
+    _default_candidate = (os.environ.get("AQ_DISPATCH_MODEL") or f"local-{config.mode}").strip()
+    _candidates = [
+        c.strip()
+        for c in os.environ.get("AQ_DISPATCH_CANDIDATES", _default_candidate).split(",")
+        if c.strip()
+    ] or [_default_candidate]
+    _forbidden = {
+        m.strip()
+        for m in os.environ.get("AQ_DISPATCH_FORBIDDEN_MODELS", "").split(",")
+        if m.strip()
+    }
+    _probe_remote = (
+        os.environ.get("AQ_DISPATCH_PROBE_REMOTE", "1").strip().lower()
+        not in _FALSY_ROUTING_VALUES
+    )
+    _route_plan = resolve_dispatch_route_plan(
+        getattr(config, "task_type", None) or config.mode,
+        _candidates,
+        forbidden=_forbidden or None,
+        timeout=0.5,
+        probe_remote=_probe_remote,
+    )
+    _selected_model, _availability_checks = select_available_dispatch_model(
+        _candidates,
+        forbidden=_forbidden or None,
+        timeout=0.5,
+        probe_remote=False,
+    )
+    if not _route_plan.get("admitted", True) or _selected_model is None:
+        msg = (
+            "Error: dispatch route denied by control-plane policy "
+            f"(candidates={_candidates}, checks={_route_plan.get('checks', _availability_checks)})"
+        )
         output_file.write_text(msg)
         registry.update_status(task_id, "failed")
         registry.record_completion(task_id, "failed")

@@ -191,9 +191,11 @@ def test_aq_rsi_help_and_synthesize_guard() -> None:
     # 4. --from-incident against isolated ledger
     with tempfile.TemporaryDirectory(prefix="aq-rsi-incident-test-") as td:
         env = dict(os.environ)
+        env.pop("AQ_RUNTIME_DIR", None)
         env["RSI_RUNTIME_DIR"] = td
         ledger = Path(td) / "rsi-incidents.json"
         env["RSI_INCIDENTS_FILE"] = str(ledger)
+        env["PRSI_INCIDENTS_FILE"] = str(ledger)
         env["RSI_STATE_DIR"] = td
         ledger.write_text(json.dumps({
             "version": 1,
@@ -227,6 +229,7 @@ def test_auto_archive_before_cap() -> None:
         env["RSI_RUNTIME_DIR"] = td
         env["RSI_STATE_DIR"] = td
         env["RSI_INCIDENTS_FILE"] = str(Path(td) / "rsi-incidents.json")
+        env["PRSI_INCIDENTS_FILE"] = str(Path(td) / "rsi-incidents.json")
         env["RSI_BACKLOG_FILE"] = str(Path(td) / "backlog.md")
         env["RSI_WORKAROUNDS_FILE"] = str(Path(td) / "workarounds.md")
         ledger = Path(td) / "rsi-incidents.json"

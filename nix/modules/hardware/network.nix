@@ -1,4 +1,4 @@
-{...}: {
+{lib, ...}: {
   # TCP BBR congestion control + enlarged socket buffers.
   # Activated unconditionally: improves throughput on all interfaces including
   # the loopback, where AI stack traffic (inference ↔ WebUI ↔ MCP)
@@ -7,8 +7,8 @@
   boot.kernelModules = ["tcp_bbr"];
 
   boot.kernel.sysctl = {
-    "net.core.default_qdisc" = "fq";
-    "net.ipv4.tcp_congestion_control" = "bbr";
+    "net.core.default_qdisc" = lib.mkOptionDefault "fq";
+    "net.ipv4.tcp_congestion_control" = lib.mkOptionDefault "bbr";
 
     # Enlarged socket buffers for high-throughput local streams
     # (model inference, Qdrant ingest pipelines).

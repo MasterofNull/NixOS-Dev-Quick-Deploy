@@ -77,12 +77,12 @@ def _http_get_json(url: str, *, timeout: float = 1.0, api_key: str = "") -> dict
     req = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            if resp.status != 200:
+            if getattr(resp, "status", 200) != 200:
                 return None
             raw = resp.read().decode("utf-8", errors="replace")
             data = json.loads(raw)
             return data if isinstance(data, dict) else None
-    except (OSError, urllib.error.URLError, ValueError):
+    except (OSError, urllib.error.URLError, ValueError, AttributeError):
         return None
 
 

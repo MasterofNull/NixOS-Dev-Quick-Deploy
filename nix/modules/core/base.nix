@@ -226,6 +226,7 @@ in {
     mySystem.monitoring.prometheusPort = lib.mkDefault ports.prometheus;
     mySystem.monitoring.nodeExporterPort = lib.mkDefault ports.nodeExporter;
     mySystem.monitoring.grafanaPort = lib.mkDefault ports.grafana;
+    mySystem.monitoring.tracing.phoenixPort = lib.mkDefault ports.phoenix;
     mySystem.monitoring.commandCenter.frontendPort = lib.mkDefault ports.commandCenterFrontend;
     mySystem.monitoring.commandCenter.apiPort = lib.mkDefault ports.commandCenterApi;
 

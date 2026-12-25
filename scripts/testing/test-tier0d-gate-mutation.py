@@ -48,6 +48,7 @@ COVERED_ELSEWHERE = {
     "check-gitleaks-ci-parity.sh": "scripts/testing/test-gitleaks-ci-parity.py",
     "check-grype-ignore-expiry.sh": "scripts/testing/test-ffmpeg-cve-mitigations.py",
     "check-host-only-tests.py": "scripts/testing/test-tier0-host-only-tests.py",
+    "check-kit-parity.sh": "scripts/testing/test-factory-kit-k11.py",
     "check-lane-hook-parity.sh": "scripts/testing/test-lane-hook-parity.py",
     "check-payload-audit.sh": "scripts/testing/test-payload-audit-routine.py",
     "check-plan-paths.py": "scripts/testing/test-check-plan-paths.py",

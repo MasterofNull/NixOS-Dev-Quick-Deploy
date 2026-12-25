@@ -54,11 +54,28 @@
       registry:
         external_labels:
           source: tempo
+      processor:
+        service_graphs:
+          dimensions:
+            - http.method
+            - http.status_code
+        span_metrics:
+          dimensions:
+            - http.method
+            - http.status_code
+            - service.name
       storage:
         path: /var/lib/tempo/generator/wal
         remote_write:
           - url: http://127.0.0.1:${toString mon.prometheusPort}/api/v1/write
             send_exemplars: true
+
+    overrides:
+      defaults:
+        metrics_generator:
+          processors:
+            - service-graphs
+            - span-metrics
   '';
   grafanaDashboard = builtins.toJSON {
     id = null;
@@ -640,6 +657,8 @@ in {
         if mon.listenOnLan
         then "0.0.0.0"
         else "127.0.0.1";
+      # Accept Tempo metrics_generator remote-write on loopback
+      extraFlags = ["--web.enable-remote-write-receiver"];
       ruleFiles = [
         ../../../config/prometheus/ouros-alerts.yml
       ];

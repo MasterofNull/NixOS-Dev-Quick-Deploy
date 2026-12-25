@@ -469,9 +469,25 @@ def _spawn_notifier(alert_id: str) -> None:
         pass
 
 
+def _desktop_notify_suppressed() -> bool:
+    """Suppress desktop notify-send when running tests or using a temp queue dir."""
+    if os.environ.get("AQ_NO_DESKTOP_NOTIFY") == "1" or os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    for candidate in (
+        str(_ATTENTION_DIR),
+        str(_QUEUE_FILE),
+        os.environ.get("ATTENTION_QUEUE_DIR", ""),
+    ):
+        if candidate.startswith(("/tmp/", "/var/tmp/")):
+            return True
+    return False
+
+
 def _maybe_notify(alert: dict, escalated: bool) -> None:
     """Apply gating (snooze, rate limit per identity) then spawn the notifier."""
     if alert.get("autonomy_boundary") != "human_gate" or alert.get("severity") not in ("critical", "high"):
+        return
+    if _desktop_notify_suppressed():
         return
     # Route all sub-agent and system alerts into coordinator feed/inbox rather than desktop popups:
     # Desktop notify-send popups are disabled unless ATTENTION_DESKTOP_NOTIFY=1 is explicitly requested.
@@ -578,7 +594,7 @@ def _publish_human_gate_event(alert: dict) -> None:
 
 def _notify_critical_desktop(alert: dict) -> None:
     """Best-effort non-blocking desktop alert for new high/critical human_gate alerts."""
-    if os.environ.get("OUROS_ALERT_NOTIFY") == "0":
+    if os.environ.get("OUROS_ALERT_NOTIFY") == "0" or _desktop_notify_suppressed():
         return
     if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
         return

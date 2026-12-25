@@ -869,3 +869,668 @@ def build_causal_packet_prompt(
         return f"<causal-context-packet>\n{md}\n</causal-context-packet>"
     except Exception:
         return ""
+
+
+# ---------------------------------------------------------------------------
+# RSI Self-Healing Remediation Context (fuses 4 local/loopback sources)
+# ---------------------------------------------------------------------------
+
+REMEDIATION_SCHEMA_VERSION = "remediation-context/v1"
+DEFAULT_REMEDIATION_MAX_TOKENS = 1600
+_DEFAULT_REMEDIATION_HTTP_TIMEOUT_S = 0.4
+
+_DROP_DESTRUCTIVE_RE = re.compile(
+    r"(?:"
+    r"\brm\s+-[rf]+"
+    r"|\bgit\s+reset\s+--hard"
+    r"|\bgit\s+push\s+--force"
+    r"|\bdrop\s+table\b"
+    r"|\btruncate\s+table\b"
+    r"|\bdelete\s+from\b"
+    r"|\bmkfs\."
+    r"|\bdd\s+if="
+    r"|\bchmod\s+-R\s+777\b"
+    r"|\bsudo\s+rm\b"
+    r"|\bshred\s+-[uz]"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_drop_safe(text: str) -> str:
+    """Remove tokens rejected by DropSpec._INJECTION_PATTERNS / _DESTRUCTIVE_PATTERNS."""
+    cleaned = text.replace("$(", "(").replace("`", "'").replace("&&", " and ").replace("||", " or ")
+    cleaned = re.sub(r";\s*(?=\w)", ", ", cleaned)
+    cleaned = cleaned.replace(";", ",")
+    cleaned = _DROP_DESTRUCTIVE_RE.sub("[redacted-cmd]", cleaned)
+    return cleaned
+
+
+def _collect_advisory_posture(
+    repo_root: Path,
+    keywords: set[str],
+    *,
+    vex_path: Path | str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read local advisory origins and VEX/CVE catalog summaries (offline, fail-open)."""
+    origins_file = repo_root / "config" / "advisory-origins.json"
+    enabled_origins: list[str] = []
+    disabled_origins: list[str] = []
+    origins_ok = False
+    errors: list[str] = []
+
+    if origins_file.is_file():
+        try:
+            raw_origins = json.loads(origins_file.read_text(encoding="utf-8"))
+            if isinstance(raw_origins, dict):
+                origins_ok = True
+                for k, v in sorted(raw_origins.items()):
+                    if bool(v):
+                        enabled_origins.append(str(k))
+                    else:
+                        disabled_origins.append(str(k))
+        except (OSError, ValueError) as exc:
+            errors.append(f"advisory-origins: {str(exc)[:100]}")
+    else:
+        errors.append("config/advisory-origins.json missing")
+
+    candidate_catalogs: list[Path] = []
+    if vex_path is not None:
+        candidate_catalogs.append(Path(vex_path).resolve())
+    candidate_catalogs.extend(
+        [
+            repo_root / ".agents" / "security" / "advisories.vex.json",
+            repo_root / ".agents" / "telemetry" / "advisory-vex.json",
+            repo_root / "config" / "advisory-catalog-seeds.json",
+        ]
+    )
+
+    vex_total = 0
+    exploitable_count = 0
+    in_triage_count = 0
+    matched_advisories: list[tuple[int, int, dict[str, Any]]] = []
+    catalog_sources: list[str] = []
+
+    for idx_cat, path in enumerate(candidate_catalogs):
+        if not path.is_file():
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            errors.append(f"{path.name}: {str(exc)[:80]}")
+            continue
+
+        catalog_sources.append(path.name)
+        if isinstance(payload, dict) and isinstance(payload.get("vulnerabilities"), list):
+            vulns = payload["vulnerabilities"]
+            vex_total += len(vulns)
+            for idx, v in enumerate(vulns):
+                if not isinstance(v, dict):
+                    continue
+                vid = str(v.get("id") or "").strip()
+                if not vid:
+                    continue
+                raw_analysis = v.get("analysis")
+                analysis: dict[str, Any] = raw_analysis if isinstance(raw_analysis, dict) else {}
+                state = str(analysis.get("state") or "in_triage").lower()
+                if state == "exploitable":
+                    exploitable_count += 1
+                elif state == "in_triage":
+                    in_triage_count += 1
+                desc = str(v.get("description") or "")[:180]
+                raw_affects = v.get("affects")
+                affects: list[Any] = raw_affects if isinstance(raw_affects, list) else []
+                refs = [str(a.get("ref") or "") for a in affects if isinstance(a, dict)]
+                hay = f"{vid} {state} {desc} {' '.join(refs)}"
+                score = _keyword_score(hay, keywords)
+                if score > 0 or state == "exploitable":
+                    matched_advisories.append(
+                        (
+                            score + (2 if state == "exploitable" else 0),
+                            idx_cat * 1000 + idx,
+                            {
+                                "id": vid,
+                                "state": state,
+                                "target": refs[0] if refs else path.name,
+                                "summary": " ".join(desc.split())[:140],
+                                "relevance": score,
+                            },
+                        )
+                    )
+        elif isinstance(payload, list):
+            vex_total += len(payload)
+            for idx, entry in enumerate(payload):
+                if not isinstance(entry, dict):
+                    continue
+                raw_assertions = entry.get("assertions")
+                assertions: list[Any] = raw_assertions if isinstance(raw_assertions, list) else []
+                title = ""
+                target = ""
+                obs = ""
+                native_id = ""
+                for a in assertions:
+                    if not isinstance(a, dict):
+                        continue
+                    raw_orig = a.get("origin")
+                    orig: dict[str, Any] = raw_orig if isinstance(raw_orig, dict) else {}
+                    raw_stmt = a.get("statement")
+                    stmt: dict[str, Any] = raw_stmt if isinstance(raw_stmt, dict) else {}
+                    if not native_id and orig.get("native_id"):
+                        native_id = str(orig["native_id"])
+                    if stmt.get("title"):
+                        title = str(stmt["title"])
+                    if stmt.get("target"):
+                        target = str(stmt["target"])
+                    if stmt.get("observation"):
+                        obs = str(stmt["observation"])
+                hay = f"{native_id} {title} {target} {obs}"
+                score = _keyword_score(hay, keywords)
+                if score > 0:
+                    matched_advisories.append(
+                        (
+                            score,
+                            idx_cat * 1000 + idx,
+                            {
+                                "id": native_id or f"seed-{idx}",
+                                "state": "reported",
+                                "target": target or path.name,
+                                "summary": " ".join(f"{title}: {obs}".split())[:140],
+                                "relevance": score,
+                            },
+                        )
+                    )
+
+    matched_advisories.sort(key=lambda t: (-t[0], t[1]))
+    top_matches = [item for _, _, item in matched_advisories[:5]]
+
+    section: dict[str, Any] = {
+        "enabled_origins": enabled_origins,
+        "disabled_origins_count": len(disabled_origins),
+        "catalog_sources": catalog_sources,
+        "catalog_entries": vex_total,
+        "exploitable_count": exploitable_count,
+        "in_triage_count": in_triage_count,
+        "matched_advisories": top_matches,
+    }
+    if not origins_ok and not catalog_sources:
+        status: dict[str, Any] = {"status": "unavailable", "error": "; ".join(errors) or "no advisory files"}
+    elif errors:
+        status = {
+            "status": "degraded",
+            "enabled_origins": len(enabled_origins),
+            "catalog_entries": vex_total,
+            "matched": len(top_matches),
+            "error": "; ".join(errors),
+        }
+    else:
+        status = {
+            "status": "ok",
+            "enabled_origins": len(enabled_origins),
+            "catalog_entries": vex_total,
+            "matched": len(top_matches),
+        }
+    return section, status
+
+
+def _parse_semgrep_rules_lightweight(raw_text: str) -> list[dict[str, str]]:
+    """Parse rule id, severity, message, cwe, owasp from semgrep YAML without external deps."""
+    rules: list[dict[str, str]] = []
+    current: dict[str, str] | None = None
+    for line in raw_text.splitlines():
+        m_id = re.match(r"^\s*-\s+id:\s*(.+?)\s*$", line)
+        if m_id:
+            if current:
+                rules.append(current)
+            current = {
+                "id": m_id.group(1).strip().strip("\"'"),
+                "severity": "WARNING",
+                "message": "",
+                "cwe": "",
+                "owasp": "",
+                "body": "",
+            }
+            continue
+        if current is None:
+            continue
+        m_sev = re.match(r"^\s+severity:\s*(.+?)\s*$", line)
+        if m_sev:
+            current["severity"] = m_sev.group(1).strip().strip("\"'")
+            continue
+        m_msg = re.match(r"^\s+message:\s*(.+?)\s*$", line)
+        if m_msg:
+            val = m_msg.group(1).strip()
+            if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+                val = val[1:-1]
+            current["message"] = val.replace('\\"', '"')
+            continue
+        m_cwe = re.match(r"^\s+cwe:\s*(.+?)\s*$", line)
+        if m_cwe:
+            current["cwe"] = m_cwe.group(1).strip().strip("\"'")
+            continue
+        m_owasp = re.match(r"^\s+owasp:\s*(.+?)\s*$", line)
+        if m_owasp:
+            current["owasp"] = m_owasp.group(1).strip().strip("\"'")
+            continue
+        current["body"] = (current["body"] + " " + line.strip())[:600]
+    if current:
+        rules.append(current)
+    return rules
+
+
+def _collect_anti_pattern_guards(
+    repo_root: Path,
+    keywords: set[str],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Parse active semgrep taint/anti-pattern rules matching keywords (offline, fail-open)."""
+    rule_path = repo_root / "config" / "semgrep" / "aq-os-taint.yaml"
+    if not rule_path.is_file():
+        return (
+            {"total_rules": 0, "matched_rules": [], "active_rule_ids": []},
+            {"status": "unavailable", "error": "config/semgrep/aq-os-taint.yaml not found"},
+        )
+    try:
+        raw = rule_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return (
+            {"total_rules": 0, "matched_rules": [], "active_rule_ids": []},
+            {"status": "unavailable", "error": str(exc)[:120]},
+        )
+
+    parsed = _parse_semgrep_rules_lightweight(raw)
+    scored: list[tuple[int, int, dict[str, Any]]] = []
+    for idx, rule in enumerate(parsed):
+        hay = f"{rule['id']} {rule['message']} {rule['cwe']} {rule['owasp']} {rule['body']}"
+        score = _keyword_score(hay, keywords)
+        if score > 0:
+            scored.append(
+                (
+                    score,
+                    idx,
+                    {
+                        "id": rule["id"],
+                        "severity": rule["severity"],
+                        "cwe": rule["cwe"],
+                        "message": " ".join(rule["message"].split())[:180],
+                        "relevance": score,
+                    },
+                )
+            )
+    scored.sort(key=lambda t: (-t[0], t[1]))
+    matched = [item for _, _, item in scored[:5]]
+    all_ids = [r["id"] for r in parsed]
+
+    section = {
+        "total_rules": len(parsed),
+        "matched_rules": matched,
+        "active_rule_ids": all_ids,
+    }
+    status = {
+        "status": "ok",
+        "total_rules": len(parsed),
+        "matched_count": len(matched),
+    }
+    return section, status
+
+
+def _collect_prior_art_and_frontier(
+    repo_root: Path,
+    issue_summary: str,
+    keywords: set[str],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Search local .agent/memory/research-*.md and frontier sources.yaml (offline, <50ms)."""
+    memory_matches: list[tuple[int, str, dict[str, Any]]] = []
+    frontier_matches: list[tuple[int, int, dict[str, Any]]] = []
+
+    mem_dir = repo_root / ".agent" / "memory"
+    scanned_memory = 0
+    if mem_dir.is_dir():
+        for path in sorted(mem_dir.glob("research-*.md")):
+            scanned_memory += 1
+            try:
+                head = path.read_text(encoding="utf-8", errors="replace")[:1600]
+            except OSError:
+                continue
+            first_heading = ""
+            for ln in head.splitlines():
+                stripped = ln.strip()
+                if stripped.startswith("#"):
+                    first_heading = stripped.lstrip("#").strip()
+                    break
+            hay = f"{path.stem} {first_heading} {head[:800]}"
+            score = _keyword_score(hay, keywords)
+            if score > 0:
+                memory_matches.append(
+                    (
+                        score,
+                        path.name,
+                        {
+                            "path": f".agent/memory/{path.name}",
+                            "title": (first_heading or path.stem)[:120],
+                            "relevance": score,
+                        },
+                    )
+                )
+
+    sources_file = repo_root / ".agents" / "plans" / "frontier-evidence-intake" / "sources.yaml"
+    scanned_sources = 0
+    if sources_file.is_file():
+        try:
+            text = sources_file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        for idx, line in enumerate(text.splitlines()):
+            stripped = line.strip()
+            if not stripped.startswith("- {"):
+                continue
+            scanned_sources += 1
+            m_id = re.search(r"\bid:\s*([^,}]+)", stripped)
+            m_name = re.search(r'\bname:\s*"([^"]+)"', stripped)
+            m_pillar = re.search(r"\bpillar:\s*([^,}]+)", stripped)
+            m_why = re.search(r'\bwhy:\s*"([^"]+)"', stripped)
+            sid = m_id.group(1).strip() if m_id else f"src-{idx}"
+            sname = m_name.group(1).strip() if m_name else sid
+            pillar = m_pillar.group(1).strip() if m_pillar else ""
+            why = m_why.group(1).strip() if m_why else ""
+            hay = f"{sid} {sname} {pillar} {why}"
+            score = _keyword_score(hay, keywords)
+            if score > 0:
+                frontier_matches.append(
+                    (
+                        score,
+                        idx,
+                        {
+                            "id": sid,
+                            "name": sname[:100],
+                            "pillar": pillar,
+                            "why": why[:140],
+                            "relevance": score,
+                        },
+                    )
+                )
+
+    memory_matches.sort(key=lambda t: (-t[0], t[1]))
+    frontier_matches.sort(key=lambda t: (-t[0], t[1]))
+    top_mem = [item for _, _, item in memory_matches[:4]]
+    top_frontier = [item for _, _, item in frontier_matches[:4]]
+
+    if scanned_memory == 0 and scanned_sources == 0:
+        status: dict[str, Any] = {
+            "status": "unavailable",
+            "error": "no local research memory or frontier sources found",
+        }
+    else:
+        status = {
+            "status": "ok",
+            "memory_docs_scanned": scanned_memory,
+            "frontier_sources_scanned": scanned_sources,
+            "matched_memory": len(top_mem),
+            "matched_frontier": len(top_frontier),
+        }
+
+    return (
+        {
+            "query": issue_summary[:120],
+            "memory_notes": top_mem,
+            "frontier_sources": top_frontier,
+        },
+        status,
+    )
+
+
+def format_remediation_context_md(ctx: dict[str, Any]) -> str:
+    """Render remediation context to a compact, DropSpec-safe Markdown block."""
+    lines: list[str] = []
+    issue = str(ctx.get("issue_summary") or "")
+    files = ctx.get("files") or []
+    sources = ctx.get("sources_status") or {}
+    sections = ctx.get("sections") or {}
+
+    lines.append("# Remediation Context")
+    lines.append(f"Issue: {issue}")
+    if files:
+        lines.append(f"Files: {', '.join(str(f) for f in files)}")
+    src_summary = ", ".join(
+        f"{name}={meta.get('status', 'unknown')}"
+        for name, meta in sorted(sources.items())
+        if isinstance(meta, dict)
+    )
+    lines.append(f"Sources: {src_summary}")
+
+    # 1. Causal Context (Code/Test ownership, Beads, MemoryBroker, Tempo)
+    raw_causal = sections.get("causal_context")
+    causal: dict[str, Any] = raw_causal if isinstance(raw_causal, dict) else {}
+    raw_own = causal.get("code_ownership")
+    own: dict[str, Any] = raw_own if isinstance(raw_own, dict) else {}
+    checks = own.get("owning_checks") or []
+    facts = causal.get("memory_facts") or []
+    traces = causal.get("tempo_traces") or []
+    raw_beads = causal.get("beads")
+    beads: dict[str, Any] = raw_beads if isinstance(raw_beads, dict) else {}
+    ready_items = beads.get("ready_items") or []
+
+    if checks or facts or traces or ready_items:
+        lines.append("\n## Causal Context")
+        lines.extend(f"- Test [{chk.get('id', '')}]: {chk.get('cmd', '')}" for chk in checks)
+        lines.extend(f"- Memory [{f.get('scope', 'general')}]: {f.get('fact', '')}" for f in facts)
+        lines.extend(
+            f"- Trace {str(tr.get('trace_id', ''))[:12]} {tr.get('root_service', '')} "
+            f"{tr.get('root_name', '')} ({tr.get('duration_ms', 0)}ms)"
+            f"{' [ERROR]' if tr.get('is_error') else ''}"
+            for tr in traces
+        )
+        lines.extend(f"- Beads {it.get('beads_id', '')}: {it.get('name', '')}" for it in ready_items[:2])
+
+    # 2. CVE & Advisory Posture
+    raw_adv = sections.get("advisory_posture")
+    adv: dict[str, Any] = raw_adv if isinstance(raw_adv, dict) else {}
+    enabled_orig = adv.get("enabled_origins") or []
+    matched_adv = adv.get("matched_advisories") or []
+    lines.append("\n## CVE & Advisory Posture")
+    lines.append(
+        f"- Origins enabled ({len(enabled_orig)}): {', '.join(str(x) for x in enabled_orig) or 'none'} "
+        f"(catalog_entries={adv.get('catalog_entries', 0)}, exploitable={adv.get('exploitable_count', 0)})"
+    )
+    lines.extend(
+        f"- Advisory [{item.get('state', 'reported')}] {item.get('id', '')} "
+        f"({item.get('target', '')}): {item.get('summary', '')}"
+        for item in matched_adv
+    )
+
+    # 3. Anti-Pattern Guards
+    raw_guards = sections.get("anti_pattern_guards")
+    guards: dict[str, Any] = raw_guards if isinstance(raw_guards, dict) else {}
+    matched_rules = guards.get("matched_rules") or []
+    lines.append("\n## Anti-Pattern Guards")
+    if matched_rules:
+        lines.extend(
+            (
+                f"- [{rule.get('severity', 'WARNING')}] {rule.get('id', '')}"
+                + (f" ({rule['cwe']})" if rule.get("cwe") else "")
+                + f": {rule.get('message', '')}"
+            )
+            for rule in matched_rules
+        )
+    else:
+        ids = guards.get("active_rule_ids") or []
+        lines.append(f"- Active taint rules ({guards.get('total_rules', 0)}): {', '.join(str(x) for x in ids[:5]) or 'none'}")
+
+    # 4. Local Prior-Art & Frontier
+    raw_pa = sections.get("prior_art_frontier")
+    pa: dict[str, Any] = raw_pa if isinstance(raw_pa, dict) else {}
+    mem_notes = pa.get("memory_notes") or []
+    frontier_srcs = pa.get("frontier_sources") or []
+    if mem_notes or frontier_srcs:
+        lines.append("\n## Local Prior-Art & Frontier")
+        lines.extend(f"- Note {note.get('path', '')}: {note.get('title', '')}" for note in mem_notes)
+        lines.extend(
+            f"- Frontier [{src.get('pillar', '')}] {src.get('name', '')}: {src.get('why', '')}"
+            for src in frontier_srcs
+        )
+
+    rendered = "\n".join(lines).rstrip() + "\n"
+    return _sanitize_drop_safe(rendered)
+
+
+def _enforce_remediation_budget(ctx: dict[str, Any], max_tokens: int) -> dict[str, Any]:
+    """Deterministically trim remediation sections until rendered markdown fits within max_tokens."""
+    max_chars = max_tokens * CHARS_PER_TOKEN
+    truncated: list[str] = []
+
+    def _mark(name: str) -> None:
+        if name not in truncated:
+            truncated.append(name)
+
+    sections = ctx["sections"]
+    causal = sections["causal_context"]
+    adv = sections["advisory_posture"]
+    guards = sections["anti_pattern_guards"]
+    pa = sections["prior_art_frontier"]
+
+    def _fits() -> tuple[bool, str]:
+        md = format_remediation_context_md(ctx)
+        return (len(md) <= max_chars and estimate_tokens(md) <= max_tokens), md
+
+    ok, md = _fits()
+
+    trim_plan: list[tuple[str, list[Any]]] = [
+        ("prior_art_frontier.frontier_sources", pa["frontier_sources"]),
+        ("prior_art_frontier.memory_notes", pa["memory_notes"]),
+        ("causal_context.beads.ready_items", causal["beads"]["ready_items"]),
+        ("advisory_posture.matched_advisories", adv["matched_advisories"]),
+        ("causal_context.tempo_traces", causal["tempo_traces"]),
+        ("anti_pattern_guards.matched_rules", guards["matched_rules"]),
+        ("causal_context.memory_facts", causal["memory_facts"]),
+        ("causal_context.code_ownership.owning_checks", causal["code_ownership"]["owning_checks"]),
+    ]
+
+    for label, target_list in trim_plan:
+        while not ok and target_list:
+            target_list.pop()
+            _mark(label)
+            ok, md = _fits()
+        if ok:
+            break
+
+    if not ok:
+        _mark("hard_cap")
+        if max_chars <= 3:
+            md = md[:max_chars]
+        else:
+            md = md[: max_chars - 4].rstrip() + "...\n"
+            if len(md) > max_chars:
+                md = md[:max_chars]
+
+    chars_used = len(md)
+    tokens_used = estimate_tokens(md)
+    ctx["truncated_sections"] = truncated
+    ctx["budget_used"] = {
+        "chars": chars_used,
+        "tokens": tokens_used,
+        "max_tokens": max_tokens,
+        "max_chars": max_chars,
+        "utilization_pct": round((tokens_used / max_tokens) * 100.0, 2) if max_tokens > 0 else 0.0,
+    }
+    ctx["markdown"] = md
+    return ctx
+
+
+def build_remediation_context(
+    issue_summary: str,
+    files: Iterable[str] | None = None,
+    max_tokens: int = DEFAULT_REMEDIATION_MAX_TOKENS,
+    *,
+    repo_root: Path | str | None = None,
+    memory_base_url: str | None = None,
+    tempo_base_url: str | None = None,
+    http_timeout_s: float = _DEFAULT_REMEDIATION_HTTP_TIMEOUT_S,
+    now_epoch: float | None = None,
+    vex_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Assemble a strictly token-bounded, fail-open remediation context fusing 4 sources.
+
+    Sources:
+    1. Unified Causal Context Packet (Beads + MemoryBroker + Tempo + ci-checks.json)
+    2. Local CVE & Advisory Posture (config/advisory-origins.json + VEX/seed catalogs)
+    3. Active Anti-Pattern Guards (config/semgrep/aq-os-taint.yaml)
+    4. Local Prior-Art & Frontier Index (.agent/memory/research-*.md + sources.yaml)
+    """
+    if not isinstance(max_tokens, int) or max_tokens <= 0:
+        raise ValueError("max_tokens must be a positive integer")
+
+    clean_issue = " ".join(str(issue_summary or "").split()) or "unspecified remediation issue"
+    root = resolve_repo_root(repo_root)
+
+    valid_files: list[str] = []
+    if files:
+        for raw_f in files:
+            try:
+                valid_files.extend(validate_repo_files([raw_f], root))
+            except ValueError:
+                continue
+
+    keywords = _extract_keywords(clean_issue, valid_files)
+
+    # 1. Causal context packet (fail-open)
+    causal_sections: dict[str, Any] = {
+        "beads": {"ready_items": [], "active_claims": [], "summary": {"ready_count": 0, "claimed_count": 0}},
+        "memory_facts": [],
+        "tempo_traces": [],
+        "code_ownership": {"recent_commits": [], "owning_checks": []},
+    }
+    causal_sources_status: dict[str, Any] = {
+        "beads": {"status": "unavailable"},
+        "memory_facts": {"status": "unavailable"},
+        "tempo_traces": {"status": "unavailable"},
+        "code_ownership": {"status": "unavailable"},
+    }
+    try:
+        sub_budget = max(64, min(max_tokens, DEFAULT_MAX_TOKENS))
+        pkt = build_causal_context_packet(
+            clean_issue,
+            valid_files,
+            max_tokens=sub_budget,
+            repo_root=root,
+            memory_base_url=memory_base_url,
+            tempo_base_url=tempo_base_url,
+            http_timeout_s=http_timeout_s,
+            now_epoch=now_epoch,
+        )
+        causal_sections = pkt["sections"]
+        causal_sources_status = pkt["sources_status"]
+    except Exception as exc:
+        causal_sources_status["causal_packet"] = {"status": "unavailable", "error": str(exc)[:140]}
+
+    # 2. CVE & Advisory posture
+    adv_sec, adv_status = _collect_advisory_posture(root, keywords, vex_path=vex_path)
+
+    # 3. Anti-pattern guards
+    guard_sec, guard_status = _collect_anti_pattern_guards(root, keywords)
+
+    # 4. Local prior-art & frontier index
+    pa_sec, pa_status = _collect_prior_art_and_frontier(root, clean_issue, keywords)
+
+    sources_status: dict[str, Any] = {
+        **causal_sources_status,
+        "advisory_posture": adv_status,
+        "anti_pattern_guards": guard_status,
+        "prior_art_frontier": pa_status,
+    }
+
+    ctx: dict[str, Any] = {
+        "schema_version": REMEDIATION_SCHEMA_VERSION,
+        "issue_summary": clean_issue,
+        "files": valid_files,
+        "max_tokens": max_tokens,
+        "max_chars": max_tokens * CHARS_PER_TOKEN,
+        "sources_status": sources_status,
+        "sections": {
+            "causal_context": causal_sections,
+            "advisory_posture": adv_sec,
+            "anti_pattern_guards": guard_sec,
+            "prior_art_frontier": pa_sec,
+        },
+        "truncated_sections": [],
+        "budget_used": {},
+        "markdown": "",
+    }
+    return _enforce_remediation_budget(ctx, max_tokens)

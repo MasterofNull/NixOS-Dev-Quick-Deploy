@@ -29,8 +29,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(os.environ["REPO_ROOT"]) if "REPO_ROOT" in os.environ else Path(__file__).resolve().parents[2]
+_LIB_DIR = Path(__file__).resolve().parent / "lib"
+if str(_LIB_DIR) not in sys.path:
+    sys.path.insert(0, str(_LIB_DIR))
+
+try:
+    from causal_context import (  # type: ignore[import-not-found]
+        build_remediation_context as _build_remediation_context,
+        format_remediation_context_md as _format_remediation_context_md,
+    )
+except Exception:
+    _build_remediation_context = None  # type: ignore[assignment]
+    _format_remediation_context_md = None  # type: ignore[assignment]
+
 COOLDOWN_S = 4 * 3600
 MAX_TEXT = 600
+MAX_PROMPT_CHARS = 7800
+DEFAULT_REMEDIATION_TOKENS = 1000
 
 _TIER2 = re.compile(
     r"security|tarpit|sudo|polic(?:y|ies)|credential|secret|intrusion|breach|"
@@ -72,15 +87,69 @@ def fingerprint(alert: dict) -> str:
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
-def build_drop(alert: dict, fp: str) -> dict:
+def _extract_alert_files(alert: dict) -> list[str]:
+    files: list[str] = []
+    raw_files = alert.get("files")
+    if isinstance(raw_files, list):
+        files.extend(str(f) for f in raw_files if isinstance(f, str) and f.strip())
+    payload = alert.get("payload")
+    if isinstance(payload, dict):
+        p_files = payload.get("files")
+        if isinstance(p_files, list):
+            files.extend(str(f) for f in p_files if isinstance(f, str) and f.strip())
+        p_path = payload.get("path")
+        if isinstance(p_path, str) and p_path.strip():
+            files.append(p_path.strip())
+    a_path = alert.get("path")
+    if isinstance(a_path, str) and a_path.strip():
+        files.append(a_path.strip())
+    return files
+
+
+def build_drop(
+    alert: dict,
+    fp: str,
+    *,
+    repo_root: Path | None = None,
+    remediation_max_tokens: int = DEFAULT_REMEDIATION_TOKENS,
+) -> dict:
     title = _clean(alert.get("title")) or "alert"
     detail = _clean(alert.get("detail"))
     action = _clean(alert.get("proposed_action"))
+    base_prompt = (
+        f"Investigate and fix this alert in an isolated worktree. Alert: {title}. "
+        f"Detail: {detail}. Suggested action: {action}. "
+        "Open a PR, never push to main, and stage only the files needed."
+    )[:2000]
+
+    remediation_md = ""
+    remediation_sources: dict[str, str] = {}
+    if _build_remediation_context is not None and _format_remediation_context_md is not None:
+        try:
+            ctx = _build_remediation_context(
+                f"{title}. {detail}".strip(),
+                files=_extract_alert_files(alert),
+                max_tokens=remediation_max_tokens,
+                repo_root=repo_root or REPO_ROOT,
+            )
+            remediation_md = _format_remediation_context_md(ctx).strip()
+            raw_sources = ctx.get("sources_status") or {}
+            if isinstance(raw_sources, dict):
+                remediation_sources = {
+                    str(k): str(v.get("status", "unknown"))
+                    for k, v in raw_sources.items()
+                    if isinstance(v, dict)
+                }
+        except Exception:
+            remediation_md = ""
+
+    full_prompt = base_prompt
+    if remediation_md:
+        full_prompt = f"{base_prompt}\n\n{remediation_md}"[:MAX_PROMPT_CHARS]
+
     return {
         "objective": f"Fix alert: {title}"[:200],
-        "prompt": (f"Investigate and fix this alert in an isolated worktree. Alert: {title}. "
-                   f"Detail: {detail}. Suggested action: {action}. "
-                   "Open a PR, never push to main, and stage only the files needed.")[:2000],
+        "prompt": full_prompt,
         "role": "implementer",
         "mode": "auto",
         "priority": 5,
@@ -92,6 +161,8 @@ def build_drop(alert: dict, fp: str) -> dict:
         "no_push_main": True,
         "fingerprint": fp,
         "alert_id": str(alert.get("id", "")),
+        "remediation_context_available": bool(remediation_md),
+        "remediation_sources": remediation_sources,
     }
 
 

@@ -68,6 +68,7 @@
       "deps": ["A1", "A2", "A3"],
       "detection": {
         "commit_match": ["A4-ATHENA-ACTIVATION "],
+        "wired_caller": {"file": "ai-stack/local-agents/agent_executor.py", "pattern": "agent_budget_phase"},
         "tests": ["scripts/testing/test-athena-patterns.py"]
       }
     }

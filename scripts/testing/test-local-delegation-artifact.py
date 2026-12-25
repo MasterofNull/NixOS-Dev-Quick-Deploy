@@ -1775,13 +1775,11 @@ def test_local_direct_latency_receipt_is_bounded_and_metadata_only():
             )
         assert_true(registry.registry_file.read_bytes() == before, "latency monitor mutated registry")
     dashboard = (ROOT / "assets" / "dashboard.js").read_text(encoding="utf-8")
-    assert_true('fwRow("Pipeline Elapsed"' in dashboard, "dashboard pipeline row missing")
-    assert_true('fwRow("Queue / Prefill / Generation"' in dashboard, "dashboard limitation row missing")
-    assert_true("decode" not in dashboard[dashboard.find("Pipeline Elapsed") - 200:dashboard.find("Pipeline Elapsed") + 300].lower(),
+    assert_true('_mkFwRowDom("Pipeline / Request Elapsed"' in dashboard, "dashboard pipeline row missing")
+    assert_true('"Live Slot Queue"' in dashboard, "dashboard live slot queue row missing")
+    assert_true("decode" not in dashboard[dashboard.find("Pipeline / Request Elapsed") - 200:dashboard.find("Pipeline / Request Elapsed") + 300].lower(),
                 "dashboard labels elapsed as decode")
-    assert_true('fwRow("Latest Model Call"' in dashboard, "dashboard latest-call timing row missing")
-    assert_true('fwRow("Server Queue", "unavailable (not observed)"' in dashboard,
-                "dashboard server-queue limitation missing")
+    assert_true('_mkFwRowDom("Latest Model Call"' in dashboard, "dashboard latest-call timing row missing")
     print("PASS  local-direct latency receipt is bounded and metadata-only")
 
 

@@ -245,6 +245,10 @@
         default = null;
         description = "nixos-hardware module name (e.g. 'lenovo-thinkpad-p14s-amd-gen2') or null to skip.";
       };
+
+      cachyosPerf = {
+        enable = lib.mkEnableOption "CachyOS userspace performance stack (scx_lavd via scx-loader, ananicy-cpp with ananicy-rules-cachyos, and BBR/CAKE sysctls)";
+      };
     };
 
     kernel = {
@@ -3650,6 +3654,18 @@
           default = 168;
           description = "Trace retention period in hours (default 7 days).";
         };
+
+        phoenixEnable = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = "Enable opt-in OTLP HTTP dual-export to Arize Phoenix for LLM trace evaluation.";
+        };
+
+        phoenixPort = lib.mkOption {
+          type = lib.types.port;
+          default = 6006;
+          description = "Arize Phoenix HTTP/OTLP port for optional trace dual-export.";
+        };
       };
     };
 
@@ -3812,6 +3828,12 @@
         type = lib.types.port;
         default = 13133;
         description = "OpenTelemetry collector health-check extension port.";
+      };
+
+      phoenix = lib.mkOption {
+        type = lib.types.port;
+        default = 6006;
+        description = "Arize Phoenix HTTP/OTLP port for opt-in LLM trace dual-export.";
       };
     };
 

@@ -27,6 +27,7 @@
 # │  PLATFORM MODULES       Always imported; gate on individual options       │
 # │  storage.nix            storageType — BFQ scheduler, TRIM, NVMe tuning   │
 # │  ram-tuning.nix         systemRamGb — zswap, Nix build limits (adaptive) │
+# │  cachyos-perf.nix       cachyosPerf — scx_lavd, ananicy-cpp, BBR/CAKE    │
 # │  mobile.nix             isMobile    — power profiles, lid/key handling   │
 # │  recovery.nix           rootFsckMode — emergency shell, fsck skip        │
 # └───────────────────────────────────────────────────────────────────────────┘
@@ -61,6 +62,7 @@
     ./ram-tuning.nix
     ./zram.nix
     ./network.nix
+    ./cachyos-perf.nix
     ./mobile.nix
     ./recovery.nix
   ];

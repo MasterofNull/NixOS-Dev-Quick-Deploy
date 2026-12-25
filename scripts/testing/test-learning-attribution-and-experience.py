@@ -20,7 +20,7 @@ HC_DIR = REPO_ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator"
 if str(HC_DIR) not in sys.path:
     sys.path.insert(0, str(HC_DIR))
 
-from telemetry.otel_genai import (  # noqa: E402
+from telemetry.otel_genai import (
     OPENLINEAGE_SCHEMA_URL,
     build_openlineage_learning_event,
     compute_experience_yield_card,
@@ -196,6 +196,133 @@ class TestLearningAttributionAndExperience(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 0, f"interaction_tracker tests failed:\n{proc.stdout}\n{proc.stderr}")
+
+    def test_live_interaction_tracker_emits_lineage_and_experience_spool(self) -> None:
+        """Rule 23: verify track_interaction() + update_interaction_outcome() invoke live telemetry hooks."""
+        import asyncio
+        import importlib.util
+        import os
+        import types
+
+        with tempfile.TemporaryDirectory(prefix="aq-exp-live-") as tmp:
+            spool = Path(tmp) / "live-experience.jsonl"
+            old_spool = os.environ.get("AQ_EXPERIENCE_SPOOL_PATH")
+            os.environ["AQ_EXPERIENCE_SPOOL_PATH"] = str(spool)
+            saved_modules = {
+                k: sys.modules.get(k)
+                for k in ("config", "qdrant_client", "qdrant_client.models", "shared.llm_config")
+            }
+            try:
+                class _Pt:
+                    def __init__(self, **kw: object) -> None:
+                        self.__dict__.update(kw)
+
+                class _Qdrant:
+                    def __init__(self) -> None:
+                        self.store: dict[str, dict] = {}
+
+                    def upsert(self, *, collection_name: str, points: list) -> None:
+                        for pt in points:
+                            self.store[str(pt.id)] = dict(pt.payload)
+
+                    def retrieve(self, *, collection_name: str, ids: list[str]) -> list:
+                        return [
+                            types.SimpleNamespace(id=i, payload=self.store[i])
+                            for i in ids
+                            if i in self.store
+                        ]
+
+                    def set_payload(self, *, collection_name: str, payload: dict, points: list[str]) -> None:
+                        for p in points:
+                            self.store[p] = dict(payload)
+
+                models = types.ModuleType("qdrant_client.models")
+                models.FieldCondition = _Pt  # type: ignore[attr-defined]
+                models.Filter = _Pt  # type: ignore[attr-defined]
+                models.MatchValue = _Pt  # type: ignore[attr-defined]
+                models.PointStruct = _Pt  # type: ignore[attr-defined]
+                models.Range = _Pt  # type: ignore[attr-defined]
+
+                cfg_mod = types.ModuleType("config")
+                cfg_mod.Config = types.SimpleNamespace(  # type: ignore[attr-defined]
+                    AI_MEMORY_ENABLED=False,
+                    HIGH_VALUE_THRESHOLD=0.9,
+                    PATTERN_EXTRACTION_ENABLED=False,
+                    FINETUNE_DATA_PATH=str(Path(tmp) / "ft.jsonl"),
+                )
+                qc_mod = types.ModuleType("qdrant_client")
+                qc_mod.models = models  # type: ignore[attr-defined]
+                llm_mod = types.ModuleType("shared.llm_config")
+                llm_mod.build_llama_payload = lambda *a, **k: {}  # type: ignore[attr-defined]
+
+                sys.modules["config"] = cfg_mod
+                sys.modules["qdrant_client"] = qc_mod
+                sys.modules["qdrant_client.models"] = models
+                sys.modules["shared.llm_config"] = llm_mod
+
+                spec = importlib.util.spec_from_file_location(
+                    "interaction_tracker_live_wire_test",
+                    HC_DIR / "extensions" / "interaction_tracker.py",
+                )
+                assert spec is not None and spec.loader is not None
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+
+                qdrant = _Qdrant()
+                telemetry_events: list[tuple[str, dict]] = []
+
+                async def _embed(_t: str) -> list[float]:
+                    return [0.1]
+
+                async def _store(*_a: object, **_k: object) -> None:
+                    return None
+
+                mod.init(
+                    qdrant_client=qdrant,
+                    postgres_client=None,
+                    llama_cpp_client=None,
+                    embed_fn=_embed,
+                    store_memory_fn=_store,
+                    record_telemetry_fn=lambda name, data: telemetry_events.append((name, data)),
+                    performance_window=object(),
+                    collections={},
+                )
+
+                iid = asyncio.run(
+                    mod.track_interaction(
+                        "how to wire telemetry",
+                        "wire it fail-open",
+                        "implementer",
+                        "qwen3.6-35b",
+                        [],
+                        outcome="success",
+                        tokens_used=120,
+                        latency_ms=42,
+                    )
+                )
+                self.assertTrue(iid)
+                asyncio.run(mod.update_interaction_outcome(iid, "success", user_feedback=1))
+
+                self.assertTrue(spool.is_file(), "live interaction_tracker must spool experience yield spans")
+                lines = [json.loads(line) for line in spool.read_text(encoding="utf-8").splitlines() if line.strip()]
+                self.assertGreaterEqual(len(lines), 2)
+                self.assertEqual(
+                    lines[-1]["openlineage"]["run"]["facets"]["genai_attribution"]["model"],
+                    "qwen3.6-35b",
+                )
+                lineage_events = [d for name, d in telemetry_events if name == "learning_lineage_emitted"]
+                self.assertGreaterEqual(len(lineage_events), 2)
+                self.assertTrue(lineage_events[-1]["learning_eligible"])
+            finally:
+                if old_spool is None:
+                    os.environ.pop("AQ_EXPERIENCE_SPOOL_PATH", None)
+                else:
+                    os.environ["AQ_EXPERIENCE_SPOOL_PATH"] = old_spool
+                for k, v in saved_modules.items():
+                    if v is None:
+                        sys.modules.pop(k, None)
+                    else:
+                        sys.modules[k] = v
 
 
 if __name__ == "__main__":

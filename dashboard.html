@@ -2489,6 +2489,126 @@
       gap: 0.25rem 0.75rem;
       font-size: 0.54rem;
     }
+    @keyframes df-dash-flow {
+      to { stroke-dashoffset: -24; }
+    }
+    .df-svg-stage {
+      width: 100%;
+      min-height: 270px;
+      background: radial-gradient(circle at 20% 20%, rgba(56, 189, 248, 0.06), transparent 60%), var(--bg2);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      overflow-x: auto;
+      padding: 0.35rem;
+    }
+    .df-edge-line {
+      fill: none;
+      stroke-dasharray: 6 6;
+      animation: df-dash-flow 1.4s linear infinite;
+      cursor: pointer;
+      transition: stroke-width 0.15s ease, opacity 0.15s ease;
+    }
+    .df-edge-line:hover,
+    .df-edge-selected {
+      stroke-width: 3.2 !important;
+      opacity: 1 !important;
+    }
+    .df-node-group {
+      cursor: pointer;
+      transition: opacity 0.15s ease;
+    }
+    .df-node-group:hover rect.df-node-card {
+      stroke: var(--cyan);
+      stroke-width: 2;
+    }
+    .df-node-selected rect.df-node-card {
+      stroke: var(--cyan) !important;
+      stroke-width: 2.5 !important;
+      filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.45));
+    }
+    .ags-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 0.55rem;
+    }
+    .ags-tile {
+      background: var(--bg2);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 0.55rem 0.7rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+    }
+    .ags-tile-hd {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.35rem;
+    }
+    .ags-label {
+      font-size: 0.54rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--fg3);
+    }
+    .ags-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--fg3);
+      flex-shrink: 0;
+    }
+    .ags-value {
+      font-family: var(--hud);
+      font-size: 0.86rem;
+      font-weight: 700;
+      color: var(--fg0);
+    }
+    .ags-sub {
+      font-size: 0.54rem;
+      color: var(--fg2);
+      line-height: 1.35;
+    }
+    .net-resil-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.35rem 0.65rem;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      color: var(--fg1);
+      font-size: 0.6rem;
+    }
+    .prog-disclosure-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.45rem 0.6rem;
+      border-radius: 4px;
+      background: var(--bg2);
+      border: 1px solid var(--border);
+      color: var(--fg2);
+      font-size: 0.58rem;
+      margin-bottom: 0.45rem;
+    }
+    .df-toast {
+      position: fixed;
+      right: 1.1rem;
+      bottom: 1.1rem;
+      z-index: 9999;
+      background: var(--bg1);
+      border: 1px solid var(--cyan);
+      color: var(--fg0);
+      padding: 0.55rem 0.85rem;
+      border-radius: 4px;
+      font-size: 0.62rem;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      max-width: 380px;
+    }
   </style>
 </head>
 
@@ -5039,6 +5159,24 @@
       </div>
     </div>
 
+    <!-- Live Data-Flow Service Graph Mirror (links to full 4-level map in Agent Observability) -->
+    <div class="card full" id="section-neural-data-flow-mirror" style="margin-bottom:.8rem">
+      <div class="card-hd">
+        <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">
+          <span class="card-title">LIVE DATA-FLOW &amp; DRILL-DOWN MAP</span>
+          <span class="card-badge badge-info" id="neuralDataFlowBadge">SYNCING...</span>
+          <span id="neuralDataFlowSummary" style="font-size:.54rem;color:var(--fg3);font-family:var(--hud)">Tempo + Prometheus service graph</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap">
+          <button class="mini-btn" onclick="loadObservabilityServiceGraph()" style="font-size:.54rem;padding:.15rem .45rem">Refresh Map</button>
+          <button class="mini-btn" onclick="openObserveDataFlowMap()" style="font-size:.54rem;padding:.15rem .45rem;border-color:var(--cyan);color:var(--cyan)">Open Full 4-Level Map in Observe ↗</button>
+        </div>
+      </div>
+      <div class="df-svg-stage" id="neuralDataFlowSvgWrap" style="min-height:210px">
+        <div style="color:var(--fg3);font-size:.58rem;padding:.5rem">Loading live service graph topology...</div>
+      </div>
+    </div>
+
     <!-- Unified Live Workflow Trace Canvas + Inline Tempo Span Waterfall -->
     <div class="card full" id="section-live-workflow-trace" style="margin-bottom:.8rem">
       <div class="card-hd">
@@ -5176,6 +5314,77 @@
     </div>
 
     <div class="panel-grid g2">
+
+      <!-- Tier-1 Agentic Golden Signals Hero Strip — full width -->
+      <div class="card full" id="section-agentic-golden-signals">
+        <div class="card-hd">
+          <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">
+            <span class="card-title">AGENTIC GOLDEN SIGNALS</span>
+            <span style="font-size:.54rem;color:var(--cyan);border:1px solid var(--cyan);padding:.1rem .3rem;border-radius:2px">TIER-1 TELEMETRY</span>
+            <span class="card-badge badge-info" id="agsOverallBadge">SYNCING</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:.4rem">
+            <button class="mini-btn" onclick="loadAgenticGoldenSignals()" style="font-size:.54rem;padding:.15rem .45rem">Refresh</button>
+          </div>
+        </div>
+        <div class="ags-grid">
+          <div class="ags-tile" id="agsCardTraffic">
+            <div class="ags-tile-hd">
+              <span class="ags-label">Traffic &amp; Fleet Pulse</span>
+              <span class="ags-dot" id="agsTrafficDot"></span>
+            </div>
+            <div class="ags-value" id="agsTrafficVal">--</div>
+            <div class="ags-sub" id="agsTrafficSub">Subsystems active · NATS in_msgs</div>
+          </div>
+          <div class="ags-tile" id="agsCardLatency">
+            <div class="ags-tile-hd">
+              <span class="ags-label">Latency &amp; Local KV</span>
+              <span class="ags-dot" id="agsLatencyDot"></span>
+            </div>
+            <div class="ags-value" id="agsLatencyVal">--</div>
+            <div class="ags-sub" id="agsLatencySub">Tempo P95/avg ms · llama-cpp slots &amp; swap</div>
+          </div>
+          <div class="ags-tile" id="agsCardHealth">
+            <div class="ags-tile-hd">
+              <span class="ags-label">Explicit vs. Semantic Health</span>
+              <span class="ags-dot" id="agsHealthDot"></span>
+            </div>
+            <div class="ags-value" id="agsHealthVal">--</div>
+            <div class="ags-sub" id="agsHealthSub">aq-alerts · Effectiveness Scorecard · RAGAS</div>
+          </div>
+          <div class="ags-tile" id="agsCardThermal">
+            <div class="ags-tile-hd">
+              <span class="ags-label">Saturation &amp; Thermal</span>
+              <span class="ags-dot" id="agsThermalDot"></span>
+            </div>
+            <div class="ags-value" id="agsThermalVal">--</div>
+            <div class="ags-sub" id="agsThermalSub">RAM / swap pressure · thermal tier</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Interactive 4-Level Live Data-Flow & Drill-Down Map — full width -->
+      <div class="card full" id="section-data-flow-map">
+        <div class="card-hd">
+          <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">
+            <span class="card-title">LIVE DATA-FLOW &amp; DRILL-DOWN MAP</span>
+            <span style="font-size:.54rem;color:var(--cyan);border:1px solid var(--cyan);padding:.1rem .3rem;border-radius:2px">L1 MACRO → L2 TRACES → L3 WATERFALL → L4 EVAL</span>
+            <span class="card-badge badge-info" id="obsDataFlowBadge">LOADING...</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap">
+            <span class="card-badge badge-warn" id="obsDataFlowFilterPill" style="display:none">FILTERED</span>
+            <button class="mini-btn" id="obsDataFlowClearBtn" onclick="clearObsDataFlowFilter()" style="display:none;font-size:.54rem;padding:.15rem .45rem">Clear Filter</button>
+            <button class="mini-btn" onclick="loadObservabilityServiceGraph()" style="font-size:.54rem;padding:.15rem .45rem">Refresh Map</button>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap;font-size:.54rem;color:var(--fg3);margin-bottom:.5rem">
+          <span id="obsDataFlowSummary">Click any service node or animated edge to filter Tempo traces below and inspect its span waterfall.</span>
+          <span style="font-family:var(--hud)">● <span style="color:var(--grn)">Healthy</span> · ● <span style="color:var(--yel)">Degraded</span> · ● <span style="color:var(--red)">Error/Offline</span></span>
+        </div>
+        <div class="df-svg-stage" id="obsDataFlowSvgWrap">
+          <div style="color:var(--fg3);font-size:.58rem;padding:.5rem">Loading Tempo service graph &amp; subsystem topology...</div>
+        </div>
+      </div>
 
       <!-- SOTA Observability & Live Trace Console — full width -->
       <div class="card full" id="section-sota-observability">
@@ -5379,7 +5588,10 @@
       <div class="card full" id="section-swimlane">
         <div class="card-hd">
           <span class="card-title">Multi-Agent Swimlane</span>
-          <span class="card-badge badge-info" id="swimlaneBadge">--</span>
+          <div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap">
+            <button class="mini-btn" id="swimlaneToggleIdleBtn" type="button" style="display:none;font-size:.54rem;padding:.15rem .45rem">Show idle lanes</button>
+            <span class="card-badge badge-info" id="swimlaneBadge">--</span>
+          </div>
         </div>
         <div id="swimlaneDetails">
           <div style="color:var(--fg3);font-size:.6rem">Loading...</div>
@@ -5390,7 +5602,10 @@
       <div class="card" id="section-race-comparison">
         <div class="card-hd">
           <span class="card-title">Spec Variant Race</span>
-          <span class="card-badge badge-info" id="raceBadge">--</span>
+          <div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap">
+            <button class="mini-btn" id="raceToggleInactiveBtn" type="button" style="display:none;font-size:.54rem;padding:.15rem .45rem">Show inactive / no_data rows</button>
+            <span class="card-badge badge-info" id="raceBadge">--</span>
+          </div>
         </div>
         <div id="raceDetails">
           <div style="color:var(--fg3);font-size:.6rem">Loading...</div>

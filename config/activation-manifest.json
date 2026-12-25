@@ -625,6 +625,53 @@
           "ref": "aq-owner-sign"
         }
       ]
+    },
+    {
+      "feature": "Agent step-journal boot reconciliation & weekly zstd retention (aq-boot-reconcile / ai-boot-reconcile / ai-journal-retention.timer)",
+      "entrypoint": "scripts/ai/aq-boot-reconcile",
+      "live_caller": "nix/modules/roles/ai-stack.nix",
+      "enable": "mySystem.roles.aiStack.enable",
+      "health_signal": "nix/modules/roles/ai-stack.nix:ai-boot-reconcile",
+      "state": "on: boot-time Type=oneshot Restart=no ai-boot-reconcile (After=local-fs.target) reconciles phantom running journals and checks non-tmpfs coordinator state; weekly idle-priority ai-journal-retention.timer archives aged completed journals with verified zstd",
+      "observed_by": "systemctl status ai-boot-reconcile ai-journal-retention.timer; aq-boot-reconcile --reconcile --coordinator-state-check --json; scripts/testing/test-agent-work-durability.py",
+      "consumers": [
+        {
+          "path": "nix/modules/roles/ai-stack.nix",
+          "kind": "unit",
+          "ref": "ai-boot-reconcile"
+        },
+        {
+          "path": "nix/modules/roles/ai-stack.nix",
+          "kind": "timer",
+          "ref": "ai-journal-retention"
+        },
+        {
+          "path": "scripts/testing/test-agent-work-durability.py",
+          "kind": "test-only",
+          "ref": "aq-boot-reconcile"
+        }
+      ]
+    },
+    {
+      "feature": "CachyOS userspace performance stack (scx_lavd via scx-loader, ananicy-cpp + ananicy-rules-cachyos, BBR/CAKE sysctls)",
+      "entrypoint": "nix/modules/hardware/cachyos-perf.nix",
+      "live_caller": "nix/modules/hardware/default.nix",
+      "enable": "mySystem.hardware.cachyosPerf.enable",
+      "health_signal": "nix/modules/hardware/cachyos-perf.nix:scx_lavd",
+      "state": "on: enabled on hyperd via nix/hosts/hyperd/facts.nix (mySystem.hardware.cachyosPerf.enable = true, default false for fresh hosts/tests); activates upstream services.scx-loader (scx_lavd), services.ananicy (ananicy-cpp + ananicy-rules-cachyos + llama-server rule), and BBR/CAKE sysctls without touching zramSwap or llama-cpp memory cgroups.",
+      "observed_by": "scxctl get; systemctl status scx_loader ananicy-cpp; sysctl net.core.default_qdisc net.ipv4.tcp_congestion_control; scripts/testing/test-cachyos-perf-module.py",
+      "consumers": [
+        {
+          "path": "nix/modules/hardware/default.nix",
+          "kind": "unit",
+          "ref": "cachyos-perf.nix"
+        },
+        {
+          "path": "nix/hosts/hyperd/facts.nix",
+          "kind": "unit",
+          "ref": "cachyosPerf"
+        }
+      ]
     }
   ]
 }
