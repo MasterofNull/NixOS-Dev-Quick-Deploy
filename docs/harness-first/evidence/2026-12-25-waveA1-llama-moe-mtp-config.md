@@ -50,3 +50,21 @@ Fix all five measured local-inference performance and drift defects declarativel
 
 - Owner rebuild required (`sudo nixos-rebuild switch --flake .#hyperd-ai-dev` and Home Manager switch to drop stale `~/.nix-profile/bin/llama-server`).
 - Rollback: `sudo nixos-rebuild switch --rollback` or override `mySystem.aiStack.llamaCpp.{gpuLayers,cpuMoeLayers,specType}` in host config.
+
+## Live Benchmark Proof (Switched Host `kpqw9yns...`, 2026-12-25)
+
+Measured end-to-end on the switched `hyperd-ai-dev` host (`Qwen3.6-35B-A3B`, Ryzen 5850U 4 GiB Vega VRAM + 27 GiB RAM):
+
+| Metric | BEFORE (`b12359`, `-ngl 12`, `spec: none`) | AFTER Wave A (`llama-cpp-13409`, `-ngl 99 --cpu-moe --spec-type draft-mtp --spec-draft-n-max 2 --spec-draft-n-min 1`) | Delta |
+|--------|--------------------------------------------|-------------------------------------------------------------------------------------------------------------------------|-------|
+| Wall time | `107.02s` | `68.88s` | **-35.6%** |
+| Prompt eval (`prompt_per_second`) | `1.35 tok/s` | `1.48 tok/s` | **+9.6%** |
+| Decode (`predicted_per_second`) | `1.88 tok/s` (`67.58s` for 128 tok) | **`3.83 tok/s`** | **+103.7% (2.04x faster)** |
+| MTP speculative acceptance | N/A (`spec: none`) | **`draft_n=84, draft_n_accepted=84` (100.0%)** | Native MTP active |
+| Swap across all 3 llama units | `embed + small-resident = 425 MiB` | **`MemorySwapCurrent=0` on ALL 3 llama units** | -425 MiB (zero swap) |
+| `which llama-server` | `~/.nix-profile/bin/llama-server` (`1.0.0`) | `/run/current-system/sw/bin/llama-server` (`llama-cpp-13409`) | Unified SSOT |
+| `cache_reuse` warnings | Emitted on every startup | **0 warnings** | Suppressed for `moe_hybrid_ssm` |
+
+### Live Dashboard Hardening Fix (Post-Switch Verification)
+- Live probe of `GET /api/models/local-perf` revealed `command-center-dashboard-api.service` logged `FileNotFoundError: [Errno 2] No usable temporary directory found` when importing `scripts/ai/lib/model_registry.py` because `tempfile.gettempdir()` ran eagerly at module import time under the hardened systemd unit (no writable `/tmp`).
+- Fixed via `_safe_fallback_benchmark_dir()` in `scripts/ai/lib/model_registry.py` with `OSError` fallback so `GET /api/models/local-perf` loads all 7 `registry_slots` cleanly from `dashboardStoreRoot/config/model-registry.json` under hardened systemd units even before `main` fast-forwards.

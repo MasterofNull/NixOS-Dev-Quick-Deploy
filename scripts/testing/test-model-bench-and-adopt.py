@@ -645,6 +645,29 @@ def test_dashboard_local_perf_enrichment() -> None:
         assert res["latest_benchmark"]["summary"]["mtp_acceptance_rate"] == 0.72, res["latest_benchmark"]
 
 
+def test_hardened_systemd_no_tmp_import_and_store_registry_resolution() -> None:
+    """Verify model_registry imports when tempfile.gettempdir() raises FileNotFoundError."""
+    import importlib.util
+
+    orig_gettempdir = tempfile.gettempdir
+    try:
+        tempfile.gettempdir = lambda: (_ for _ in ()).throw(FileNotFoundError("No usable temporary directory"))
+        spec = importlib.util.spec_from_file_location(
+            "aq_model_registry_hardened_test",
+            str(ROOT / "scripts" / "ai" / "lib" / "model_registry.py"),
+        )
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod.FALLBACK_BENCHMARK_DIR.endswith("benchmarks"), mod.FALLBACK_BENCHMARK_DIR
+        resolved = mod.resolve_registry_path(repo_root=None)
+        assert resolved.is_file() and resolved.name == "model-registry.json", resolved
+        summary = mod.summarize_registry_for_dashboard(repo_root=None)
+        assert len(summary["registry_slots"]) >= 7, summary["registry_slots"]
+    finally:
+        tempfile.gettempdir = orig_gettempdir
+
+
 def main() -> int:
     tests = [
         test_synthetic_gguf_moe_hybrid_ssm_mtp_and_flags,
@@ -653,6 +676,7 @@ def main() -> int:
         test_aq_model_adopt_cli_inspect_plan_and_apply_gate,
         test_aq_model_bench_cli_and_mocked_http,
         test_dashboard_local_perf_enrichment,
+        test_hardened_systemd_no_tmp_import_and_store_registry_resolution,
     ]
     failures = 0
     for fn in tests:

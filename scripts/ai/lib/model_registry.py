@@ -72,7 +72,20 @@ _MTP_TENSOR_HINTS = ("nextn.", ".nextn", "mtp.", ".mtp.")
 _MOE_TENSOR_HINTS = ("ffn_gate_exps", "ffn_up_exps", "ffn_down_exps", ".experts.")
 
 DEFAULT_BENCHMARK_DIR = "/var/lib/ai-stack/benchmarks"
-FALLBACK_BENCHMARK_DIR = str(Path(tempfile.gettempdir()) / "ai-stack-benchmarks")
+
+
+def _safe_fallback_benchmark_dir() -> str:
+    """Resolve a fallback benchmark directory without failing at import time in hardened systemd units."""
+    try:
+        return str(Path(tempfile.gettempdir()) / "ai-stack-benchmarks")
+    except OSError:
+        tmpdir = os.environ.get("TMPDIR", "").strip() or os.environ.get("XDG_RUNTIME_DIR", "").strip()
+        if tmpdir:
+            return str(Path(tmpdir) / "ai-stack-benchmarks")
+        return DEFAULT_BENCHMARK_DIR
+
+
+FALLBACK_BENCHMARK_DIR = _safe_fallback_benchmark_dir()
 
 
 def resolve_repo_root(repo_root: Path | str | None = None) -> Path:
