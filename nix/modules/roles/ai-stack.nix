@@ -2600,6 +2600,8 @@ in {
           TimeoutStartSec = "765";
           # MemoryMax: measured MemoryPeak 1.2G with all checks running (2026-11-26); 2048M ~1.7x headroom, a kill would silence the alert pipeline.
           MemoryMax = "2048M";
+          # Delegate cgroup v2 subtree to primaryUser so 0.10.44 execution-cell-adapter can attach instead of failing with cgroup-attach-failed.
+          Delegate = true;
         };
       };
 
