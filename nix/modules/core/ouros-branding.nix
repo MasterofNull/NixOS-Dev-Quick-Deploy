@@ -155,6 +155,9 @@
       install -m 0644 ${../../../ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py} "$out/bin/lib/telemetry/otel_genai.py"
       install -m 0755 ${../../../scripts/data/aq-qdrant-optimize} "$out/bin/aq-qdrant-optimize"
       install -m 0755 ${../../../scripts/deploy/aq-hw-profile} "$out/bin/aq-hw-profile"
+      mkdir -p "$out/share/ouros/opa"
+      install -m 0755 ${../../../scripts/ai/aq-autonomy} "$out/bin/aq-autonomy"
+      install -m 0644 ${../../../config/opa/autonomy-tiers.rego} "$out/share/ouros/opa/autonomy-tiers.rego"
     '';
   };
 in {
@@ -191,6 +194,7 @@ in {
 
     systemd.tmpfiles.rules = [
       "d /var/lib/ouros-boot-verify 0755 root root -"
+      "d /var/lib/ai-stack/autonomy 0755 root root -"
     ];
 
     systemd.services.ouros-boot-verify = {

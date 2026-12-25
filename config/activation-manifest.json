@@ -861,6 +861,27 @@
           "ref": "aq-hw-profile"
         }
       ]
+    },
+    {
+      "feature": "Pillar 13 OPA 4-Tier Autonomy Policy & Kill Switch (aq-autonomy + config/opa/autonomy-tiers.rego)",
+      "entrypoint": "scripts/ai/aq-autonomy",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-autonomy:cmd_status",
+      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true) alongside config/opa/autonomy-tiers.rego; enforces fail-closed 4-tier blast-radius classification and global pause/resume kill switch.",
+      "observed_by": "aq-autonomy status --json; aq-autonomy classify --action restart_service --json; scripts/testing/test-autonomy-tiers-opa.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-autonomy"
+        },
+        {
+          "path": "scripts/testing/test-autonomy-tiers-opa.py",
+          "kind": "test-only",
+          "ref": "aq-autonomy"
+        }
+      ]
     }
   ]
 }
