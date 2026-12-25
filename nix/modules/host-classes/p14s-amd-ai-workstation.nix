@@ -11,6 +11,7 @@
 in {
   config = lib.mkIf isP14sAmdAiDev {
     mySystem.roles.mobile.enable = lib.mkDefault true;
+    mySystem.hardware.batteryCare.enable = lib.mkDefault true;
     mySystem.aiStack.rocmGfxOverride = lib.mkDefault "9.0.0";
 
     # Prefer stability over manual GPU power tuning on this workstation.

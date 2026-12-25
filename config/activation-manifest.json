@@ -782,6 +782,48 @@
           "ref": "aq-qdrant-optimize"
         }
       ]
+    },
+    {
+      "feature": "ThinkPad battery care charge thresholds (75%/80% conservation via udev + ouros-battery-care oneshot)",
+      "entrypoint": "nix/modules/hardware/battery-care.nix",
+      "live_caller": "nix/modules/hardware/default.nix",
+      "enable": "mySystem.hardware.batteryCare.enable",
+      "health_signal": "nix/modules/hardware/battery-care.nix:ouros-battery-care",
+      "state": "on: enabled via lib.mkDefault true in nix/modules/host-classes/p14s-amd-ai-workstation.nix (default false on generic hosts); applies 75%/80% ThinkPad BAT0 charge thresholds via udev rule and ouros-battery-care.service oneshot with graceful no-op when threshold sysfs nodes are absent.",
+      "observed_by": "systemctl status ouros-battery-care; aq-battery-mode status --json; scripts/testing/test-battery-care.py",
+      "consumers": [
+        {
+          "path": "nix/modules/hardware/default.nix",
+          "kind": "unit",
+          "ref": "battery-care.nix"
+        },
+        {
+          "path": "nix/modules/host-classes/p14s-amd-ai-workstation.nix",
+          "kind": "unit",
+          "ref": "batteryCare"
+        }
+      ]
+    },
+    {
+      "feature": "Battery charge threshold status & mode CLI (aq-battery-mode)",
+      "entrypoint": "scripts/system/aq-battery-mode",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/system/aq-battery-mode:read_status",
+      "state": "on: packaged in ourosAssetsPkg inside nix/modules/core/ouros-branding.nix (zero package-count drift); inspects BAT0 charge thresholds and switches between conservation (75%/80%) and travel (95%/100%) modes without invoking sudo.",
+      "observed_by": "aq-battery-mode status --json; scripts/testing/test-battery-care.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-battery-mode"
+        },
+        {
+          "path": "scripts/testing/test-battery-care.py",
+          "kind": "test-only",
+          "ref": "aq-battery-mode"
+        }
+      ]
     }
   ]
 }
