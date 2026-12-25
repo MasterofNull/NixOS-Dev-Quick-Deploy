@@ -58,8 +58,13 @@
       "detection": {
         "command": "scripts/ai/aq-capabilities",
         "commit_match": [
-          "aq-capabilities"
+          "aq-capabilities",
+          "(?m)^[0-9a-f]+ feat\\(dashboard\\): capability readiness, workflow routes, ACP execute, workspace layout$"
         ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-workspace",
+          "pattern": "aq-capabilities"
+        },
         "tests": [
           "scripts/testing/test-aq-capabilities.py"
         ]

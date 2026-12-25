@@ -1625,6 +1625,8 @@
       "paths": [
         "scripts/testing/run-test-group.py",
         "scripts/testing/test-advisory-records.py",
+        "scripts/testing/test-advisory-promotion.py",
+        "scripts/security/aq-advisory-sync",
         "scripts/ai/lib/advisory_*.py",
         "scripts/governance/tier0.d/check-advisory-catalog.sh",
         "ai-stack/migrations/versions/20261209_01_advisory_catalog.py",
@@ -1634,6 +1636,7 @@
       ],
       "tests": [
         "scripts/testing/test-advisory-records.py",
+        "scripts/testing/test-advisory-promotion.py",
         "scripts/testing/test-security-advisory-catalog.py"
       ],
       "needs": [

@@ -54,6 +54,13 @@
       "validation_goal": "ouros-vet llama-health-and-vmswap PASS; llama-cpp.service active",
       "deps": [],
       "detection": {
+        "commit_match": [
+          "(?m)\\(#1024\\)$"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/roles/ai-stack.nix",
+          "pattern": "MemorySwapMax = 0"
+        },
         "systemd_unit": "llama-cpp.service",
         "tests": [
           "scripts/testing/ouros-vet"
@@ -69,6 +76,13 @@
       "validation_goal": "ouros-vet 6/6 PASS; check-active-wiring.sh PASS; check-opa-policy.sh 22/22 PASS",
       "deps": ["w1-llama-vmswap-timers"],
       "detection": {
+        "commit_match": [
+          "(?m)\\(#1024\\)$"
+        ],
+        "wired_caller": {
+          "file": "nix/home/base.nix",
+          "pattern": "ouros-vet"
+        },
         "command": "scripts/testing/ouros-vet",
         "tests": [
           "scripts/testing/test-active-wiring-contract.py",
@@ -85,6 +99,13 @@
       "validation_goal": "vet-hud-buttons.py 112/112 PASS; home-manager build PASS; desktop.nix zero duplicate portals",
       "deps": ["w2-live-maps-and-vet"],
       "detection": {
+        "commit_match": [
+          "(?m)\\(#1024\\)$"
+        ],
+        "wired_caller": {
+          "file": "nix/home/base.nix",
+          "pattern": "ouros-quickshell-telemetry"
+        },
         "command": "scripts/system/ouros-quickshell-telemetry",
         "tests": [
           "scripts/testing/vet-hud-buttons.py"
@@ -100,6 +121,13 @@
       "validation_goal": "test-litellm-routing.py PASS; ai-litellm.service active",
       "deps": ["w2-live-maps-and-vet"],
       "detection": {
+        "commit_match": [
+          "(?m)\\(#1024\\)$"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/services/litellm.nix",
+          "pattern": "systemd\\.services\\.ai-litellm"
+        },
         "systemd_unit": "ai-litellm.service",
         "tests": [
           "scripts/testing/test-litellm-routing.py"
@@ -115,6 +143,13 @@
       "validation_goal": "TestClient live probes 200 against Tempo :3200 & NATS :8222; command-center-dashboard-api active",
       "deps": ["c1-litellm-routing-otel"],
       "detection": {
+        "commit_match": [
+          "(?m)\\(#1024\\)$"
+        ],
+        "wired_caller": {
+          "file": "dashboard/backend/api/routes/observability.py",
+          "pattern": "/observability/stack"
+        },
         "systemd_unit": "command-center-dashboard-api.service",
         "tests": [
           "scripts/testing/ouros-vet"
@@ -130,6 +165,13 @@
       "validation_goal": "hybrid-coordinator pytest 383/383 PASS; actionlint flake-cve-autofix.yml PASS",
       "deps": ["c2-live-workflow-trace-waterfall"],
       "detection": {
+        "commit_match": [
+          "(?m)\\(#1024\\)$"
+        ],
+        "wired_caller": {
+          "file": "dashboard/backend/api/routes/aistack.py",
+          "pattern": "aistack_actions"
+        },
         "command": "dashboard/backend/api/routes/aistack_actions.py",
         "tests": [
           "scripts/testing/test-dashboard-compat-routes.py"
@@ -145,6 +187,13 @@
       "validation_goal": "test-aq-research-v2.py 7/7 PASS; check-opa-policy.sh 22/22 PASS",
       "deps": ["c1-litellm-routing-otel"],
       "detection": {
+        "commit_match": [
+          "(?m)\\(#1024\\)$"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-workspace",
+          "pattern": "aq-research"
+        },
         "command": "scripts/ai/aq-research",
         "tests": [
           "scripts/testing/test-aq-research-v2.py",
@@ -161,6 +210,13 @@
       "validation_goal": "Distinct /nix/store source paths verified via nix eval + full hyperd-ai-dev build PASS",
       "deps": ["c2-live-workflow-trace-waterfall"],
       "detection": {
+        "commit_match": [
+          "(?m)\\(#1024\\)$"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/services/mcp-servers.nix",
+          "pattern": "lib\\.fileset\\.toSource"
+        },
         "command": "scripts/governance/tier0.d/check-consumer-sync.sh",
         "tests": [
           "scripts/governance/tier0.d/check-consumer-sync.sh"
@@ -176,6 +232,13 @@
       "validation_goal": "test-mcp-pin-gate.py 6/6 PASS; test-wave4c-security.py PASS",
       "deps": ["c3-codeql-and-aistack-split"],
       "detection": {
+        "commit_match": [
+          "(?m)\\(#1024\\)$"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-workspace",
+          "pattern": "aq-bwrap-sandbox"
+        },
         "command": "scripts/security/aq-bwrap-sandbox",
         "tests": [
           "scripts/testing/test-mcp-pin-gate.py",
@@ -192,6 +255,13 @@
       "validation_goal": "test-bitemporal-memory.py, test-wave4d-frontier.py, test-durable-journal.py, run-eval-baseline.py ALL PASS",
       "deps": ["w4a-frontier-research-v2"],
       "detection": {
+        "commit_match": [
+          "(?m)\\(#1024\\)$"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-workspace",
+          "pattern": "aq-skill-audit"
+        },
         "command": "scripts/ai/aq-skill-audit",
         "tests": [
           "scripts/testing/test-bitemporal-memory.py",
@@ -210,6 +280,13 @@
       "validation_goal": "check-consumer-sync.sh 0 warnings; test-anti-pattern-guards.py 19/19; test-alert-to-drop.py 5/5; test-oncall-rebuild-guard.py 7/7",
       "deps": ["w4c-security-containment"],
       "detection": {
+        "commit_match": [
+          "(?m)\\(#1024\\)$"
+        ],
+        "wired_caller": {
+          "file": "scripts/ai/aq-health-spider",
+          "pattern": "aq-alert-to-drop"
+        },
         "command": "scripts/ai/aq-alert-to-drop",
         "tests": [
           "scripts/testing/test-anti-pattern-guards.py",
@@ -228,6 +305,13 @@
       "validation_goal": "test-a2a-and-litellm-migration.py PASS; prd-plan-reevaluation-20261224.md complete",
       "deps": ["rsi-guards-and-alert-bridge"],
       "detection": {
+        "commit_match": [
+          "(?m)\\(#1024\\)$"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/middleware/auth.py",
+          "pattern": "/\\.well-known/agent-card\\.json"
+        },
         "command": "scripts/ai/aq-workspace",
         "tests": [
           "scripts/testing/test-a2a-and-litellm-migration.py"

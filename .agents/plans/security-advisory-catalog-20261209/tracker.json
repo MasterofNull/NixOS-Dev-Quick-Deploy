@@ -30,7 +30,8 @@
       "deps": [],
       "detection": {
         "commit_match": [
-          "advisory-catalog.*SAC-S1"
+          "advisory-catalog.*SAC-S1",
+          "(?m)\\(#973\\)$"
         ],
         "wired_caller": {
           "file": "scripts/security/aq-advisory-sync",
@@ -55,7 +56,8 @@
       ],
       "detection": {
         "commit_match": [
-          "advisory-catalog.*SAC-S2"
+          "advisory-catalog.*SAC-S2",
+          "(?m)\\(#1024\\)$"
         ],
         "wired_caller": {
           "file": "scripts/security/aq-advisory-sync",
@@ -106,10 +108,11 @@
         ],
         "wired_caller": {
           "file": "scripts/security/aq-advisory-sync",
-          "pattern": "def apply_triage_and_revocations"
+          "pattern": "def _cmd_promote"
         },
         "command": "scripts/security/aq-advisory-sync",
         "tests": [
+          "scripts/testing/test-advisory-promotion.py",
           "scripts/testing/test-security-advisory-catalog.py"
         ]
       }

@@ -183,7 +183,16 @@
       "detection": {
         "freeze_record": ".agents/plans/UNIFIED-PROGRAM-PLAN.md",
         "commit_match": [
-          "Product D"
+          "Product D",
+          "(?m)\\(#1024\\)$",
+          "(?m)\\(#961\\)$"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/extensions/openai_a2a_handlers.py",
+          "pattern": "LITELLM_PORT"
+        },
+        "tests": [
+          "scripts/testing/test-litellm-routing.py"
         ]
       },
       "priority_lane": "queued"
@@ -202,7 +211,15 @@
       "detection": {
         "freeze_record": ".agents/plans/UNIFIED-PROGRAM-PLAN.md",
         "commit_match": [
-          "Product E"
+          "Product E",
+          "(?m)\\(#1024\\)$"
+        ],
+        "wired_caller": {
+          "file": "ai-stack/mcp-servers/hybrid-coordinator/eval_runner.py",
+          "pattern": "def _faithfulness_token_set"
+        },
+        "tests": [
+          "scripts/testing/run-eval-baseline.py"
         ]
       },
       "priority_lane": "gated-Q7"
@@ -221,6 +238,14 @@
       "editorial_note": "aq CLI switchboard and live PM command center operational",
       "detection": {
         "command": "scripts/ai/aq",
+        "commit_match": [
+          "(?m)^[0-9a-f]+ feat\\(cli\\): unified aq router",
+          "(?m)^[0-9a-f]+ feat\\(dashboard\\): capability readiness, workflow routes, ACP execute, workspace layout$"
+        ],
+        "wired_caller": {
+          "file": "dashboard/backend/api/routes/pm.py",
+          "pattern": "aq-pm-tracker"
+        },
         "tests": [
           "scripts/testing/test-aq-capabilities.py"
         ]
@@ -241,6 +266,13 @@
       "editorial_note": "edgeai CLI and lifecycle management operational",
       "detection": {
         "command": "scripts/ai/edgeai",
+        "commit_match": [
+          "(?m)^[0-9a-f]+ feat\\(maeah\\): add edgeai cli facade$"
+        ],
+        "wired_caller": {
+          "file": "nix/modules/roles/ai-stack.nix",
+          "pattern": "scripts/ai/edgeai"
+        },
         "tests": [
           "scripts/testing/test-system-capability-catalog.py"
         ]
