@@ -153,18 +153,21 @@ def evaluate_canary_receipt(
 
     if expected_gguf_name:
         props = receipt.get("props") if isinstance(receipt.get("props"), dict) else {}
+        model_realpath = str(props.get("model_realpath") or "").strip()
         served_path = str(props.get("model_path") or receipt.get("served_model_path") or "").strip()
         active_symlink = str(slot_cfg.get("active_symlink") or "").strip()
-        if not served_path:
+        effective_path = model_realpath or served_path
+        if not effective_path:
             reasons.append(
-                f"canary receipt missing props.model_path (cannot verify candidate {expected_gguf_name!r})"
+                f"canary receipt missing props.model_realpath / props.model_path (cannot verify candidate {expected_gguf_name!r})"
+            )
+        elif not model_realpath and active_symlink and Path(served_path).name == Path(active_symlink).name:
+            reasons.append(
+                f"canary receipt served symlink {served_path!r} without props.model_realpath (cannot verify candidate {expected_gguf_name!r})"
             )
         else:
-            served_name = Path(served_path).name
-            allowed_names = {expected_gguf_name}
-            if active_symlink:
-                allowed_names.add(Path(active_symlink).name)
-            if served_name not in allowed_names:
+            served_name = Path(effective_path).name
+            if served_name != expected_gguf_name:
                 reasons.append(
                     f"canary receipt served model {served_name!r} does not match candidate {expected_gguf_name!r}"
                 )

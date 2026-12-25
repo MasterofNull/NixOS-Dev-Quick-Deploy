@@ -393,14 +393,106 @@ def test_aq_model_adopt_cli_inspect_plan_and_apply_gate() -> None:
         assert bad_out["applied"] is False
         assert len(bad_out["canary_failures"]) >= 3, bad_out["canary_failures"]
 
-        # 4c. plan --apply WITH passing --canary-receipt updates temp registry cleanly
+        # 4b-ii. symlink-served receipt pointing at OLD model (active.gguf -> Qwen3.6) must FAIL CLOSED
+        stale_symlink_receipt = tmp_dir / "bench-stale-symlink.json"
+        stale_symlink_receipt.write_text(
+            json.dumps(
+                {
+                    "status": "ok",
+                    "slot": "local-flagship",
+                    "props": {
+                        "model_path": "/var/lib/llama-cpp/models/active.gguf",
+                        "model_realpath": "/var/lib/llama-cpp/models/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+                    },
+                    "summary": {
+                        "all_prompts_ok": True,
+                        "json_valid": True,
+                        "avg_predicted_per_second": 14.2,
+                    },
+                    "process_memory": {"vm_swap_mib": 0.0},
+                }
+            ),
+            encoding="utf-8",
+        )
+        proc_stale = subprocess.run(
+            [
+                sys.executable,
+                str(cli),
+                "plan",
+                "--slot",
+                "local-flagship",
+                "--gguf",
+                str(gguf_path),
+                "--registry",
+                str(tmp_reg),
+                "--apply",
+                "--canary-receipt",
+                str(stale_symlink_receipt),
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_stale.returncode == 2, (proc_stale.returncode, proc_stale.stdout)
+        stale_out = json.loads(proc_stale.stdout)
+        assert stale_out["applied"] is False
+        assert any("does not match candidate" in r for r in stale_out["canary_failures"]), stale_out["canary_failures"]
+
+        # 4b-iii. symlink-served receipt WITHOUT model_realpath must also FAIL CLOSED
+        unresolved_symlink_receipt = tmp_dir / "bench-unresolved-symlink.json"
+        unresolved_symlink_receipt.write_text(
+            json.dumps(
+                {
+                    "status": "ok",
+                    "slot": "local-flagship",
+                    "props": {"model_path": "/var/lib/llama-cpp/models/active.gguf"},
+                    "summary": {
+                        "all_prompts_ok": True,
+                        "json_valid": True,
+                        "avg_predicted_per_second": 14.2,
+                    },
+                    "process_memory": {"vm_swap_mib": 0.0},
+                }
+            ),
+            encoding="utf-8",
+        )
+        proc_unres = subprocess.run(
+            [
+                sys.executable,
+                str(cli),
+                "plan",
+                "--slot",
+                "local-flagship",
+                "--gguf",
+                str(gguf_path),
+                "--registry",
+                str(tmp_reg),
+                "--apply",
+                "--canary-receipt",
+                str(unresolved_symlink_receipt),
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_unres.returncode == 2, (proc_unres.returncode, proc_unres.stdout)
+        unres_out = json.loads(proc_unres.stdout)
+        assert unres_out["applied"] is False
+        assert any("without props.model_realpath" in r for r in unres_out["canary_failures"]), unres_out["canary_failures"]
+
+        # 4c. plan --apply WITH passing symlink-served --canary-receipt (model_realpath matches candidate) updates temp registry cleanly
         canary_receipt = tmp_dir / "bench-pass.json"
         canary_receipt.write_text(
             json.dumps(
                 {
                     "status": "ok",
                     "slot": "local-flagship",
-                    "props": {"model_path": "/var/lib/llama-cpp/models/DeepSeek-V4-Lite-Q4_K_M.gguf"},
+                    "props": {
+                        "model_path": "/var/lib/llama-cpp/models/active.gguf",
+                        "model_realpath": "/var/lib/llama-cpp/models/DeepSeek-V4-Lite-Q4_K_M.gguf",
+                    },
                     "summary": {
                         "all_prompts_ok": True,
                         "json_valid": True,
@@ -724,7 +816,7 @@ def test_dashboard_local_perf_enrichment() -> None:
         assert res["latest_benchmark"]["summary"]["mtp_acceptance_rate"] == 0.72, res["latest_benchmark"]
 
         # Verify _inspect_kv_cache_sync traverses versioned kv-cache/<llamaPkg-basename>/ subdirectories
-        kv_root = bench_dir.parent / "kv-cache"
+        kv_root = bench_dir / "kv-cache"
         ver_dir = kv_root / "hash-llama-cpp-13409"
         ver_dir.mkdir(parents=True)
         (ver_dir / "slot0.bin").write_bytes(b"kv-bytes")

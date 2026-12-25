@@ -1,7 +1,7 @@
 # Wave A1 Evidence — Local Inference MoE + MTP + Versioned KV-Cache Declarative Config
 
 Date: 2026-12-25
-Branch: `feat/waveA1-llama-moe-mtp-config`
+Branch: `feat/waveA-local-inference-moe-mtp-registry`
 Base: `origin/main` (`f168d1ccd`)
 
 ## Objective
@@ -105,3 +105,4 @@ Measured end-to-end on the switched `hyperd-ai-dev` host (`Qwen3.6-35B-A3B`, Ryz
 ### Live Dashboard Hardening Fix (Post-Switch Verification)
 - Live probe of `GET /api/models/local-perf` revealed `command-center-dashboard-api.service` logged `FileNotFoundError: [Errno 2] No usable temporary directory found` when importing `scripts/ai/lib/model_registry.py` because `tempfile.gettempdir()` ran eagerly at module import time under the hardened systemd unit (no writable `/tmp`).
 - Fixed via `_safe_fallback_benchmark_dir()` in `scripts/ai/lib/model_registry.py` with `OSError` fallback (unit-tested with simulated `FileNotFoundError` from `tempfile.gettempdir()`; live dashboard service picks up the fix on next rebuild/restart).
+- Hardened `aq-model-adopt` canary verification to compare `props.model_realpath` basename against the candidate GGUF (failing closed on unresolved symlinks or stale `active.gguf` targets), verified by `test-model-bench-and-adopt.py`.
