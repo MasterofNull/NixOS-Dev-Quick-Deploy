@@ -118,6 +118,7 @@
       install -m 0755 ${../../../scripts/governance/aq-guard-fast} "$out/bin/aq-guard-fast"
       install -m 0755 ${../../../scripts/testing/ouros-vet} "$out/bin/ouros-vet"
       install -m 0755 ${../../../scripts/testing/aq-live-oracle} "$out/bin/aq-live-oracle"
+      install -m 0755 ${../../../scripts/testing/aq-dr-drill} "$out/bin/aq-dr-drill"
       install -m 0755 ${../../../scripts/ai/aq-alert-to-drop} "$out/bin/aq-alert-to-drop"
       install -m 0755 ${../../../scripts/ai/aq-boot-reconcile} "$out/bin/aq-boot-reconcile"
       install -m 0755 ${../../../scripts/ai/aq-worktree-gc} "$out/bin/aq-worktree-gc"

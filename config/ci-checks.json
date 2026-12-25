@@ -1990,6 +1990,8 @@
         "scripts/testing/test-hybrid-routing-config.py",
         "scripts/testing/test-hyperd-unattended-sudo-wildcards.py",
         "scripts/testing/test-durable-journal.py",
+        "scripts/testing/test-dr-drill.py",
+        "scripts/testing/aq-dr-drill",
         "scripts/testing/test-foundation-c-confinement.py",
         "scripts/testing/test-greenlight-gating.py"
       ],
@@ -2023,6 +2025,7 @@
         "scripts/testing/test-dispatch-model-call-agent-id.py",
         "scripts/testing/test-doc-frontmatter-staged-files.py",
         "scripts/testing/test-domain-router.py",
+        "scripts/testing/test-dr-drill.py",
         "scripts/testing/test-durable-journal.py",
         "scripts/testing/test-durable-reservation.py",
         "scripts/testing/test-durable-sweeper.py",

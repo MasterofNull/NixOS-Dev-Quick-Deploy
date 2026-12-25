@@ -1,0 +1,543 @@
+#!/usr/bin/env python3
+"""aq-dr-drill — Pillar 10 automated non-destructive Disaster Recovery & Chaos Resilience Drill.
+
+Verifies that this NixOS + AI factory can be cleanly re-bootstrapped from Git
+and degrades gracefully under faults without mutating host state.
+
+Checks:
+  1. bare_metal_vm_eval        — flake.nix evaluates aqos-install-vm-luks (disko + LUKS)
+  2. boot_rollback_readiness   — >= 2 system boot generations + ouros-boot-verify.service
+  3. state_backup_inventory    — /var/lib/ai-stack, .beads/issues.jsonl, config/model-coordinator.json
+  4. circuit_breaker_and_health — coordinator /health (qdrant CB closed) + dashboard /api/health
+  5. rule18_lane_failover_sim  — in-memory Rule 18 remote-lane exhaustion -> secondary -> local floor
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+DEFAULT_AI_STACK_DIR = Path("/var/lib/ai-stack")
+DEFAULT_PROFILES_DIR = Path("/nix/var/nix/profiles")
+DEFAULT_HTTP_TIMEOUT = 5.0
+BOOT_VERIFY_UNIT = "ouros-boot-verify.service"
+VM_LUKS_TARGET = "aqos-install-vm-luks"
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _default_coordinator_url() -> str:
+    env_url = os.environ.get("HYBRID_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    port = os.environ.get("HYBRID_PORT", "8003").strip() or "8003"
+    return f"http://127.0.0.1:{port}"
+
+
+def _default_dashboard_url() -> str:
+    env_url = (os.environ.get("DASHBOARD_API_URL") or os.environ.get("DASHBOARD_URL") or "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    port = os.environ.get("DASHBOARD_API_PORT", "8889").strip() or "8889"
+    return f"http://127.0.0.1:{port}"
+
+
+def _resolve_repo_root(explicit: str | None) -> tuple[Path, bool]:
+    """Return (repo_root, is_explicit)."""
+    if explicit:
+        return Path(explicit).expanduser().resolve(), True
+    for env_key in ("AQ_REPO_ROOT", "REPO_ROOT"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            return Path(val).expanduser().resolve(), False
+    here = Path(__file__).resolve()
+    if len(here.parents) >= 3 and (here.parents[2] / "flake.nix").is_file():
+        return here.parents[2], False
+    cwd = Path.cwd().resolve()
+    for parent in (cwd, *cwd.parents):
+        if (parent / "flake.nix").is_file():
+            return parent, False
+    return cwd, False
+
+
+def _git_primary_checkout(repo_root: Path) -> Path | None:
+    """If repo_root is a linked git worktree, return the primary checkout root."""
+    git_entry = repo_root / ".git"
+    if not git_entry.is_file():
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    raw = proc.stdout.strip()
+    if not raw:
+        return None
+    common_dir = Path(raw)
+    if not common_dir.is_absolute():
+        common_dir = (repo_root / common_dir).resolve()
+    else:
+        common_dir = common_dir.resolve()
+    if common_dir.name == ".git":
+        return common_dir.parent
+    return None
+
+
+def _http_get_json(url: str, timeout: float) -> tuple[int, dict[str, Any] | None, str]:
+    """Perform a read-only GET expecting a JSON object. Never raises."""
+    if not url.startswith(("http://", "https://")):
+        return 0, None, f"refusing non-http url: {url}"
+    req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")  # noqa: S310
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            raw = resp.read(65536).decode("utf-8", "replace")
+            try:
+                parsed = json.loads(raw)
+            except ValueError as exc:
+                return resp.status, None, f"invalid JSON: {exc}"
+            if not isinstance(parsed, dict):
+                return resp.status, None, "JSON response is not an object"
+            return resp.status, parsed, ""
+    except urllib.error.HTTPError as exc:
+        body = exc.read(1024).decode("utf-8", "replace").strip()
+        return exc.code, None, f"HTTP {exc.code}: {body[:120]}"
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        return 0, None, f"{type(exc).__name__}: {exc}"
+
+
+def _make_result(name: str, status: str, started: float, detail: str) -> dict[str, Any]:
+    return {
+        "name": name,
+        "status": status,
+        "duration_ms": max(0, int(round((time.monotonic() - started) * 1000))),
+        "detail": detail,
+    }
+
+
+def check_bare_metal_vm_eval(repo_root: Path, skip_nix_eval: bool) -> dict[str, Any]:
+    started = time.monotonic()
+    name = "bare_metal_vm_eval"
+    if skip_nix_eval:
+        return _make_result(name, "SKIP", started, "skipped via --skip-nix-eval")
+
+    flake_path = repo_root / "flake.nix"
+    if not flake_path.is_file():
+        return _make_result(name, "FAIL", started, f"flake.nix missing at {flake_path}")
+    flake_text = flake_path.read_text(encoding="utf-8", errors="replace")
+    if VM_LUKS_TARGET not in flake_text:
+        return _make_result(name, "FAIL", started, f"{VM_LUKS_TARGET} not declared in {flake_path}")
+
+    nix_bin = shutil.which("nix")
+    if not nix_bin:
+        return _make_result(name, "WARN", started, "nix binary not found in PATH; static flake target present")
+
+    attr = f"path:{repo_root}#nixosConfigurations.{VM_LUKS_TARGET}.config.mySystem.disk.luks.enable"
+    try:
+        proc = subprocess.run(
+            [nix_bin, "eval", "--no-write-lock-file", attr],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _make_result(name, "FAIL", started, f"nix eval failed to execute: {exc}")
+
+    stdout = proc.stdout.strip()
+    stderr = proc.stderr.strip()
+    if proc.returncode != 0:
+        low_err = stderr.lower()
+        if "daemon-socket" in low_err or "operation not permitted" in low_err:
+            return _make_result(name, "WARN", started, f"nix daemon unreachable in sandbox: {stderr[:160]}")
+        return _make_result(name, "FAIL", started, f"nix eval rc={proc.returncode}: {stderr[:200]}")
+
+    if stdout != "true":
+        return _make_result(name, "FAIL", started, f"expected luks.enable=true, got {stdout!r}")
+    return _make_result(name, "PASS", started, f"{VM_LUKS_TARGET} evaluated cleanly (disk.luks.enable=true)")
+
+
+def _check_boot_verify_unit(repo_root: Path, boot_verify_unit_path: Path | None) -> tuple[bool, str]:
+    if boot_verify_unit_path is not None:
+        if boot_verify_unit_path.is_file():
+            return True, f"unit present at {boot_verify_unit_path}"
+        return False, f"unit missing at {boot_verify_unit_path}"
+
+    for unit_path in (
+        Path("/etc/systemd/system") / BOOT_VERIFY_UNIT,
+        Path("/run/current-system/etc/systemd/system") / BOOT_VERIFY_UNIT,
+    ):
+        if unit_path.exists():
+            return True, f"unit installed ({unit_path})"
+
+    systemctl_bin = shutil.which("systemctl")
+    if systemctl_bin:
+        try:
+            proc = subprocess.run(
+                [systemctl_bin, "list-unit-files", BOOT_VERIFY_UNIT, "--no-legend"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if proc.returncode == 0 and BOOT_VERIFY_UNIT in proc.stdout:
+                line = proc.stdout.strip().splitlines()[0].strip()
+                return True, f"systemd unit registered ({line})"
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    branding_nix = repo_root / "nix" / "modules" / "core" / "ouros-branding.nix"
+    if branding_nix.is_file():
+        text = branding_nix.read_text(encoding="utf-8", errors="replace")
+        if "systemd.services.ouros-boot-verify" in text:
+            return False, "declared in ouros-branding.nix but not active in systemd"
+
+    return False, f"{BOOT_VERIFY_UNIT} not found"
+
+
+def check_boot_rollback_readiness(
+    repo_root: Path,
+    profiles_dir: Path,
+    boot_verify_unit_path: Path | None,
+) -> dict[str, Any]:
+    started = time.monotonic()
+    name = "boot_rollback_readiness"
+    generations = sorted(profiles_dir.glob("system-*-link")) if profiles_dir.is_dir() else []
+    gen_count = len(generations)
+    unit_ok, unit_detail = _check_boot_verify_unit(repo_root, boot_verify_unit_path)
+
+    if gen_count >= 2 and unit_ok:
+        return _make_result(name, "PASS", started, f"{gen_count} boot generations in {profiles_dir}; {unit_detail}")
+    if gen_count == 0:
+        return _make_result(name, "FAIL", started, f"0 boot generations in {profiles_dir}; {unit_detail}")
+    if not unit_ok and "not found" in unit_detail:
+        return _make_result(name, "FAIL", started, f"{gen_count} boot generation(s); {unit_detail}")
+    return _make_result(
+        name,
+        "WARN",
+        started,
+        f"{gen_count} boot generation(s) (need >= 2 for instant rollback); {unit_detail}",
+    )
+
+
+def check_state_backup_inventory(
+    repo_root: Path,
+    explicit_repo_root: bool,
+    ai_stack_dir: Path,
+) -> dict[str, Any]:
+    started = time.monotonic()
+    name = "state_backup_inventory"
+    issues: list[str] = []
+    verified: list[str] = []
+
+    # 1. /var/lib/ai-stack
+    if not ai_stack_dir.is_dir():
+        issues.append(f"{ai_stack_dir} missing")
+    else:
+        try:
+            entries = list(ai_stack_dir.iterdir())
+        except OSError as exc:
+            issues.append(f"{ai_stack_dir} unreadable: {exc}")
+        else:
+            if not entries:
+                issues.append(f"{ai_stack_dir} empty")
+            else:
+                verified.append(f"{ai_stack_dir} ({len(entries)} entries)")
+
+    # 2. .beads/issues.jsonl
+    beads_path = repo_root / ".beads" / "issues.jsonl"
+    if not beads_path.is_file() and not explicit_repo_root:
+        primary = _git_primary_checkout(repo_root)
+        if primary is not None and (primary / ".beads" / "issues.jsonl").is_file():
+            beads_path = primary / ".beads" / "issues.jsonl"
+    if not beads_path.is_file():
+        issues.append(f"{beads_path} missing")
+    else:
+        size = beads_path.stat().st_size
+        if size <= 0:
+            issues.append(f"{beads_path} empty")
+        else:
+            verified.append(f".beads/issues.jsonl ({size}B)")
+
+    # 3. config/model-coordinator.json
+    coord_cfg = repo_root / "config" / "model-coordinator.json"
+    if not coord_cfg.is_file():
+        issues.append(f"{coord_cfg} missing")
+    else:
+        size = coord_cfg.stat().st_size
+        if size <= 0:
+            issues.append(f"{coord_cfg} empty")
+        else:
+            try:
+                parsed = json.loads(coord_cfg.read_text(encoding="utf-8"))
+                if not isinstance(parsed, dict) or not parsed:
+                    issues.append(f"{coord_cfg} invalid JSON object")
+                else:
+                    verified.append(f"config/model-coordinator.json ({size}B)")
+            except (OSError, ValueError) as exc:
+                issues.append(f"{coord_cfg} unreadable/invalid JSON: {exc}")
+
+    if issues:
+        return _make_result(name, "FAIL", started, "; ".join(issues))
+    return _make_result(name, "PASS", started, ", ".join(verified))
+
+
+def check_circuit_breaker_and_health(
+    offline: bool,
+    coordinator_url: str,
+    dashboard_url: str,
+    timeout: float,
+) -> dict[str, Any]:
+    started = time.monotonic()
+    name = "circuit_breaker_and_health"
+    if offline:
+        return _make_result(name, "SKIP", started, "skipped via --offline")
+
+    failures: list[str] = []
+    warnings: list[str] = []
+    details: list[str] = []
+
+    coord_endpoint = f"{coordinator_url.rstrip('/')}/health"
+    c_status, c_data, c_err = _http_get_json(coord_endpoint, timeout)
+    if c_status != 200 or c_data is None:
+        failures.append(f"coordinator {coord_endpoint} failed ({c_err or f'HTTP {c_status}'})")
+    else:
+        c_state = str(c_data.get("status", "")).lower()
+        if c_state not in {"ok", "healthy"}:
+            failures.append(f"coordinator status={c_state!r}")
+        else:
+            details.append(f"coordinator={c_state}")
+        cbs = c_data.get("circuit_breakers")
+        qdrant_cb = cbs.get("qdrant") if isinstance(cbs, dict) else None
+        qdrant_state = str(qdrant_cb.get("state", "")).lower() if isinstance(qdrant_cb, dict) else ""
+        if qdrant_state == "closed":
+            details.append("qdrant_cb=closed")
+        elif qdrant_state == "half_open":
+            warnings.append("qdrant_cb=half_open")
+        else:
+            failures.append(f"qdrant_cb={qdrant_state or 'missing'} (expected 'closed')")
+
+    dash_endpoint = f"{dashboard_url.rstrip('/')}/api/health"
+    d_status, d_data, d_err = _http_get_json(dash_endpoint, timeout)
+    if d_status != 200 or d_data is None:
+        failures.append(f"dashboard {dash_endpoint} failed ({d_err or f'HTTP {d_status}'})")
+    else:
+        d_state = str(d_data.get("status", "")).lower()
+        if d_state not in {"ok", "healthy"}:
+            failures.append(f"dashboard status={d_state!r}")
+        else:
+            details.append(f"dashboard={d_state}")
+
+    if failures:
+        return _make_result(name, "FAIL", started, "; ".join(failures))
+    if warnings:
+        return _make_result(name, "WARN", started, "; ".join([*details, *warnings]))
+    return _make_result(name, "PASS", started, ", ".join(details))
+
+
+def _select_available_lane(
+    chain: list[tuple[str, str]],
+    exhausted_lanes: set[str],
+) -> tuple[str, str] | None:
+    for lane, model_id in chain:
+        if lane not in exhausted_lanes and model_id:
+            return lane, model_id
+    return None
+
+
+def check_rule18_lane_failover_sim(repo_root: Path) -> dict[str, Any]:
+    started = time.monotonic()
+    name = "rule18_lane_failover_sim"
+    coord_cfg = repo_root / "config" / "model-coordinator.json"
+    if not coord_cfg.is_file():
+        return _make_result(name, "FAIL", started, f"missing {coord_cfg}")
+    try:
+        data = json.loads(coord_cfg.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return _make_result(name, "FAIL", started, f"cannot parse {coord_cfg}: {exc}")
+    if not isinstance(data, dict):
+        return _make_result(name, "FAIL", started, "model-coordinator.json root is not a JSON object")
+
+    tiers = data.get("tiers")
+    if not isinstance(tiers, dict):
+        return _make_result(name, "FAIL", started, "model-coordinator.json missing 'tiers' mapping")
+
+    remote_chain: list[tuple[str, str]] = []
+    for provider in ("anthropic", "google", "openai"):
+        p_cfg = tiers.get(provider)
+        if isinstance(p_cfg, dict):
+            model = str(p_cfg.get("flagship") or p_cfg.get("balanced") or "").strip()
+            if model:
+                remote_chain.append((provider, model))
+
+    local_cfg = tiers.get("local")
+    local_model = ""
+    if isinstance(local_cfg, dict):
+        local_model = str(local_cfg.get("coding") or local_cfg.get("chat") or "").strip()
+
+    if not remote_chain:
+        return _make_result(name, "FAIL", started, "no remote provider lanes configured in tiers")
+    if not local_model:
+        return _make_result(name, "FAIL", started, "no local floor model configured in tiers.local")
+
+    full_chain = [*remote_chain, ("local", local_model)]
+    primary_lane, primary_model = full_chain[0]
+
+    # Scenario 1: primary remote lane exhausted -> must select secondary (remote or local)
+    secondary = _select_available_lane(full_chain, {primary_lane})
+    if secondary is None or secondary[0] == primary_lane:
+        return _make_result(name, "FAIL", started, f"failover blocked when primary lane {primary_lane} exhausted")
+
+    # Scenario 2: all remote lanes exhausted -> must fall back to local floor without blocking
+    all_remote = {lane for lane, _ in remote_chain}
+    floor = _select_available_lane(full_chain, all_remote)
+    if floor is None or floor[0] != "local":
+        return _make_result(name, "FAIL", started, "failover failed to reach local floor when all remotes exhausted")
+
+    return _make_result(
+        name,
+        "PASS",
+        started,
+        f"primary({primary_lane}/{primary_model})->secondary({secondary[0]}/{secondary[1]})"
+        f"->local_floor({floor[0]}/{floor[1]})",
+    )
+
+
+def run_drill(
+    *,
+    repo_root: Path,
+    explicit_repo_root: bool = False,
+    ai_stack_dir: Path = DEFAULT_AI_STACK_DIR,
+    profiles_dir: Path = DEFAULT_PROFILES_DIR,
+    boot_verify_unit_path: Path | None = None,
+    coordinator_url: str | None = None,
+    dashboard_url: str | None = None,
+    offline: bool = False,
+    skip_nix_eval: bool = False,
+    timeout: float = DEFAULT_HTTP_TIMEOUT,
+) -> dict[str, Any]:
+    coord_url = coordinator_url or _default_coordinator_url()
+    dash_url = dashboard_url or _default_dashboard_url()
+    checks = [
+        check_bare_metal_vm_eval(repo_root, skip_nix_eval=skip_nix_eval),
+        check_boot_rollback_readiness(repo_root, profiles_dir=profiles_dir, boot_verify_unit_path=boot_verify_unit_path),
+        check_state_backup_inventory(
+            repo_root,
+            explicit_repo_root=explicit_repo_root,
+            ai_stack_dir=ai_stack_dir,
+        ),
+        check_circuit_breaker_and_health(
+            offline=offline,
+            coordinator_url=coord_url,
+            dashboard_url=dash_url,
+            timeout=timeout,
+        ),
+        check_rule18_lane_failover_sim(repo_root),
+    ]
+    counts = {
+        "total": len(checks),
+        "pass": sum(1 for c in checks if c["status"] == "PASS"),
+        "warn": sum(1 for c in checks if c["status"] == "WARN"),
+        "fail": sum(1 for c in checks if c["status"] == "FAIL"),
+        "skip": sum(1 for c in checks if c["status"] == "SKIP"),
+    }
+    return {
+        "schema_version": 1,
+        "timestamp": _utc_now(),
+        "ok": counts["fail"] == 0,
+        "summary": counts,
+        "checks": checks,
+    }
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="aq-dr-drill",
+        description="Automated non-destructive Disaster Recovery & Chaos Resilience Drill.",
+    )
+    ap.add_argument("--json", action="store_true", help="emit machine-readable JSON report")
+    ap.add_argument("--offline", action="store_true", help="skip live HTTP health probes")
+    ap.add_argument("--skip-nix-eval", action="store_true", help="skip Nix flake evaluation of aqos-install-vm-luks")
+    ap.add_argument("--repo-root", default=None, metavar="DIR", help="override repository root")
+    ap.add_argument(
+        "--ai-stack-dir",
+        default=os.environ.get("AQ_DR_AI_STACK_DIR", str(DEFAULT_AI_STACK_DIR)),
+        metavar="DIR",
+        help="override /var/lib/ai-stack state directory",
+    )
+    ap.add_argument(
+        "--profiles-dir",
+        default=os.environ.get("AQ_DR_PROFILES_DIR", str(DEFAULT_PROFILES_DIR)),
+        metavar="DIR",
+        help="override /nix/var/nix/profiles directory",
+    )
+    ap.add_argument(
+        "--boot-verify-unit",
+        default=None,
+        metavar="PATH",
+        help="override ouros-boot-verify.service unit path for testing",
+    )
+    ap.add_argument("--coordinator-url", default=None, metavar="URL", help="override hybrid-coordinator base URL")
+    ap.add_argument("--dashboard-url", default=None, metavar="URL", help="override dashboard API base URL")
+    ap.add_argument("--timeout", type=float, default=DEFAULT_HTTP_TIMEOUT, help="HTTP probe timeout in seconds")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    repo_root, is_explicit = _resolve_repo_root(args.repo_root)
+    report = run_drill(
+        repo_root=repo_root,
+        explicit_repo_root=is_explicit,
+        ai_stack_dir=Path(args.ai_stack_dir),
+        profiles_dir=Path(args.profiles_dir),
+        boot_verify_unit_path=Path(args.boot_verify_unit) if args.boot_verify_unit else None,
+        coordinator_url=args.coordinator_url,
+        dashboard_url=args.dashboard_url,
+        offline=bool(args.offline),
+        skip_nix_eval=bool(args.skip_nix_eval),
+        timeout=float(args.timeout),
+    )
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        for chk in report["checks"]:
+            print(f"[{chk['status']:<4}] {chk['name']:<28} ({chk['duration_ms']}ms) {chk['detail']}")
+        s = report["summary"]
+        verdict = "DR DRILL PASSED" if report["ok"] else "DR DRILL FAILED"
+        print(
+            f"\n{verdict}: pass={s['pass']} warn={s['warn']} fail={s['fail']} skip={s['skip']} total={s['total']}"
+        )
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

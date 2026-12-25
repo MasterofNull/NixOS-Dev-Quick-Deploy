@@ -918,6 +918,27 @@
           "ref": "aq-backup-verify"
         }
       ]
+    },
+    {
+      "feature": "Automated Bare-Metal DR & Chaos Resilience Drill (aq-dr-drill)",
+      "entrypoint": "scripts/testing/aq-dr-drill",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/testing/aq-dr-drill:run_drill",
+      "state": "on: packaged in ouros-branding.nix (ourosAssetsPkg, mySystem.branding.enable defaults to true); runs 5 non-destructive resilience checks (aqos-install-vm-luks flake eval, boot generation rollback readiness, state inventory, live circuit-breaker/health probes, and in-memory Rule 18 lane failover simulation).",
+      "observed_by": "aq-dr-drill --json; scripts/testing/test-dr-drill.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-dr-drill"
+        },
+        {
+          "path": "scripts/testing/test-dr-drill.py",
+          "kind": "test-only",
+          "ref": "aq-dr-drill"
+        }
+      ]
     }
   ]
 }
