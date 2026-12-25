@@ -882,6 +882,42 @@
           "ref": "aq-autonomy"
         }
       ]
+    },
+    {
+      "feature": "Declarative encrypted Restic backups (mySystem.backups.restic -> services.restic.backups.ouros-state)",
+      "entrypoint": "nix/modules/services/restic-backups.nix",
+      "live_caller": "nix/modules/services/default.nix",
+      "enable": "mySystem.backups.restic.enable",
+      "health_signal": "nix/modules/services/restic-backups.nix:ouros-state",
+      "deferral": {
+        "date": "2026-12-25",
+        "reason": "Strictly opt-in (default false) until owner configures target Restic repository URL and provisions /run/secrets/restic_backup_password via sops.",
+        "tracking": "scripts/testing/test-restic-backups.py",
+        "review_by": "2027-01-25"
+      },
+      "consumers": [
+        {
+          "path": "nix/modules/services/default.nix",
+          "kind": "unit",
+          "ref": "restic-backups.nix"
+        }
+      ]
+    },
+    {
+      "feature": "Encrypted Restic backup readiness CLI (aq-backup-verify)",
+      "entrypoint": "scripts/deploy/aq-backup-verify",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/deploy/aq-backup-verify:build_status",
+      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true) for inspecting restic-backups-ouros-state.timer and local AI-stack state directories.",
+      "observed_by": "aq-backup-verify status --json; scripts/testing/test-restic-backups.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-backup-verify"
+        }
+      ]
     }
   ]
 }

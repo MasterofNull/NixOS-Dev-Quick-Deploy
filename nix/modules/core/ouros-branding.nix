@@ -133,6 +133,7 @@
       install -m 0755 ${../../../scripts/security/aq-cred-radar} "$out/bin/aq-cred-radar"
       install -m 0755 ${../../../scripts/security/aq-foundation-c-audit} "$out/bin/aq-foundation-c-audit"
       install -m 0755 ${../../../scripts/security/aq-owner-sign} "$out/bin/aq-owner-sign"
+      install -m 0755 ${../../../scripts/deploy/aq-backup-verify} "$out/bin/aq-backup-verify"
       mkdir -p "$out/bin/lib" "$out/bin/lib/telemetry"
       install -m 0755 ${../../../scripts/ai/aq-dev-tracker} "$out/bin/aq-dev-tracker"
       install -m 0644 ${../../../scripts/ai/lib/dev_tracker.py} "$out/bin/lib/dev_tracker.py"

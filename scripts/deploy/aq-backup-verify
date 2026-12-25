@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""aq-backup-verify — Verify declarative encrypted Restic backup readiness and state.
+
+Subcommands:
+  status [--json]   Inspect restic-backups-ouros-state.timer, local state
+                    directories (/var/lib/ai-stack, .beads,
+                    /var/lib/nixos-system-dashboard), and report next-step
+                    configuration when opt-in backups are not yet enabled.
+"""
+
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import importlib.util as _aqu
+    import os as _aqo
+
+    _aqs = _aqu.spec_from_file_location(
+        "aq_usage",
+        _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"),
+    )
+    if _aqs is not None and _aqs.loader is not None:
+        _aqm = _aqu.module_from_spec(_aqs)
+        _aqs.loader.exec_module(_aqm)
+        _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+TIMER_UNIT = "restic-backups-ouros-state.timer"
+SERVICE_UNIT = "restic-backups-ouros-state.service"
+PG_DUMP_PATH = Path("/var/lib/ai-stack/backups/pg-aidb.sql")
+
+SETUP_SNIPPET = """\
+# 1. Provision sops secret `restic_backup_password` (and optional S3/B2 env file)
+# 2. Enable declarative backups in your host NixOS config (e.g. nix/hosts/<host>/default.nix):
+mySystem.backups.restic = {
+  enable = true;
+  repository = "s3:s3.amazonaws.com/my-ouros-backups"; # or b2:..., sftp:..., /mnt/backup/ouros
+  passwordFile = "/run/secrets/restic_backup_password";
+  # environmentFile = "/run/secrets/restic_backup_env"; # optional for S3/B2 credentials
+  onCalendar = "daily";
+};
+# 3. Rebuild and switch: sudo nixos-rebuild switch --flake .#<host>"""
+
+
+def format_bytes(num_bytes: int) -> str:
+    value = float(max(0, num_bytes))
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if value < 1024.0 or unit == "TiB":
+            if unit == "B":
+                return f"{int(value)} B"
+            return f"{value:.1f} {unit}"
+        value /= 1024.0
+    return f"{int(num_bytes)} B"
+
+
+def _run_systemctl(args: list[str]) -> tuple[int, str, str]:
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        return (127, "", "systemctl not found")
+    try:
+        proc = subprocess.run(
+            [systemctl, *args],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        return (proc.returncode, proc.stdout.strip(), proc.stderr.strip())
+    except (OSError, subprocess.SubprocessError) as exc:
+        return (126, "", str(exc))
+
+
+def inspect_timer(unit: str = TIMER_UNIT) -> dict[str, Any]:
+    rc_en, out_en, err_en = _run_systemctl(["is-enabled", unit])
+    rc_act, out_act, _ = _run_systemctl(["is-active", unit])
+    rc_show, out_show, _ = _run_systemctl(
+        [
+            "show",
+            unit,
+            "--property=LoadState,UnitFileState,ActiveState,NextElapseUSecRealtime,LastTriggerUSec",
+        ]
+    )
+
+    props: dict[str, str] = {}
+    if rc_show == 0 and out_show:
+        for line in out_show.splitlines():
+            if "=" in line:
+                key, val = line.split("=", 1)
+                props[key.strip()] = val.strip()
+
+    load_state = props.get("LoadState", "unknown")
+    enabled_state = out_en or props.get("UnitFileState", "not-found")
+    active_state = out_act or props.get("ActiveState", "inactive")
+    enabled = rc_en == 0 and enabled_state in {"enabled", "static", "enabled-runtime"}
+    scheduled = active_state in {"active", "waiting", "running"} or enabled
+    present = load_state == "loaded" or enabled
+
+    return {
+        "unit": unit,
+        "present": present,
+        "enabled": enabled,
+        "scheduled": scheduled,
+        "enabled_state": enabled_state if enabled_state else "not-found",
+        "active_state": active_state if active_state else "inactive",
+        "load_state": load_state,
+        "next_elapse": props.get("NextElapseUSecRealtime", ""),
+        "last_trigger": props.get("LastTriggerUSec", ""),
+        "error": err_en if rc_en == 127 else "",
+    }
+
+
+def inspect_service(unit: str = SERVICE_UNIT) -> dict[str, Any]:
+    rc_show, out_show, _ = _run_systemctl(
+        [
+            "show",
+            unit,
+            "--property=LoadState,ActiveState,SubState,Result,ExecMainExitTimestamp",
+        ]
+    )
+    props: dict[str, str] = {}
+    if rc_show == 0 and out_show:
+        for line in out_show.splitlines():
+            if "=" in line:
+                key, val = line.split("=", 1)
+                props[key.strip()] = val.strip()
+    return {
+        "unit": unit,
+        "present": props.get("LoadState") == "loaded",
+        "active_state": props.get("ActiveState", "inactive"),
+        "sub_state": props.get("SubState", "dead"),
+        "result": props.get("Result", ""),
+        "last_exit_timestamp": props.get("ExecMainExitTimestamp", ""),
+    }
+
+
+def inspect_state_dir(path: Path) -> dict[str, Any]:
+    exists = path.exists()
+    is_dir = path.is_dir()
+    readable = bool(exists and os.access(path, os.R_OK))
+    size_bytes = 0
+    file_count = 0
+    unreadable_entries = 0
+
+    if is_dir and readable:
+        for root, dirs, files in os.walk(path, followlinks=False):
+            root_path = Path(root)
+            for dname in list(dirs):
+                dpath = root_path / dname
+                if not os.access(dpath, os.R_OK | os.X_OK):
+                    unreadable_entries += 1
+                    dirs.remove(dname)
+            for fname in files:
+                fpath = root_path / fname
+                try:
+                    st = fpath.lstat()
+                    size_bytes += st.st_size
+                    file_count += 1
+                except OSError:
+                    unreadable_entries += 1
+
+    return {
+        "path": str(path),
+        "exists": exists,
+        "is_dir": is_dir,
+        "readable": readable,
+        "file_count": file_count,
+        "size_bytes": size_bytes,
+        "size_human": format_bytes(size_bytes),
+        "unreadable_entries": unreadable_entries,
+    }
+
+
+def default_repo_path() -> Path:
+    env_repo = os.environ.get("OUROS_REPO_PATH", "").strip()
+    if env_repo:
+        return Path(env_repo).expanduser()
+    candidate = Path(__file__).resolve().parents[2]
+    if (candidate / "flake.nix").is_file():
+        return candidate
+    return Path.cwd()
+
+
+def build_status(repo_path: Path, state_dirs: list[Path] | None = None) -> dict[str, Any]:
+    targets = (
+        state_dirs
+        if state_dirs is not None
+        else [
+            Path("/var/lib/ai-stack"),
+            repo_path / ".beads",
+            Path("/var/lib/nixos-system-dashboard"),
+        ]
+    )
+    timer = inspect_timer()
+    service = inspect_service()
+    dirs_info = [inspect_state_dir(p) for p in targets]
+    total_bytes = sum(int(d["size_bytes"]) for d in dirs_info)
+    configured = bool(timer["enabled"] or timer["present"])
+
+    pg_dump_info: dict[str, Any] = {
+        "path": str(PG_DUMP_PATH),
+        "exists": PG_DUMP_PATH.is_file(),
+        "size_bytes": 0,
+        "mtime_utc": "",
+    }
+    if PG_DUMP_PATH.is_file():
+        try:
+            st = PG_DUMP_PATH.stat()
+            pg_dump_info["size_bytes"] = st.st_size
+            pg_dump_info["mtime_utc"] = datetime.fromtimestamp(
+                st.st_mtime, tz=timezone.utc
+            ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except OSError:
+            pass
+
+    next_steps: list[str] = []
+    if not configured:
+        next_steps = [
+            "Provision sops secret `restic_backup_password` (and optional S3/B2 credentials env file).",
+            "Set `mySystem.backups.restic.enable = true;` and `mySystem.backups.restic.repository = \"...\";` in your host NixOS config.",
+            "Rebuild and switch (`sudo nixos-rebuild switch --flake .#<host>`) then re-run `aq-backup-verify status`.",
+        ]
+    elif not timer["scheduled"]:
+        next_steps = [
+            f"Start/enable `{TIMER_UNIT}` via `sudo systemctl enable --now {TIMER_UNIT}` or `nixos-rebuild switch`."
+        ]
+
+    return {
+        "schema_version": 1,
+        "checked_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "configured": configured,
+        "timer": timer,
+        "service": service,
+        "state_dirs": dirs_info,
+        "pg_dump": pg_dump_info,
+        "total_size_bytes": total_bytes,
+        "total_size_human": format_bytes(total_bytes),
+        "next_steps": next_steps,
+        "setup_snippet": "" if configured else SETUP_SNIPPET,
+    }
+
+
+def render_human(report: dict[str, Any]) -> str:
+    lines: list[str] = []
+    timer = report["timer"]
+    status_label = "CONFIGURED" if report["configured"] else "NOT CONFIGURED (opt-in)"
+    lines.append(f"Ouros Encrypted Restic Backups: {status_label}")
+    lines.append(
+        f"  Timer: {timer['unit']} "
+        f"(enabled={timer['enabled']}, active={timer['active_state']}, "
+        f"next={timer['next_elapse'] or 'n/a'})"
+    )
+    lines.append(
+        f"  Total local state tracked: {report['total_size_human']} "
+        f"({report['total_size_bytes']} bytes)"
+    )
+    lines.append("  State directories:")
+    for item in report["state_dirs"]:
+        state = "ok" if (item["exists"] and item["readable"]) else (
+            "unreadable" if item["exists"] else "missing"
+        )
+        lines.append(
+            f"    - {item['path']}: {state} | {item['size_human']} "
+            f"({item['file_count']} files)"
+        )
+    if report["next_steps"]:
+        lines.append("")
+        lines.append("Next steps:")
+        for idx, step in enumerate(report["next_steps"], start=1):
+            lines.append(f"  {idx}. {step}")
+    if report["setup_snippet"]:
+        lines.append("")
+        lines.append("NixOS configuration snippet:")
+        lines.append(report["setup_snippet"])
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="aq-backup-verify",
+        description="Verify Ouros declarative encrypted Restic backup readiness and local state.",
+    )
+    sub = parser.add_subparsers(dest="command")
+    p_status = sub.add_parser(
+        "status",
+        help="Check Restic backup timer status and local state directory readiness.",
+    )
+    p_status.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON output.",
+    )
+    p_status.add_argument(
+        "--repo-path",
+        type=Path,
+        default=None,
+        help="Override repository path used to locate .beads state.",
+    )
+
+    args = parser.parse_args(argv)
+    if args.command is None:
+        parser.print_help()
+        return 2
+
+    if args.command == "status":
+        repo_path = args.repo_path if args.repo_path is not None else default_repo_path()
+        report = build_status(repo_path=repo_path)
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(render_human(report))
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
