@@ -868,7 +868,7 @@
       "live_caller": "nix/modules/core/ouros-branding.nix",
       "enable": null,
       "health_signal": "scripts/ai/aq-autonomy:cmd_status",
-      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true) alongside config/opa/autonomy-tiers.rego; enforces fail-closed 4-tier blast-radius classification and global pause/resume kill switch.",
+      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true) alongside config/opa/autonomy-tiers.rego; operator CLI and fail-closed OPA 4-tier blast-radius policy gate ready for autonomous daemon integration.",
       "observed_by": "aq-autonomy status --json; aq-autonomy classify --action restart_service --json; scripts/testing/test-autonomy-tiers-opa.py",
       "consumers": [
         {

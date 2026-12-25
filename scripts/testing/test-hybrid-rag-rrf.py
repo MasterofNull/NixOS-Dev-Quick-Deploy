@@ -274,8 +274,8 @@ def test_active_caller_in_hybrid_coordinator() -> None:
     source_text = SEARCH_ROUTER_PATH.read_text(encoding="utf-8")
     assert_true("import hybrid_rerank" in source_text, "search_router.py must import hybrid_rerank")
     assert_true(
-        "hybrid_rerank.fuse_and_rerank(" in source_text,
-        "search_router.py must call hybrid_rerank.fuse_and_rerank()",
+        "hybrid_rerank.fuse_and_rerank" in source_text and "asyncio.to_thread" in source_text,
+        "search_router.py must call hybrid_rerank.fuse_and_rerank via asyncio.to_thread",
     )
 
     search_router = _load_search_router_module()

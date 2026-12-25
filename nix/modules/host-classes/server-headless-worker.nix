@@ -12,7 +12,6 @@
     && (cfg.hardware.gpuVendor == "none" || cfg.hardware.systemRamGb < 20);
 in {
   config = lib.mkIf isServerHeadlessWorker {
-    mySystem.roles.desktop.enable = lib.mkDefault false;
     mySystem.roles.mobile.enable = lib.mkDefault false;
     mySystem.branding.plymouth = lib.mkDefault false;
 

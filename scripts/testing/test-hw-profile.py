@@ -248,6 +248,7 @@ class TestHwProfileTiers(unittest.TestCase):
         self.assertIn("llamaCpp.enable = lib.mkDefault false;", server_text)
         self.assertIn("temporal.enable = lib.mkDefault true;", server_text)
         self.assertIn("litellm.enable = lib.mkDefault true;", server_text)
+        self.assertNotIn("mySystem.roles.desktop.enable = lib.mkDefault false;", server_text)
 
         tier3_text = nix_files[1].read_text(encoding="utf-8")
         self.assertIn("gpuLayers = 99;", tier3_text)

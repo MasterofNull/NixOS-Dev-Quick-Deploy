@@ -914,7 +914,8 @@ class SearchRouter:
             key=lambda item: float(item.get("score", 0.0)),
             reverse=True,
         )
-        fused_results = hybrid_rerank.fuse_and_rerank(
+        fused_results = await asyncio.to_thread(
+            hybrid_rerank.fuse_and_rerank,
             query,
             dense_ranked,
             lexical_results=keyword_results,

@@ -23,12 +23,14 @@ Deliver and validate 10 production slices spanning Waves B, E, F, G, H, and J on
 ## Scope
 
 - **In Scope:**
-  - `nix/modules/core/{options,ouros-branding,kernel,memory,nix-settings}.nix` (and related NixOS modules touched by B1/B2/F1/F2/F3/H1)
-  - `nix/modules/hardware/battery-care.nix`, `nix/modules/services/restic-backups.nix`, `nix/modules/host-classes/{server-headless-worker,workstation-gpu-tier3}.nix`, `nix/modules/roles/ai-stack.nix`
-  - `ai-stack/mcp-servers/hybrid-coordinator/hybrid_rerank.py` (and live hybrid `/query` integration)
+  - `nix/modules/core/{base,network,options,ouros-branding}.nix`
+  - `nix/modules/hardware/{battery-care,default,ram-tuning}.nix`, `nix/modules/hardware/cpu/amd.nix`
+  - `nix/modules/host-classes/{p14s-amd-ai-workstation,server-headless-worker,workstation-gpu-tier3}.nix`
+  - `nix/modules/roles/ai-stack.nix`, `nix/modules/services/{default,mcp-servers,restic-backups}.nix`
+  - `ai-stack/mcp-servers/hybrid-coordinator/hybrid_rerank.py`, `ai-stack/mcp-servers/hybrid-coordinator/knowledge/search_router.py`
   - `config/opa/autonomy-tiers.rego`, `config/{activation-manifest,ci-checks}.json`, `flake.nix`, `flake.lock`
   - CLIs: `scripts/ai/{aq-pkg-upgrade,aq-autonomy}`, `scripts/data/aq-qdrant-optimize`, `scripts/system/aq-battery-mode`, `scripts/security/aq-cred-radar`, `scripts/deploy/{aq-hw-profile,aq-backup-verify}`, `scripts/testing/aq-dr-drill`
-  - Regression suites: `scripts/testing/test-{waveB1-os-kernel-mem,pkg-upgrade-and-flake-hygiene,qdrant-optimize,battery-care,cred-radar,hw-profile,autonomy-tiers-opa,hybrid-rag-rrf,restic-backups,dr-drill}.py`
+  - Regression suites: `scripts/testing/test-{waveB1-os-kernel-mem,pkg-upgrade-and-flake-hygiene,qdrant-optimize,battery-care,cred-radar,hw-profile,autonomy-tiers-opa,hybrid-rag-rrf,restic-backups,dr-drill,boot-stability-regressions}.py`
   - This evidence artifact: `docs/harness-first/evidence/2026-12-25-waves-befghj-sota-13-pillar.md`
 - **Out of Scope:** Unrelated Wave A changes (already merged in `#1035`); destructive state migrations; imperative runtime mutations outside NixOS declarations.
 
@@ -116,7 +118,7 @@ done
 ## Security & Wiring Attestation
 
 - **OWASP / Fail-Closed Controls:** `config/opa/autonomy-tiers.rego` enforces fail-closed `immutable_autonomy_policy`; `aq-cred-radar` monitors credential expirations without printing secret values; `restic-backups.nix` loads credentials from `/run/secrets/*` (zero hardcoded secrets); `strictEncryptedDns` enforces DoT declaratively; all ports come from `nix/modules/core/options.nix` SSOT.
-- **Rule 23 Active Wiring:** Every new CLI, NixOS module, OPA policy, and Hybrid RAG reranker has active callers, registered `config/activation-manifest.json` entries, and `config/ci-checks.json` test coverage.
+- **Rule 23 Active Wiring:** Every new CLI, NixOS module, and Hybrid RAG reranker is packaged and registered in `config/activation-manifest.json` and `config/ci-checks.json`. `aq-autonomy` + `config/opa/autonomy-tiers.rego` are packaged as the Pillar 13 operator CLI and fail-closed OPA policy gate (automated PR/switch daemon integration is a tracked follow-up). `restic-backups.nix` is explicitly deferred (opt-in `enable = false`) pending owner repository and sops key provisioning.
 
 ## Residual Risk
 

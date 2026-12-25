@@ -18,6 +18,7 @@
     install -d -m 0750 "${backupStagingDir}"
 
     ${lib.optionalString config.services.postgresql.enable ''
+      rm -f "${pgDumpPath}" "${pgDumpPath}.tmp"
       if ${pkgs.systemd}/bin/systemctl is-active --quiet postgresql.service; then
         tmp_dump="${pgDumpPath}.tmp"
         if ${pkgs.util-linux}/bin/runuser -u postgres -- \
@@ -34,6 +35,8 @@
             chmod 0640 "${pgDumpPath}"
           else
             rm -f "$tmp_dump"
+            echo "ERROR: PostgreSQL backup dump failed while postgresql.service is active" >&2
+            exit 1
           fi
         fi
       fi

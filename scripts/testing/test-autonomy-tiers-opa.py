@@ -307,6 +307,57 @@ class AutonomyTiersOPATests(unittest.TestCase):
             self.assertEqual(d_no_opa["tier"], 3)
             self.assertEqual(d_no_opa["reason"], "opa_unavailable_fail_closed")
 
+    def test_path_alias_traversal_and_non_array_paths_denied(self) -> None:
+        for bad_path in (
+            "config//opa/autonomy-tiers.rego",
+            "config/./opa/autonomy-tiers.rego",
+            "config/x/../opa/autonomy-tiers.rego",
+            "../config/opa/autonomy-tiers.rego",
+            "config\\opa\\autonomy-tiers.rego",
+            ".",
+        ):
+            decision = opa_eval(
+                {
+                    "action": "docs_update",
+                    "paths": [bad_path],
+                    "actor": "agent",
+                    "current_mode": "full",
+                    "daily_prs": 0,
+                    "rollbacks_24h": 0,
+                }
+            )
+            self.assertFalse(decision["allow"], f"Expected deny for path alias {bad_path!r}: {decision}")
+            self.assertEqual(decision["tier"], 3)
+            self.assertIn("invalid_or_unsafe_path", decision["deny_reasons"])
+
+        non_array = opa_eval(
+            {
+                "action": "docs_update",
+                "paths": "config/opa/autonomy-tiers.rego",
+                "actor": "agent",
+                "current_mode": "full",
+                "daily_prs": 0,
+                "rollbacks_24h": 0,
+            }
+        )
+        self.assertFalse(non_array["allow"])
+        self.assertEqual(non_array["tier"], 3)
+        self.assertIn("invalid_or_unsafe_path", non_array["deny_reasons"])
+
+        for protected in ("scripts/ai/aq-autonomy", "nix/modules/core/secrets.nix"):
+            decision = opa_eval(
+                {
+                    "action": "docs_update",
+                    "paths": [protected],
+                    "actor": "agent",
+                    "current_mode": "full",
+                    "daily_prs": 0,
+                    "rollbacks_24h": 0,
+                }
+            )
+            self.assertFalse(decision["allow"], f"Expected deny for {protected!r}: {decision}")
+            self.assertEqual(decision["tier"], 3)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

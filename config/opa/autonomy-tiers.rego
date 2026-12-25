@@ -96,6 +96,49 @@ tier3_path_keywords := {
 	"apparmor",
 	"auth",
 	"boot.kernelpackages",
+	"secrets.nix",
+}
+
+paths_invalid if {
+	not is_array(paths)
+}
+
+paths_invalid if {
+	is_array(paths)
+	some raw_path in paths
+	not is_string(raw_path)
+}
+
+paths_invalid if {
+	is_array(paths)
+	some raw_path in paths
+	is_string(raw_path)
+	p := trim_space(raw_path)
+	is_unsafe_path(p)
+}
+
+is_unsafe_path(p) if {
+	contains(p, "..")
+}
+
+is_unsafe_path(p) if {
+	contains(p, "//")
+}
+
+is_unsafe_path(p) if {
+	contains(p, "/./")
+}
+
+is_unsafe_path(p) if {
+	contains(p, "\\")
+}
+
+is_unsafe_path(p) if {
+	endswith(p, "/.")
+}
+
+is_unsafe_path(p) if {
+	p == "."
 }
 
 normalize_path(raw) := p if {
@@ -106,18 +149,29 @@ normalize_path(raw) := p if {
 
 touches_immutable_policy if {
 	actor == "agent"
+	is_array(paths)
 	some raw_path in paths
 	is_string(raw_path)
 	p := lower(normalize_path(raw_path))
-	p == "config/opa/autonomy-tiers.rego"
+	p in {"config/opa/autonomy-tiers.rego", "scripts/ai/aq-autonomy"}
 }
 
 touches_immutable_policy if {
 	actor == "agent"
+	is_array(paths)
 	some raw_path in paths
 	is_string(raw_path)
 	p := lower(normalize_path(raw_path))
 	endswith(p, "/config/opa/autonomy-tiers.rego")
+}
+
+touches_immutable_policy if {
+	actor == "agent"
+	is_array(paths)
+	some raw_path in paths
+	is_string(raw_path)
+	p := lower(normalize_path(raw_path))
+	endswith(p, "/scripts/ai/aq-autonomy")
 }
 
 is_tier3_path(raw_path) if {
@@ -152,11 +206,20 @@ is_tier3_path(raw_path) if {
 }
 
 has_tier3_path if {
+	is_array(paths)
 	some raw_path in paths
 	is_tier3_path(raw_path)
 }
 
 # --- Tier classification (highest blast-radius wins; unknown fails closed to Tier 3) ---
+
+is_tier3 if {
+	paths_invalid
+}
+
+is_tier3 if {
+	touches_immutable_policy
+}
 
 is_tier3 if {
 	action in tier3_actions
@@ -203,6 +266,10 @@ deny_reasons contains "immutable_autonomy_policy" if {
 	touches_immutable_policy
 }
 
+deny_reasons contains "invalid_or_unsafe_path" if {
+	paths_invalid
+}
+
 deny_reasons contains "autonomy_paused" if {
 	current_mode == "paused"
 }
@@ -239,6 +306,8 @@ allow if {
 
 reason := "immutable_autonomy_policy" if {
 	"immutable_autonomy_policy" in deny_reasons
+} else := "invalid_or_unsafe_path" if {
+	"invalid_or_unsafe_path" in deny_reasons
 } else := "autonomy_paused" if {
 	"autonomy_paused" in deny_reasons
 } else := "rollback_circuit_breaker_latched" if {
