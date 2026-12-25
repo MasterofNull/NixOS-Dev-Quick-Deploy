@@ -340,18 +340,32 @@ def _inspect_kv_cache_sync(kv_dir: Path) -> dict[str, Any]:
             return out
         entries = []
         total = 0
-        for entry in sorted(kv_dir.iterdir(), key=lambda p: p.name):
-            if not entry.is_file():
-                continue
-            st = entry.stat()
-            total += st.st_size
-            entries.append(
-                {
-                    "name": entry.name,
-                    "size_bytes": st.st_size,
-                    "mtime_iso": dt.datetime.fromtimestamp(st.st_mtime, tz=dt.UTC).isoformat(),
-                }
-            )
+
+        def _collect_files(directory: Path, prefix: str = "") -> None:
+            nonlocal total
+            try:
+                children = sorted(directory.iterdir(), key=lambda p: p.name)
+            except OSError:
+                return
+            for entry in children:
+                try:
+                    if entry.is_file():
+                        st = entry.stat()
+                        total += st.st_size
+                        entries.append(
+                            {
+                                "name": f"{prefix}{entry.name}",
+                                "size_bytes": st.st_size,
+                                "mtime_iso": dt.datetime.fromtimestamp(st.st_mtime, tz=dt.UTC).isoformat(),
+                            }
+                        )
+                    elif entry.is_dir() and not prefix:
+                        # Traverse one level into versioned kv-cache/<llamaPkg-basename>/ directories.
+                        _collect_files(entry, prefix=f"{entry.name}/")
+                except OSError:
+                    continue
+
+        _collect_files(kv_dir)
         out["readable"] = True
         out["file_count"] = len(entries)
         out["total_bytes"] = total
@@ -377,6 +391,7 @@ def _load_capability_model_registry() -> Any:
     if mod_path is None:
         return None
     try:
+        # contract: D20
         spec = importlib.util.spec_from_file_location("aq_capability_model_registry", str(mod_path))
         if spec is None or spec.loader is None:
             return None

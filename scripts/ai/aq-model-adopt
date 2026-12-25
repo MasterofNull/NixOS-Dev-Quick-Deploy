@@ -124,7 +124,13 @@ def _build_proposed_slot_entry(
     return entry
 
 
-def evaluate_canary_receipt(receipt_path: Path, slot_cfg: dict[str, Any]) -> tuple[bool, list[str]]:
+def evaluate_canary_receipt(
+    receipt_path: Path,
+    slot_cfg: dict[str, Any],
+    *,
+    slot_name: str | None = None,
+    expected_gguf_name: str | None = None,
+) -> tuple[bool, list[str]]:
     """Fail-closed verification of an `aq-model-bench` canary receipt against slot gates."""
     reasons: list[str] = []
     if not receipt_path.is_file():
@@ -137,6 +143,31 @@ def evaluate_canary_receipt(receipt_path: Path, slot_cfg: dict[str, Any]) -> tup
         return False, ["canary receipt root must be a JSON object"]
     if receipt.get("status") != "ok":
         reasons.append(f"canary receipt status is {receipt.get('status')!r} (expected 'ok')")
+
+    if slot_name:
+        receipt_slot = receipt.get("slot")
+        if receipt_slot != slot_name:
+            reasons.append(
+                f"canary receipt slot {receipt_slot!r} does not match target slot {slot_name!r}"
+            )
+
+    if expected_gguf_name:
+        props = receipt.get("props") if isinstance(receipt.get("props"), dict) else {}
+        served_path = str(props.get("model_path") or receipt.get("served_model_path") or "").strip()
+        active_symlink = str(slot_cfg.get("active_symlink") or "").strip()
+        if not served_path:
+            reasons.append(
+                f"canary receipt missing props.model_path (cannot verify candidate {expected_gguf_name!r})"
+            )
+        else:
+            served_name = Path(served_path).name
+            allowed_names = {expected_gguf_name}
+            if active_symlink:
+                allowed_names.add(Path(active_symlink).name)
+            if served_name not in allowed_names:
+                reasons.append(
+                    f"canary receipt served model {served_name!r} does not match candidate {expected_gguf_name!r}"
+                )
 
     summary = receipt.get("summary")
     if not isinstance(summary, dict):
@@ -161,8 +192,11 @@ def evaluate_canary_receipt(receipt_path: Path, slot_cfg: dict[str, Any]) -> tup
     max_swap = gates_dict.get("max_swap_mib")
     proc_mem = receipt.get("process_memory")
     swap_mib = proc_mem.get("vm_swap_mib") if isinstance(proc_mem, dict) else None
-    if isinstance(max_swap, (int, float)) and isinstance(swap_mib, (int, float)) and float(swap_mib) > float(max_swap):
-        reasons.append(f"llama-server VmSwap {swap_mib} MiB exceeds max gate {max_swap} MiB")
+    if isinstance(max_swap, (int, float)):
+        if not isinstance(swap_mib, (int, float)):
+            reasons.append("canary receipt missing process_memory.vm_swap_mib (fail-closed swap gate)")
+        elif float(swap_mib) > float(max_swap):
+            reasons.append(f"llama-server VmSwap {swap_mib} MiB exceeds max gate {max_swap} MiB")
 
     return len(reasons) == 0, reasons
 
@@ -259,9 +293,20 @@ def cmd_plan(args: argparse.Namespace) -> int:
         k for k in (set(proposed) | set(existing or {}))
         if proposed.get(k) != (existing or {}).get(k)
     )
-    active_symlink = proposed.get("active_symlink") or "/var/lib/llama-cpp/models/active.gguf"
+    active_symlink = str(proposed.get("active_symlink") or "").strip() or None
     service_unit = proposed.get("service_unit") or "llama-cpp.service"
     target_gguf_path = f"/var/lib/llama-cpp/models/{info['file_name']}"
+
+    if active_symlink:
+        stage_commands = [
+            f"sudo ln -sfn {target_gguf_path} {active_symlink}",
+            f"sudo systemctl restart {service_unit}",
+        ]
+    else:
+        stage_commands = [
+            f"# Slot {args.slot!r} has no active_symlink; update its declarative Nix modelFile to {target_gguf_path!r} and switch.",
+            f"sudo systemctl restart {service_unit}",
+        ]
 
     canary_plan = {
         "steps": [
@@ -272,29 +317,28 @@ def cmd_plan(args: argparse.Namespace) -> int:
             },
             {
                 "step": 2,
-                "name": "canary_benchmark",
+                "name": "owner_stage_candidate_for_canary",
+                "owner_gated": True,
+                "symlink_configured": bool(active_symlink),
+                "commands": stage_commands,
+            },
+            {
+                "step": 3,
+                "name": "canary_benchmark_candidate",
                 "command": f"aq-model-bench --slot {args.slot} --json --output /tmp/canary-{args.slot}.json",
                 "gates": proposed.get("canary_gates") or {},
             },
             {
-                "step": 3,
+                "step": 4,
                 "name": "apply_registry_after_canary",
                 "command": (
                     f"aq-model-adopt plan --slot {args.slot} --gguf {gguf_path} "
                     f"--apply --canary-receipt /tmp/canary-{args.slot}.json"
                 ),
             },
-            {
-                "step": 4,
-                "name": "owner_live_activation",
-                "owner_gated": True,
-                "commands": [
-                    f"sudo ln -sfn {target_gguf_path} {active_symlink}",
-                    f"sudo systemctl restart {service_unit}",
-                ],
-            },
         ],
         "live_symlinks_mutated": False,
+        "symlink_configured": bool(active_symlink),
     }
 
     applied = False
@@ -305,7 +349,12 @@ def cmd_plan(args: argparse.Namespace) -> int:
         if not args.canary_receipt:
             apply_error = "Refusing --apply without --canary-receipt pointing to a passing aq-model-bench receipt."
         else:
-            ok, canary_reasons = evaluate_canary_receipt(Path(args.canary_receipt), proposed)
+            ok, canary_reasons = evaluate_canary_receipt(
+                Path(args.canary_receipt),
+                proposed,
+                slot_name=args.slot,
+                expected_gguf_name=info["file_name"],
+            )
             if not ok:
                 apply_error = "Canary receipt failed verification gates: " + "; ".join(canary_reasons)
             else:

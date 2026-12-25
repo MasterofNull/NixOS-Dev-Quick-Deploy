@@ -327,12 +327,80 @@ def test_aq_model_adopt_cli_inspect_plan_and_apply_gate() -> None:
         assert proc_fail.returncode == 2, (proc_fail.returncode, proc_fail.stdout, proc_fail.stderr)
         assert tmp_reg.read_text(encoding="utf-8") == original_reg_text
 
-        # 4. plan --apply WITH passing --canary-receipt updates temp registry cleanly
+        # 4a. plan --slot local-fast must NOT fall back to flagship active.gguf symlink
+        proc_fast_plan = subprocess.run(
+            [
+                sys.executable,
+                str(cli),
+                "plan",
+                "--slot",
+                "local-fast",
+                "--gguf",
+                str(gguf_path),
+                "--registry",
+                str(tmp_reg),
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_fast_plan.returncode == 0, proc_fast_plan.stderr
+        fast_plan = json.loads(proc_fast_plan.stdout)
+        assert fast_plan["canary_plan"]["symlink_configured"] is False, fast_plan["canary_plan"]
+        assert "active.gguf" not in json.dumps(fast_plan["canary_plan"]), fast_plan["canary_plan"]
+
+        # 4b. plan --apply WITH mismatched slot or missing vm_swap_mib fails closed (exit 2)
+        bad_receipt = tmp_dir / "bench-bad.json"
+        bad_receipt.write_text(
+            json.dumps(
+                {
+                    "status": "ok",
+                    "slot": "local-fast",
+                    "props": {"model_path": "/var/lib/llama-cpp/models/other.gguf"},
+                    "summary": {
+                        "all_prompts_ok": True,
+                        "json_valid": True,
+                        "avg_predicted_per_second": 14.2,
+                    },
+                    "process_memory": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        proc_bad = subprocess.run(
+            [
+                sys.executable,
+                str(cli),
+                "plan",
+                "--slot",
+                "local-flagship",
+                "--gguf",
+                str(gguf_path),
+                "--registry",
+                str(tmp_reg),
+                "--apply",
+                "--canary-receipt",
+                str(bad_receipt),
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_bad.returncode == 2, (proc_bad.returncode, proc_bad.stdout)
+        bad_out = json.loads(proc_bad.stdout)
+        assert bad_out["applied"] is False
+        assert len(bad_out["canary_failures"]) >= 3, bad_out["canary_failures"]
+
+        # 4c. plan --apply WITH passing --canary-receipt updates temp registry cleanly
         canary_receipt = tmp_dir / "bench-pass.json"
         canary_receipt.write_text(
             json.dumps(
                 {
                     "status": "ok",
+                    "slot": "local-flagship",
+                    "props": {"model_path": "/var/lib/llama-cpp/models/DeepSeek-V4-Lite-Q4_K_M.gguf"},
                     "summary": {
                         "all_prompts_ok": True,
                         "json_valid": True,
@@ -401,6 +469,17 @@ def test_aq_model_bench_cli_and_mocked_http() -> None:
     assert dry_data["mode"] == "dry_run"
     assert len(dry_data["prompts"]) == 2
     assert all(p["chat_template_kwargs"] == {"enable_thinking": False} for p in dry_data["prompts"])
+
+    fast_dry = subprocess.run(
+        [sys.executable, str(cli), "--slot", "local-fast", "--dry-run", "--json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert fast_dry.returncode == 0, fast_dry.stderr
+    fast_dry_data = json.loads(fast_dry.stdout)
+    assert fast_dry_data["slot"] == "local-fast"
+    assert ":8083" in fast_dry_data["target_url"], fast_dry_data["target_url"]
 
     # 2. Mocked live HTTP llama-server
     captured_payloads: list[dict[str, Any]] = []
@@ -643,6 +722,16 @@ def test_dashboard_local_perf_enrichment() -> None:
         assert "remote-architect" in res["registry_slots"], res["registry_slots"]
         assert res["latest_benchmark"] is not None, res
         assert res["latest_benchmark"]["summary"]["mtp_acceptance_rate"] == 0.72, res["latest_benchmark"]
+
+        # Verify _inspect_kv_cache_sync traverses versioned kv-cache/<llamaPkg-basename>/ subdirectories
+        kv_root = bench_dir.parent / "kv-cache"
+        ver_dir = kv_root / "hash-llama-cpp-13409"
+        ver_dir.mkdir(parents=True)
+        (ver_dir / "slot0.bin").write_bytes(b"kv-bytes")
+        kv_info = models_mod._inspect_kv_cache_sync(kv_root)
+        assert kv_info["exists"] is True and kv_info["readable"] is True, kv_info
+        assert kv_info["file_count"] == 1, kv_info
+        assert kv_info["files"][0]["name"] == "hash-llama-cpp-13409/slot0.bin", kv_info
 
 
 def test_hardened_systemd_no_tmp_import_and_store_registry_resolution() -> None:

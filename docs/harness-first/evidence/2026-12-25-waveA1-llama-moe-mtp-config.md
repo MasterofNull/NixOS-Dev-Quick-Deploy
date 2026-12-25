@@ -104,4 +104,4 @@ Measured end-to-end on the switched `hyperd-ai-dev` host (`Qwen3.6-35B-A3B`, Ryz
 
 ### Live Dashboard Hardening Fix (Post-Switch Verification)
 - Live probe of `GET /api/models/local-perf` revealed `command-center-dashboard-api.service` logged `FileNotFoundError: [Errno 2] No usable temporary directory found` when importing `scripts/ai/lib/model_registry.py` because `tempfile.gettempdir()` ran eagerly at module import time under the hardened systemd unit (no writable `/tmp`).
-- Fixed via `_safe_fallback_benchmark_dir()` in `scripts/ai/lib/model_registry.py` with `OSError` fallback so `GET /api/models/local-perf` loads all 7 `registry_slots` cleanly from `dashboardStoreRoot/config/model-registry.json` under hardened systemd units even before `main` fast-forwards.
+- Fixed via `_safe_fallback_benchmark_dir()` in `scripts/ai/lib/model_registry.py` with `OSError` fallback (unit-tested with simulated `FileNotFoundError` from `tempfile.gettempdir()`; live dashboard service picks up the fix on next rebuild/restart).

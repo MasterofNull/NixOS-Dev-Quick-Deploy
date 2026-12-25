@@ -71,7 +71,20 @@ DETERMINISTIC_PROMPTS: tuple[dict[str, Any], ...] = (
 )
 
 
-def _default_llama_url() -> str:
+def _default_llama_url(slot: str = "local-flagship") -> str:
+    if slot == "local-fast":
+        port = os.environ.get("SMALL_RESIDENT_PORT", "8083").strip() or "8083"
+        return (
+            os.environ.get("SMALL_RESIDENT_URL")
+            or os.environ.get("LLAMA_SMALL_RESIDENT_URL")
+            or f"http://127.0.0.1:{port}"
+        ).rstrip("/")
+    if slot == "local-embed":
+        port = os.environ.get("EMBEDDINGS_PORT", "8081").strip() or "8081"
+        return (
+            os.environ.get("EMBEDDINGS_URL")
+            or f"http://127.0.0.1:{port}"
+        ).rstrip("/")
     port = os.environ.get("LLAMA_PORT", "8080").strip() or "8080"
     return (
         os.environ.get("LLAMA_URL")
@@ -534,7 +547,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
     args = parser.parse_args(argv)
 
-    base_url = _validate_http_url(args.url or _default_llama_url())
+    base_url = _validate_http_url(args.url or _default_llama_url(args.slot))
     ts_slug = dt.datetime.now(tz=dt.UTC).strftime("%Y%m%dT%H%M%SZ")
     planned_output = (
         Path(args.output)
