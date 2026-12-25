@@ -329,6 +329,24 @@
       "source": "nix/modules/hardware/gpu/nvidia.nix"
     },
     {
+      "id": "hw.platform.battery-care",
+      "category": "platform",
+      "label": "Battery care",
+      "description": "Declarative ThinkPad battery charge start/end threshold protection (opt-in, default false).",
+      "module_path": "nix/modules/hardware/battery-care.nix",
+      "support_predicate": {
+        "kind": "always"
+      },
+      "resource_cost": {
+        "ram_class": "none",
+        "disk_class": "none"
+      },
+      "deps": [],
+      "conflicts": [],
+      "projected_mysystem_fields": [],
+      "source": "nix/modules/hardware/battery-care.nix"
+    },
+    {
       "id": "hw.platform.mobile",
       "category": "platform",
       "label": "Mobile/power",
