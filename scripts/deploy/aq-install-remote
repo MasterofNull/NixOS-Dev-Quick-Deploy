@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""aq-install-remote — Safe 5-Minute Remote Bare-Metal Installer Wrapper.
+
+Generates (and only with explicit --execute --confirm-wipe runs) the 2-step
+upstream NixOS remote installation workflow:
+  1. Hardware introspection via `nixos-facter` over SSH
+  2. Declarative disk partitioning (`disko`) + remote install via `nixos-anywhere`
+
+Usage:
+  aq-install-remote plan --host <name> --target root@<ip> [--facter-out <path>] [--json]
+  aq-install-remote plan --host <name> --target root@<ip> --execute --confirm-wipe
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_TARGET_RE = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._:\[\]-]+$")
+_FLAKE_RE = re.compile(r"^[A-Za-z0-9._:/+-]+$")
+_DISKO_MODES = ("disko", "format", "mount", "destroy,format,mount")
+
+
+def _validate_host(host: str) -> str:
+    cleaned = host.strip()
+    if not _HOST_RE.fullmatch(cleaned):
+        raise ValueError(f"invalid host name: {host!r}")
+    return cleaned
+
+
+def _validate_target(target: str) -> str:
+    cleaned = target.strip()
+    if not _TARGET_RE.fullmatch(cleaned):
+        raise ValueError(f"invalid SSH target (expected user@host): {target!r}")
+    return cleaned
+
+
+def _validate_flake(flake: str) -> str:
+    cleaned = flake.strip()
+    if not cleaned or not _FLAKE_RE.fullmatch(cleaned) or "#" in cleaned:
+        raise ValueError(f"invalid flake reference: {flake!r}")
+    return cleaned
+
+
+def _validate_facter_out(facter_out: str) -> str:
+    cleaned = facter_out.strip()
+    if not cleaned or ".." in Path(cleaned).parts:
+        raise ValueError(f"invalid facter output path: {facter_out!r}")
+    return cleaned
+
+
+def build_plan(
+    *,
+    host: str,
+    target: str,
+    facter_out: str | None = None,
+    flake: str = ".",
+    disko_mode: str | None = None,
+    ssh_options: list[str] | None = None,
+) -> dict[str, Any]:
+    """Build a deterministic 2-step nixos-facter + nixos-anywhere remote install plan."""
+    clean_host = _validate_host(host)
+    clean_target = _validate_target(target)
+    clean_flake = _validate_flake(flake)
+    resolved_facter = _validate_facter_out(facter_out or f"nix/hosts/{clean_host}/facter.json")
+    flake_ref = f"{clean_flake}#{clean_host}"
+
+    extra_ssh: list[str] = []
+    for opt in ssh_options or []:
+        opt_clean = opt.strip()
+        if opt_clean:
+            extra_ssh.extend(["-o", opt_clean])
+
+    facter_remote_cmd = (
+        "nix --extra-experimental-features 'nix-command flakes' "
+        "run github:numtide/nixos-facter"
+    )
+    step1_argv = ["ssh", *extra_ssh, clean_target, facter_remote_cmd]
+    step1_cmd = f"{shlex.join(step1_argv)} > {shlex.quote(resolved_facter)}"
+
+    step2_argv = [
+        "nix",
+        "run",
+        "github:nix-community/nixos-anywhere",
+        "--",
+        "--flake",
+        flake_ref,
+        "--target-host",
+        clean_target,
+    ]
+    if disko_mode:
+        if disko_mode not in _DISKO_MODES:
+            raise ValueError(f"unsupported disko mode: {disko_mode!r}")
+        step2_argv.extend(["--disko-mode", disko_mode])
+    for opt in ssh_options or []:
+        opt_clean = opt.strip()
+        if opt_clean:
+            step2_argv.extend(["--ssh-option", opt_clean])
+
+    # Keep unquoted canonical flake/target tokens readable while preserving safety.
+    step2_cmd = " ".join(
+        tok if re.fullmatch(r"[A-Za-z0-9._:@/#=-]+", tok) else shlex.quote(tok)
+        for tok in step2_argv
+    )
+
+    steps = [
+        {
+            "step": 1,
+            "name": "hardware-introspect",
+            "tool": "nixos-facter",
+            "argv": step1_argv,
+            "stdout_file": resolved_facter,
+            "command": step1_cmd,
+            "description": "Collect remote hardware report via nixos-facter over SSH.",
+        },
+        {
+            "step": 2,
+            "name": "remote-disko-install",
+            "tool": "nixos-anywhere+disko",
+            "argv": step2_argv,
+            "command": step2_cmd,
+            "description": "Partition target disks via disko and install NixOS via nixos-anywhere.",
+        },
+    ]
+
+    return {
+        "schema_version": 1,
+        "host": clean_host,
+        "target": clean_target,
+        "flake_ref": flake_ref,
+        "facter_out": resolved_facter,
+        "dry_run": True,
+        "executed": False,
+        "destructive_confirmed": False,
+        "prerequisites": {
+            "nix": shutil.which("nix"),
+            "ssh": shutil.which("ssh"),
+        },
+        "steps": steps,
+        "safety_note": (
+            "Dry-run plan only; no remote host was touched. "
+            "Pass both --execute and --confirm-wipe to run destructive installation."
+        ),
+    }
+
+
+def _execute_plan(plan: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
+    results: list[dict[str, Any]] = []
+    step1 = plan["steps"][0]
+    step2 = plan["steps"][1]
+
+    facter_path = Path(str(step1["stdout_file"]))
+    facter_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        proc1 = subprocess.run(
+            step1["argv"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        results.append({"step": 1, "returncode": 127, "error": str(exc)})
+        return 1, results
+
+    if proc1.returncode != 0:
+        results.append(
+            {
+                "step": 1,
+                "returncode": proc1.returncode,
+                "stderr": proc1.stderr.strip()[:400],
+            }
+        )
+        return proc1.returncode, results
+
+    facter_path.write_text(proc1.stdout, encoding="utf-8")
+    results.append({"step": 1, "returncode": 0, "stdout_file": str(facter_path)})
+
+    try:
+        proc2 = subprocess.run(
+            step2["argv"],
+            check=False,
+        )
+    except OSError as exc:
+        results.append({"step": 2, "returncode": 127, "error": str(exc)})
+        return 1, results
+
+    results.append({"step": 2, "returncode": proc2.returncode})
+    return proc2.returncode, results
+
+
+def _emit(payload: dict[str, Any], as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return
+    print(f"Ouros Remote Install Plan — host={payload['host']} target={payload['target']}")
+    print(f"Flake ref:  {payload['flake_ref']}")
+    print(f"Facter out: {payload['facter_out']}")
+    print(f"Mode:       {'EXECUTE (destructive)' if payload['executed'] else 'DRY-RUN PLAN'}")
+    print("")
+    for step in payload["steps"]:
+        print(f"Step {step['step']} ({step['tool']}): {step['description']}")
+        print(f"  {step['command']}")
+    print("")
+    print(payload["safety_note"])
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    try:
+        plan = build_plan(
+            host=args.host,
+            target=args.target,
+            facter_out=args.facter_out,
+            flake=args.flake,
+            disko_mode=args.disko_mode,
+            ssh_options=list(args.ssh_option or []),
+        )
+    except ValueError as exc:
+        if args.json:
+            print(json.dumps({"error": str(exc), "executed": False}, indent=2, sort_keys=True))
+        else:
+            print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    if args.execute and not args.confirm_wipe:
+        plan["error"] = "refusing destructive remote install without --confirm-wipe"
+        if args.json:
+            print(json.dumps(plan, indent=2, sort_keys=True))
+        else:
+            print(
+                "ERROR: --execute requires --confirm-wipe to acknowledge destructive disk partitioning.",
+                file=sys.stderr,
+            )
+        return 2
+
+    if args.execute and args.confirm_wipe:
+        plan["dry_run"] = False
+        plan["executed"] = True
+        plan["destructive_confirmed"] = True
+        rc, exec_results = _execute_plan(plan)
+        plan["execution_results"] = exec_results
+        _emit(plan, args.json)
+        return rc
+
+    _emit(plan, args.json)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-install-remote",
+        description="Safe 2-step nixos-facter + nixos-anywhere/disko remote installer wrapper.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_plan = sub.add_parser(
+        "plan",
+        help="Emit the 2-step nixos-facter + nixos-anywhere plan (dry-run by default).",
+    )
+    p_plan.add_argument("--host", required=True, help="Target flake NixOS host configuration name.")
+    p_plan.add_argument("--target", required=True, help="SSH target host (e.g. root@192.0.2.10).")
+    p_plan.add_argument(
+        "--facter-out",
+        default=None,
+        help="Destination path for nixos-facter JSON (default: nix/hosts/<host>/facter.json).",
+    )
+    p_plan.add_argument("--flake", default=".", help="Flake URI or path (default: .).")
+    p_plan.add_argument(
+        "--disko-mode",
+        choices=_DISKO_MODES,
+        default=None,
+        help="Optional disko mode forwarded to nixos-anywhere.",
+    )
+    p_plan.add_argument(
+        "--ssh-option",
+        action="append",
+        default=[],
+        help="Extra SSH -o option (repeatable).",
+    )
+    p_plan.add_argument(
+        "--execute",
+        action="store_true",
+        help="Execute the 2-step remote install (requires --confirm-wipe).",
+    )
+    p_plan.add_argument(
+        "--confirm-wipe",
+        action="store_true",
+        help="Explicitly confirm destructive disk partitioning on the remote target.",
+    )
+    p_plan.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_plan.set_defaults(func=cmd_plan)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
