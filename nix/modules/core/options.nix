@@ -245,6 +245,10 @@
         default = null;
         description = "nixos-hardware module name (e.g. 'lenovo-thinkpad-p14s-amd-gen2') or null to skip.";
       };
+
+      cachyosPerf = {
+        enable = lib.mkEnableOption "CachyOS userspace performance stack (scx_lavd via scx-loader, ananicy-cpp with ananicy-rules-cachyos, and BBR/CAKE sysctls)";
+      };
     };
 
     kernel = {

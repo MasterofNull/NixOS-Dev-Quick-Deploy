@@ -16,6 +16,7 @@
       firmwareType = "efi";
       earlyKmsPolicy = "off";
       nixosHardwareModule = "lenovo-thinkpad-p14s-amd-gen2";
+      cachyosPerf.enable = true;
     };
     kernel = {
       track = "latest-stable";
