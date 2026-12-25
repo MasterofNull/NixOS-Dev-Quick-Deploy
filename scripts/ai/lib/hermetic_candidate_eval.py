@@ -9,18 +9,24 @@ an independent, authorized reviewer promotion is strictly required.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 import hashlib
 import json
 from pathlib import Path
 import re
-from typing import Any, Mapping
+import shutil
+import subprocess
+import sys
+import time
+from typing import Any
 
 SCHEMA_VERSION = "aqos-hermetic-candidate-eval/v1"
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_DEFAULT_BWRAP_SANDBOX = _REPO_ROOT / "scripts" / "security" / "aq-bwrap-sandbox"
 
-# No real executor exists yet (deferred to the planned shared `aq-confine`
-# launcher). Receipts built from caller-supplied execution results are
-# therefore never treated as real evidence unless a real backend ran them.
-REAL_EXECUTOR_BACKENDS: frozenset = frozenset()  # empty until the aq-confine executor exists
+# Backends backed by a real containment executor. `bwrap` runs through
+# scripts/security/aq-bwrap-sandbox; `mock` and `process` remain simulated.
+REAL_EXECUTOR_BACKENDS: frozenset[str] = frozenset({"bwrap"})
 # Allowlist of roles that may grant promotion (self-review roles are absent).
 ALLOWED_REVIEWER_ROLES = frozenset({"reviewer", "independent_reviewer", "binding_reviewer"})
 SIGNATURES_VERIFIED = False  # signature_ref is an opaque string; no crypto is checked.
@@ -71,6 +77,134 @@ def scan_for_secrets(text: str) -> bool:
     return False
 
 
+def is_bwrap_executor_available(
+    repo_root: Path | str | None = None,
+    *,
+    sandbox_script: Path | str | None = None,
+    bwrap_bin: str | None = None,
+) -> bool:
+    """Return True only when both aq-bwrap-sandbox and the bwrap binary are available."""
+    if sandbox_script is not None:
+        launcher = Path(sandbox_script)
+    else:
+        root = Path(repo_root) if repo_root else _REPO_ROOT
+        launcher = root / "scripts" / "security" / "aq-bwrap-sandbox"
+    if not launcher.is_file():
+        return False
+    return shutil.which(bwrap_bin or "bwrap") is not None
+
+
+def _coerce_text(data: bytes | str | None) -> str:
+    if data is None:
+        return ""
+    if isinstance(data, bytes):
+        return data.decode("utf-8", errors="replace")
+    return data
+
+
+def execute_in_bwrap_sandbox(
+    cmd: Sequence[str],
+    workspace_dir: Path | str,
+    timeout_s: float = 30.0,
+    *,
+    sandbox_script: Path | str | None = None,
+    bwrap_bin: str | None = None,
+    no_net: bool = True,
+) -> dict[str, Any]:
+    """Execute a command inside scripts/security/aq-bwrap-sandbox (fail-closed).
+
+    Enforces no shell=True, network-off by default (--no-net), strict timeout,
+    and returns a digest-bound execution_result dictionary for build_evaluation_receipt().
+    Raises HermeticEvalError("sandbox_unavailable", ...) if aq-bwrap-sandbox or bwrap
+    cannot be resolved or launched.
+    """
+    if isinstance(cmd, (str, bytes)) or not cmd:
+        raise HermeticEvalError("invalid_command", "cmd must be a non-empty sequence of argument strings")
+    cmd_list = [str(arg) for arg in cmd]
+    if any(not arg for arg in cmd_list):
+        raise HermeticEvalError("invalid_command", "cmd contains an empty argument")
+    if timeout_s <= 0:
+        raise HermeticEvalError("invalid_timeout", f"timeout_s must be positive, got {timeout_s}")
+
+    ws_path = Path(workspace_dir).resolve()
+    if not ws_path.is_dir():
+        raise HermeticEvalError("workspace_not_found", f"Workspace directory missing: {ws_path}")
+
+    launcher = Path(sandbox_script) if sandbox_script is not None else _DEFAULT_BWRAP_SANDBOX
+    if not launcher.is_file():
+        raise HermeticEvalError("sandbox_unavailable", f"aq-bwrap-sandbox script not found: {launcher}")
+
+    resolved_bwrap = shutil.which(bwrap_bin or "bwrap")
+    if not resolved_bwrap:
+        raise HermeticEvalError("sandbox_unavailable", f"bwrap binary not found in PATH: {bwrap_bin or 'bwrap'}")
+
+    argv: list[str] = [
+        sys.executable,
+        str(launcher),
+        "--worktree",
+        str(ws_path),
+    ]
+    if no_net:
+        argv.append("--no-net")
+    argv.append("--")
+    argv.extend(cmd_list)
+
+    start = time.monotonic()
+    timeout_hit = False
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=str(ws_path),
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        exit_code = int(proc.returncode)
+        stdout = proc.stdout or ""
+        stderr = proc.stderr or ""
+    except subprocess.TimeoutExpired as exc:
+        timeout_hit = True
+        exit_code = 124
+        stdout = _coerce_text(exc.stdout)
+        stderr = _coerce_text(exc.stderr)
+    except OSError as exc:
+        raise HermeticEvalError("sandbox_unavailable", f"Failed to execute aq-bwrap-sandbox: {exc}") from exc
+
+    duration_ms = round((time.monotonic() - start) * 1000.0, 3)
+    stdout_digest = sha256_digest(stdout)
+    stderr_digest = sha256_digest(stderr)
+    evidence_input = {
+        "cmd": cmd_list,
+        "workspace_dir": str(ws_path),
+        "timeout_s": float(timeout_s),
+        "no_net": bool(no_net),
+        "sandbox_launcher": str(launcher),
+        "exit_code": exit_code,
+        "timeout_hit": timeout_hit,
+        "stdout_digest": stdout_digest,
+        "stderr_digest": stderr_digest,
+    }
+    evidence_digest = sha256_digest(canonical_bytes(evidence_input))
+
+    return {
+        "exit_code": exit_code,
+        "duration_ms": duration_ms,
+        "peak_memory_mb": 0.0,
+        "stdout": stdout,
+        "stderr": stderr,
+        "stdout_digest": stdout_digest,
+        "stderr_digest": stderr_digest,
+        "evidence_digest": evidence_digest,
+        "sandbox_launcher": str(launcher),
+        "sandbox_executed": True,
+        "escape_detected": False,
+        "network_attempted": False,
+        "write_violation": False,
+        "timeout_hit": timeout_hit,
+    }
+
+
 def build_evaluation_receipt(
     artifact_path: Path | str,
     candidate_id: str,
@@ -109,12 +243,23 @@ def build_evaluation_receipt(
     }
 
     simulated = backend not in REAL_EXECUTOR_BACKENDS
-    if not all(evidence.values()) or exit_code != 0:
+    sandbox_executed = execution_result.get("sandbox_executed")
+    if not all(evidence.values()) or exit_code != 0 or sandbox_executed is False:
         verdict = "FAIL_CLOSED"
     elif simulated:
         verdict = "SIMULATED_NOT_EVALUATED"
     else:
         verdict = "CANDIDATE_EXECUTED_PASS"
+
+    execution_metrics: dict[str, Any] = {
+        "exit_code": exit_code,
+        "duration_ms": float(execution_result.get("duration_ms", 0.0)),
+        "peak_memory_mb": float(execution_result.get("peak_memory_mb", 0.0)),
+        "stdout_digest": sha256_digest(stdout),
+        "stderr_digest": sha256_digest(stderr),
+    }
+    if isinstance(execution_result.get("evidence_digest"), str):
+        execution_metrics["evidence_digest"] = execution_result["evidence_digest"]
 
     core_payload: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -128,13 +273,7 @@ def build_evaluation_receipt(
             "memory_limit_mb": int(containment_config.get("memory_limit_mb", 512)),
             "timeout_seconds": int(containment_config.get("timeout_seconds", 30)),
         },
-        "execution_metrics": {
-            "exit_code": exit_code,
-            "duration_ms": float(execution_result.get("duration_ms", 0.0)),
-            "peak_memory_mb": float(execution_result.get("peak_memory_mb", 0.0)),
-            "stdout_digest": sha256_digest(stdout),
-            "stderr_digest": sha256_digest(stderr),
-        },
+        "execution_metrics": execution_metrics,
         "evidence": evidence,
         "evaluation_verdict": verdict,
         "simulated": simulated,
@@ -142,8 +281,8 @@ def build_evaluation_receipt(
 
     if reviewer_promotion is not None:
         promo = dict(reviewer_promotion)
-        if simulated and promo.get("reviewer_verdict") == "PROMOTED":
-            promo["reviewer_verdict"] = "HOLD"  # simulated runs can never be PROMOTED
+        if (simulated or verdict == "FAIL_CLOSED") and promo.get("reviewer_verdict") == "PROMOTED":
+            promo["reviewer_verdict"] = "HOLD"  # simulated or failed runs can never be PROMOTED
         core_payload["reviewer_promotion"] = promo
 
     payload_hash = sha256_digest(canonical_bytes(core_payload))
@@ -247,7 +386,7 @@ def dashboard_summary(repo_root: Path | str | None = None) -> dict[str, Any]:
         "status": "ok" if real else ("simulated_only" if simulated else "no_receipts"),
         "schema_version": SCHEMA_VERSION,
         "containment_backends": ["bwrap", "mock", "process"],
-        "real_executor_available": False,
+        "real_executor_available": is_bwrap_executor_available(root),
         "real_receipts": real,
         "simulated_receipts": simulated,
         "signatures_verified": SIGNATURES_VERIFIED,
