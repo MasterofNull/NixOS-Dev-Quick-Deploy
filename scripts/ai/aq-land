@@ -2170,6 +2170,34 @@ class Lock:
         self.fh.close()
 
 
+def _resolve_land_lock_state_dir(worktree: str | Path | None) -> Path | None:
+    """Resolve a repo-scoped lock dir so worktrees of one repo serialize while isolated test repos stay isolated."""
+    override = os.environ.get("AQ_CONTROL_PLANE_STATE_DIR", "").strip()
+    if override:
+        return Path(override) / "locks"
+    if not worktree:
+        return None
+    wt = Path(worktree)
+    if not wt.exists():
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(wt), "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            common = Path(proc.stdout.strip())
+            if not common.is_absolute():
+                common = (wt / common).resolve()
+            return common / "aq-locks"
+    except Exception:
+        pass
+    return None
+
+
 def _acquire_land_queue_lock(
     mode: str,
     author_lane: str,
@@ -2252,9 +2280,12 @@ def main():
     _queue_lock = None
     _branch_lock_cm = None
     try:
-        _queue_lock = _acquire_land_queue_lock(a.mode, a.author_lane)
+        _lock_state_dir = _resolve_land_lock_state_dir(a.worktree)
+        _queue_lock = _acquire_land_queue_lock(a.mode, a.author_lane, state_dir=_lock_state_dir)
         land = Land(a)
-        _branch_lock_cm = _acquire_branch_mutation_lock(land.branch, a.author_lane)
+        _branch = getattr(land, "branch", "")
+        if _branch:
+            _branch_lock_cm = _acquire_branch_mutation_lock(_branch, a.author_lane, state_dir=_lock_state_dir)
         return land.go()
     except Stop as e:
         print(f"aq-land: STOP {e.stage}: {e}", file=sys.stderr)

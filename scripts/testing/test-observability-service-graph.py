@@ -143,6 +143,25 @@ class TraceToEvalApiTests(unittest.TestCase):
             self.assertEqual(entry["operation"], "POST /api/query")
             self.assertNotIn("\n", entry["note"])
 
+    def test_trace_to_eval_uses_repo_root_without_trace_eval_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            req = obs.TraceToEvalRequest(
+                trace_id="fedcba9876543210fedcba9876543210",
+                service="dashboard",
+                operation="GET /api/observability/service-graph",
+                note="Production REPO_ROOT fallback check",
+            )
+            env_patch = {"REPO_ROOT": tmpdir}
+            with patch.dict(os.environ, env_patch):
+                os.environ.pop("TRACE_EVAL_REPO_ROOT", None)
+                res = asyncio.run(obs.post_trace_to_eval(req, _make_fake_request("127.0.0.1")))  # type: ignore[arg-type]
+
+            self.assertTrue(res["ok"])
+            out_file = Path(tmpdir) / ".agents" / "evals" / "trace-regression-cases.jsonl"
+            self.assertTrue(out_file.exists())
+            entry = json.loads(out_file.read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(entry["trace_id"], "fedcba9876543210fedcba9876543210")
+
     def test_trace_to_eval_rejects_unauthorized_non_loopback(self) -> None:
         req = obs.TraceToEvalRequest(
             trace_id="0123456789abcdef0123456789abcdef",
@@ -221,6 +240,12 @@ class FrontendAndNixContractTests(unittest.TestCase):
         self.assertIn("otlphttp/phoenix:", mcp_text)
         self.assertIn("${toString cfg.monitoring.tracing.phoenixPort}", mcp_text)
         self.assertIn("cfg.monitoring.tracing.phoenixEnable", mcp_text)
+        # Ensure Phoenix exporter stays indented under `exporters:` (2 spaces after Nix '' strip) when enabled
+        self.assertIn(r"\n  otlphttp/phoenix:\n    endpoint:", mcp_text)
+
+        dash_nix = (ROOT / "nix" / "modules" / "services" / "command-center-dashboard.nix").read_text(encoding="utf-8")
+        self.assertIn('"${dashboardRoot}/.agents/evals"', dash_nix)
+        self.assertIn('d ${dashboardRoot}/.agents/evals 0750', dash_nix)
 
         opt_text = (ROOT / "nix" / "modules" / "core" / "options.nix").read_text(encoding="utf-8")
         self.assertIn("phoenixEnable = lib.mkOption", opt_text)

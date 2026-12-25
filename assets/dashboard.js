@@ -802,23 +802,53 @@ function dispatchSubAgentUI() {
   if (tbody) {
     const tr = document.createElement("tr");
     tr.id = `row-${taskId}`;
-    tr.innerHTML = `
-      <td>
-        <div style="font-weight:700; color:var(--cyan);">󰚩 ${agent.toUpperCase()}</div>
-        <div style="font-size:.52rem; color:var(--fg3);">id: ${taskId} · ${role}</div>
-      </td>
-      <td><span class="card-badge badge-ok">DISPATCHED</span></td>
-      <td style="color:var(--fg);">${promptVal}</td>
-      <td style="font-family:var(--font); color:var(--fg2);">0 tok</td>
-      <td>
-        <div class="steering-actions">
-          <button class="ctrl-btn btn-steer" onclick="steerAgentUI('${taskId}')">[STEER]</button>
-          <button class="ctrl-btn btn-pause" onclick="pauseAgentUI('${taskId}')">[PAUSE]</button>
-          <button class="ctrl-btn btn-resume" onclick="resumeAgentUI('${taskId}')">[RESUME]</button>
-          <button class="ctrl-btn btn-kill" onclick="killAgentUI('${taskId}')">[KILL]</button>
-        </div>
-      </td>
-    `;
+
+    const tdAgent = document.createElement("td");
+    const agentDiv = document.createElement("div");
+    agentDiv.style.fontWeight = "700";
+    agentDiv.style.color = "var(--cyan)";
+    agentDiv.textContent = `󰚩 ${agent.toUpperCase()}`;
+    const metaDiv = document.createElement("div");
+    metaDiv.style.fontSize = ".52rem";
+    metaDiv.style.color = "var(--fg3)";
+    metaDiv.textContent = `id: ${taskId} · ${role}`;
+    tdAgent.append(agentDiv, metaDiv);
+
+    const tdBadge = document.createElement("td");
+    const badge = document.createElement("span");
+    badge.className = "card-badge badge-ok";
+    badge.textContent = "DISPATCHED";
+    tdBadge.appendChild(badge);
+
+    const tdPrompt = document.createElement("td");
+    tdPrompt.style.color = "var(--fg)";
+    tdPrompt.textContent = promptVal;
+
+    const tdTok = document.createElement("td");
+    tdTok.style.fontFamily = "var(--font)";
+    tdTok.style.color = "var(--fg2)";
+    tdTok.textContent = "--";
+
+    const tdActions = document.createElement("td");
+    const actionsDiv = document.createElement("div");
+    actionsDiv.className = "steering-actions";
+    const actionSpecs = [
+      ["ctrl-btn btn-steer", "[STEER]", () => steerAgentUI(taskId)],
+      ["ctrl-btn btn-pause", "[PAUSE]", () => pauseAgentUI(taskId)],
+      ["ctrl-btn btn-resume", "[RESUME]", () => resumeAgentUI(taskId)],
+      ["ctrl-btn btn-kill", "[KILL]", () => killAgentUI(taskId)],
+    ];
+    for (const [cls, label, handler] of actionSpecs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = cls;
+      btn.textContent = label;
+      btn.addEventListener("click", handler);
+      actionsDiv.appendChild(btn);
+    }
+    tdActions.appendChild(actionsDiv);
+
+    tr.append(tdAgent, tdBadge, tdPrompt, tdTok, tdActions);
     tbody.insertBefore(tr, tbody.firstChild);
   }
 
@@ -1679,7 +1709,7 @@ async function loadServices() {
     const degraded = services.filter(
       (s) => s && s.status === "degraded"
     ).length;
-    setText("svcCount", services.length > 0 ? `${up}/${services.length}` : "0");
+    setText("svcCount", services.length > 0 ? `${up}/${services.length}` : "--");
     const svcBadge = document.getElementById("svcCount");
     if (svcBadge) {
       svcBadge.className = `card-badge ${
@@ -2136,7 +2166,7 @@ async function loadRemediations() {
     if (!items.length) {
       const empty = document.createElement("div");
       empty.style.cssText = `color:${statusMsg ? "var(--grn)" : "var(--fg3)"};font-size:.62rem;padding:.45rem`;
-      empty.textContent = statusMsg || "Idle — 0 open issues";
+      empty.textContent = statusMsg || "Idle — no open issues";
       el.appendChild(empty);
       return;
     }
@@ -2183,7 +2213,7 @@ async function loadAuditLog() {
     if (!events.length) {
       const empty = document.createElement("div");
       empty.style.cssText = "color:var(--fg3);font-size:.62rem;padding:.5rem";
-      empty.textContent = "Idle — 0 recent audit events";
+      empty.textContent = "Idle — no recent audit events";
       el.appendChild(empty);
       return;
     }
@@ -9037,7 +9067,9 @@ function formatBytesCompact(bytes) {
     val /= 1024;
     idx += 1;
   }
-  return idx === 0 ? `${Math.round(val)} B` : `${val.toFixed(val >= 10 ? 1 : 2)} ${units[idx]}`;
+  let fracDigits = 2;
+  if (val >= 10) fracDigits = 1;
+  return idx === 0 ? `${Math.round(val)} B` : `${val.toFixed(fracDigits)} ${units[idx]}`;
 }
 
 async function fetchLocalModelPerf(force = false) {
@@ -9347,7 +9379,7 @@ async function loadActiveAgentTasks() {
       const td = document.createElement("td");
       td.colSpan = 5;
       td.style.cssText = "color:var(--fg3);padding:.5rem";
-      td.textContent = "Idle — 0 active tasks";
+      td.textContent = "Idle — no active tasks";
       tr.appendChild(td);
       el.appendChild(tr);
       return;
@@ -9435,7 +9467,7 @@ async function loadAgentCollabState() {
       if (todos.length === 0) {
         const empty = document.createElement("div");
         empty.style.color = "var(--fg3)";
-        empty.textContent = "Idle — 0 pending targets";
+        empty.textContent = "Idle — no pending targets";
         elTodo.appendChild(empty);
       } else {
         todos.forEach((raw) => {
@@ -9467,7 +9499,7 @@ async function loadAgentCollabState() {
       if (pulse.length === 0) {
         const empty = document.createElement("div");
         empty.style.color = "var(--fg3)";
-        empty.textContent = "Idle — 0 recent pulse events";
+        empty.textContent = "Idle — no recent pulse events";
         elPulse.appendChild(empty);
       } else {
         pulse.forEach((rawLine) => {
@@ -9509,8 +9541,8 @@ async function loadAgentCollabState() {
       elBadge.className = "card-badge badge-warn";
     }
     elObjective.textContent = msg;
-    if (elTodo) elTodo.textContent = "Idle — 0 pending targets";
-    if (elPulse) elPulse.textContent = "Idle — 0 recent pulse events";
+    if (elTodo) elTodo.textContent = "Idle — no pending targets";
+    if (elPulse) elPulse.textContent = "Idle — no recent pulse events";
   }
 }
 
@@ -9545,7 +9577,9 @@ function sweepStuckLoadingCards() {
         el.replaceChildren();
         const tr = document.createElement("tr");
         const td = document.createElement("td");
-        td.colSpan = spec.cols || 4;
+        let colSpan = 4;
+        if (spec.cols) colSpan = spec.cols;
+        td.colSpan = colSpan;
         td.style.cssText = "color:var(--fg3);font-size:.6rem;padding:.45rem";
         td.textContent = msg;
         tr.appendChild(td);
@@ -11722,7 +11756,9 @@ function renderDataFlowGraphSvg(containerEl, graphData, opts = {}) {
     maxRows = Math.max(maxRows, columns.get(colIdx).length);
   }
   const svgW = Math.max(760, padX * 2 + sortedCols.length * nodeW + Math.max(0, sortedCols.length - 1) * colGap);
-  const svgH = Math.max(isMirror ? 200 : 260, padY * 2 + maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap);
+  let minSvgH = 260;
+  if (isMirror) minSvgH = 200;
+  const svgH = Math.max(minSvgH, padY * 2 + maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap);
 
   const posById = new Map();
   sortedCols.forEach((colIdx, ci) => {
@@ -11787,8 +11823,17 @@ function renderDataFlowGraphSvg(containerEl, graphData, opts = {}) {
     const d = `M ${x1} ${y1} C ${x1 + (x2 >= x1 ? ctrlOffset : -ctrlOffset)} ${y1}, ${x2 + (x2 >= x1 ? -ctrlOffset : ctrlOffset)} ${y2}, ${x2} ${y2}`;
     path.setAttribute("d", d);
     path.setAttribute("stroke", strokeCol);
-    path.setAttribute("stroke-width", isSelected ? "3.2" : isActive ? "2.1" : "1.4");
-    path.setAttribute("opacity", isSelected ? "1" : isActive ? "0.88" : "0.55");
+    let edgeWidth = "1.4";
+    let edgeOpacity = "0.55";
+    if (isSelected) {
+      edgeWidth = "3.2";
+      edgeOpacity = "1";
+    } else if (isActive) {
+      edgeWidth = "2.1";
+      edgeOpacity = "0.88";
+    }
+    path.setAttribute("stroke-width", edgeWidth);
+    path.setAttribute("opacity", edgeOpacity);
     path.setAttribute("marker-end", `url(#${markerId})`);
     path.setAttribute("class", `df-edge-line${isSelected ? " df-edge-selected" : ""}`);
 
@@ -11849,7 +11894,9 @@ function renderDataFlowGraphSvg(containerEl, graphData, opts = {}) {
     rect.setAttribute("rx", "6");
     rect.setAttribute("fill", "rgba(15, 23, 42, 0.92)");
     rect.setAttribute("stroke", statusCol);
-    rect.setAttribute("stroke-width", isSelected ? "2.4" : "1.3");
+    let nodeStroke = "1.3";
+    if (isSelected) nodeStroke = "2.4";
+    rect.setAttribute("stroke-width", nodeStroke);
     g.appendChild(rect);
 
     const dot = document.createElementNS(svgNs, "circle");
@@ -12687,7 +12734,7 @@ async function loadAgenticGoldenSignals() {
   const trafficOk = nodes.length > 0 && healthyNodes > 0;
   setTile(
     "Traffic",
-    nodes.length > 0 ? `${healthyNodes}/${nodes.length} active` : "0/0 active",
+    nodes.length > 0 ? `${healthyNodes}/${nodes.length} active` : "--",
     `NATS in_msgs: ${natsIn.toLocaleString()} · source: ${(sg && sg.source) || "probe"}`,
     trafficOk ? "var(--grn)" : "var(--yel)"
   );
@@ -12853,6 +12900,14 @@ window.updateNetworkResilience = updateNetworkResilience;
 window.loadAgenticGoldenSignals = loadAgenticGoldenSignals;
 window.sweepStuckLoadingCards = sweepStuckLoadingCards;
 window.fetchLocalModelPerf = fetchLocalModelPerf;
+window.loadObservabilityServiceGraph = loadObservabilityServiceGraph;
+window.openObserveDataFlowMap = openObserveDataFlowMap;
+window.clearObsDataFlowFilter = clearObsDataFlowFilter;
+window.loadPiAgentTree = loadPiAgentTree;
+window.clearPiConsole = clearPiConsole;
+window.sendPiGuidanceAction = sendPiGuidanceAction;
+window.toggleGlobalPauseUI = toggleGlobalPauseUI;
+window.quickApproveUI = quickApproveUI;
 
 // ─── Network Profile Interoperability — Network Resilience Card ────────────
 function _ensureNetworkResilienceCard() {

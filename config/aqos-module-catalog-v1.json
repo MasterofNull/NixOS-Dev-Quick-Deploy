@@ -465,6 +465,27 @@
       "source": "nix/modules/hardware/zram.nix"
     },
     {
+      "id": "platform.cachyos-perf",
+      "category": "platform",
+      "label": "CachyOS performance stack",
+      "description": "Declarative sched_ext (scx_lavd), ananicy-cpp, and BBR/CAKE network performance tuning.",
+      "module_path": "nix/modules/hardware/cachyos-perf.nix",
+      "support_predicate": {
+        "kind": "enable-flag",
+        "option": "hardware.cachyosPerf.enable"
+      },
+      "resource_cost": {
+        "ram_class": "light",
+        "disk_class": "light"
+      },
+      "deps": [],
+      "conflicts": [],
+      "projected_mysystem_fields": [
+        "hardware.cachyosPerf.enable"
+      ],
+      "source": "nix/modules/hardware/cachyos-perf.nix"
+    },
+    {
       "id": "profile.ai-dev",
       "category": "profile",
       "label": "AI development profile",

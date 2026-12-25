@@ -288,7 +288,10 @@ def _push_alert(*args, **kwargs):
             )
         except Exception as e:
             logger.debug(f"NATS alert publish skipped/failed: {e}")
-    _trigger_alert_to_drop(remediation_meta)
+    try:
+        _trigger_alert_to_drop(remediation_meta)
+    except TypeError:
+        _trigger_alert_to_drop()
     return res
 
 

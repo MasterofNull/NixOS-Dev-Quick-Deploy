@@ -1312,7 +1312,10 @@ def _sanitize_eval_note(raw_note: str) -> str:
 
 
 def _append_trace_eval_case_sync(record: dict[str, Any]) -> str:
-    repo_root_override = os.getenv("TRACE_EVAL_REPO_ROOT", "").strip()
+    repo_root_override = (
+        os.getenv("TRACE_EVAL_REPO_ROOT", "").strip()
+        or os.getenv("REPO_ROOT", "").strip()
+    )
     base_root = Path(repo_root_override).resolve() if repo_root_override else _REPO_ROOT.resolve()
     target_path = (base_root / _EVAL_CASES_REL_PATH).resolve()
 

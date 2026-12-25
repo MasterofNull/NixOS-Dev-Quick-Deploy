@@ -453,13 +453,7 @@ let
       otlp_grpc/tempo:
         endpoint: 127.0.0.1:${toString cfg.monitoring.tracing.tempoOtlpGrpcPort}
         tls:
-          insecure: true${lib.optionalString cfg.monitoring.tracing.phoenixEnable ''
-
-      # Opt-in Arize Phoenix OTLP HTTP dual-export for LLM trace evaluation.
-      otlphttp/phoenix:
-        endpoint: http://127.0.0.1:${toString cfg.monitoring.tracing.phoenixPort}
-        tls:
-          insecure: true''}
+          insecure: true${lib.optionalString cfg.monitoring.tracing.phoenixEnable "\n  # Opt-in Arize Phoenix OTLP HTTP dual-export for LLM trace evaluation.\n  otlphttp/phoenix:\n    endpoint: http://127.0.0.1:${toString cfg.monitoring.tracing.phoenixPort}\n    tls:\n      insecure: true"}
 
     service:
       extensions: [health_check]
