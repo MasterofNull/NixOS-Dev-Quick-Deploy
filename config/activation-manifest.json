@@ -939,6 +939,32 @@
           "ref": "aq-dr-drill"
         }
       ]
+    },
+    {
+      "feature": "Continuous System Notification-to-RSI Feedback Monitor (aq-notify-rsi-watch)",
+      "entrypoint": "scripts/ai/aq-notify-rsi-watch",
+      "live_caller": "nix/modules/roles/ai-stack.nix",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-notify-rsi-watch:run_watch",
+      "state": "on: wired via idle systemd oneshot+timer ai-notify-rsi-watch.service / ai-notify-rsi-watch.timer (every 10m, Nice=19, CPUSchedulingPolicy=idle) in nix/modules/roles/ai-stack.nix and packaged in nix/modules/core/ouros-branding.nix.",
+      "observed_by": "aq-notify-rsi-watch --dry-run --json; scripts/testing/test-notify-rsi-watch-and-sandbox.py",
+      "consumers": [
+        {
+          "path": "nix/modules/roles/ai-stack.nix",
+          "kind": "unit",
+          "ref": "ai-notify-rsi-watch"
+        },
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-notify-rsi-watch"
+        },
+        {
+          "path": "scripts/testing/test-notify-rsi-watch-and-sandbox.py",
+          "kind": "test-only",
+          "ref": "aq-notify-rsi-watch"
+        }
+      ]
     }
   ]
 }

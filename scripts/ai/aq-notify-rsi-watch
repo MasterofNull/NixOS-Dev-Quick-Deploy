@@ -1,0 +1,641 @@
+#!/usr/bin/env python3
+"""aq-notify-rsi-watch — Continuous system notification-to-RSI feedback monitor.
+
+Ingests recent desktop/HUD notification history (`notifications-history.json`),
+pending `aq-alerts` items, and `journalctl -p err..alert` entries; filters out
+benign desktop/daemon noise and synthetic `/tmp/` test notifications; deduplicates
+by stable SHA-256 fingerprint against a persistent cursor; and emits newly observed
+actionable errors/warnings into `aq-rsi report` (or prints a `--dry-run --json` report).
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import importlib.util as _aqu
+    import os as _aqo
+
+    _aqs = _aqu.spec_from_file_location(
+        "aq_usage",
+        _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"),
+    )
+    if _aqs is not None and _aqs.loader is not None:
+        _aqm = _aqu.module_from_spec(_aqs)
+        _aqs.loader.exec_module(_aqm)
+        _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+_DEFAULT_STATE_FILE = Path("/var/lib/ai-stack/rsi/notify-watch-cursor.json")
+_FALLBACK_STATE_FILE = (
+    Path(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")))
+    / "ouros"
+    / "notify-watch-cursor.json"
+)
+_DEFAULT_NOTIFY_HISTORY = (
+    Path(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")))
+    / "ouros"
+    / "notifications-history.json"
+)
+_MAX_CURSOR_ENTRIES = 2000
+
+_BENIGN_SOURCES = frozenset(
+    {
+        "cosmic-comp",
+        "cosmic-notifications",
+        "xdg-desktop-portal",
+        "xdg-desktop-portal-cosmic",
+        "pipewire",
+        "wireplumber",
+        "aq-notify-rsi-watch",
+        "ai-notify-rsi-watch",
+    }
+)
+
+_BENIGN_SOURCE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("dbus-broker-launch", re.compile(r"Ignoring duplicate name\b", re.IGNORECASE)),
+    ("gnome-keyring-daemon", re.compile(r"(?:already registered|discover_other_daemon)\b", re.IGNORECASE)),
+)
+
+_SYNTHETIC_TMP_RE = re.compile(
+    r"(?:^|[\s'\"(=:])/tmp/(?:[^\s'\"]*(?:test|pytest|wt-|hud|notify|aq-|tmp)[^\s'\"]*|\S+)",
+    re.IGNORECASE,
+)
+_SYNTHETIC_MARKER_RE = re.compile(r"\b(?:synthetic[-_\s]+test|test[-_\s]+notification)\b", re.IGNORECASE)
+_ACTIONABLE_KEYWORD_RE = re.compile(
+    r"\b(?:fail(?:ed|ure)?|error|crash(?:ed)?|exception|traceback|denied|eacces|eperm|"
+    r"timeout|timed\s+out|unhealthy|oom|out\s+of\s+memory|critical|fatal|segfault|panic|broken)\b",
+    re.IGNORECASE,
+)
+_ACTIONABLE_SEVERITIES = frozenset({"critical", "high", "error", "err", "alert", "emerg", "warning", "warn"})
+_WS_RE = re.compile(r"\s+")
+_PID_RE = re.compile(r"\[\d+\]")
+
+
+@dataclass(frozen=True)
+class SignalEvent:
+    origin: str
+    source: str
+    severity: str
+    title: str
+    body: str
+    fingerprint: str
+    path_hint: str = "unspecified"
+    ts: str = ""
+
+
+def resolve_cursor_path(explicit: str | None = None) -> Path:
+    if explicit:
+        return Path(explicit).expanduser()
+    env_path = os.environ.get("AQ_NOTIFY_RSI_STATE", "").strip()
+    if env_path:
+        return Path(env_path).expanduser()
+    parent = _DEFAULT_STATE_FILE.parent
+    try:
+        if parent.is_dir() and os.access(parent, os.W_OK):
+            return _DEFAULT_STATE_FILE
+        if not parent.exists() and parent.parent.is_dir() and os.access(parent.parent, os.W_OK):
+            return _DEFAULT_STATE_FILE
+    except OSError:
+        pass
+    return _FALLBACK_STATE_FILE
+
+
+def compute_fingerprint(origin: str, source: str, title: str, body: str) -> str:
+    norm_source = _WS_RE.sub(" ", source.strip().lower())
+    norm_title = _WS_RE.sub(" ", _PID_RE.sub("[PID]", title.strip().lower()))
+    norm_body = _WS_RE.sub(" ", _PID_RE.sub("[PID]", body.strip().lower()))[:240]
+    raw = f"{origin.strip().lower()}\0{norm_source}\0{norm_title}\0{norm_body}"
+    return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
+
+
+def is_benign_noise(source: str, title: str, body: str) -> bool:
+    src = source.strip().lower()
+    combined = f"{title}\n{body}".strip()
+    if not combined:
+        return True
+    if src in _BENIGN_SOURCES:
+        return True
+    for pat_source, pattern in _BENIGN_SOURCE_PATTERNS:
+        if src == pat_source and pattern.search(combined):
+            return True
+    if _SYNTHETIC_TMP_RE.search(combined) or _SYNTHETIC_TMP_RE.search(src):
+        return True
+    if _SYNTHETIC_MARKER_RE.search(combined):
+        return True
+    return False
+
+
+def _normalize_severity(raw_sev: str, *, origin: str) -> str:
+    sev = raw_sev.strip().lower()
+    if sev in {"emerg", "alert", "crit", "critical"}:
+        return "critical"
+    if sev in {"err", "error", "high"}:
+        return "high"
+    if sev in {"warn", "warning", "medium"}:
+        return "medium"
+    if origin == "journal":
+        return "high"
+    return "low"
+
+
+def _is_actionable(severity: str, title: str, body: str, *, origin: str) -> bool:
+    if origin in {"alerts", "journal"}:
+        return True
+    if severity.strip().lower() in _ACTIONABLE_SEVERITIES:
+        return True
+    return bool(_ACTIONABLE_KEYWORD_RE.search(f"{title}\n{body}"))
+
+
+def load_cursor(path: Path) -> dict[str, str]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    seen = data.get("seen")
+    if isinstance(seen, dict):
+        return {str(k): str(v) for k, v in seen.items()}
+    return {}
+
+
+def save_cursor(path: Path, seen: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    items = list(seen.items())[-_MAX_CURSOR_ENTRIES:]
+    payload = {
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "count": len(items),
+        "seen": dict(items),
+    }
+    fd, tmp_path = tempfile.mkstemp(prefix=".notify-rsi-cursor-", suffix=".json", dir=str(path.parent))
+    try:
+        os.chmod(tmp_path, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def read_notification_history(history_path: Path | None) -> list[dict[str, Any]]:
+    if history_path is None or not history_path.is_file():
+        return []
+    try:
+        raw_text = history_path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return []
+    if not raw_text:
+        return []
+    try:
+        parsed = json.loads(raw_text)
+        if isinstance(parsed, dict) and isinstance(parsed.get("items"), list):
+            return [item for item in parsed["items"] if isinstance(item, dict)]
+        if isinstance(parsed, list):
+            return [item for item in parsed if isinstance(item, dict)]
+    except json.JSONDecodeError:
+        pass
+    # Graceful JSONL fallback
+    rows: list[dict[str, Any]] = []
+    for line in raw_text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                rows.append(obj)
+        except json.JSONDecodeError:
+            continue
+    return rows
+
+
+def read_pending_alerts(alerts_file: Path | None = None) -> list[dict[str, Any]]:
+    if alerts_file is not None:
+        if not alerts_file.is_file():
+            return []
+        try:
+            parsed = json.loads(alerts_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+        raw_list: list[Any]
+        if isinstance(parsed, dict) and isinstance(parsed.get("alerts"), list):
+            raw_list = parsed["alerts"]
+        elif isinstance(parsed, list):
+            raw_list = parsed
+        else:
+            return []
+        return [
+            item
+            for item in raw_list
+            if isinstance(item, dict) and item.get("status", "pending") == "pending"
+        ]
+
+    # Prefer attention_queue library if importable, else invoke aq-alerts --json.
+    lib_dir = str(Path(__file__).resolve().parent / "lib")
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
+    try:
+        import attention_queue  # type: ignore[import-not-found]
+
+        pending = attention_queue.get_pending()
+        if isinstance(pending, list):
+            return [item for item in pending if isinstance(item, dict)]
+    except Exception:
+        pass
+
+    aq_alerts = shutil.which("aq-alerts") or str(REPO_ROOT / "scripts" / "ai" / "aq-alerts")
+    if not Path(aq_alerts).is_file():
+        return []
+    try:
+        proc = subprocess.run(
+            [sys.executable, aq_alerts, "--json"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if proc.stdout.strip():
+            data = json.loads(proc.stdout)
+            if isinstance(data, dict) and isinstance(data.get("alerts"), list):
+                return [item for item in data["alerts"] if isinstance(item, dict)]
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        pass
+    return []
+
+
+def read_journal_errors(
+    *,
+    window: str = "15 minutes ago",
+    limit: int = 100,
+    journal_file: Path | None = None,
+    skip_journal: bool = False,
+) -> list[dict[str, Any]]:
+    if skip_journal:
+        return []
+    lines: list[str]
+    if journal_file is not None:
+        if not journal_file.is_file():
+            return []
+        try:
+            lines = journal_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return []
+    else:
+        journalctl = shutil.which("journalctl")
+        if not journalctl:
+            return []
+        try:
+            proc = subprocess.run(
+                [
+                    journalctl,
+                    "-p",
+                    "err..alert",
+                    "--since",
+                    window,
+                    "--output=json",
+                    "--no-pager",
+                    "-n",
+                    str(limit),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if proc.returncode != 0 or not proc.stdout.strip():
+                return []
+            lines = proc.stdout.splitlines()
+        except (OSError, subprocess.SubprocessError):
+            return []
+
+    entries: list[dict[str, Any]] = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                entries.append(obj)
+        except json.JSONDecodeError:
+            continue
+    return entries
+
+
+def _priority_to_severity(priority: Any) -> str:
+    try:
+        p = int(str(priority))
+    except (ValueError, TypeError):
+        return "high"
+    if p <= 2:
+        return "critical"
+    if p == 3:
+        return "high"
+    return "medium"
+
+
+def collect_candidates(
+    *,
+    history_path: Path | None,
+    alerts_file: Path | None,
+    journal_file: Path | None,
+    window: str,
+    skip_journal: bool,
+) -> tuple[list[SignalEvent], dict[str, int]]:
+    candidates: list[SignalEvent] = []
+    counts = {"notifications": 0, "alerts": 0, "journal": 0}
+
+    for item in read_notification_history(history_path):
+        counts["notifications"] += 1
+        source = str(item.get("source") or item.get("app_name") or "desktop").strip()
+        raw_sev = str(item.get("severity") or "info").strip()
+        title = str(item.get("title") or item.get("summary") or "").strip()
+        body = str(item.get("body") or item.get("message") or "").strip()
+        if not _is_actionable(raw_sev, title, body, origin="notification"):
+            continue
+        sev = _normalize_severity(raw_sev, origin="notification")
+        fp = compute_fingerprint("notification", source, title, body)
+        candidates.append(
+            SignalEvent(
+                origin="notification",
+                source=source,
+                severity=sev,
+                title=title[:140],
+                body=body[:300],
+                fingerprint=fp,
+                path_hint=str(history_path or "notifications-history.json"),
+                ts=str(item.get("ts") or ""),
+            )
+        )
+
+    for alert in read_pending_alerts(alerts_file):
+        counts["alerts"] += 1
+        source = str(alert.get("source") or "aq-alerts").strip()
+        raw_sev = str(alert.get("severity") or "high").strip()
+        title = str(alert.get("title") or "").strip()
+        body = str(alert.get("detail") or alert.get("body") or "").strip()
+        sev = _normalize_severity(raw_sev, origin="alerts")
+        fp = compute_fingerprint("alerts", source, title, body)
+        candidates.append(
+            SignalEvent(
+                origin="alerts",
+                source=source,
+                severity=sev,
+                title=title[:140],
+                body=body[:300],
+                fingerprint=fp,
+                path_hint=f"aq-alerts:{alert.get('id', 'pending')}",
+                ts=str(alert.get("created_at") or ""),
+            )
+        )
+
+    for entry in read_journal_errors(window=window, journal_file=journal_file, skip_journal=skip_journal):
+        counts["journal"] += 1
+        source = str(
+            entry.get("SYSLOG_IDENTIFIER")
+            or entry.get("_SYSTEMD_UNIT")
+            or entry.get("_COMM")
+            or "journal"
+        ).strip()
+        msg_raw = entry.get("MESSAGE", "")
+        if isinstance(msg_raw, list):
+            msg = bytes(int(b) & 0xFF for b in msg_raw if isinstance(b, int)).decode("utf-8", errors="replace")
+        else:
+            msg = str(msg_raw)
+        msg = msg.strip()
+        sev = _priority_to_severity(entry.get("PRIORITY"))
+        title = msg.splitlines()[0][:140] if msg else ""
+        body = msg[:300] if "\n" in msg or len(msg) > 140 else ""
+        unit = str(entry.get("_SYSTEMD_UNIT") or source)
+        fp = compute_fingerprint("journal", source, title, body)
+        candidates.append(
+            SignalEvent(
+                origin="journal",
+                source=source,
+                severity=sev,
+                title=title,
+                body=body,
+                fingerprint=fp,
+                path_hint=f"systemd:{unit}",
+                ts=str(entry.get("__REALTIME_TIMESTAMP") or ""),
+            )
+        )
+
+    return candidates, counts
+
+
+def emit_to_aq_rsi(event: SignalEvent, *, aq_rsi_bin: Path | None = None) -> tuple[bool, str]:
+    script = aq_rsi_bin or (REPO_ROOT / "scripts" / "ai" / "aq-rsi")
+    if not script.is_file():
+        return False, f"aq-rsi script not found: {script}"
+    error_text = f"[{event.origin}:{event.source}] {event.title}"
+    if event.body and event.body != event.title:
+        error_text = f"{error_text} — {event.body}"
+    cmd = [
+        sys.executable,
+        str(script),
+        "report",
+        error_text[:500],
+        "--agent",
+        "aq-notify-rsi-watch",
+        "--subject",
+        f"{event.origin}:{event.source}:{event.fingerprint[:12]}",
+        "--producer",
+        f"notify-rsi-watch:{event.origin}",
+        "--path",
+        event.path_hint[:160],
+        "--authority",
+        "system-monitor",
+        "--severity",
+        event.severity,
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+        if proc.returncode == 0:
+            return True, proc.stdout.strip()
+        return False, (proc.stderr or proc.stdout).strip() or f"exit {proc.returncode}"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+
+
+def run_watch(
+    *,
+    history_path: Path | None,
+    alerts_file: Path | None,
+    journal_file: Path | None,
+    cursor_path: Path,
+    window: str = "15 minutes ago",
+    dry_run: bool = False,
+    skip_journal: bool = False,
+    max_emit: int = 25,
+    aq_rsi_bin: Path | None = None,
+) -> dict[str, Any]:
+    seen = load_cursor(cursor_path)
+    candidates, source_counts = collect_candidates(
+        history_path=history_path,
+        alerts_file=alerts_file,
+        journal_file=journal_file,
+        window=window,
+        skip_journal=skip_journal,
+    )
+
+    filtered_benign = 0
+    filtered_duplicate = 0
+    batch_seen: set[str] = set()
+    actionable: list[SignalEvent] = []
+
+    for event in candidates:
+        if is_benign_noise(event.source, event.title, event.body):
+            filtered_benign += 1
+            continue
+        if event.fingerprint in seen or event.fingerprint in batch_seen:
+            filtered_duplicate += 1
+            continue
+        batch_seen.add(event.fingerprint)
+        actionable.append(event)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    emitted_records: list[dict[str, Any]] = []
+    reported_count = 0
+    cursor_dirty = False
+
+    for event in actionable[:max_emit]:
+        rec: dict[str, Any] = asdict(event)
+        if dry_run:
+            rec["reported"] = False
+            rec["dry_run"] = True
+        else:
+            ok, detail = emit_to_aq_rsi(event, aq_rsi_bin=aq_rsi_bin)
+            rec["reported"] = ok
+            if not ok:
+                rec["report_error"] = detail
+            else:
+                reported_count += 1
+                seen[event.fingerprint] = now_iso
+                cursor_dirty = True
+        emitted_records.append(rec)
+
+    if cursor_dirty and not dry_run:
+        save_cursor(cursor_path, seen)
+
+    return {
+        "dry_run": dry_run,
+        "cursor_path": str(cursor_path),
+        "window": window,
+        "sources": source_counts,
+        "filtered_benign": filtered_benign,
+        "filtered_duplicate": filtered_duplicate,
+        "actionable_count": len(actionable),
+        "reported_count": reported_count,
+        "events": emitted_records,
+    }
+
+
+def parse_args(raw_argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="aq-notify-rsi-watch",
+        description="Continuous system notification-to-RSI feedback monitor.",
+    )
+    parser.add_argument(
+        "--window",
+        default="15 minutes ago",
+        help="journalctl --since window (default: '15 minutes ago').",
+    )
+    parser.add_argument(
+        "--history-file",
+        default=os.environ.get("AQ_NOTIFY_HISTORY_FILE", ""),
+        help="Override path to notifications-history.json.",
+    )
+    parser.add_argument(
+        "--alerts-file",
+        default="",
+        help="Override path to aq-alerts JSON file (optional; defaults to attention_queue).",
+    )
+    parser.add_argument(
+        "--journal-file",
+        default="",
+        help="Read synthetic journalctl JSONL from this file instead of invoking journalctl.",
+    )
+    parser.add_argument(
+        "--cursor",
+        default="",
+        help="Override persistent SHA-256 deduplication cursor path.",
+    )
+    parser.add_argument(
+        "--no-journal",
+        action="store_true",
+        help="Skip journalctl ingestion.",
+    )
+    parser.add_argument(
+        "--max-emit",
+        type=int,
+        default=25,
+        help="Maximum new events to emit per run (default: 25).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Inspect and classify signals without mutating cursor or calling aq-rsi report.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON summary.",
+    )
+    return parser.parse_args(raw_argv)
+
+
+def main(raw_argv: list[str] | None = None) -> int:
+    args = parse_args(raw_argv)
+    history_path = Path(args.history_file).expanduser() if args.history_file else _DEFAULT_NOTIFY_HISTORY
+    alerts_file = Path(args.alerts_file).expanduser() if args.alerts_file else None
+    journal_file = Path(args.journal_file).expanduser() if args.journal_file else None
+    cursor_path = resolve_cursor_path(args.cursor or None)
+    skip_journal = bool(args.no_journal or os.environ.get("AQ_NOTIFY_RSI_SKIP_JOURNAL") == "1")
+
+    result = run_watch(
+        history_path=history_path,
+        alerts_file=alerts_file,
+        journal_file=journal_file,
+        cursor_path=cursor_path,
+        window=args.window,
+        dry_run=args.dry_run,
+        skip_journal=skip_journal,
+        max_emit=max(1, args.max_emit),
+    )
+
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        mode = "DRY-RUN" if result["dry_run"] else "LIVE"
+        print(
+            f"aq-notify-rsi-watch [{mode}]: actionable={result['actionable_count']} "
+            f"reported={result['reported_count']} benign={result['filtered_benign']} "
+            f"dup={result['filtered_duplicate']} cursor={result['cursor_path']}"
+        )
+        for ev in result["events"]:
+            print(f"  [{ev['origin']}/{ev['severity']}] {ev['source']}: {ev['title']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

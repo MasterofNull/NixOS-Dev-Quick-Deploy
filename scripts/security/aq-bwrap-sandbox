@@ -2,9 +2,11 @@
 """
 scripts/security/aq-bwrap-sandbox
 
-Wave 4C: Unprivileged bubblewrap (bwrap) sub-agent sandbox scoped to a single
-declared worktree. Exposes read-only Nix/system trees, binds only --worktree RW,
-and masks /tmp, /home (~/.ssh, ~/.gnupg, ~/.aws), and /run/secrets via tmpfs.
+Wave 4C + Wave C3: Pluggable sub-agent sandbox (`SandboxProvider`: `bwrap` | `microvm`)
+scoped to a single declared worktree. Default `bwrap` exposes read-only Nix/system trees,
+binds only --worktree RW, and masks /tmp, /home (~/.ssh, ~/.gnupg, ~/.aws), and
+/run/secrets via tmpfs. `microvm` fails closed unless a microvm/firecracker runtime is
+installed on the host.
 """
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ import os
 import shlex
 import shutil
 import sys
+from abc import ABC, abstractmethod
 from pathlib import Path
 
 _FORBIDDEN_WORKTREES = frozenset({
@@ -30,14 +33,8 @@ _FORBIDDEN_WORKTREES = frozenset({
 _DEFAULT_SAFE_PATH = "/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin"
 
 
-def build_bwrap_argv(
-    worktree: str,
-    command: list[str],
-    *,
-    no_net: bool = False,
-    bwrap_bin: str = "bwrap",
-    ro_bind_files: list[str] | None = None,
-) -> list[str]:
+def _validate_worktree(worktree: str) -> str:
+    raw_abs = os.path.normpath(os.path.abspath(worktree))
     wt_path = Path(worktree).resolve()
     if not wt_path.exists() or not wt_path.is_dir():
         raise ValueError(f"--worktree does not exist or is not a directory: {wt_path}")
@@ -50,8 +47,122 @@ def build_bwrap_argv(
         str(home_dir / ".gnupg"),
         str(home_dir / ".aws"),
     }
-    if wt_str in _FORBIDDEN_WORKTREES or wt_str in sensitive_home_dirs:
-        raise ValueError(f"Refusing to bind sensitive/root path as worktree: {wt_str}")
+    for candidate in (raw_abs, wt_str):
+        if (
+            candidate in _FORBIDDEN_WORKTREES
+            or candidate in sensitive_home_dirs
+            or candidate.startswith("/run/secrets/")
+            or candidate.startswith("/run/secrets.d")
+        ):
+            raise ValueError(f"Refusing to bind sensitive/root path as worktree: {worktree}")
+    return wt_str
+
+
+class SandboxProviderError(RuntimeError):
+    """Raised when a requested sandbox provider is unavailable on this host (fail-closed)."""
+
+
+class SandboxProvider(ABC):
+    name: str
+
+    @abstractmethod
+    def resolve_binary(self) -> str | None:
+        """Return the resolved host binary path for this provider, or None if unavailable."""
+
+    @abstractmethod
+    def build_argv(
+        self,
+        worktree: str,
+        command: list[str],
+        *,
+        no_net: bool = False,
+        ro_bind_files: list[str] | None = None,
+    ) -> list[str]:
+        """Validate inputs and construct the provider invocation argv."""
+
+
+class BwrapSandboxProvider(SandboxProvider):
+    name = "bwrap"
+
+    def resolve_binary(self) -> str | None:
+        return shutil.which("bwrap")
+
+    def build_argv(
+        self,
+        worktree: str,
+        command: list[str],
+        *,
+        no_net: bool = False,
+        ro_bind_files: list[str] | None = None,
+    ) -> list[str]:
+        bwrap_bin = self.resolve_binary() or "bwrap"
+        return build_bwrap_argv(
+            worktree,
+            command,
+            no_net=no_net,
+            bwrap_bin=bwrap_bin,
+            ro_bind_files=ro_bind_files,
+        )
+
+
+class MicroVMSandboxProvider(SandboxProvider):
+    name = "microvm"
+
+    def resolve_binary(self) -> str | None:
+        return shutil.which("microvm") or shutil.which("firecracker")
+
+    def build_argv(
+        self,
+        worktree: str,
+        command: list[str],
+        *,
+        no_net: bool = False,
+        ro_bind_files: list[str] | None = None,
+    ) -> list[str]:
+        wt_str = _validate_worktree(worktree)
+        for ro_file in ro_bind_files or []:
+            ro_path = Path(ro_file).resolve()
+            if not ro_path.exists():
+                raise ValueError(f"--ro-bind-file does not exist: {ro_path}")
+        runtime_bin = self.resolve_binary()
+        if not runtime_bin:
+            raise SandboxProviderError(
+                "provider 'microvm' unavailable (fail-closed): neither 'microvm' nor "
+                "'firecracker' binary found in PATH; install microvm/firecracker or use --provider bwrap"
+            )
+        argv: list[str] = [runtime_bin, "--worktree", wt_str]
+        if no_net:
+            argv.append("--no-net")
+        for ro_file in ro_bind_files or []:
+            argv.extend(["--ro-bind-file", str(Path(ro_file).resolve())])
+        argv.append("--")
+        argv.extend(command)
+        return argv
+
+
+_PROVIDERS: dict[str, type[SandboxProvider]] = {
+    "bwrap": BwrapSandboxProvider,
+    "microvm": MicroVMSandboxProvider,
+}
+
+
+def get_sandbox_provider(name: str) -> SandboxProvider:
+    cls = _PROVIDERS.get(name)
+    if cls is None:
+        supported = ", ".join(sorted(_PROVIDERS))
+        raise ValueError(f"Unsupported sandbox provider {name!r} (supported: {supported})")
+    return cls()
+
+
+def build_bwrap_argv(
+    worktree: str,
+    command: list[str],
+    *,
+    no_net: bool = False,
+    bwrap_bin: str = "bwrap",
+    ro_bind_files: list[str] | None = None,
+) -> list[str]:
+    wt_str = _validate_worktree(worktree)
 
     argv: list[str] = [
         bwrap_bin,
@@ -107,6 +218,12 @@ def parse_args(raw_argv: list[str]) -> argparse.Namespace:
         description="Run a command inside an unprivileged bwrap sandbox scoped to --worktree.",
     )
     parser.add_argument(
+        "--provider",
+        choices=("bwrap", "microvm"),
+        default="bwrap",
+        help="Sandbox isolation provider (default: bwrap; microvm fails closed if unavailable).",
+    )
+    parser.add_argument(
         "--worktree",
         required=True,
         help="Directory to bind read-write inside the sandbox (all other host paths are RO or hidden).",
@@ -142,28 +259,33 @@ def parse_args(raw_argv: list[str]) -> argparse.Namespace:
 
 def main(raw_argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if raw_argv is None else raw_argv)
-    bwrap_bin = shutil.which("bwrap") or "bwrap"
     try:
-        bwrap_argv = build_bwrap_argv(
+        provider = get_sandbox_provider(args.provider)
+        sandbox_argv = provider.build_argv(
             args.worktree,
             args.command,
             no_net=args.no_net,
-            bwrap_bin=bwrap_bin,
             ro_bind_files=args.ro_bind_file,
         )
     except ValueError as exc:
         print(f"aq-bwrap-sandbox: {exc}", file=sys.stderr)
         return 2
-
-    if args.dry_run:
-        print(shlex.join(bwrap_argv))
-        return 0
-
-    if not shutil.which(bwrap_bin):
-        print("aq-bwrap-sandbox: 'bwrap' binary not found in PATH", file=sys.stderr)
+    except SandboxProviderError as exc:
+        print(f"aq-bwrap-sandbox: {exc}", file=sys.stderr)
         return 127
 
-    os.execvp(bwrap_argv[0], bwrap_argv)
+    if args.dry_run:
+        print(shlex.join(sandbox_argv))
+        return 0
+
+    if not provider.resolve_binary():
+        print(
+            f"aq-bwrap-sandbox: '{provider.name}' binary not found in PATH",
+            file=sys.stderr,
+        )
+        return 127
+
+    os.execvp(sandbox_argv[0], sandbox_argv)
     return 0
 
 
