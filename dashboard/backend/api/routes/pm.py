@@ -2,10 +2,11 @@
 
 Implements:
 - `GET /api/pm/progress`: program-wide PM rollup projected from read-only git
-  evidence by `scripts/ai/aq-pm-tracker --all-json`, backed by a 15-second TTL
-  in-memory cache (`?refresh=1` bypasses cache) and enriched with Beads-style
-  `dev_tracker` metadata (`ready_count`, `ready_ids`, `claims`, `cache_hit`,
-  `latency_ms`).
+  evidence by `scripts/ai/aq-pm-tracker --all-json`, backed by a 300-second
+  mtime/HEAD-fingerprinted in-memory cache (`?refresh=1` bypasses cache;
+  invalidates immediately when any `.agents/plans/*/tracker.json` or `.git/HEAD`
+  changes) and enriched with Beads-style `dev_tracker` metadata (`ready_count`,
+  `ready_ids`, `claims`, `cache_hit`, `latency_ms`).
 - `GET /api/pm/ready`: Beads `bd ready` unblocked task queue + lane claims.
 - `POST /api/pm/accept`: strictly owner-gated acceptance sign-off + cache clear.
 - `POST /api/pm/claim`: lane claim assignment + cache clear.
@@ -62,12 +63,13 @@ _REPO_ROOT = _resolve_repo_root()
 _TRACKER_CLI = _REPO_ROOT / "scripts" / "ai" / "aq-pm-tracker"
 _DEV_TRACKER_LIB_DIR = _REPO_ROOT / "scripts" / "ai" / "lib"
 _SUBPROCESS_TIMEOUT_SECONDS = 30
-_PROGRESS_CACHE_TTL_SECONDS = 15.0
+_PROGRESS_CACHE_TTL_SECONDS = 300.0
 
 _PROGRESS_CACHE: dict[str, Any] = {
     "data": None,
     "ts": 0.0,
     "subprocess_fn": None,
+    "fingerprint": None,
 }
 _DEV_TRACKER_STATE: dict[str, Any] = {"mod": None}
 _OWNER_BRIEF_STATE: dict[str, Any] = {"mod": None}
@@ -103,6 +105,87 @@ def _invalidate_progress_cache() -> None:
     _PROGRESS_CACHE["data"] = None
     _PROGRESS_CACHE["ts"] = 0.0
     _PROGRESS_CACHE["subprocess_fn"] = None
+    _PROGRESS_CACHE["fingerprint"] = None
+
+
+def _read_git_head_sha(repo_root: Path) -> str:
+    """Resolve current git HEAD SHA directly from .git files in <0.5ms (no subprocess)."""
+    dot_git = repo_root / ".git"
+    try:
+        if dot_git.is_dir():
+            git_dir = dot_git
+        elif dot_git.is_file():
+            raw_ptr = dot_git.read_text(encoding="utf-8", errors="replace").strip()
+            if not raw_ptr.startswith("gitdir:"):
+                return ""
+            ptr = Path(raw_ptr.split(":", 1)[1].strip())
+            git_dir = ptr if ptr.is_absolute() else (repo_root / ptr).resolve()
+        else:
+            return ""
+
+        head_file = git_dir / "HEAD"
+        head_text = head_file.read_text(encoding="utf-8", errors="replace").strip()
+        if not head_text:
+            return ""
+        if not head_text.startswith("ref:"):
+            return head_text
+
+        ref_rel = head_text.split(":", 1)[1].strip()
+        candidate_dirs = [git_dir]
+        commondir_file = git_dir / "commondir"
+        if commondir_file.is_file():
+            common_raw = commondir_file.read_text(encoding="utf-8", errors="replace").strip()
+            if common_raw:
+                common_path = Path(common_raw)
+                candidate_dirs.append(
+                    common_path if common_path.is_absolute() else (git_dir / common_path).resolve()
+                )
+
+        for base_dir in candidate_dirs:
+            ref_file = base_dir / ref_rel
+            if ref_file.is_file():
+                sha = ref_file.read_text(encoding="utf-8", errors="replace").strip()
+                if sha:
+                    return sha
+
+        for base_dir in candidate_dirs:
+            packed = base_dir / "packed-refs"
+            if packed.is_file():
+                for line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if not line or line.startswith("#") or line.startswith("^"):
+                        continue
+                    parts = line.split(" ", 1)
+                    if len(parts) == 2 and parts[1].strip() == ref_rel:
+                        return parts[0].strip()
+
+        return head_text
+    except OSError:
+        return ""
+
+
+def _compute_progress_fingerprint(repo_root: Path | None = None) -> tuple[str, int, int]:
+    """Compute a fast (<2ms) cache fingerprint: (git_head_sha, max_tracker_mtime_ns, tracker_count)."""
+    root = repo_root if repo_root is not None else _REPO_ROOT
+    git_head_sha = _read_git_head_sha(root)
+    plans_dir = root / ".agents" / "plans"
+    max_mtime_ns = 0
+    tracker_count = 0
+    try:
+        with os.scandir(plans_dir) as entries:
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=True):
+                    continue
+                tracker_path = os.path.join(entry.path, "tracker.json")
+                try:
+                    st = os.stat(tracker_path)
+                except OSError:
+                    continue
+                tracker_count += 1
+                if st.st_mtime_ns > max_mtime_ns:
+                    max_mtime_ns = st.st_mtime_ns
+    except OSError:
+        pass
+    return (git_head_sha, max_mtime_ns, tracker_count)
 
 
 def _load_dev_tracker() -> Any:
@@ -171,16 +254,20 @@ async def get_pm_progress(refresh: int = 0) -> dict[str, Any]:
 
     Returns the `aq-pm-tracker --all-json` aggregate enriched with `dev_tracker`
     (`ready_count`, `ready_ids`, `claims`, `cache_hit`, `latency_ms`), backed by
-    a 15s TTL in-memory cache (bypass with `?refresh=1`).
+    a 300s mtime/HEAD-fingerprinted in-memory cache (bypass with `?refresh=1`;
+    invalidates immediately when any `.agents/plans/*/tracker.json` or `.git/HEAD`
+    changes).
     """
     t0 = time.monotonic()
     now = t0
     current_exec = asyncio.create_subprocess_exec
+    fingerprint = _compute_progress_fingerprint(_REPO_ROOT)
     cached_data = _PROGRESS_CACHE["data"]
     cache_fresh = (
         not refresh
         and isinstance(cached_data, dict)
         and _PROGRESS_CACHE["subprocess_fn"] is current_exec
+        and _PROGRESS_CACHE["fingerprint"] == fingerprint
         and (now - float(_PROGRESS_CACHE["ts"])) < _PROGRESS_CACHE_TTL_SECONDS
     )
 
@@ -230,6 +317,7 @@ async def get_pm_progress(refresh: int = 0) -> dict[str, Any]:
     _PROGRESS_CACHE["data"] = data
     _PROGRESS_CACHE["ts"] = time.monotonic()
     _PROGRESS_CACHE["subprocess_fn"] = current_exec
+    _PROGRESS_CACHE["fingerprint"] = fingerprint
 
     result = dict(data)
     elapsed_ms = (time.monotonic() - t0) * 1000.0
