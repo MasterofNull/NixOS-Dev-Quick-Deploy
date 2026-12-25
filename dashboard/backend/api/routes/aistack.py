@@ -9826,12 +9826,35 @@ async def get_training_health() -> Dict[str, Any]:
     # RAGAS fields from hybrid coordinator
     ragas_sample_count = 0
     ragas_status = "INSUFFICIENT"
+    faithfulness_avg = None
+    faithfulness_sample_count = 0
+    context_precision_avg = None
+    answer_relevance_avg = None
     try:
         coord_url = "http://127.0.0.1:8003/eval/trend"
         res = await fetch_with_fallback(coord_url, fallback={})
-        if res:
-            ragas_sample_count = res.get("ragas_sample_count", 0)
-            ragas_status = res.get("ragas_status", "INSUFFICIENT")
+        if isinstance(res, dict) and res:
+            raw_ragas = res.get("ragas_metrics")
+            ragas_metrics: dict[str, Any] = raw_ragas if isinstance(raw_ragas, dict) else {}
+            ragas_sample_count = int(
+                ragas_metrics.get("sample_count")
+                or res.get("ragas_sample_count")
+                or 0
+            )
+            if res.get("ragas_status"):
+                ragas_status = str(res["ragas_status"])
+            elif ragas_sample_count >= 50:
+                ragas_status = "HEALTHY"
+            elif ragas_sample_count >= 10:
+                ragas_status = "LOW"
+            else:
+                ragas_status = "INSUFFICIENT"
+            faithfulness_avg = ragas_metrics.get("faithfulness_avg")
+            faithfulness_sample_count = int(
+                ragas_metrics.get("faithfulness_sample_count") or 0
+            )
+            context_precision_avg = ragas_metrics.get("context_precision_avg")
+            answer_relevance_avg = ragas_metrics.get("answer_relevance_avg")
     except Exception as exc:
         logger.debug("ragas trend fetch failed: %s", exc)
 
@@ -9841,8 +9864,12 @@ async def get_training_health() -> Dict[str, Any]:
         "rejection_rate_24h": 0.0,
         "ragas_sample_count": ragas_sample_count,
         "ragas_status": ragas_status,
+        "faithfulness_avg": faithfulness_avg,
+        "faithfulness_sample_count": faithfulness_sample_count,
+        "context_precision_avg": context_precision_avg,
+        "answer_relevance_avg": answer_relevance_avg,
         "last_ingest_ts": last_ingest_ts.isoformat() if last_ingest_ts else None,
-        "tool_result_samples": tool_result_samples
+        "tool_result_samples": tool_result_samples,
     }
 
 

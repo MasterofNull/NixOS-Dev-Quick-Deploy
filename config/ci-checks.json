@@ -1580,7 +1580,8 @@
         "scripts/testing/test-local-slot-busy-fast-fail.py",
         "scripts/testing/test-local-surface-scan.py",
         "scripts/testing/test-local-system-prompt-env-sanitization.py",
-        "scripts/testing/test-local-training-loop-timeout-task-id.py"
+        "scripts/testing/test-local-training-loop-timeout-task-id.py",
+        "scripts/testing/test-training-pipeline-health.py"
       ],
       "needs": [
         "python3",
@@ -1610,7 +1611,8 @@
         "scripts/testing/test-local-slot-busy-fast-fail.py",
         "scripts/testing/test-local-surface-scan.py",
         "scripts/testing/test-local-system-prompt-env-sanitization.py",
-        "scripts/testing/test-local-training-loop-timeout-task-id.py"
+        "scripts/testing/test-local-training-loop-timeout-task-id.py",
+        "scripts/testing/test-training-pipeline-health.py"
       ]
     },
     {

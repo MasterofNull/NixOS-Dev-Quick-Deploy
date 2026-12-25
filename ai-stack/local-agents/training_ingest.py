@@ -63,6 +63,7 @@ except ImportError:
 # UNCONDITIONALLY (both try/except branches above set TELEMETRY_DIR + _REPO_ROOT).
 TRAINING_SAMPLES       = TELEMETRY_DIR / "training-samples.jsonl"
 TRAINING_SAMPLES_SPOOL = _REPO_ROOT / ".agents" / "telemetry" / "training-samples.jsonl"
+TRAJECTORY_DIR         = Path(os.getenv("AI_TRAJECTORY_DIR", "/var/lib/ai-stack/trajectories"))
 
 # HITL poison guard: a teacher-corrected repair pair must be APPROVED (aq-review-repairs) before it can
 # enter the training dataset — a bad correction would otherwise train the model on wrong behaviour.
@@ -233,10 +234,12 @@ class TrainingIngestor:
         dataset_path: Path = FINE_TUNING_DATASET,
         min_quality: float = DEFAULT_MIN_QUALITY,
         dry_run: bool = False,
+        trajectory_dir: Path | None = None,
     ):
         self.dataset_path = dataset_path
         self.min_quality = min_quality
         self.dry_run = dry_run
+        self.trajectory_dir = trajectory_dir
 
     # ── public ───────────────────────────────────────────────────────────────
 
@@ -252,6 +255,7 @@ class TrainingIngestor:
             "hours_window": hours,
             "dry_run": self.dry_run,
             "positive_samples_added": 0,
+            "trajectory_samples_added": 0,
             "gap_patterns": [],
             "failure_summary": {},
             "proposals_auto_approved": [],
@@ -265,7 +269,13 @@ class TrainingIngestor:
         report["failure_repair_samples_added"] = repair_added
         report["failure_repair_pending"] = repair_pending
         report["failure_repair_pending_review"] = repair_pending_review
-        report["samples_added"] = report["positive_samples_added"] + repair_added
+        # Optional fail-safe pass: fold verified agent trajectories into the dataset.
+        try:
+            traj_added = self._ingest_trajectories()
+        except Exception:
+            traj_added = 0
+        report["trajectory_samples_added"] = traj_added
+        report["samples_added"] = report["positive_samples_added"] + repair_added + traj_added
         gaps, failures = self._analyze_delegation_feedback(since)
         report["gap_patterns"] = gaps
         report["failure_summary"] = failures
@@ -452,6 +462,136 @@ class TrainingIngestor:
         elif samples_to_write:
             added = len(samples_to_write)
         return added, pending, pending_review
+
+    def _ingest_trajectories(self, trajectory_dir: Path | None = None) -> int:
+        """Optional fail-safe pass: ingest verified trajectory JSONL files.
+
+        Reads ``*.jsonl`` from ``AI_TRAJECTORY_DIR`` (default
+        ``/var/lib/ai-stack/trajectories``) if present, deduplicates by trace/id
+        and content hash against existing dataset hashes, and appends valid
+        prompt/completion pairs with ``"source": "agent_trajectory"``.
+        """
+        import hashlib
+
+        t_dir = (
+            trajectory_dir
+            if trajectory_dir is not None
+            else (
+                self.trajectory_dir
+                if self.trajectory_dir is not None
+                else Path(os.getenv("AI_TRAJECTORY_DIR", str(TRAJECTORY_DIR)))
+            )
+        )
+        if not t_dir.is_dir():
+            return 0
+
+        self.dataset_path.parent.mkdir(parents=True, exist_ok=True)
+        existing_hashes: set[str] = set()
+        if self.dataset_path.exists():
+            try:
+                with open(self.dataset_path, encoding="utf-8", errors="replace") as fh:
+                    for raw in fh:
+                        try:
+                            rec = json.loads(raw)
+                        except json.JSONDecodeError:
+                            continue
+                        sh = rec.get("source_hash")
+                        if sh:
+                            existing_hashes.add(sh)
+            except OSError:
+                pass
+
+        samples_to_write: list[dict[str, Any]] = []
+        for path in sorted(t_dir.glob("*.jsonl")):
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for raw in lines:
+                raw_line = raw.strip()
+                if not raw_line:
+                    continue
+                try:
+                    entry = json.loads(raw_line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("poisoned") is True or entry.get("verified") is False:
+                    continue
+
+                prompt = ""
+                completion = ""
+                messages = entry.get("messages")
+                if isinstance(messages, list) and messages:
+                    user_parts = [
+                        str(m.get("content", "")).strip()
+                        for m in messages
+                        if isinstance(m, dict) and m.get("role") == "user" and str(m.get("content", "")).strip()
+                    ]
+                    asst_parts = [
+                        str(m.get("content", "")).strip()
+                        for m in messages
+                        if isinstance(m, dict) and m.get("role") == "assistant" and str(m.get("content", "")).strip()
+                    ]
+                    prompt = "\n\n".join(user_parts)
+                    completion = "\n\n".join(asst_parts)
+                else:
+                    prompt = str(
+                        entry.get("prompt") or entry.get("query") or entry.get("input") or ""
+                    ).strip()
+                    completion = str(
+                        entry.get("completion") or entry.get("response") or entry.get("output") or ""
+                    ).strip()
+
+                if not prompt or not completion:
+                    continue
+
+                prompt = _scrub_text(prompt)
+                completion = _scrub_text(completion)
+
+                raw_meta = entry.get("metadata")
+                meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
+                trace_id = (
+                    entry.get("trace_id")
+                    or entry.get("id")
+                    or meta.get("receipt_sha")
+                    or meta.get("commit")
+                )
+                content_hash = hashlib.sha256(f"{prompt}||{completion}".encode()).hexdigest()[:16]
+                if trace_id:
+                    source_hash = hashlib.sha256(f"trajectory:{trace_id}".encode()).hexdigest()[:16]
+                else:
+                    source_hash = content_hash
+
+                if source_hash in existing_hashes or content_hash in existing_hashes:
+                    continue
+                existing_hashes.add(source_hash)
+                existing_hashes.add(content_hash)
+
+                sample: dict[str, Any] = {
+                    "messages": [
+                        {"role": "user", "content": prompt},
+                        {"role": "assistant", "content": completion},
+                    ],
+                    "source": "agent_trajectory",
+                    "source_hash": source_hash,
+                    "quality_score": 1.0,
+                    "timestamp": (
+                        entry.get("timestamp")
+                        or meta.get("collected_at")
+                        or _now_utc().isoformat()
+                    ),
+                }
+                if trace_id:
+                    sample["trace_id"] = str(trace_id)
+                samples_to_write.append(sample)
+
+        if samples_to_write and not self.dry_run:
+            with open(self.dataset_path, "a", encoding="utf-8") as fh:
+                for s in samples_to_write:
+                    fh.write(json.dumps(s) + "\n")
+        return len(samples_to_write)
 
     def _analyze_delegation_feedback(
         self, since: datetime
@@ -791,6 +931,8 @@ def _cli() -> None:
     dry_tag = " [DRY RUN]" if args.dry_run else ""
     print(f"Training ingest report{dry_tag} — last {args.hours}h")
     print(f"  Positive samples added : {report['positive_samples_added']}")
+    if report.get("trajectory_samples_added"):
+        print(f"  Trajectory samples     : {report['trajectory_samples_added']}")
     print(f"  Dataset total          : {report['dataset_total']}")
     if report["failure_summary"]:
         print(f"  Failure classes        : {report['failure_summary']}")
