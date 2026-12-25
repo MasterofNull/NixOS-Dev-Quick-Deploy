@@ -4,6 +4,9 @@
 - **Branch:** `feat/milestone-b-causal-context-packet` (worktree `/tmp/wt-milestone-b-causal-context`, branched from `origin/main` `31607fc0c`)
 - **Author-lane:** `gemini`
 
+## Objective
+Assemble a deterministic, strictly token-bounded (`<= 2000` tokens / `<= 8000` chars) Unified Causal Context Packet (`aq-context-packet` v2) combining Beads task context, bi-temporal MemoryBroker facts, live Tempo traces, and git/CI code ownership across CLI, dispatch, workspace, and dashboard callers.
+
 ## Prior Art
 Ran `python3 scripts/ai/aq-research --mode prior-art --live "causal context packet graph memory coding agents Graphiti Zep lean-ctx"`:
 - Found 10 local papers (incl. `2610.32752v1` ActionRAG, `2610.41291v1` In-Model Context Compression), 8 research notes, 8 registry sources (`zep-graphiti`, `openhands`, `inspect-ai`), 6 MemoryBroker facts (including the Zep/Graphiti + Mem0 chronological `GET /api/memory/facts` contract), and 5 live HuggingFace daily papers.

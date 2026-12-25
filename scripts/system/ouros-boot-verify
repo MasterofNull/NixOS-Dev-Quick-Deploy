@@ -32,7 +32,7 @@ from typing import Any
 
 DEFAULT_STATE_DIR = Path("/var/lib/ouros-boot-verify")
 DEFAULT_DASHBOARD_URL = "http://127.0.0.1:8889"
-DEFAULT_COORDINATOR_URL = "http://127.0.0.1:8003"
+DEFAULT_COORDINATOR_URL = "http://127.0.0.1:8003"  # contract: D01
 DEFAULT_LLAMA_URL = "http://127.0.0.1:8080"
 DEFAULT_TIMEOUT_S = 5.0
 
@@ -181,6 +181,7 @@ def _emit_failure_alerts(
     *,
     failed_record: dict[str, Any],
     attention_dir: Path | None = None,
+    state_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Emit a `high` alert to `aq-alerts` (attention_queue) and NATS `ouros.events.alert.high`."""
     _ensure_lib_on_path()
@@ -193,17 +194,25 @@ def _emit_failure_alerts(
         f"Previous={failed_record.get('previous_system') or 'unknown'}."
     )
 
+    resolved_attention_dir = attention_dir
+    if resolved_attention_dir is None and not os.environ.get("ATTENTION_QUEUE_DIR", "").strip():
+        repo_root = os.environ.get("REPO_ROOT", "").strip()
+        if repo_root and not repo_root.startswith("/nix/store") and Path(repo_root).is_dir():
+            resolved_attention_dir = Path(repo_root) / ".agents" / "attention"
+        elif state_dir is not None:
+            resolved_attention_dir = state_dir / "attention"
+
     alert_id: str | None = None
     aq_ok = False
     aq_err: str | None = None
     try:
-        if attention_dir is not None:
-            os.environ["ATTENTION_QUEUE_DIR"] = str(attention_dir)
+        if resolved_attention_dir is not None:
+            os.environ["ATTENTION_QUEUE_DIR"] = str(resolved_attention_dir)
         import importlib
 
         import attention_queue  # type: ignore[import-not-found]
 
-        if attention_dir is not None:
+        if resolved_attention_dir is not None:
             attention_queue = importlib.reload(attention_queue)
         alert_id = attention_queue.push(
             source="ouros-boot-verify",
@@ -271,6 +280,16 @@ def _read_status(state_dir: Path) -> dict[str, Any]:
     return {"state": "idle", "marker": None, "record": None}
 
 
+def _normalize_system_path(raw: str) -> str:
+    cleaned = raw.strip().rstrip("/")
+    if not cleaned:
+        return ""
+    if Path(cleaned).exists():
+        with contextlib.suppress(OSError):
+            return os.path.realpath(cleaned).rstrip("/")
+    return cleaned
+
+
 def verify_boot(
     *,
     state_dir: Path,
@@ -280,6 +299,7 @@ def verify_boot(
     timeout: float = DEFAULT_TIMEOUT_S,
     ouros_vet_bin: str | None = None,
     attention_dir: Path | None = None,
+    booted_system_override: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     pending_path = state_dir / "pending.json"
     if not pending_path.is_file():
@@ -292,19 +312,41 @@ def verify_boot(
     except (OSError, ValueError) as exc:
         pending = {"parse_error": str(exc)}
 
-    booted_system = ""
-    with contextlib.suppress(OSError):
-        booted_system = os.path.realpath("/run/booted-system") if Path("/run/booted-system").exists() else ""
+    if booted_system_override is not None:
+        booted_system = _normalize_system_path(booted_system_override)
+    else:
+        booted_system = ""
+        with contextlib.suppress(OSError):
+            booted_system = os.path.realpath("/run/booted-system").rstrip("/") if Path("/run/booted-system").exists() else ""
 
     if "parse_error" in pending:
         checks = [{"name": "pending-marker", "ok": False, "status_code": 0, "ms": 0, "detail": pending["parse_error"]}]
     else:
-        checks = run_core_probes(
-            dashboard_url=dashboard_url,
-            coordinator_url=coordinator_url,
-            llama_url=llama_url,
-            timeout=timeout,
-            ouros_vet_bin=ouros_vet_bin,
+        checks = []
+        target_system = _normalize_system_path(str(pending.get("target_system") or ""))
+        if target_system:
+            gen_ok = bool(booted_system) and booted_system == target_system
+            checks.append(
+                {
+                    "name": "booted-generation",
+                    "ok": gen_ok,
+                    "status_code": 200 if gen_ok else 0,
+                    "ms": 0,
+                    "detail": (
+                        f"booted generation matches target ({booted_system})"
+                        if gen_ok
+                        else f"booted generation mismatch: booted={booted_system or 'unknown'} expected={target_system}"
+                    ),
+                }
+            )
+        checks.extend(
+            run_core_probes(
+                dashboard_url=dashboard_url,
+                coordinator_url=coordinator_url,
+                llama_url=llama_url,
+                timeout=timeout,
+                ouros_vet_bin=ouros_vet_bin,
+            )
         )
 
     failed_checks = [str(c["name"]) for c in checks if not c.get("ok")]
@@ -341,7 +383,11 @@ def verify_boot(
         "failed_checks": failed_checks,
         "checks": checks,
     }
-    alert_info = _emit_failure_alerts(failed_record=failed_record, attention_dir=attention_dir)
+    alert_info = _emit_failure_alerts(
+        failed_record=failed_record,
+        attention_dir=attention_dir,
+        state_dir=state_dir,
+    )
     failed_record["alerts"] = alert_info
     _atomic_write_json(state_dir / "failed.json", failed_record)
     with contextlib.suppress(OSError):
@@ -392,6 +438,11 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional override for attention queue directory (testing).",
     )
+    parser.add_argument(
+        "--booted-system",
+        default=None,
+        help="Optional override for /run/booted-system realpath (testing).",
+    )
     parser.add_argument("--status", action="store_true", help="Show current boot verification state without mutating.")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
     args = parser.parse_args(argv)
@@ -412,6 +463,7 @@ def main(argv: list[str] | None = None) -> int:
         timeout=args.timeout,
         ouros_vet_bin=args.ouros_vet_bin,
         attention_dir=args.attention_dir,
+        booted_system_override=args.booted_system,
     )
     if args.as_json:
         print(json.dumps(report, indent=2))

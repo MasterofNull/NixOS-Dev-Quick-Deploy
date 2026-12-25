@@ -598,5 +598,6 @@ def collect_verified_trajectories(
         "rejected": rejected,
         "rejection_reasons": rejection_counts,
         "secrets_scrubbed": secrets_scrubbed,
+        "redactions_applied": secrets_scrubbed,
         "file_mode": "0600" if not dry_run else None,
     }

@@ -5,6 +5,7 @@
   ...
 }: let
   cfg = config.mySystem.branding;
+  attentionDir = "${config.mySystem.mcpServers.repoPath}/.agents/attention";
   emblem256 = ../../../assets/branding/ouros/ouros-emblem-256.png;
   emblem128 = ../../../assets/branding/ouros/ouros-emblem-128.png;
   bannerTxt = ../../../assets/branding/ouros/ouros-banner.txt;
@@ -190,6 +191,9 @@ in {
       ];
       wantedBy = ["multi-user.target"];
       path = [pkgs.python3 ourosAssetsPkg];
+      environment = {
+        ATTENTION_QUEUE_DIR = attentionDir;
+      };
       serviceConfig = {
         Type = "oneshot";
         Restart = "no";
@@ -198,7 +202,10 @@ in {
         NoNewPrivileges = true;
         PrivateTmp = true;
         ProtectSystem = "strict";
-        ReadWritePaths = ["/var/lib/ouros-boot-verify"];
+        ReadWritePaths = [
+          "/var/lib/ouros-boot-verify"
+          attentionDir
+        ];
       };
     };
 

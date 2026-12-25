@@ -828,6 +828,48 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def canonical_owner_acceptance_payload(plan_id: str, item_id: str, tracker_sha256: str) -> bytes:
+    """Return canonical JSON bytes binding an owner signature to (plan_id, item_id, tracker_sha256)."""
+    body = {
+        "schema_version": 1,
+        "plan_id": plan_id,
+        "item_id": item_id,
+        "tracker_sha256": tracker_sha256,
+    }
+    return (json.dumps(body, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def _verify_acceptance_payload_binding(
+    payload_path: Path,
+    *,
+    plan_id: str,
+    item_id: str,
+    tracker_sha256: str,
+) -> None:
+    """Fail-closed check ensuring a signed payload is bound to the exact plan, item, and tracker hash."""
+    try:
+        raw = payload_path.read_text(encoding="utf-8")
+        parsed = json.loads(raw)
+    except (OSError, ValueError) as exc:
+        raise PermissionError(
+            f"signed owner acceptance payload must be canonical JSON binding plan_id/item_id/tracker_sha256: {exc}"
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise PermissionError("signed owner acceptance payload must be a JSON object")
+    if str(parsed.get("plan_id") or "") != plan_id:
+        raise PermissionError(
+            f"owner signature replay rejected: payload plan_id={parsed.get('plan_id')!r} != {plan_id!r}"
+        )
+    if str(parsed.get("item_id") or "") != item_id:
+        raise PermissionError(
+            f"owner signature replay rejected: payload item_id={parsed.get('item_id')!r} != {item_id!r}"
+        )
+    if str(parsed.get("tracker_sha256") or "") != tracker_sha256:
+        raise PermissionError(
+            f"owner signature replay rejected: payload tracker_sha256 mismatch for {plan_id}:{item_id}"
+        )
+
+
 def verify_owner_signature(
     payload_file: Path | str,
     sig_file: Path | str,
@@ -997,7 +1039,17 @@ def record_owner_acceptance(
     tracker_sha256 = hashlib.sha256(tracker_path.read_bytes()).hexdigest()
     sig_meta: dict[str, Any] | None = None
     if sig_file is not None:
-        sig_payload = Path(payload_file) if payload_file is not None else tracker_path
+        if payload_file is None:
+            raise PermissionError(
+                "payload_file is required when sig_file is provided so signatures are bound to (plan_id, item_id, tracker_sha256)"
+            )
+        sig_payload = Path(payload_file).expanduser().resolve()
+        _verify_acceptance_payload_binding(
+            sig_payload,
+            plan_id=plan_id,
+            item_id=item_id,
+            tracker_sha256=tracker_sha256,
+        )
         sig_meta = verify_owner_signature(
             sig_payload,
             sig_file,

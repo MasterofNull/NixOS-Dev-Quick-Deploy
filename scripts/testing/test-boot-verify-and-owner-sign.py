@@ -174,6 +174,8 @@ class BootVerifyTests(unittest.TestCase):
                     srv.url,
                     "--llama-url",
                     srv.url,
+                    "--booted-system",
+                    pending["target_system"],
                     "--json",
                 ],
                 capture_output=True,
@@ -184,13 +186,73 @@ class BootVerifyTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             out = json.loads(proc.stdout)
             self.assertEqual(out["status"], "healthy")
-            self.assertEqual(len(out["checks"]), 3)
+            self.assertEqual(len(out["checks"]), 4)
             self.assertTrue(all(c["ok"] for c in out["checks"]))
             self.assertFalse((state_dir / "pending.json").exists())
             self.assertTrue((state_dir / "verified.json").is_file())
             verified = json.loads((state_dir / "verified.json").read_text(encoding="utf-8"))
             self.assertEqual(verified["status"], "healthy")
             self.assertEqual(verified["previous_system"], pending["previous_system"])
+
+    def test_wrong_booted_generation_fails_and_alerts(self) -> None:
+        with (
+            tempfile.TemporaryDirectory(prefix="ouros-bv-mismatch-") as tmp,
+            _MockHealthServer(
+                {
+                    "/api/health": (200, {"status": "ok"}),
+                    "/health": (200, {"status": "ok"}),
+                }
+            ) as srv,
+            _MockNatsServer() as nats_srv,
+        ):
+            state_dir = Path(tmp) / "state"
+            attention_dir = Path(tmp) / "attention"
+            state_dir.mkdir(parents=True)
+            pending = {
+                "schema_version": 1,
+                "status": "pending",
+                "previous_system": "/nix/store/prev-nixos-system",
+                "target_system": "/nix/store/expected-new-nixos-system",
+                "created_at": "2026-12-24T22:00:00Z",
+            }
+            (state_dir / "pending.json").write_text(json.dumps(pending), encoding="utf-8")
+
+            env = os.environ.copy()
+            env["OUROS_NATS_HOST"] = "127.0.0.1"
+            env["OUROS_NATS_PORT"] = str(nats_srv.port)
+            env["ATTENTION_QUEUE_DIR"] = str(attention_dir)
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(OUROS_BOOT_VERIFY),
+                    "--state-dir",
+                    str(state_dir),
+                    "--dashboard-url",
+                    srv.url,
+                    "--coordinator-url",
+                    srv.url,
+                    "--llama-url",
+                    srv.url,
+                    "--booted-system",
+                    "/nix/store/prev-nixos-system",
+                    "--attention-dir",
+                    str(attention_dir),
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            out = json.loads(proc.stdout)
+            self.assertEqual(out["status"], "failed")
+            self.assertIn("booted-generation", out["failed_checks"])
+            self.assertFalse((state_dir / "verified.json").exists())
+            self.assertTrue((state_dir / "failed.json").is_file())
+            self.assertTrue(out["alerts"]["attention_queue_ok"])
 
     def test_fail_transitions_pending_to_failed_and_emits_alerts(self) -> None:
         with (
@@ -433,6 +495,7 @@ class OwnerSignTests(unittest.TestCase):
             self.assertEqual(st_out["ed25519_signer_count"], 1)
 
             # 6. dev_tracker.record_owner_acceptance attaches verified sig metadata
+            #    and rejects replay across items or arbitrary payloads.
             fake_repo = root / "repo"
             plan_dir = fake_repo / ".agents" / "plans" / "demo-plan"
             plan_dir.mkdir(parents=True)
@@ -443,23 +506,33 @@ class OwnerSignTests(unittest.TestCase):
                         "plan": "demo-plan",
                         "title": "Demo Plan",
                         "owner": "hyperd",
-                        "items": [{"id": "T1", "name": "Task 1", "goal": "Verify signature"}],
+                        "items": [
+                            {"id": "T1", "name": "Task 1", "goal": "Verify signature"},
+                            {"id": "T2", "name": "Task 2", "goal": "Reject replay"},
+                        ],
                     }
                 ),
                 encoding="utf-8",
             )
-            sig_tracker = root / "tracker.json.sig"
+            import hashlib
+
+            tracker_sha = hashlib.sha256(tracker_file.read_bytes()).hexdigest()
+            canonical_payload = root / "accept-t1.json"
+            canonical_payload.write_bytes(
+                dev_tracker.canonical_owner_acceptance_payload("demo-plan", "T1", tracker_sha)
+            )
+            sig_t1 = root / "accept-t1.json.sig"
             res_sign = subprocess.run(
                 [
                     sys.executable,
                     str(AQ_OWNER_SIGN),
                     "sign",
                     "--payload-file",
-                    str(tracker_file),
+                    str(canonical_payload),
                     "--key",
                     str(owner_priv),
                     "--sig-file",
-                    str(sig_tracker),
+                    str(sig_t1),
                 ],
                 capture_output=True,
                 text=True,
@@ -473,7 +546,8 @@ class OwnerSignTests(unittest.TestCase):
                 "T1",
                 owner="hyperd",
                 note="Signed acceptance",
-                sig_file=sig_tracker,
+                sig_file=sig_t1,
+                payload_file=canonical_payload,
                 allowed_signers=allowed,
                 repo_root=fake_repo,
                 cache_db_path=root / "cache.sqlite",
@@ -482,13 +556,39 @@ class OwnerSignTests(unittest.TestCase):
             self.assertEqual(acc_res["acceptance"]["signer_principal"], "hyperd")
             self.assertTrue(acc_res["acceptance"]["sig_sha256"])
 
+            # Replaying T1's valid signature against T2 must fail closed with PermissionError
+            with self.assertRaises(PermissionError):
+                dev_tracker.record_owner_acceptance(
+                    "demo-plan",
+                    "T2",
+                    owner="hyperd",
+                    sig_file=sig_t1,
+                    payload_file=canonical_payload,
+                    allowed_signers=allowed,
+                    repo_root=fake_repo,
+                    cache_db_path=root / "cache.sqlite",
+                )
+
+            # Arbitrary signed text ("unrelated text") must fail closed with PermissionError
+            with self.assertRaises(PermissionError):
+                dev_tracker.record_owner_acceptance(
+                    "demo-plan",
+                    "T1",
+                    owner="hyperd",
+                    sig_file=sig_file,
+                    payload_file=payload,
+                    allowed_signers=allowed,
+                    repo_root=fake_repo,
+                    cache_db_path=root / "cache.sqlite",
+                )
+
             # Tampered signature on dev_tracker fails closed with PermissionError
             with self.assertRaises(PermissionError):
                 dev_tracker.record_owner_acceptance(
                     "demo-plan",
                     "T1",
                     owner="hyperd",
-                    sig_file=sig_tracker,
+                    sig_file=sig_t1,
                     payload_file=tampered,
                     allowed_signers=allowed,
                     repo_root=fake_repo,

@@ -82,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(
             f"trajectory-collect: scanned={result['scanned']} exported={result['exported']} "
-            f"rejected={result['rejected']} scrubbed={result['secrets_scrubbed']} "
+            f"rejected={result['rejected']} redactions={result['redactions_applied']} "
             f"output={result['output_path']}"
         )
     return 0

@@ -135,11 +135,11 @@ def _parse_port(env_key: str, default: int) -> int:
 
 
 def default_memory_base_url() -> str:
-    explicit = os.environ.get("MEMORY_BROKER_URL") or os.environ.get("HYBRID_COORDINATOR_URL") or ""
+    explicit = os.environ.get("MEMORY_BROKER_URL") or os.environ.get("HYBRID_COORDINATOR_URL") or ""  # contract: D01
     if explicit.strip():
         return explicit.strip().rstrip("/")
     port = _parse_port("HYBRID_PORT", 8003)
-    return f"http://127.0.0.1:{port}"
+    return f"http://127.0.0.1:{port}"  # contract: D01
 
 
 def default_tempo_base_url() -> str:

@@ -4,6 +4,9 @@
 - **Branch:** `feat/milestone-c-boot-verify-and-fido2`
 - **Author lane:** `gemini`
 
+## Objective
+Deliver post-boot generation health verification (`ouros-update --boot-verify` + `ouros-boot-verify` systemd unit with rollback alerting) and fail-closed OpenSSH FIDO2/Ed25519 cryptographic owner sign-off (`aq-owner-sign` + replay-protected `dev_tracker.record_owner_acceptance`).
+
 ## What Changed
 
 1. **Atomic A/B Boot-Verified Update (`scripts/system/ouros-update` `--boot-verify`):**

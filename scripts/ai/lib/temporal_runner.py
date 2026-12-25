@@ -407,7 +407,7 @@ class TemporalAgentRunner:
         return {
             "workflow_id": wf_input.workflow_id,
             "run_id": run_id,
-            "status": "RUNNING",
+            "status": "QUEUED_NO_WORKER",
         }
 
     def submit(
@@ -457,7 +457,9 @@ class TemporalAgentRunner:
                 "task_queue": self.task_queue,
                 "workflow_id": res["workflow_id"],
                 "run_id": res.get("run_id", ""),
-                "status": res.get("status", "RUNNING"),
+                "status": "QUEUED_NO_WORKER",
+                "worker_active": False,
+                "note": "Submitted to Temporal task queue; no Temporal worker is registered in this repo to execute DurableAgentWorkflow.",
                 "lane": clean_lane,
                 "task": clean_task,
                 "fallback_reason": None,
@@ -474,7 +476,9 @@ class TemporalAgentRunner:
                 "task_queue": self.task_queue,
                 "workflow_id": res["workflow_id"],
                 "run_id": res.get("run_id", ""),
-                "status": res.get("status", "RUNNING"),
+                "status": "QUEUED_NO_WORKER",
+                "worker_active": False,
+                "note": "Submitted to Temporal task queue; no Temporal worker is registered in this repo to execute DurableAgentWorkflow.",
                 "lane": clean_lane,
                 "task": clean_task,
                 "fallback_reason": None,
