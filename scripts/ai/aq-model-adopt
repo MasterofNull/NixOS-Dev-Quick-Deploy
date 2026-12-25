@@ -360,6 +360,11 @@ def cmd_plan(args: argparse.Namespace) -> int:
             )
             if not ok:
                 apply_error = "Canary receipt failed verification gates: " + "; ".join(canary_reasons)
+            elif str(reg_path).startswith("/nix/store/") or not os.access(reg_path.parent, os.W_OK):
+                apply_error = (
+                    f"Target registry path is read-only ({reg_path}); "
+                    "pass --registry <writable-path> or run from a writable repo checkout to apply."
+                )
             else:
                 updated = {k: v for k, v in reg.items() if k != "_source_path"}
                 updated_slots = dict(updated.get("slots") or {})

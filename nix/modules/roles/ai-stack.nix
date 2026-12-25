@@ -2866,6 +2866,7 @@ in {
     (lib.mkIf roleEnabled {
       systemd.tmpfiles.rules = [
         "d /var/lib/ai-stack/trajectories 0750 ${cfg.primaryUser} users -"
+        "d /var/lib/ai-stack/benchmarks 0750 ${cfg.primaryUser} ai-stack -"
       ];
 
       systemd.services.ai-trajectory-collect = {

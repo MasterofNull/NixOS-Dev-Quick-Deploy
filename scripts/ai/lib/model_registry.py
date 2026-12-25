@@ -143,18 +143,19 @@ def resolve_registry_path(
         base = Path(env_root).resolve()
         candidates.append(base / "config" / "model-registry.json")
 
+    cwd = Path.cwd().resolve()
+    candidates.extend(anc / "config" / "model-registry.json" for anc in (cwd, *cwd.parents))
+
     here = Path(__file__).resolve()
     # Repo checkout: scripts/ai/lib/model_registry.py -> parents[3]/config/model-registry.json
     if len(here.parents) > 3:
         candidates.append(here.parents[3] / "config" / "model-registry.json")
-    # Nix store bundle: $out/bin/lib/model_registry.py -> parents[2]/share/ouros/model-registry.json
-    if len(here.parents) > 2:
-        candidates.append(here.parents[2] / "share" / "ouros" / "model-registry.json")
-
-    cwd = Path.cwd().resolve()
-    candidates.extend(anc / "config" / "model-registry.json" for anc in (cwd, *cwd.parents))
 
     candidates.append(Path.home() / "Documents" / "NixOS-Dev-Quick-Deploy" / "config" / "model-registry.json")
+
+    # Read-only Nix store bundle fallback: $out/bin/lib/model_registry.py -> parents[2]/share/ouros/model-registry.json
+    if len(here.parents) > 2:
+        candidates.append(here.parents[2] / "share" / "ouros" / "model-registry.json")
 
     for cand in candidates:
         if cand.is_file():
