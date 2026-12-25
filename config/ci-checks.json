@@ -1984,6 +1984,7 @@
         "scripts/testing/test-hw-probe.py",
         "scripts/testing/test-hw-profile.py",
         "scripts/testing/test-hybrid-auth-profile-policy.py",
+        "scripts/testing/test-hybrid-rag-rrf.py",
         "scripts/testing/test-hybrid-routing-config.py",
         "scripts/testing/test-hyperd-unattended-sudo-wildcards.py",
         "scripts/testing/test-durable-journal.py",
@@ -2087,6 +2088,7 @@
         "scripts/testing/test-hw-probe.py",
         "scripts/testing/test-hw-profile.py",
         "scripts/testing/test-hybrid-auth-profile-policy.py",
+        "scripts/testing/test-hybrid-rag-rrf.py",
         "scripts/testing/test-hybrid-routing-config.py",
         "scripts/testing/test-hyperd-unattended-sudo-wildcards.py"
       ]

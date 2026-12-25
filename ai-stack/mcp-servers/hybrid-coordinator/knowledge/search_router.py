@@ -23,15 +23,27 @@ Usage:
 """
 
 import asyncio
+import importlib.util
+import inspect
 import logging
 import os
 import re
 import time
-import inspect
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from config import Config, RoutingConfig
 from metrics import AUTONOMY_BUDGET_EXCEEDED, LLM_BACKEND_SELECTIONS, ROUTE_DECISIONS, ROUTE_ERRORS
+
+try:
+    import hybrid_rerank
+except ImportError:
+    _hybrid_rerank_path = Path(__file__).resolve().parents[1] / "hybrid_rerank.py"
+    _hybrid_rerank_spec = importlib.util.spec_from_file_location("hybrid_rerank", _hybrid_rerank_path)
+    if _hybrid_rerank_spec is None or _hybrid_rerank_spec.loader is None:
+        raise
+    hybrid_rerank = importlib.util.module_from_spec(_hybrid_rerank_spec)
+    _hybrid_rerank_spec.loader.exec_module(hybrid_rerank)
 
 logger = logging.getLogger("hybrid-coordinator")
 
@@ -577,7 +589,19 @@ def rerank_combined_results(query: str, items: List[Dict[str, Any]]) -> List[Dic
             payload,
             direct_route_stack_doc_present,
         )
-        rerank_score = base_score + field_bonus + keyword_bonus + source_bonus + path_focus_bonus - generic_penalty - route_stack_commit_penalty
+        rrf_bonus = float(item.get("rrf_score", 0.0)) * 25.0
+        ce_bonus = float(item.get("blended_score", 0.0)) * 0.5 if "cross_encoder_score" in item else 0.0
+        rerank_score = (
+            base_score
+            + field_bonus
+            + keyword_bonus
+            + source_bonus
+            + path_focus_bonus
+            + rrf_bonus
+            + ce_bonus
+            - generic_penalty
+            - route_stack_commit_penalty
+        )
         reranked.append({**item, "rerank_score": round(rerank_score, 4)})
     reranked.sort(key=lambda row: float(row.get("rerank_score", 0.0)), reverse=True)
     return reranked
@@ -796,8 +820,8 @@ class SearchRouter:
         try:
             from knowledge.topic_drift import offer_query_vector
             offer_query_vector(query_embedding)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("topic_drift_offer_skipped error=%s", exc)
         expanded_tokens = normalize_tokens(expanded_query)
 
         semantic_results: List[Dict[str, Any]] = []
@@ -885,6 +909,22 @@ class SearchRouter:
         if self._postgres:
             sql_results = await self.sql_search(query, limit=2)
 
+        dense_ranked = sorted(
+            semantic_results,
+            key=lambda item: float(item.get("score", 0.0)),
+            reverse=True,
+        )
+        fused_results = hybrid_rerank.fuse_and_rerank(
+            query,
+            dense_ranked,
+            lexical_results=keyword_results,
+        )
+        fused_by_key = {
+            f"{item['collection']}:{item['id']}": item
+            for item in fused_results
+            if "collection" in item and "id" in item
+        }
+
         combined: Dict[str, Dict[str, Any]] = {}
         # SQL results take absolute priority (injected first with high scores)
         for item in sql_results + semantic_results + keyword_results:
@@ -894,6 +934,18 @@ class SearchRouter:
             else:
                 combined[key]["sources"].add(item["source"])
                 combined[key]["score"] = max(combined[key]["score"], item["score"])
+            fused_item = fused_by_key.get(key)
+            if fused_item is not None:
+                for field in (
+                    "rrf_score",
+                    "dense_rank",
+                    "lexical_rank",
+                    "bm25_score",
+                    "cross_encoder_score",
+                    "blended_score",
+                ):
+                    if field in fused_item:
+                        combined[key][field] = fused_item[field]
 
         combined_results = []
         for item in combined.values():
