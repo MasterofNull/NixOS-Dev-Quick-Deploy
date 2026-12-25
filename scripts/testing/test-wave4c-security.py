@@ -22,7 +22,7 @@ WIRING_TEST = REPO_ROOT / "scripts" / "testing" / "test-context-sanitizer-wiring
 
 sys.path.insert(0, str(SECURITY_DIR))
 
-from context_sanitizer import (  # noqa: E402
+from context_sanitizer import (
     SecurityError,
     TaintedChunk,
     TrustLevel,
@@ -31,7 +31,7 @@ from context_sanitizer import (  # noqa: E402
     wrap_trusted,
     wrap_untrusted,
 )
-from mcp_schema_pin import (  # noqa: E402
+from mcp_schema_pin import (
     ToolPinStore,
     VerificationResult,
     canonical_tool_hash,
@@ -163,10 +163,11 @@ def test_camel_taint_boundary() -> None:
 def test_bwrap_sandbox() -> None:
     assert BWRAP_SCRIPT.exists(), f"Missing {BWRAP_SCRIPT}"
     assert os.access(BWRAP_SCRIPT, os.X_OK), f"{BWRAP_SCRIPT} must be executable"
+    tmp_dir = tempfile.gettempdir()
 
     # 1. Dry-run argv inspection
     dry = subprocess.run(
-        [str(BWRAP_SCRIPT), "--worktree", "/tmp", "--no-net", "--dry-run", "--", "echo", "SANDBOX_OK"],
+        [str(BWRAP_SCRIPT), "--worktree", tmp_dir, "--no-net", "--dry-run", "--", "echo", "SANDBOX_OK"],
         capture_output=True,
         text=True,
         check=False,
@@ -175,11 +176,11 @@ def test_bwrap_sandbox() -> None:
     assert "--unshare-net" in dry.stdout
     assert "--ro-bind /nix /nix" in dry.stdout
     assert "--tmpfs /home" in dry.stdout
-    assert "--bind /tmp /tmp" in dry.stdout
+    assert f"--bind {tmp_dir} {tmp_dir}" in dry.stdout
 
     # 2. Live execution: echo SANDBOX_OK
     run_ok = subprocess.run(
-        [str(BWRAP_SCRIPT), "--worktree", "/tmp", "--no-net", "--", "echo", "SANDBOX_OK"],
+        [str(BWRAP_SCRIPT), "--worktree", tmp_dir, "--no-net", "--", "echo", "SANDBOX_OK"],
         capture_output=True,
         text=True,
         check=False,
@@ -192,7 +193,7 @@ def test_bwrap_sandbox() -> None:
         [
             str(BWRAP_SCRIPT),
             "--worktree",
-            "/tmp",
+            tmp_dir,
             "--no-net",
             "--",
             "sh",
@@ -212,10 +213,63 @@ def test_bwrap_sandbox() -> None:
     print("PASS: test_bwrap_sandbox")
 
 
+def test_workspace_sandbox_pane() -> None:
+    workspace = REPO_ROOT / "scripts" / "ai" / "aq-workspace"
+    assert workspace.exists(), f"Missing {workspace}"
+    tmp_dir = tempfile.gettempdir()
+
+    # 1. Default sandbox-pane dry-run enforces --no-net (--unshare-net)
+    dry_default = subprocess.run(
+        [str(workspace), "sandbox-pane", "--worktree", tmp_dir, "--dry-run", "--", "echo", "PANE_OK"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dry_default.returncode == 0, f"sandbox-pane default dry-run failed: {dry_default.stderr}"
+    assert "--unshare-net" in dry_default.stdout, f"expected --unshare-net by default: {dry_default.stdout}"
+    assert "--tmpfs /run/secrets" in dry_default.stdout
+
+    # 2. --allow-net opt-in omits --unshare-net
+    dry_net = subprocess.run(
+        [str(workspace), "sandbox-pane", "--worktree", tmp_dir, "--allow-net", "--dry-run", "--", "echo", "PANE_NET"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dry_net.returncode == 0, f"sandbox-pane --allow-net dry-run failed: {dry_net.stderr}"
+    assert "--unshare-net" not in dry_net.stdout, f"unexpected --unshare-net with --allow-net: {dry_net.stdout}"
+
+    # 3. Live execution scrubs HERDR_* control environment variables (H3 confinement)
+    env = dict(os.environ)
+    env["HERDR_SOCKET"] = "/run/user/1000/herdr/herdr.sock"
+    env["HERDR_SESSION"] = "aq-os"
+    live = subprocess.run(
+        [
+            str(workspace),
+            "sandbox-pane",
+            "--worktree",
+            tmp_dir,
+            "--",
+            "sh",
+            "-c",
+            'printf "SOCK=%s;SESS=%s;OK=1\\n" "${HERDR_SOCKET:-}" "${HERDR_SESSION:-}"',
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert live.returncode == 0, f"sandbox-pane live failed: {live.stderr}"
+    assert live.stdout.strip() == "SOCK=;SESS=;OK=1", f"HERDR_* not scrubbed: {live.stdout!r}"
+
+    print("PASS: test_workspace_sandbox_pane")
+
+
 def main() -> int:
     test_mcp_schema_pinning()
     test_camel_taint_boundary()
     test_bwrap_sandbox()
+    test_workspace_sandbox_pane()
     print("ALL WAVE 4C SECURITY TESTS PASSED")
     return 0
 

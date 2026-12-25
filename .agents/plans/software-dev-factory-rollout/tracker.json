@@ -261,6 +261,13 @@
       "detection": {
         "commit_match": [
           "factory-kit-k11"
+        ],
+        "wired_caller": {
+          "file": "scripts/governance/tier0.d/check-kit-parity.sh",
+          "pattern": "dp1-portable-core-kit.json"
+        },
+        "tests": [
+          "scripts/testing/test-factory-kit-k11.py"
         ]
       }
     },

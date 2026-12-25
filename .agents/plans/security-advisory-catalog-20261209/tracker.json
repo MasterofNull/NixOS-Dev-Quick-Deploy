@@ -82,8 +82,8 @@
           "advisory-catalog.*SAC-S3"
         ],
         "wired_caller": {
-          "file": ".github/workflows/flake-cve-autofix.yml",
-          "pattern": "scripts/security/aq-advisory-sync"
+          "file": "dashboard/backend/api/routes/aistack.py",
+          "pattern": "advisory_catalog"
         },
         "tests": [
           "scripts/testing/test-security-advisory-catalog.py"

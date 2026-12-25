@@ -138,6 +138,63 @@ class TestSecurityAdvisoryCatalog(unittest.TestCase):
         wf = (REPO / ".github" / "workflows" / "flake-cve-autofix.yml").read_text(encoding="utf-8")
         self.assertIn("scripts/security/aq-advisory-sync", wf)
 
+    def test_sac_s3_durable_sweeper_advisory_catalog_visibility(self) -> None:
+        # 1. Fail-open summary when no VEX snapshot exists yet
+        empty_summary = self.mod.summarize_advisory_catalog(
+            repo_root=REPO,
+            vex_path=self.tmp / "nonexistent.vex.json",
+        )
+        self.assertTrue(empty_summary["available"])
+        self.assertEqual(empty_summary["status"], "configured")
+        self.assertFalse(empty_summary["vex_loaded"])
+        self.assertGreater(empty_summary["origins_total"], 0)
+        self.assertEqual(empty_summary["total_vulnerabilities"], 0)
+
+        # 2. Summary with a valid local CycloneDX 1.5 VEX snapshot
+        records = self.mod.parse_osv_scanner_json(
+            {
+                "results": [
+                    {
+                        "source": {"path": "flake.lock"},
+                        "packages": [
+                            {
+                                "package": {"name": "openssl", "version": "3.0.12", "ecosystem": "NixOS"},
+                                "vulnerabilities": [
+                                    {"id": "CVE-2026-1111", "summary": "Sample A"},
+                                    {"id": "CVE-2026-2222", "summary": "Sample B"},
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        )
+        triaged = self.mod.apply_triage_and_revocations(
+            records,
+            triage={"CVE-2026-1111": "exploitable"},
+            revoked_ids={"CVE-2026-2222"},
+        )
+        vex = self.mod.build_cyclonedx_vex(triaged)
+        vex_file = self.tmp / "latest.vex.json"
+        vex_file.write_text(json.dumps(vex), encoding="utf-8")
+
+        loaded = self.mod.summarize_advisory_catalog(repo_root=REPO, vex_path=vex_file)
+        self.assertTrue(loaded["available"])
+        self.assertEqual(loaded["status"], "active")
+        self.assertTrue(loaded["vex_loaded"])
+        self.assertTrue(loaded["vex_valid"])
+        self.assertEqual(loaded["total_vulnerabilities"], 2)
+        self.assertEqual(loaded["by_origin"].get("osv"), 2)
+        self.assertEqual(loaded["by_state"].get("exploitable"), 1)
+        self.assertEqual(loaded["by_state"].get("false_positive"), 1)
+        self.assertEqual(loaded["revoked_count"], 1)
+
+        # 3. Verify /durable/sweeper wires advisory_catalog in dashboard/backend/api/routes/aistack.py
+        aistack = (REPO / "dashboard" / "backend" / "api" / "routes" / "aistack.py").read_text(encoding="utf-8")
+        self.assertIn('@router.get("/durable/sweeper")', aistack)
+        self.assertIn("def _advisory_catalog_summary()", aistack)
+        self.assertIn('"advisory_catalog": advisory_catalog', aistack)
+
 
 if __name__ == "__main__":
     unittest.main()
