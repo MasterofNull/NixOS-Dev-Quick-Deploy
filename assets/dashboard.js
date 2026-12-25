@@ -13350,11 +13350,6 @@ async function loadFactoryScorecard() {
 
 // Initial cockpit sync and recurring ticker
 if (typeof window !== "undefined") {
-  window.loadPiAgentTree = loadPiAgentTree;
-  window.clearPiConsole = clearPiConsole;
-  window.sendPiGuidanceAction = sendPiGuidanceAction;
-  window.toggleGlobalPauseUI = toggleGlobalPauseUI;
-  window.quickApproveUI = quickApproveUI;
   setTimeout(updateMissionCockpitTelemetry, 1500);
   setTimeout(loadFactoryScorecard, 2000);
   setInterval(updateMissionCockpitTelemetry, 10000);
