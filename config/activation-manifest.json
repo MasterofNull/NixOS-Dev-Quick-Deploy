@@ -840,6 +840,27 @@
           "ref": "aq-cred-radar"
         }
       ]
+    },
+    {
+      "feature": "Hardware-adaptive 4-tier compute auto-sizer (aq-hw-profile + host-class templates)",
+      "entrypoint": "scripts/deploy/aq-hw-profile",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/deploy/aq-hw-profile:classify_hardware",
+      "state": "on: packaged in ouros-branding.nix (ourosAssetsPkg, mySystem.branding.enable defaults to true) with reusable host-class overlays server-headless-worker.nix and workstation-gpu-tier3.nix imported in flake.nix.",
+      "observed_by": "aq-hw-profile --json; aq-hw-profile --nix; scripts/testing/test-hw-profile.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-hw-profile"
+        },
+        {
+          "path": "scripts/testing/test-hw-profile.py",
+          "kind": "test-only",
+          "ref": "aq-hw-profile"
+        }
+      ]
     }
   ]
 }

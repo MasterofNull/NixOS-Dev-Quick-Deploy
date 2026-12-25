@@ -241,6 +241,8 @@
             ./nix/modules/profiles/ai-dev.nix
             ./nix/modules/profiles/aqos-workstation.nix
             ./nix/modules/host-classes/p14s-amd-ai-workstation.nix
+            ./nix/modules/host-classes/server-headless-worker.nix
+            ./nix/modules/host-classes/workstation-gpu-tier3.nix
             ./nix/modules/profiles/gaming.nix
             ./nix/modules/hardware/default.nix
             ./nix/modules/disk/default.nix

@@ -1980,6 +1980,7 @@
         "scripts/testing/test-http-query-audit-metadata.py",
         "scripts/testing/test-human-intervention.py",
         "scripts/testing/test-hw-probe.py",
+        "scripts/testing/test-hw-profile.py",
         "scripts/testing/test-hybrid-auth-profile-policy.py",
         "scripts/testing/test-hybrid-routing-config.py",
         "scripts/testing/test-hyperd-unattended-sudo-wildcards.py",
@@ -2082,6 +2083,7 @@
         "scripts/testing/test-http-query-audit-metadata.py",
         "scripts/testing/test-human-intervention.py",
         "scripts/testing/test-hw-probe.py",
+        "scripts/testing/test-hw-profile.py",
         "scripts/testing/test-hybrid-auth-profile-policy.py",
         "scripts/testing/test-hybrid-routing-config.py",
         "scripts/testing/test-hyperd-unattended-sudo-wildcards.py"
