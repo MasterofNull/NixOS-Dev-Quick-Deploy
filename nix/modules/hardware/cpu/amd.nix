@@ -27,13 +27,11 @@ in {
     };
   };
 
-  # Enable AMD P-state driver when the kvm-amd module is loaded (virtualisation or bare-metal).
-  # lib.mkAfter ensures it appends after any hardware-configuration.nix params.
-  # guided: kernel scheduler bounds frequency based on workload demand; hardware
-  # selects the actual P-state within that bound. Better inference latency than
-  # active (fully hardware-driven) with comparable energy efficiency.
+  # Single source of truth for the AMD P-state driver mode (upstream
+  # nixos-hardware common/cpu/amd/pstate.nix is disabled in flake.nix so
+  # boot.kernelParams never carries conflicting amd_pstate= entries).
   boot.kernelParams = lib.mkIf isAmd (lib.mkAfter [
-    "amd_pstate=guided"
+    "amd_pstate=${cfg.hardware.amdPstateMode}"
   ]);
 
   # thermald is Intel-only; explicitly disable on AMD to prevent crash loops.

@@ -740,6 +740,205 @@
           "ref": "registry_slots"
         }
       ]
+    },
+    {
+      "feature": "Flake Hygiene & Upstream Package Upgrade Canary CLI (aq-pkg-upgrade)",
+      "entrypoint": "scripts/ai/aq-pkg-upgrade",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-pkg-upgrade:audit_flake_lock",
+      "state": "on: packaged in ouros-branding.nix (ourosAssetsPkg, mySystem.branding.enable defaults to true); audits flake.lock input ages, duplicate nixpkgs nodes, and enforces the 48h supply-chain soak gate for upgrade plans.",
+      "observed_by": "aq-pkg-upgrade audit --json; scripts/testing/test-pkg-upgrade-and-flake-hygiene.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-pkg-upgrade"
+        },
+        {
+          "path": "scripts/testing/test-pkg-upgrade-and-flake-hygiene.py",
+          "kind": "test-only",
+          "ref": "aq-pkg-upgrade"
+        }
+      ]
+    },
+    {
+      "feature": "Qdrant int8 scalar quantization optimizer & scratch hygiene CLI (aq-qdrant-optimize)",
+      "entrypoint": "scripts/data/aq-qdrant-optimize",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/data/aq-qdrant-optimize:audit_collections",
+      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true); audits float32 vs int8 RAM, applies idempotent int8 scalar quantization via Qdrant REST API, and delegates agent-ctx-* scratch pruning to scripts/ai/qdrant-scratch-gc.py.",
+      "observed_by": "aq-qdrant-optimize audit --json; scripts/testing/test-qdrant-optimize.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-qdrant-optimize"
+        },
+        {
+          "path": "scripts/testing/test-qdrant-optimize.py",
+          "kind": "test-only",
+          "ref": "aq-qdrant-optimize"
+        }
+      ]
+    },
+    {
+      "feature": "ThinkPad battery care charge thresholds (75%/80% conservation via udev + ouros-battery-care oneshot)",
+      "entrypoint": "nix/modules/hardware/battery-care.nix",
+      "live_caller": "nix/modules/hardware/default.nix",
+      "enable": "mySystem.hardware.batteryCare.enable",
+      "health_signal": "nix/modules/hardware/battery-care.nix:ouros-battery-care",
+      "state": "on: enabled via lib.mkDefault true in nix/modules/host-classes/p14s-amd-ai-workstation.nix (default false on generic hosts); applies 75%/80% ThinkPad BAT0 charge thresholds via udev rule and ouros-battery-care.service oneshot with graceful no-op when threshold sysfs nodes are absent.",
+      "observed_by": "systemctl status ouros-battery-care; aq-battery-mode status --json; scripts/testing/test-battery-care.py",
+      "consumers": [
+        {
+          "path": "nix/modules/hardware/default.nix",
+          "kind": "unit",
+          "ref": "battery-care.nix"
+        },
+        {
+          "path": "nix/modules/host-classes/p14s-amd-ai-workstation.nix",
+          "kind": "unit",
+          "ref": "batteryCare"
+        }
+      ]
+    },
+    {
+      "feature": "Battery charge threshold status & mode CLI (aq-battery-mode)",
+      "entrypoint": "scripts/system/aq-battery-mode",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/system/aq-battery-mode:read_status",
+      "state": "on: packaged in ourosAssetsPkg inside nix/modules/core/ouros-branding.nix (zero package-count drift); inspects BAT0 charge thresholds and switches between conservation (75%/80%) and travel (95%/100%) modes without invoking sudo.",
+      "observed_by": "aq-battery-mode status --json; scripts/testing/test-battery-care.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-battery-mode"
+        },
+        {
+          "path": "scripts/testing/test-battery-care.py",
+          "kind": "test-only",
+          "ref": "aq-battery-mode"
+        }
+      ]
+    },
+    {
+      "feature": "Proactive credential & quota expiry radar (aq-cred-radar)",
+      "entrypoint": "scripts/security/aq-cred-radar",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/security/aq-cred-radar:run_radar",
+      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true); checks Claude OAuth expiresAt, Codex quota cooldown markers, gh auth status exit code, and /run/secrets/* metadata without reading or printing secrets.",
+      "observed_by": "aq-cred-radar --json; scripts/testing/test-cred-radar.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-cred-radar"
+        }
+      ]
+    },
+    {
+      "feature": "Hardware-adaptive 4-tier compute auto-sizer (aq-hw-profile + host-class templates)",
+      "entrypoint": "scripts/deploy/aq-hw-profile",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/deploy/aq-hw-profile:classify_hardware",
+      "state": "on: packaged in ouros-branding.nix (ourosAssetsPkg, mySystem.branding.enable defaults to true) with reusable host-class overlays server-headless-worker.nix and workstation-gpu-tier3.nix imported in flake.nix.",
+      "observed_by": "aq-hw-profile --json; aq-hw-profile --nix; scripts/testing/test-hw-profile.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-hw-profile"
+        },
+        {
+          "path": "scripts/testing/test-hw-profile.py",
+          "kind": "test-only",
+          "ref": "aq-hw-profile"
+        }
+      ]
+    },
+    {
+      "feature": "Pillar 13 OPA 4-Tier Autonomy Policy & Kill Switch (aq-autonomy + config/opa/autonomy-tiers.rego)",
+      "entrypoint": "scripts/ai/aq-autonomy",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-autonomy:cmd_status",
+      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true) alongside config/opa/autonomy-tiers.rego; operator CLI and fail-closed OPA 4-tier blast-radius policy gate ready for autonomous daemon integration.",
+      "observed_by": "aq-autonomy status --json; aq-autonomy classify --action restart_service --json; scripts/testing/test-autonomy-tiers-opa.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-autonomy"
+        },
+        {
+          "path": "scripts/testing/test-autonomy-tiers-opa.py",
+          "kind": "test-only",
+          "ref": "aq-autonomy"
+        }
+      ]
+    },
+    {
+      "feature": "Declarative encrypted Restic backups (mySystem.backups.restic -> services.restic.backups.ouros-state)",
+      "entrypoint": "nix/modules/services/restic-backups.nix",
+      "live_caller": "nix/modules/services/default.nix",
+      "enable": "mySystem.backups.restic.enable",
+      "health_signal": "nix/modules/services/restic-backups.nix:ouros-state",
+      "deferral": {
+        "date": "2026-12-25",
+        "reason": "Strictly opt-in (default false) until owner configures target Restic repository URL and provisions /run/secrets/restic_backup_password via sops.",
+        "tracking": "scripts/testing/test-restic-backups.py",
+        "review_by": "2027-01-25"
+      },
+      "consumers": [
+        {
+          "path": "nix/modules/services/default.nix",
+          "kind": "unit",
+          "ref": "restic-backups.nix"
+        }
+      ]
+    },
+    {
+      "feature": "Encrypted Restic backup readiness CLI (aq-backup-verify)",
+      "entrypoint": "scripts/deploy/aq-backup-verify",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/deploy/aq-backup-verify:build_status",
+      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true) for inspecting restic-backups-ouros-state.timer and local AI-stack state directories.",
+      "observed_by": "aq-backup-verify status --json; scripts/testing/test-restic-backups.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-backup-verify"
+        }
+      ]
+    },
+    {
+      "feature": "Automated Bare-Metal DR & Chaos Resilience Drill (aq-dr-drill)",
+      "entrypoint": "scripts/testing/aq-dr-drill",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/testing/aq-dr-drill:run_drill",
+      "state": "on: packaged in ouros-branding.nix (ourosAssetsPkg, mySystem.branding.enable defaults to true); runs 5 non-destructive resilience checks (aqos-install-vm-luks flake eval, boot generation rollback readiness, state inventory, live circuit-breaker/health probes, and in-memory Rule 18 lane failover simulation).",
+      "observed_by": "aq-dr-drill --json; scripts/testing/test-dr-drill.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-dr-drill"
+        },
+        {
+          "path": "scripts/testing/test-dr-drill.py",
+          "kind": "test-only",
+          "ref": "aq-dr-drill"
+        }
+      ]
     }
   ]
 }

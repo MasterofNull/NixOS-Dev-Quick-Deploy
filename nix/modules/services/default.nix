@@ -31,5 +31,6 @@
     ./oncalld.nix
     ./aq-help-center.nix
     ./activation-signing.nix
+    ./restic-backups.nix
   ];
 }

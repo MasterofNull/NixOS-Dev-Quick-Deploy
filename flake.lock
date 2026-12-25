@@ -506,26 +506,6 @@
         "type": "github"
       }
     },
-    "nixos-rocm": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1687959333,
-        "narHash": "sha256-NqM5vMtpznX/Ws4Ca7LDFKFSX6srFd82aaFIZXwssg4=",
-        "owner": "nixos-rocm",
-        "repo": "nixos-rocm",
-        "rev": "242305cac651e136928ddae922a4edec723ddf59",
-        "type": "github"
-      },
-      "original": {
-        "owner": "nixos-rocm",
-        "repo": "nixos-rocm",
-        "type": "github"
-      }
-    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1797493581,
@@ -713,7 +693,6 @@
         "nix-openclaw": "nix-openclaw",
         "nixified-ai": "nixified-ai",
         "nixos-hardware": "nixos-hardware",
-        "nixos-rocm": "nixos-rocm",
         "nixpkgs": "nixpkgs_7",
         "nixpkgs-unstable": "nixpkgs-unstable",
         "sops-nix": "sops-nix",

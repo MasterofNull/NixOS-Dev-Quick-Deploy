@@ -952,6 +952,7 @@ in {
       };
 
       systemd.services.postgresql.partOf = ["ai-stack.target"];
+      systemd.services.postgresql.serviceConfig.ManagedOOMPreference = "omit";
 
       # Refresh database collations after glibc upgrades (e.g. 2.42 -> 2.44) so
       # postgresql-setup's ensureDatabases does not fail on template1 mismatch.
@@ -1259,6 +1260,7 @@ in {
             ];
             # Must exceed the internal shutdown bounds (scheduler 20s, runner.cleanup 30s).
             TimeoutStopSec = 45;
+            ManagedOOMPreference = "omit";
             Restart = "always";
             RestartSec = "5s";
             Environment =

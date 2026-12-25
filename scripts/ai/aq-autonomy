@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+"""aq-autonomy — Pillar 13 Global Autonomy Control, Kill Switch & OPA Tier Classifier.
+
+Controls the persistent autonomy mode (`paused`, `tier0-only`, `tier1`, `tier2`, `full`)
+and evaluates action/path risk blast-radius against `config/opa/autonomy-tiers.rego`
+via `opa eval` with fail-closed fallback.
+
+Usage:
+  aq-autonomy status [--json]
+  aq-autonomy pause [--reason TEXT] [--json]
+  aq-autonomy resume [--json]
+  aq-autonomy set <tier0-only|tier1|tier2|full> [--json]
+  aq-autonomy classify --action ACT [--path PATH ...] [--actor ACTOR] [--json]
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+VALID_ACTIVE_MODES = ("tier0-only", "tier1", "tier2", "full")
+VALID_MODES = ("paused", *VALID_ACTIVE_MODES)
+DEFAULT_MODE = "tier0-only"
+SYSTEM_STATE_FILE = Path("/var/lib/ai-stack/autonomy/state.json")
+OPA_QUERY = "data.aqos.autonomy.decision"
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def resolve_state_file() -> Path:
+    env_override = os.environ.get("AQ_AUTONOMY_STATE_FILE", "").strip()
+    if env_override:
+        return Path(env_override).expanduser()
+
+    if os.geteuid() == 0:
+        return SYSTEM_STATE_FILE
+
+    # Non-root fallback when system state directory is not writable.
+    parent = SYSTEM_STATE_FILE.parent
+    if SYSTEM_STATE_FILE.exists() and os.access(SYSTEM_STATE_FILE, os.W_OK):
+        return SYSTEM_STATE_FILE
+    if parent.exists() and os.access(parent, os.W_OK):
+        return SYSTEM_STATE_FILE
+
+    return Path.home() / ".local" / "state" / "ouros" / "autonomy-state.json"
+
+
+def resolve_policy_file(override: str | None = None) -> Path | None:
+    candidates: list[Path] = []
+    if override:
+        candidates.append(Path(override).expanduser())
+    env_policy = os.environ.get("AQ_AUTONOMY_POLICY_FILE", "").strip()
+    if env_policy:
+        candidates.append(Path(env_policy).expanduser())
+
+    here = Path(__file__).resolve()
+    # Repo layout: scripts/ai/aq-autonomy -> config/opa/autonomy-tiers.rego
+    if len(here.parents) >= 3:
+        candidates.append(here.parents[2] / "config" / "opa" / "autonomy-tiers.rego")
+    # Packaged Nix layout: $out/bin/aq-autonomy -> $out/share/ouros/opa/autonomy-tiers.rego
+    if len(here.parents) >= 2:
+        candidates.append(here.parents[1] / "share" / "ouros" / "opa" / "autonomy-tiers.rego")
+
+    repo_root = os.environ.get("REPO_ROOT", "").strip()
+    if repo_root:
+        candidates.append(Path(repo_root) / "config" / "opa" / "autonomy-tiers.rego")
+
+    candidates.append(Path.cwd() / "config" / "opa" / "autonomy-tiers.rego")
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _default_state() -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "mode": DEFAULT_MODE,
+        "previous_mode": DEFAULT_MODE,
+        "daily_prs": 0,
+        "rollbacks_24h": 0,
+        "pause_reason": "",
+        "updated_at": _utc_now(),
+    }
+
+
+def load_state(state_file: Path) -> dict[str, Any]:
+    base = _default_state()
+    if not state_file.is_file():
+        return base
+    try:
+        raw = json.loads(state_file.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            base["mode"] = "paused"
+            base["pause_reason"] = "corrupt_state_fail_closed"
+            return base
+        mode = str(raw.get("mode", DEFAULT_MODE)).strip().lower()
+        if mode not in VALID_MODES:
+            mode = "paused"
+        prev = str(raw.get("previous_mode", DEFAULT_MODE)).strip().lower()
+        if prev not in VALID_ACTIVE_MODES:
+            prev = DEFAULT_MODE
+        base.update(
+            {
+                "mode": mode,
+                "previous_mode": prev,
+                "daily_prs": int(raw.get("daily_prs", 0)),
+                "rollbacks_24h": int(raw.get("rollbacks_24h", 0)),
+                "pause_reason": str(raw.get("pause_reason", "")),
+                "updated_at": str(raw.get("updated_at", base["updated_at"])),
+            }
+        )
+        return base
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        base["mode"] = "paused"
+        base["pause_reason"] = "corrupt_state_fail_closed"
+        return base
+
+
+def save_state(state_file: Path, state: dict[str, Any]) -> None:
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(state, indent=2, sort_keys=True) + "\n"
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".autonomy-state-",
+        suffix=".tmp",
+        dir=str(state_file.parent),
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, state_file)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _fail_closed_decision(
+    *,
+    action: str,
+    actor: str,
+    current_mode: str,
+    reason: str,
+    detail: str = "",
+) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "allow": False,
+        "tier": 3,
+        "tier_name": "owner_gate",
+        "reason": reason,
+        "deny_reasons": [reason, "owner_gate_required"],
+        "current_mode": current_mode,
+        "actor": actor,
+        "action": action,
+        "evaluator": "fail_closed_fallback",
+    }
+    if detail:
+        result["error"] = detail
+    return result
+
+
+def evaluate_policy(
+    *,
+    policy_file: Path | None,
+    action: str,
+    paths: list[str],
+    actor: str,
+    current_mode: str,
+    daily_prs: int,
+    rollbacks_24h: int,
+    opa_bin: str | None = None,
+) -> dict[str, Any]:
+    resolved_opa = opa_bin or os.environ.get("AQ_OPA_BIN") or shutil.which("opa")
+    if not resolved_opa or not shutil.which(resolved_opa):
+        return _fail_closed_decision(
+            action=action,
+            actor=actor,
+            current_mode=current_mode,
+            reason="opa_unavailable_fail_closed",
+            detail="opa binary not found in PATH",
+        )
+
+    if policy_file is None or not policy_file.is_file():
+        return _fail_closed_decision(
+            action=action,
+            actor=actor,
+            current_mode=current_mode,
+            reason="policy_missing_fail_closed",
+            detail="autonomy-tiers.rego not found",
+        )
+
+    policy_input = {
+        "action": action,
+        "paths": paths,
+        "actor": actor,
+        "current_mode": current_mode,
+        "daily_prs": daily_prs,
+        "rollbacks_24h": rollbacks_24h,
+    }
+
+    try:
+        proc = subprocess.run(
+            [
+                resolved_opa,
+                "eval",
+                "--format=json",
+                "--stdin-input",
+                "-d",
+                str(policy_file),
+                OPA_QUERY,
+            ],
+            input=json.dumps(policy_input),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _fail_closed_decision(
+            action=action,
+            actor=actor,
+            current_mode=current_mode,
+            reason="opa_exec_error_fail_closed",
+            detail=str(exc),
+        )
+
+    if proc.returncode != 0:
+        return _fail_closed_decision(
+            action=action,
+            actor=actor,
+            current_mode=current_mode,
+            reason="opa_eval_nonzero_fail_closed",
+            detail=(proc.stderr or proc.stdout).strip()[:400],
+        )
+
+    try:
+        parsed = json.loads(proc.stdout)
+        results = parsed.get("result") or []
+        expressions = results[0].get("expressions") or []
+        value = expressions[0].get("value")
+        if not isinstance(value, dict) or "allow" not in value or "tier" not in value:
+            raise ValueError("unexpected OPA eval structure")
+        value["evaluator"] = "opa"
+        value["policy_file"] = str(policy_file)
+        return value
+    except (ValueError, KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
+        return _fail_closed_decision(
+            action=action,
+            actor=actor,
+            current_mode=current_mode,
+            reason="opa_parse_error_fail_closed",
+            detail=str(exc),
+        )
+
+
+def _emit(payload: dict[str, Any], as_json: bool, summary: str) -> None:
+    if as_json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print(summary)
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    state_file = resolve_state_file()
+    state = load_state(state_file)
+    policy_file = resolve_policy_file()
+    opa_path = shutil.which(os.environ.get("AQ_OPA_BIN") or "opa")
+    payload = {
+        **state,
+        "state_file": str(state_file),
+        "state_exists": state_file.is_file(),
+        "policy_file": str(policy_file) if policy_file else None,
+        "opa_available": bool(opa_path),
+        "opa_path": opa_path,
+    }
+    summary = (
+        f"Autonomy mode: {state['mode']} "
+        f"(previous={state['previous_mode']}, daily_prs={state['daily_prs']}, "
+        f"rollbacks_24h={state['rollbacks_24h']}, opa={'ok' if opa_path else 'MISSING'})\n"
+        f"State file: {state_file}\n"
+        f"Policy file: {policy_file or 'NOT FOUND'}"
+    )
+    _emit(payload, args.json, summary)
+    return 0
+
+
+def cmd_pause(args: argparse.Namespace) -> int:
+    state_file = resolve_state_file()
+    state = load_state(state_file)
+    if state["mode"] != "paused" and state["mode"] in VALID_ACTIVE_MODES:
+        state["previous_mode"] = state["mode"]
+    state["mode"] = "paused"
+    state["pause_reason"] = (args.reason or "manual_kill_switch").strip()
+    state["updated_at"] = _utc_now()
+    save_state(state_file, state)
+    payload = {**state, "state_file": str(state_file)}
+    _emit(
+        payload,
+        args.json,
+        f"Autonomy PAUSED (previous={state['previous_mode']}, reason={state['pause_reason']}). State: {state_file}",
+    )
+    return 0
+
+
+def cmd_resume(args: argparse.Namespace) -> int:
+    state_file = resolve_state_file()
+    state = load_state(state_file)
+    target = state.get("previous_mode", DEFAULT_MODE)
+    if target not in VALID_ACTIVE_MODES:
+        target = DEFAULT_MODE
+    state["mode"] = target
+    state["pause_reason"] = ""
+    state["updated_at"] = _utc_now()
+    save_state(state_file, state)
+    payload = {**state, "state_file": str(state_file)}
+    _emit(
+        payload,
+        args.json,
+        f"Autonomy RESUMED to mode={state['mode']}. State: {state_file}",
+    )
+    return 0
+
+
+def cmd_set(args: argparse.Namespace) -> int:
+    state_file = resolve_state_file()
+    state = load_state(state_file)
+    new_mode = args.mode
+    if state["mode"] in VALID_ACTIVE_MODES:
+        state["previous_mode"] = state["mode"]
+    else:
+        state["previous_mode"] = new_mode
+    state["mode"] = new_mode
+    state["pause_reason"] = ""
+    state["updated_at"] = _utc_now()
+    save_state(state_file, state)
+    payload = {**state, "state_file": str(state_file)}
+    _emit(
+        payload,
+        args.json,
+        f"Autonomy mode set to {state['mode']}. State: {state_file}",
+    )
+    return 0
+
+
+def cmd_classify(args: argparse.Namespace) -> int:
+    state_file = resolve_state_file()
+    state = load_state(state_file)
+    mode = args.mode if args.mode is not None else state["mode"]
+    daily_prs = args.daily_prs if args.daily_prs is not None else int(state["daily_prs"])
+    rollbacks_24h = args.rollbacks_24h if args.rollbacks_24h is not None else int(state["rollbacks_24h"])
+    policy_file = resolve_policy_file(args.policy)
+
+    decision = evaluate_policy(
+        policy_file=policy_file,
+        action=args.action,
+        paths=list(args.path or []),
+        actor=args.actor,
+        current_mode=mode,
+        daily_prs=daily_prs,
+        rollbacks_24h=rollbacks_24h,
+    )
+    verdict = "ALLOW" if decision.get("allow") else "DENY"
+    summary = (
+        f"{verdict} tier={decision.get('tier')} ({decision.get('tier_name')}) "
+        f"reason={decision.get('reason')} mode={decision.get('current_mode')} "
+        f"evaluator={decision.get('evaluator')}"
+    )
+    _emit(decision, args.json, summary)
+    if args.enforce and not decision.get("allow"):
+        return 2
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-autonomy",
+        description="Ouros Pillar 13 Global Autonomy Control, Kill Switch & OPA Tier Classifier.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_status = sub.add_parser("status", help="Show current autonomy mode and OPA policy status")
+    p_status.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_status.set_defaults(func=cmd_status)
+
+    p_pause = sub.add_parser("pause", help="Engage global autonomy kill switch (mode=paused)")
+    p_pause.add_argument("--reason", default="", help="Optional pause reason")
+    p_pause.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_pause.set_defaults(func=cmd_pause)
+
+    p_resume = sub.add_parser("resume", help="Resume autonomy from paused state")
+    p_resume.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_resume.set_defaults(func=cmd_resume)
+
+    p_set = sub.add_parser("set", help="Set active autonomy tier cap")
+    p_set.add_argument("mode", choices=VALID_ACTIVE_MODES, help="Target autonomy mode")
+    p_set.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_set.set_defaults(func=cmd_set)
+
+    p_classify = sub.add_parser("classify", help="Classify an action/path set via OPA policy")
+    p_classify.add_argument("--action", required=True, help="Action identifier to classify")
+    p_classify.add_argument("--path", action="append", default=[], help="Touched path (repeatable)")
+    p_classify.add_argument("--actor", default="agent", help="Actor initiating the action (default: agent)")
+    p_classify.add_argument("--mode", default=None, help="Override current_mode for simulation")
+    p_classify.add_argument("--daily-prs", type=int, default=None, help="Override daily_prs counter")
+    p_classify.add_argument("--rollbacks-24h", type=int, default=None, help="Override rollbacks_24h counter")
+    p_classify.add_argument("--policy", default=None, help="Override path to autonomy-tiers.rego")
+    p_classify.add_argument("--enforce", action="store_true", help="Exit 2 when decision.allow is false")
+    p_classify.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_classify.set_defaults(func=cmd_classify)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

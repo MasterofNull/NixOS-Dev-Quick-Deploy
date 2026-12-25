@@ -29,6 +29,7 @@
 # │  ram-tuning.nix         systemRamGb — zswap, Nix build limits (adaptive) │
 # │  cachyos-perf.nix       cachyosPerf — scx_lavd, ananicy-cpp, BBR/CAKE    │
 # │  mobile.nix             isMobile    — power profiles, lid/key handling   │
+# │  battery-care.nix       batteryCare — ThinkPad charge thresholds         │
 # │  recovery.nix           rootFsckMode — emergency shell, fsck skip        │
 # └───────────────────────────────────────────────────────────────────────────┘
 #
@@ -64,6 +65,7 @@
     ./network.nix
     ./cachyos-perf.nix
     ./mobile.nix
+    ./battery-care.nix
     ./recovery.nix
   ];
 }

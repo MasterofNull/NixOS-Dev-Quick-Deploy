@@ -1,0 +1,698 @@
+#!/usr/bin/env python3
+"""aq-hw-profile — Hardware-adaptive 4-tier compute auto-sizer for Ouros.
+
+Probes live Linux hardware (/proc/cpuinfo, /proc/meminfo,
+/sys/class/drm/card*/device/mem_info_vram_total, lspci, systemd-detect-virt)
+or parses a nixos-facter JSON report (--facter <path>) and classifies the host
+into one of four Ouros compute tiers:
+
+  Tier 0 (vm-headless)     <8 GiB RAM, or no GPU & <12 GiB RAM
+  Tier 1 (ultrabook-sbc)   8-20 GiB RAM, iGPU/CPU
+  Tier 2 (ai-workstation)  >=20 GiB RAM, APU/iGPU or <=16 GiB dGPU
+  Tier 3 (gpu-server)      >=20 GiB dedicated VRAM (NVIDIA/AMD)
+
+Usage:
+  aq-hw-profile                    # human-readable summary
+  aq-hw-profile --json             # machine-readable JSON classification
+  aq-hw-profile --nix              # ready-to-drop Nix attrset for facts.nix
+  aq-hw-profile --facter facter.json --json
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import math
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+_VIRTUAL_GPU_PATTERNS = (
+    "virtio",
+    "qxl",
+    "vmware",
+    "svga",
+    "bochs",
+    "red hat",
+    "cirrus",
+    "hyper-v",
+    "microsoft basic",
+    "llvmpipe",
+    "standard vga",
+    "virtualbox",
+    "vbox",
+)
+
+_INTEGRATED_AMD_PATTERNS = (
+    "renoir",
+    "cezanne",
+    "barcelo",
+    "lucienne",
+    "rembrandt",
+    "phoenix",
+    "hawk point",
+    "strix",
+    "picasso",
+    "raven",
+    "mendocino",
+    "vangogh",
+    "raphael",
+    "granite ridge",
+    "vega mobile",
+    "radeon graphics",
+    "yellow carp",
+    "green sardine",
+)
+
+_DISCRETE_INTEL_PATTERNS = ("arc a", "arc b", "dg2", "battlemage", "alchemist")
+
+_DEDICATED_AMD_PATTERNS = (
+    "navi",
+    "rx ",
+    "radeon pro",
+    "instinct",
+    "mi100",
+    "mi210",
+    "mi250",
+    "mi300",
+    "rdna",
+    "vega 56",
+    "vega 64",
+    "radeon vii",
+    "w6800",
+    "w7800",
+    "w7900",
+)
+
+
+def _run_cmd(cmd: list[str], timeout: float = 5.0) -> str:
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+        return proc.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _parse_meminfo_gib(text: str) -> float:
+    match = re.search(r"^MemTotal:\s+(\d+)\s+kB", text, re.MULTILINE)
+    if not match:
+        return 0.0
+    kb = int(match.group(1))
+    return round(kb / (1024.0 * 1024.0), 2)
+
+
+def _parse_cpuinfo(text: str) -> tuple[str, str, int]:
+    model = "unknown"
+    vendor = "unknown"
+    threads = 0
+    for line in text.splitlines():
+        if line.startswith("processor"):
+            threads += 1
+        elif model == "unknown" and (
+            line.startswith("model name") or line.startswith("Hardware")
+        ):
+            parts = line.split(":", 1)
+            if len(parts) == 2 and parts[1].strip():
+                model = parts[1].strip()
+        elif vendor == "unknown" and line.startswith("vendor_id"):
+            raw = line.split(":", 1)[1].strip().lower()
+            if "amd" in raw:
+                vendor = "amd"
+            elif "intel" in raw:
+                vendor = "intel"
+            elif "arm" in raw or "aarch" in raw:
+                vendor = "arm"
+    if vendor == "unknown":
+        lower_model = model.lower()
+        if "amd" in lower_model or "ryzen" in lower_model or "epyc" in lower_model:
+            vendor = "amd"
+        elif "intel" in lower_model or "xeon" in lower_model or "core(" in lower_model:
+            vendor = "intel"
+        elif "apple" in lower_model:
+            vendor = "apple"
+        elif "arm" in lower_model or "cortex" in lower_model or "raspberry" in lower_model:
+            vendor = "arm"
+    return model, vendor, max(threads, 1)
+
+
+def _classify_gpu_line(desc: str) -> tuple[str, bool, bool]:
+    """Return (vendor, is_real_gpu, is_igpu) from a GPU description string."""
+    low = desc.lower()
+    if any(pat in low for pat in _VIRTUAL_GPU_PATTERNS):
+        return "none", False, False
+    if "nvidia" in low or "geforce" in low or "quadro" in low or "tesla" in low:
+        return "nvidia", True, False
+    if "amd" in low or "ati" in low or "radeon" in low:
+        if any(pat in low for pat in _DISCRETE_INTEL_PATTERNS):
+            return "intel-arc", True, False
+        if any(pat in low for pat in _DEDICATED_AMD_PATTERNS):
+            return "amd", True, False
+        if any(pat in low for pat in _INTEGRATED_AMD_PATTERNS):
+            return "amd", True, True
+        return "amd", True, False
+    if "intel" in low:
+        if any(pat in low for pat in _DISCRETE_INTEL_PATTERNS):
+            return "intel-arc", True, False
+        return "intel", True, True
+    if "apple" in low or "agx" in low:
+        return "apple", True, True
+    if "mali" in low:
+        return "mali", True, True
+    if "adreno" in low:
+        return "adreno", True, True
+    return "none", False, False
+
+
+def _probe_drm_vram_gib(drm_root: Path = Path("/sys/class/drm")) -> float:
+    best_bytes = 0
+    if not drm_root.is_dir():
+        return 0.0
+    for card in sorted(drm_root.glob("card*")):
+        if "-" in card.name:
+            continue
+        vram_file = card / "device" / "mem_info_vram_total"
+        try:
+            raw = vram_file.read_text(encoding="utf-8").strip()
+            val = int(raw)
+            if val > best_bytes:
+                best_bytes = val
+        except (OSError, ValueError):
+            continue
+    return round(best_bytes / float(1024**3), 2) if best_bytes > 0 else 0.0
+
+
+def _parse_nvidia_smi_vram_gib(text: str) -> tuple[str, float]:
+    best_mib = 0.0
+    best_name = ""
+    for line in text.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) >= 2:
+            try:
+                mib = float(parts[1])
+            except ValueError:
+                continue
+            if mib > best_mib:
+                best_mib = mib
+                best_name = parts[0]
+    return best_name, round(best_mib / 1024.0, 2) if best_mib > 0 else 0.0
+
+
+def _select_primary_gpu(
+    gpu_entries: list[tuple[str, str, bool, float]],
+) -> tuple[bool, str, str, bool, float]:
+    """Select the strongest GPU from (name, vendor, is_igpu, vram_gib) tuples."""
+    if not gpu_entries:
+        return False, "none", "none", False, 0.0
+    # Prefer dedicated GPUs over iGPUs, then higher VRAM.
+    ranked = sorted(
+        gpu_entries,
+        key=lambda item: (0 if item[2] else 1, item[3]),
+        reverse=True,
+    )
+    name, vendor, is_igpu, vram_gib = ranked[0]
+    return True, vendor, name, is_igpu, round(vram_gib, 2)
+
+
+def probe_live_hardware(
+    *,
+    meminfo_text: str | None = None,
+    cpuinfo_text: str | None = None,
+    drm_root: Path = Path("/sys/class/drm"),
+    lspci_output: str | None = None,
+    virt_output: str | None = None,
+    nvidia_smi_output: str | None = None,
+) -> dict[str, Any]:
+    """Probe live host hardware using procfs/sysfs/lspci/systemd-detect-virt."""
+    if meminfo_text is None:
+        try:
+            meminfo_text = Path("/proc/meminfo").read_text(encoding="utf-8")
+        except OSError:
+            meminfo_text = ""
+    if cpuinfo_text is None:
+        try:
+            cpuinfo_text = Path("/proc/cpuinfo").read_text(encoding="utf-8")
+        except OSError:
+            cpuinfo_text = ""
+    if lspci_output is None:
+        lspci_output = _run_cmd(["lspci"])
+    if virt_output is None:
+        virt_output = _run_cmd(["systemd-detect-virt"])
+    if nvidia_smi_output is None:
+        nvidia_smi_output = _run_cmd(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,memory.total",
+                "--format=csv,noheader,nounits",
+            ]
+        )
+
+    ram_gib = _parse_meminfo_gib(meminfo_text)
+    cpu_model, cpu_vendor, cpu_threads = _parse_cpuinfo(cpuinfo_text)
+    drm_vram_gib = _probe_drm_vram_gib(drm_root)
+    nv_name, nv_vram_gib = _parse_nvidia_smi_vram_gib(nvidia_smi_output)
+
+    gpu_entries: list[tuple[str, str, bool, float]] = []
+    for line in lspci_output.splitlines():
+        if not re.search(r"\b(VGA compatible controller|3D controller|Display controller)\b", line, re.IGNORECASE):
+            continue
+        desc = line.split(":", 2)[-1].strip() if ":" in line else line.strip()
+        vendor, is_real, is_igpu = _classify_gpu_line(desc)
+        if not is_real:
+            continue
+        vram = 0.0
+        if vendor == "nvidia":
+            vram = nv_vram_gib
+            if nv_name:
+                desc = nv_name
+        elif vendor == "amd":
+            vram = drm_vram_gib
+            # An AMD GPU with >= 10 GiB dedicated VRAM is a discrete card unless
+            # explicitly identified as an APU.
+            if vram >= 10.0 and not any(p in desc.lower() for p in _INTEGRATED_AMD_PATTERNS):
+                is_igpu = False
+        gpu_entries.append((desc, vendor, is_igpu, vram))
+
+    if not gpu_entries and nv_vram_gib > 0:
+        gpu_entries.append((nv_name or "NVIDIA GPU", "nvidia", False, nv_vram_gib))
+
+    has_gpu, gpu_vendor, gpu_name, gpu_is_igpu, vram_gib = _select_primary_gpu(gpu_entries)
+    virt = (virt_output or "none").strip().lower()
+    is_vm = virt not in ("", "none")
+
+    return {
+        "source": "live",
+        "ram_gib": ram_gib,
+        "ram_gb_int": max(1, int(math.floor(ram_gib))) if ram_gib > 0 else 0,
+        "cpu_model": cpu_model,
+        "cpu_vendor": cpu_vendor,
+        "cpu_threads": cpu_threads,
+        "has_gpu": has_gpu,
+        "gpu_vendor": gpu_vendor,
+        "gpu_name": gpu_name,
+        "gpu_is_igpu": gpu_is_igpu,
+        "vram_gib": vram_gib,
+        "virtualisation": virt if virt else "none",
+        "is_vm": is_vm,
+    }
+
+
+def _extract_facter_ram_gib(data: dict[str, Any]) -> float:
+    hw = data.get("hardware", {})
+    if isinstance(hw, dict):
+        if isinstance(hw.get("ram_gib"), (int, float)):
+            return round(float(hw["ram_gib"]), 2)
+        mem = hw.get("memory")
+        if isinstance(mem, dict):
+            if isinstance(mem.get("total_gib"), (int, float)):
+                return round(float(mem["total_gib"]), 2)
+            if isinstance(mem.get("total_bytes"), (int, float)):
+                return round(float(mem["total_bytes"]) / float(1024**3), 2)
+        elif isinstance(mem, list):
+            total_bytes = 0
+            for item in mem:
+                if not isinstance(item, dict):
+                    continue
+                size = item.get("size")
+                if isinstance(size, (int, float)) and size > 0:
+                    total_bytes += int(size)
+                    continue
+                for res in item.get("resources", []):
+                    if isinstance(res, dict) and res.get("type") == "size":
+                        rng = res.get("range")
+                        if isinstance(rng, (int, float)) and rng > 0:
+                            total_bytes += int(rng)
+            if total_bytes > 0:
+                return round(total_bytes / float(1024**3), 2)
+    if isinstance(data.get("ram_gib"), (int, float)):
+        return round(float(data["ram_gib"]), 2)
+    return 0.0
+
+
+def _extract_facter_cpu(data: dict[str, Any]) -> tuple[str, str, int]:
+    hw = data.get("hardware", {})
+    cpus = hw.get("cpu", []) if isinstance(hw, dict) else []
+    if not isinstance(cpus, list) or not cpus:
+        return "unknown", "unknown", 1
+    first = cpus[0] if isinstance(cpus[0], dict) else {}
+    model = str(first.get("model_name") or first.get("model") or "unknown")
+    raw_vendor = str(first.get("vendor_name") or first.get("vendor") or "").lower()
+    if "amd" in raw_vendor or "amd" in model.lower() or "ryzen" in model.lower():
+        vendor = "amd"
+    elif "intel" in raw_vendor or "intel" in model.lower():
+        vendor = "intel"
+    elif "apple" in raw_vendor or "apple" in model.lower():
+        vendor = "apple"
+    elif "arm" in raw_vendor or "aarch" in str(data.get("system", "")).lower():
+        vendor = "arm"
+    else:
+        vendor = "unknown"
+    threads = 0
+    for cpu in cpus:
+        if not isinstance(cpu, dict):
+            continue
+        t = cpu.get("siblings") or cpu.get("threads") or cpu.get("cores") or 1
+        threads += int(t) if isinstance(t, (int, float)) else 1
+    return model, vendor, max(threads, 1)
+
+
+def _extract_facter_gpus(data: dict[str, Any]) -> list[tuple[str, str, bool, float]]:
+    hw = data.get("hardware", {})
+    cards = hw.get("graphics_card", []) if isinstance(hw, dict) else []
+    if not isinstance(cards, list):
+        return []
+    entries: list[tuple[str, str, bool, float]] = []
+    for card in cards:
+        if not isinstance(card, dict):
+            continue
+        vendor_field = card.get("vendor")
+        vendor_str = (
+            str(vendor_field.get("name", ""))
+            if isinstance(vendor_field, dict)
+            else str(vendor_field or card.get("vendor_name") or "")
+        )
+        device_field = card.get("device")
+        device_str = (
+            str(device_field.get("name", ""))
+            if isinstance(device_field, dict)
+            else str(device_field or card.get("model") or card.get("name") or "")
+        )
+        desc = f"{vendor_str} {device_str}".strip()
+        vendor, is_real, is_igpu = _classify_gpu_line(desc)
+        if not is_real:
+            continue
+        vram_gib = 0.0
+        if isinstance(card.get("vram_gib"), (int, float)):
+            vram_gib = float(card["vram_gib"])
+        elif isinstance(card.get("vram_mb"), (int, float)):
+            vram_gib = float(card["vram_mb"]) / 1024.0
+        elif isinstance(card.get("vram_bytes"), (int, float)):
+            vram_gib = float(card["vram_bytes"]) / float(1024**3)
+        if isinstance(card.get("dedicated"), bool):
+            is_igpu = not bool(card["dedicated"])
+        elif isinstance(card.get("is_igpu"), bool):
+            is_igpu = bool(card["is_igpu"])
+        entries.append((desc, vendor, is_igpu, round(vram_gib, 2)))
+    return entries
+
+
+def parse_facter_json(data: dict[str, Any]) -> dict[str, Any]:
+    """Parse a nixos-facter facter.json dictionary into normalized hardware facts."""
+    ram_gib = _extract_facter_ram_gib(data)
+    cpu_model, cpu_vendor, cpu_threads = _extract_facter_cpu(data)
+    gpu_entries = _extract_facter_gpus(data)
+    has_gpu, gpu_vendor, gpu_name, gpu_is_igpu, vram_gib = _select_primary_gpu(gpu_entries)
+
+    raw_virt = data.get("virtualisation")
+    if raw_virt is None and isinstance(data.get("hardware"), dict):
+        raw_virt = data["hardware"].get("virtualisation")
+    virt = str(raw_virt or "none").strip().lower()
+    is_vm = virt not in ("", "none", "false")
+
+    return {
+        "source": "facter",
+        "ram_gib": ram_gib,
+        "ram_gb_int": max(1, int(math.floor(ram_gib))) if ram_gib > 0 else 0,
+        "cpu_model": cpu_model,
+        "cpu_vendor": cpu_vendor,
+        "cpu_threads": cpu_threads,
+        "has_gpu": has_gpu,
+        "gpu_vendor": gpu_vendor,
+        "gpu_name": gpu_name,
+        "gpu_is_igpu": gpu_is_igpu,
+        "vram_gib": vram_gib,
+        "virtualisation": virt if virt else "none",
+        "is_vm": is_vm,
+    }
+
+
+def classify_hardware(hw: dict[str, Any]) -> dict[str, Any]:
+    """Classify normalized hardware facts into Ouros compute tier 0-3."""
+    ram_gib = float(hw.get("ram_gib", 0.0))
+    has_gpu = bool(hw.get("has_gpu", False))
+    gpu_vendor = str(hw.get("gpu_vendor", "none"))
+    gpu_is_igpu = bool(hw.get("gpu_is_igpu", False))
+    vram_gib = float(hw.get("vram_gib", 0.0))
+
+    has_dedicated_gpu = has_gpu and not gpu_is_igpu
+
+    if has_dedicated_gpu and gpu_vendor in ("nvidia", "amd") and vram_gib >= 20.0:
+        tier = 3
+        tier_name = "gpu-server"
+        host_class = "workstation-gpu-tier3"
+        host_class_module = "nix/modules/host-classes/workstation-gpu-tier3.nix"
+        recommendations: dict[str, Any] = {
+            "summary": "Full GPU offload (-ngl 99, no --cpu-moe) + advertise over LiteLLM mesh",
+            "llama_cpp_enable": True,
+            "llama_cpp_active_model": "qwen3.6-35b-mtp",
+            "llama_cpp_extra_args": ["-ngl", "99", "--jinja"],
+            "gpu_layers": 99,
+            "cpu_moe": False,
+            "cpu_moe_layers": None,
+            "spec_type": "draft-mtp",
+            "small_resident_enable": True,
+            "small_resident_port": 8083,
+            "embedding_server_enable": True,
+            "embedding_server_port": 8081,
+            "temporal_enable": True,
+            "litellm_enable": True,
+            "litellm_mesh_advertise": True,
+            "desktop_enable": False,
+            "server_enable": True,
+        }
+    elif ram_gib < 8.0 or (not has_gpu and ram_gib < 12.0):
+        tier = 0
+        tier_name = "vm-headless"
+        host_class = "server-headless-worker"
+        host_class_module = "nix/modules/host-classes/server-headless-worker.nix"
+        recommendations = {
+            "summary": "Headless agent worker / Temporal / remote LiteLLM only (llama-cpp OFF)",
+            "llama_cpp_enable": False,
+            "llama_cpp_active_model": None,
+            "llama_cpp_extra_args": [],
+            "gpu_layers": 0,
+            "cpu_moe": False,
+            "cpu_moe_layers": None,
+            "spec_type": "",
+            "small_resident_enable": False,
+            "small_resident_port": 8083,
+            "embedding_server_enable": False,
+            "embedding_server_port": 8081,
+            "temporal_enable": True,
+            "litellm_enable": True,
+            "litellm_mesh_advertise": False,
+            "desktop_enable": False,
+            "server_enable": True,
+        }
+    elif ram_gib >= 20.0 and (gpu_is_igpu or (has_dedicated_gpu and vram_gib <= 16.0) or not has_gpu):
+        tier = 2
+        tier_name = "ai-workstation"
+        host_class = "ai-workstation"
+        host_class_module = "nix/modules/host-classes/p14s-amd-ai-workstation.nix"
+        recommendations = {
+            "summary": "MoE --n-gpu-layers 99 --cpu-moe + draft-mtp + :8083 FIM + :8081 embed",
+            "llama_cpp_enable": True,
+            "llama_cpp_active_model": "qwen3.6-35b-mtp",
+            "llama_cpp_extra_args": ["--n-gpu-layers", "99", "--cpu-moe", "--jinja"],
+            "gpu_layers": 99,
+            "cpu_moe": True,
+            "cpu_moe_layers": "auto",
+            "spec_type": "draft-mtp",
+            "small_resident_enable": True,
+            "small_resident_port": 8083,
+            "embedding_server_enable": True,
+            "embedding_server_port": 8081,
+            "temporal_enable": True,
+            "litellm_enable": True,
+            "litellm_mesh_advertise": False,
+            "desktop_enable": True,
+            "server_enable": False,
+        }
+    else:
+        tier = 1
+        tier_name = "ultrabook-sbc"
+        host_class = "ultrabook-sbc"
+        host_class_module = None
+        recommendations = {
+            "summary": "local-fast small resident only (Qwen3-1.7B/4B), remote flagship via LiteLLM",
+            "llama_cpp_enable": False,
+            "llama_cpp_active_model": "qwen3-4b",
+            "llama_cpp_extra_args": [],
+            "gpu_layers": 0,
+            "cpu_moe": False,
+            "cpu_moe_layers": None,
+            "spec_type": "",
+            "small_resident_enable": True,
+            "small_resident_port": 8083,
+            "embedding_server_enable": False,
+            "embedding_server_port": 8081,
+            "temporal_enable": False,
+            "litellm_enable": True,
+            "litellm_mesh_advertise": False,
+            "desktop_enable": True,
+            "server_enable": False,
+        }
+
+    return {
+        "schema_version": 1,
+        "tier": tier,
+        "tier_name": tier_name,
+        "host_class": host_class,
+        "host_class_module": host_class_module,
+        "hardware": hw,
+        "recommendations": recommendations,
+    }
+
+
+def _nix_bool(val: bool) -> str:
+    return "true" if val else "false"
+
+
+def _nix_str(val: str) -> str:
+    escaped = val.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _nix_list(items: list[str]) -> str:
+    if not items:
+        return "[]"
+    return "[" + " ".join(_nix_str(x) for x in items) + "]"
+
+
+def render_nix(profile: dict[str, Any]) -> str:
+    """Render a ready-to-drop Nix attrset for facts.nix or a host module."""
+    hw = profile["hardware"]
+    rec = profile["recommendations"]
+    tier = profile["tier"]
+    tier_name = profile["tier_name"]
+    ram_gb = hw["ram_gb_int"]
+    gpu_vendor = hw["gpu_vendor"]
+    cpu_vendor = hw["cpu_vendor"]
+    host_class_mod = profile.get("host_class_module")
+
+    lines = [
+        f"# Generated by aq-hw-profile — Tier {tier} ({tier_name})",
+        f"# Summary: {rec['summary']}",
+    ]
+    if host_class_mod:
+        lines.append(f"# Recommended host-class module: {host_class_mod}")
+    lines.extend(
+        [
+            "{...}: {",
+            "  mySystem = {",
+            "    hardware = {",
+            f"      cpuVendor = {_nix_str(cpu_vendor)};",
+            f"      gpuVendor = {_nix_str(gpu_vendor)};",
+            f"      systemRamGb = {ram_gb};",
+            "    };",
+            "    roles = {",
+            f"      desktop.enable = {_nix_bool(bool(rec['desktop_enable']))};",
+            f"      server.enable = {_nix_bool(bool(rec['server_enable']))};",
+            "      aiStack.enable = true;",
+            "    };",
+            "    aiStack = {",
+            "      llamaCpp = {",
+            f"        enable = {_nix_bool(bool(rec['llama_cpp_enable']))};",
+        ]
+    )
+    if rec["llama_cpp_active_model"]:
+        lines.append(
+            f"        activeModel = {_nix_str(str(rec['llama_cpp_active_model']))};"
+        )
+    if rec["spec_type"]:
+        lines.append(f"        specType = {_nix_str(str(rec['spec_type']))};")
+    lines.extend(
+        [
+            f"        extraArgs = {_nix_list(list(rec['llama_cpp_extra_args']))};",
+            "      };",
+            f"      smallResident.enable = {_nix_bool(bool(rec['small_resident_enable']))};",
+            f"      embeddingServer.enable = {_nix_bool(bool(rec['embedding_server_enable']))};",
+            f"      temporal.enable = {_nix_bool(bool(rec['temporal_enable']))};",
+            f"      litellm.enable = {_nix_bool(bool(rec['litellm_enable']))};",
+            "    };",
+            "  };",
+            "}",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_human(profile: dict[str, Any]) -> str:
+    hw = profile["hardware"]
+    rec = profile["recommendations"]
+    gpu_desc = (
+        f"{hw['gpu_name']} ({hw['gpu_vendor']}, {'iGPU' if hw['gpu_is_igpu'] else 'dGPU'}, {hw['vram_gib']} GiB VRAM)"
+        if hw["has_gpu"]
+        else "none"
+    )
+    lines = [
+        f"Ouros Compute Tier: Tier {profile['tier']} ({profile['tier_name']})",
+        f"Source:             {hw['source']}",
+        f"RAM:                {hw['ram_gib']} GiB ({hw['ram_gb_int']} GB)",
+        f"CPU:                {hw['cpu_model']} ({hw['cpu_threads']} threads)",
+        f"GPU:                {gpu_desc}",
+        f"Virtualisation:     {hw['virtualisation']}",
+        f"Host Class:         {profile['host_class']}",
+        f"Recommendation:     {rec['summary']}",
+    ]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="aq-hw-profile",
+        description="Ouros 4-tier hardware-adaptive compute auto-sizer.",
+    )
+    parser.add_argument(
+        "--facter",
+        type=Path,
+        default=None,
+        help="Path to a nixos-facter facter.json report instead of probing live hardware.",
+    )
+    fmt = parser.add_mutually_exclusive_group()
+    fmt.add_argument("--json", action="store_true", help="Emit JSON classification.")
+    fmt.add_argument("--nix", action="store_true", help="Emit ready-to-drop Nix attrset.")
+    args = parser.parse_args(argv)
+
+    if args.facter is not None:
+        try:
+            raw = json.loads(args.facter.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"aq-hw-profile: failed to read facter JSON {args.facter}: {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(raw, dict):
+            print("aq-hw-profile: facter JSON root must be an object", file=sys.stderr)
+            return 2
+        hw = parse_facter_json(raw)
+    else:
+        hw = probe_live_hardware()
+
+    profile = classify_hardware(hw)
+    if args.json:
+        print(json.dumps(profile, indent=2, sort_keys=True))
+    elif args.nix:
+        print(render_nix(profile))
+    else:
+        print(render_human(profile))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

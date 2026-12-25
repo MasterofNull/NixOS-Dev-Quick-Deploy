@@ -86,8 +86,8 @@ def main() -> int:
         "AIDB catalog sync should log the readiness wait step",
     )
     assert_true(
-        '"tsc=unstable"' in p14s_text,
-        "P14s AMD host class should force the kernel off unstable TSC at boot",
+        'lib.optional cfg.hardware.forceHpetClocksource "tsc=unstable"' in p14s_text,
+        "P14s AMD host class should gate tsc=unstable behind mySystem.hardware.forceHpetClocksource",
     )
     assert_true(
         'hardware.amdgpu.overdrive.enable = lib.mkForce false;' in p14s_text,

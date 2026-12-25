@@ -151,6 +151,27 @@
         '';
       };
 
+      amdPstateMode = lib.mkOption {
+        type = lib.types.enum ["active" "guided" "passive"];
+        default = "active";
+        description = ''
+          AMD P-state driver operating mode emitted as amd_pstate=<mode>.
+          "active" uses hardware EPP for fastest frequency scaling; "guided"
+          lets the kernel bound P-states; "passive" uses legacy cpufreq.
+        '';
+      };
+
+      forceHpetClocksource = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Pass tsc=unstable on the kernel command line to force fallback to
+          HPET. Defaults to false so Zen 3+ CPUs with constant_tsc/nonstop_tsc
+          keep fast vDSO TSC; set true as an opt-in fallback if a BIOS S3 quirk
+          recurs.
+        '';
+      };
+
       storageType = lib.mkOption {
         type = lib.types.enum ["nvme" "ssd" "hdd" "sd"];
         default = "ssd";
@@ -290,6 +311,20 @@
             untrusted interactive users and no agent sandboxes (e.g. a computer
             lab). Nix's own sandbox assertion and the execution-cell assertion
             below make the trade-off explicit at eval time.
+        '';
+      };
+    };
+
+    networking = {
+      strictEncryptedDns = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Enforce strict DNS-over-TLS (DNSOverTLS = "true") and DNSSEC
+          (DNSSEC = "true") with SNI-pinned DoT upstream servers
+          (1.1.1.1#cloudflare-dns.com, 9.9.9.9#dns.quad9.net) in
+          systemd-resolved. Defaults to false so captive-portal Wi-Fi networks
+          continue to work cleanly with opportunistic DoT.
         '';
       };
     };

@@ -1698,8 +1698,10 @@
         "scripts/testing/test-auto-deployer-error-threshold.py",
         "scripts/testing/test-auto-deployer-strategy-stages.py",
         "scripts/testing/test-auto-update-observability.py",
+        "scripts/testing/test-autonomy-tiers-opa.py",
         "scripts/testing/test-backend-selection-caching.py",
         "scripts/testing/test-backpressure.py",
+        "scripts/testing/test-battery-care.py",
         "scripts/testing/test-behavioral-contract-read-limit.py",
         "scripts/testing/test-bitnet-benchmark.py",
         "scripts/testing/test-bitnet-compare.py",
@@ -1717,6 +1719,7 @@
         "scripts/testing/test-c6c-owner-submission-service-coverage.py",
         "scripts/testing/test-cache-prewarm-effectiveness.py",
         "scripts/testing/test-cachyos-perf-module.py",
+        "scripts/testing/test-restic-backups.py",
         "scripts/testing/test-candidate-lifecycle.py",
         "scripts/testing/test-cargo-deny-ignore-expiry.py",
         "scripts/testing/test-cascade.py",
@@ -1749,6 +1752,7 @@
         "scripts/testing/test-control-channel.py",
         "scripts/testing/test-coordinator-prsi-canonical-queue.py",
         "scripts/testing/test-coordinator-strangler-route-ownership.py",
+        "scripts/testing/test-cred-radar.py",
         "scripts/testing/test-cross-agent-contradiction-detection.py",
         "scripts/testing/test-curated-web-research.py",
         "scripts/governance/check-python-types.py",
@@ -1825,8 +1829,10 @@
         "scripts/testing/test-auto-deployer-error-threshold.py",
         "scripts/testing/test-auto-deployer-strategy-stages.py",
         "scripts/testing/test-auto-update-observability.py",
+        "scripts/testing/test-autonomy-tiers-opa.py",
         "scripts/testing/test-backend-selection-caching.py",
         "scripts/testing/test-backpressure.py",
+        "scripts/testing/test-battery-care.py",
         "scripts/testing/test-behavioral-contract-read-limit.py",
         "scripts/testing/test-bitemporal-memory.py",
         "scripts/testing/test-bitnet-benchmark.py",
@@ -1845,6 +1851,7 @@
         "scripts/testing/test-c6c-owner-submission-service-coverage.py",
         "scripts/testing/test-cache-prewarm-effectiveness.py",
         "scripts/testing/test-cachyos-perf-module.py",
+        "scripts/testing/test-restic-backups.py",
         "scripts/testing/test-candidate-lifecycle.py",
         "scripts/testing/test-cargo-deny-ignore-expiry.py",
         "scripts/testing/test-cascade.py",
@@ -1879,6 +1886,7 @@
         "scripts/testing/test-control-plane-consolidation.py",
         "scripts/testing/test-coordinator-prsi-canonical-queue.py",
         "scripts/testing/test-coordinator-strangler-route-ownership.py",
+        "scripts/testing/test-cred-radar.py",
         "scripts/testing/test-cross-agent-contradiction-detection.py",
         "scripts/testing/test-curated-web-research.py"
       ]
@@ -1976,10 +1984,14 @@
         "scripts/testing/test-http-query-audit-metadata.py",
         "scripts/testing/test-human-intervention.py",
         "scripts/testing/test-hw-probe.py",
+        "scripts/testing/test-hw-profile.py",
         "scripts/testing/test-hybrid-auth-profile-policy.py",
+        "scripts/testing/test-hybrid-rag-rrf.py",
         "scripts/testing/test-hybrid-routing-config.py",
         "scripts/testing/test-hyperd-unattended-sudo-wildcards.py",
         "scripts/testing/test-durable-journal.py",
+        "scripts/testing/test-dr-drill.py",
+        "scripts/testing/aq-dr-drill",
         "scripts/testing/test-foundation-c-confinement.py",
         "scripts/testing/test-greenlight-gating.py"
       ],
@@ -2013,6 +2025,7 @@
         "scripts/testing/test-dispatch-model-call-agent-id.py",
         "scripts/testing/test-doc-frontmatter-staged-files.py",
         "scripts/testing/test-domain-router.py",
+        "scripts/testing/test-dr-drill.py",
         "scripts/testing/test-durable-journal.py",
         "scripts/testing/test-durable-reservation.py",
         "scripts/testing/test-durable-sweeper.py",
@@ -2078,7 +2091,9 @@
         "scripts/testing/test-http-query-audit-metadata.py",
         "scripts/testing/test-human-intervention.py",
         "scripts/testing/test-hw-probe.py",
+        "scripts/testing/test-hw-profile.py",
         "scripts/testing/test-hybrid-auth-profile-policy.py",
+        "scripts/testing/test-hybrid-rag-rrf.py",
         "scripts/testing/test-hybrid-routing-config.py",
         "scripts/testing/test-hyperd-unattended-sudo-wildcards.py"
       ]
@@ -2246,6 +2261,7 @@
         "scripts/ai/lib/rsi_auto_emit.py",
         "scripts/ai/aq-help-center",
         "scripts/ai/aq-land",
+        "scripts/data/aq-qdrant-optimize",
         "scripts/testing/test-network-dns-policy.py",
         "scripts/testing/test-nixos-docs-diskcache-no-pickle.py",
         "scripts/testing/test-nixos-writable-state-policy.py",
@@ -2311,6 +2327,7 @@
         "scripts/testing/test-qa-host-mode.py",
         "scripts/testing/test-qa-provider-probe-adoption.py",
         "scripts/testing/test-qa-provider-probe-observer.py",
+        "scripts/testing/test-qdrant-optimize.py",
         "scripts/testing/test-quality-cache.py",
         "scripts/testing/test-query-agent-storage-learning-loop.py",
         "scripts/testing/test-query-handler-attention-queue.py",
@@ -2446,6 +2463,7 @@
         "scripts/testing/test-qa-host-mode.py",
         "scripts/testing/test-qa-provider-probe-adoption.py",
         "scripts/testing/test-qa-provider-probe-observer.py",
+        "scripts/testing/test-qdrant-optimize.py",
         "scripts/testing/test-quality-cache.py",
         "scripts/testing/test-query-agent-storage-learning-loop.py",
         "scripts/testing/test-query-handler-attention-queue.py",
@@ -2646,6 +2664,7 @@
         "scripts/testing/test-topic-drift.py",
         "scripts/testing/test-wave4c-security.py",
         "scripts/testing/test-wave4d-frontier.py",
+        "scripts/testing/test-waveB1-os-kernel-mem.py",
         "scripts/testing/test-local-model-perf-and-routing.py"
       ],
       "needs": [
@@ -2750,6 +2769,7 @@
         "scripts/testing/test-vscodium-gpu-mitigation.py",
         "scripts/testing/test-wave4c-security.py",
         "scripts/testing/test-wave4d-frontier.py",
+        "scripts/testing/test-waveB1-os-kernel-mem.py",
         "scripts/testing/test-local-model-perf-and-routing.py",
         "scripts/testing/test-workflow-automation.py",
         "scripts/testing/test-workflow-blueprints.py",
@@ -3151,6 +3171,21 @@
         "scripts/governance/check-ratchet-baseline.py",
         "tests/calibration/poisoned-prs.json",
         "config/.ratchet-baseline.json"
+      ],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "pkg-upgrade-and-flake-hygiene-test",
+      "cmd": "scripts/testing/test-pkg-upgrade-and-flake-hygiene.py",
+      "paths": [
+        "flake.nix",
+        "flake.lock",
+        "scripts/ai/aq-pkg-upgrade",
+        "nix/modules/core/ouros-branding.nix",
+        "scripts/testing/test-pkg-upgrade-and-flake-hygiene.py"
       ],
       "needs": [
         "python3"

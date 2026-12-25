@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""aq-battery-mode — Inspect and switch ThinkPad battery charge threshold modes.
+
+Stdlib-only helper for Li-ion battery care on plugged-in AI workstations.
+Reads /sys/class/power_supply/<BAT>/{capacity,status,charge_control_*_threshold}.
+Never invokes sudo internally; prints exact tee commands when sysfs is read-only.
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+MODES: dict[str, tuple[int, int]] = {
+    "conservation": (75, 80),
+    "travel": (95, 100),
+}
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
+def _read_int(path: Path) -> int | None:
+    raw = _read_text(path)
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def classify_mode(end_threshold: int | None) -> str:
+    if end_threshold is None:
+        return "unavailable"
+    if end_threshold <= 85:
+        return "conservation"
+    if end_threshold >= 95:
+        return "travel"
+    return "custom"
+
+
+def read_status(sysfs_root: Path, battery: str) -> dict[str, Any]:
+    bat_dir = sysfs_root / battery
+    start_path = bat_dir / "charge_control_start_threshold"
+    end_path = bat_dir / "charge_control_end_threshold"
+
+    capacity = _read_int(bat_dir / "capacity")
+    status = _read_text(bat_dir / "status")
+    start_thresh = _read_int(start_path)
+    end_thresh = _read_int(end_path)
+
+    return {
+        "battery": battery,
+        "sysfs_dir": str(bat_dir),
+        "available": end_path.is_file(),
+        "capacity": capacity,
+        "status": status,
+        "start_threshold": start_thresh,
+        "end_threshold": end_thresh,
+        "mode": classify_mode(end_thresh),
+    }
+
+
+def _write_steps(
+    start_path: Path,
+    end_path: Path,
+    target_start: int,
+    target_end: int,
+    cur_start: int | None,
+) -> list[tuple[Path, int]]:
+    # ThinkPad EC returns EINVAL if start >= end during either write.
+    if cur_start is not None and target_end <= cur_start:
+        return [(start_path, target_start), (end_path, target_end)]
+    return [(end_path, target_end), (start_path, target_start)]
+
+
+def _apply_mode(
+    mode_name: str,
+    sysfs_root: Path,
+    battery: str,
+    as_json: bool,
+) -> int:
+    target_start, target_end = MODES[mode_name]
+    bat_dir = sysfs_root / battery
+    start_path = bat_dir / "charge_control_start_threshold"
+    end_path = bat_dir / "charge_control_end_threshold"
+
+    if not end_path.is_file() or not start_path.is_file():
+        payload = {
+            "battery": battery,
+            "mode": mode_name,
+            "applied": False,
+            "error": f"threshold sysfs files not found under {bat_dir}",
+        }
+        if as_json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"ERROR: {payload['error']}", file=sys.stderr)
+        return 1
+
+    cur_start = _read_int(start_path)
+    steps = _write_steps(start_path, end_path, target_start, target_end, cur_start)
+
+    if os.access(start_path, os.W_OK) and os.access(end_path, os.W_OK):
+        for path, value in steps:
+            path.write_text(f"{value}\n", encoding="utf-8")
+        payload = {
+            "battery": battery,
+            "mode": mode_name,
+            "applied": True,
+            "start_threshold": target_start,
+            "end_threshold": target_end,
+        }
+        if as_json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(
+                f"Applied {mode_name} mode on {battery}: "
+                f"start={target_start}% end={target_end}%"
+            )
+        return 0
+
+    cmd_parts = [f"printf '%s\\n' {val} | tee {path} >/dev/null" for path, val in steps]
+    owner_cmd = " && ".join(cmd_parts)
+    payload = {
+        "battery": battery,
+        "mode": mode_name,
+        "applied": False,
+        "writable": False,
+        "start_threshold": target_start,
+        "end_threshold": target_end,
+        "command": owner_cmd,
+    }
+    if as_json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(
+            f"{battery} threshold files are not writable by current user.\n"
+            f"Run as root to apply {mode_name} ({target_start}%/{target_end}%):\n"
+            f"  {owner_cmd}"
+        )
+    return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-battery-mode",
+        description="Inspect or switch ThinkPad battery charge threshold modes.",
+    )
+    parser.add_argument(
+        "--battery",
+        default=os.environ.get("AQ_BATTERY_NAME", "BAT0"),
+        help="Battery device name under sysfs power_supply (default: BAT0)",
+    )
+    parser.add_argument(
+        "--sysfs-root",
+        default=os.environ.get("AQ_BATTERY_SYSFS_ROOT", "/sys/class/power_supply"),
+        help="Path to power_supply sysfs root (default: /sys/class/power_supply)",
+    )
+
+    sub = parser.add_subparsers(dest="command")
+
+    p_status = sub.add_parser("status", help="Show current battery charge status and mode")
+    p_status.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+
+    p_cons = sub.add_parser("conservation", help="Switch to conservation mode (75%%/80%%)")
+    p_cons.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+
+    p_trav = sub.add_parser("travel", help="Switch to travel mode (95%%/100%%)")
+    p_trav.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    cmd = args.command or "status"
+    as_json = bool(getattr(args, "as_json", False))
+    sysfs_root = Path(args.sysfs_root)
+
+    if cmd == "status":
+        info = read_status(sysfs_root, args.battery)
+        if as_json:
+            print(json.dumps(info, indent=2))
+        else:
+            cap = f"{info['capacity']}%" if info["capacity"] is not None else "n/a"
+            st = info["status"] or "unknown"
+            lo = f"{info['start_threshold']}%" if info["start_threshold"] is not None else "n/a"
+            hi = f"{info['end_threshold']}%" if info["end_threshold"] is not None else "n/a"
+            print(
+                f"{info['battery']}: mode={info['mode']} "
+                f"thresholds={lo}/{hi} capacity={cap} status={st}"
+            )
+        return 0
+
+    if cmd in MODES:
+        return _apply_mode(cmd, sysfs_root, args.battery, as_json)
+
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

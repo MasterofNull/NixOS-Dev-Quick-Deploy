@@ -17,6 +17,12 @@
       exec python3 ${networkPolicyRuntime}/libexec/aq-network-policy "$@"
     '';
   };
+
+  strictDns = config.mySystem.networking.strictEncryptedDns;
+  strictDotServers = [
+    "1.1.1.1#cloudflare-dns.com"
+    "9.9.9.9#dns.quad9.net"
+  ];
 in
   # ---------------------------------------------------------------------------
   # Core network module — DNS resolution, resolved, NetworkManager integration.
@@ -61,13 +67,27 @@ in
         # 26.05: dnssec/dnsovertls/fallbackDns/extraConfig were removed/renamed — all
         # [Resolve] section keys now live under structured settings.Resolve.
         settings.Resolve = {
-          DNSSEC = lib.mkDefault "allow-downgrade";
+          DNSSEC = lib.mkDefault (
+            if strictDns
+            then "true"
+            else "allow-downgrade"
+          );
           # Q-16: Opportunistic DNS-over-TLS encrypts queries to DoT-capable upstreams
           # (Cloudflare/Quad9/Google) while still degrading cleanly on captive portals.
+          # Opt-in mySystem.networking.strictEncryptedDns = true enforces strict DoT + DNSSEC.
           # Users can toggle strict/captive modes live via `ouros-dns`.
-          DNSOverTLS = lib.mkDefault "opportunistic";
+          DNSOverTLS = lib.mkDefault (
+            if strictDns
+            then "true"
+            else "opportunistic"
+          );
+          DNS = lib.mkIf strictDns (lib.mkDefault (lib.concatStringsSep " " strictDotServers));
           # Fallback DNS used when DHCP provides none or a broken nameserver.
-          FallbackDNS = lib.mkDefault "1.1.1.1#cloudflare-dns.com 1.0.0.1#cloudflare-dns.com 9.9.9.9#dns.quad9.net 8.8.8.8#dns.google";
+          FallbackDNS = lib.mkDefault (
+            if strictDns
+            then lib.concatStringsSep " " strictDotServers
+            else "1.1.1.1#cloudflare-dns.com 1.0.0.1#cloudflare-dns.com 9.9.9.9#dns.quad9.net 8.8.8.8#dns.google"
+          );
           MulticastDNS = lib.mkDefault "no";
           LLMNR = lib.mkDefault "no";
           Cache = lib.mkDefault "yes";
@@ -83,12 +103,16 @@ in
 
       # Belt-and-suspenders: add reliable public DNS as global resolved.conf servers.
       # These are tried when per-link DNS fails completely (timeout/SERVFAIL).
-      networking.nameservers = lib.mkDefault [
-        "1.1.1.1"
-        "1.0.0.1"
-        "8.8.8.8"
-        "8.8.4.4"
-      ];
+      networking.nameservers = lib.mkDefault (
+        if strictDns
+        then strictDotServers
+        else [
+          "1.1.1.1"
+          "1.0.0.1"
+          "8.8.8.8"
+          "8.8.4.4"
+        ]
+      );
 
       # Override DHCP-provided DNS on wifi after NM pushes it to systemd-resolved.
       #
@@ -111,7 +135,11 @@ in
                       /run/current-system/sw/bin/aq-network-policy execute "$IFACE" "$ACTION" --mode policy >/dev/null 2>&1 || true
                     else
                       /run/current-system/sw/bin/resolvectl dns "$IFACE" \
-                        1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4
+                        ${
+                if strictDns
+                then lib.concatStringsSep " " strictDotServers
+                else "1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4"
+              }
                       /run/current-system/sw/bin/resolvectl domain "$IFACE" "~."
                     fi
                   fi

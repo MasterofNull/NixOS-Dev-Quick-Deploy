@@ -104,6 +104,7 @@
       install -m 0755 ${../../../scripts/system/ouros-spinner} "$out/bin/ouros-spinner"
       install -m 0755 ${../../../scripts/system/ouros-dns} "$out/bin/ouros-dns"
       install -m 0755 ${../../../scripts/system/ouros-power} "$out/bin/ouros-power"
+      install -m 0755 ${../../../scripts/system/aq-battery-mode} "$out/bin/aq-battery-mode"
       install -m 0755 ${../../../scripts/system/ouros-init} "$out/bin/ouros-init"
       install -m 0755 ${../../../scripts/system/ouros-doctor} "$out/bin/ouros-doctor"
       install -m 0755 ${../../../scripts/system/ouros-setup} "$out/bin/ouros-setup"
@@ -117,9 +118,11 @@
       install -m 0755 ${../../../scripts/governance/aq-guard-fast} "$out/bin/aq-guard-fast"
       install -m 0755 ${../../../scripts/testing/ouros-vet} "$out/bin/ouros-vet"
       install -m 0755 ${../../../scripts/testing/aq-live-oracle} "$out/bin/aq-live-oracle"
+      install -m 0755 ${../../../scripts/testing/aq-dr-drill} "$out/bin/aq-dr-drill"
       install -m 0755 ${../../../scripts/ai/aq-alert-to-drop} "$out/bin/aq-alert-to-drop"
       install -m 0755 ${../../../scripts/ai/aq-boot-reconcile} "$out/bin/aq-boot-reconcile"
       install -m 0755 ${../../../scripts/ai/aq-worktree-gc} "$out/bin/aq-worktree-gc"
+      install -m 0755 ${../../../scripts/ai/aq-pkg-upgrade} "$out/bin/aq-pkg-upgrade"
       cat > "$out/bin/aq-llama-warm" <<'EOF'
       #!${pkgs.bash}/bin/bash
       export PYTHONPATH="${../../../ai-stack/mcp-servers}''${PYTHONPATH:+:$PYTHONPATH}"
@@ -128,8 +131,10 @@
       EOF
       chmod 0755 "$out/bin/aq-llama-warm"
       install -m 0755 ${../../../scripts/security/aq-advisory-sync} "$out/bin/aq-advisory-sync"
+      install -m 0755 ${../../../scripts/security/aq-cred-radar} "$out/bin/aq-cred-radar"
       install -m 0755 ${../../../scripts/security/aq-foundation-c-audit} "$out/bin/aq-foundation-c-audit"
       install -m 0755 ${../../../scripts/security/aq-owner-sign} "$out/bin/aq-owner-sign"
+      install -m 0755 ${../../../scripts/deploy/aq-backup-verify} "$out/bin/aq-backup-verify"
       mkdir -p "$out/bin/lib" "$out/bin/lib/telemetry"
       install -m 0755 ${../../../scripts/ai/aq-dev-tracker} "$out/bin/aq-dev-tracker"
       install -m 0644 ${../../../scripts/ai/lib/dev_tracker.py} "$out/bin/lib/dev_tracker.py"
@@ -150,6 +155,11 @@
       install -m 0755 ${../../../scripts/ai/aq-trajectory-collect} "$out/bin/aq-trajectory-collect"
       install -m 0644 ${../../../scripts/ai/lib/trajectory_collector.py} "$out/bin/lib/trajectory_collector.py"
       install -m 0644 ${../../../ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py} "$out/bin/lib/telemetry/otel_genai.py"
+      install -m 0755 ${../../../scripts/data/aq-qdrant-optimize} "$out/bin/aq-qdrant-optimize"
+      install -m 0755 ${../../../scripts/deploy/aq-hw-profile} "$out/bin/aq-hw-profile"
+      mkdir -p "$out/share/ouros/opa"
+      install -m 0755 ${../../../scripts/ai/aq-autonomy} "$out/bin/aq-autonomy"
+      install -m 0644 ${../../../config/opa/autonomy-tiers.rego} "$out/share/ouros/opa/autonomy-tiers.rego"
     '';
   };
 in {
@@ -186,6 +196,7 @@ in {
 
     systemd.tmpfiles.rules = [
       "d /var/lib/ouros-boot-verify 0755 root root -"
+      "d /var/lib/ai-stack/autonomy 0755 root root -"
     ];
 
     systemd.services.ouros-boot-verify = {

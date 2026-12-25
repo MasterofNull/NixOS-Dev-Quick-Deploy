@@ -7,17 +7,27 @@
   ram = cfg.hardware.systemRamGb;
 
   # Adaptive Nix build parallelism based on available RAM.
-  # Rule: 1 job per 4GB RAM, minimum 2, maximum 16.
-  maxJobs = lib.min 16 (lib.max 2 (ram / 4));
-  # Each job gets 2 cores up to the physical core count.
-  buildCores = lib.min 8 (lib.max 2 (ram / 4));
+  # On <= 32 GB hosts, cap at 3 jobs x 4 cores (12 threads max) to prevent
+  # 36-thread swap thrashing during nixos-rebuild; larger hosts scale up.
+  maxJobs =
+    if ram <= 32
+    then lib.min 3 (lib.max 2 (ram / 4))
+    else lib.min 16 (lib.max 2 (ram / 4));
+  buildCores =
+    if ram <= 32
+    then lib.min 4 (lib.max 2 (ram / 4))
+    else lib.min 8 (lib.max 2 (ram / 4));
 
-  # Zswap pool: smaller on RAM-constrained systems (20%), larger otherwise (10%).
+  # Zswap pool: 20% on RAM-constrained (<= 8 GB) and workstation/AI (>= 24 GB)
+  # hosts so compressed swap absorbs desktop/build bursts without paging out
+  # llama-cpp (which enforces MemorySwapMax=0).
   zswapPoolPct =
     if ram <= 8
     then 20
     else if ram <= 16
     then 15
+    else if ram >= 24
+    then 20
     else 10;
 
   # zstd is available on all supported kernels in this stack.
@@ -34,12 +44,14 @@ in {
   # Zswap compressed swap cache + THP mode (Phase 5.1).
   # Combined into one assignment — Nix does not allow duplicate attribute keys.
   boot.kernelParams = lib.mkAfter (
-    # Zswap: compressed in-RAM swap cache, scales pool % with available RAM.
+    # Zswap: compressed in-RAM swap cache with kernel shrinker enabled so cold
+    # pages write back cleanly under pressure instead of pinning stale zswap.
     [
       "zswap.enabled=1"
       "zswap.compressor=${zswapCompressor}"
       "zswap.max_pool_percent=${toString zswapPoolPct}"
       "zswap.zpool=${zswapZpool}"
+      "zswap.shrinker_enabled=1"
     ]
     # THP madvise: llama.cpp uses madvise(MADV_HUGEPAGE) for model weight buffers.
     # Only beneficial above 4 GB RAM; on ≤4 GB the fragmentation cost dominates.

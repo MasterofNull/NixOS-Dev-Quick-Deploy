@@ -70,10 +70,6 @@
       url = "github:NixOS/nixpkgs/8c3cede7ddc26bd659d2d383b5610efbd2c7a16e";
       flake = false;
     };
-    nixos-rocm = {
-      url = "github:nixos-rocm/nixos-rocm";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     # Apple Silicon (Asahi Linux) — only needed for Apple M-series hosts.
     # When cpuVendor = "apple", set mySystem.hardware.nixosHardwareModule = "apple-m1"
     # (or apple-m2) in facts.nix to pull in the Asahi kernel + Mesa overlay via
@@ -245,6 +241,8 @@
             ./nix/modules/profiles/ai-dev.nix
             ./nix/modules/profiles/aqos-workstation.nix
             ./nix/modules/host-classes/p14s-amd-ai-workstation.nix
+            ./nix/modules/host-classes/server-headless-worker.nix
+            ./nix/modules/host-classes/workstation-gpu-tier3.nix
             ./nix/modules/profiles/gaming.nix
             ./nix/modules/hardware/default.nix
             ./nix/modules/disk/default.nix
@@ -291,6 +289,13 @@
                 ++ lib.optional hasDiskoModule inputs.disko.nixosModules.disko
                 ++ lib.optional hasLanzabooteModule inputs.lanzaboote.nixosModules.lanzaboote
                 ++ lib.optional hasImpermanenceModule inputs.impermanence.nixosModules.impermanence;
+              # nix/modules/hardware/cpu/amd.nix is the SSOT for amd_pstate=<mode>
+              # (mySystem.hardware.amdPstateMode); disable upstream nixos-hardware
+              # pstate.nix so boot.kernelParams never emits duplicate/conflicting
+              # amd_pstate entries.
+              disabledModules =
+                lib.optional (hasNixosHardwareInput && moduleExists)
+                "${inputs."nixos-hardware"}/common/cpu/amd/pstate.nix";
               warnings =
                 lib.optional (moduleName != null && !hasNixosHardwareInput)
                 "nixos-hardware module '${moduleName}' requested but flake input 'nixos-hardware' is not configured."
