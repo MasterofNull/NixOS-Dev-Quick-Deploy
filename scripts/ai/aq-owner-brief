@@ -7,6 +7,7 @@ owner authorization along with exact next-step commands.
 
 Usage:
   aq-owner-brief                 # concise human-readable summary
+  aq-owner-brief --by-wave       # wave-grouped release bundles + batch sign-off commands
   aq-owner-brief --json          # machine-readable JSON output
   aq-owner-brief --local         # skip HTTP and read local SSOT files directly
   aq-owner-brief --repo-root DIR # override repository root for local fallback
@@ -68,7 +69,7 @@ def _fetch_live_brief(timeout: float = 3.0) -> dict[str, Any] | None:
     return None
 
 
-def _print_brief(data: dict[str, Any], source: str) -> None:
+def _print_brief(data: dict[str, Any], source: str, *, by_wave: bool = False) -> None:
     summary = data.get("summary") or {}
     total = int(summary.get("total_action_items", 0))
     shipped_count = int(summary.get("shipped_count", 0))
@@ -87,19 +88,46 @@ def _print_brief(data: dict[str, Any], source: str) -> None:
     print()
 
     shipped = data.get("shipped_awaiting_acceptance") or []
-    print(f"[1] Shipped Awaiting Owner Acceptance ({shipped_count} item(s) across {len(shipped)} plan(s))")
-    if not shipped:
-        print("  None.")
+    if by_wave:
+        bundles = data.get("wave_bundles")
+        if not isinstance(bundles, list):
+            bundles = _owner_brief.group_shipped_by_wave(shipped)
+        print(
+            f"[1] Shipped Awaiting Owner Acceptance — Wave Bundles "
+            f"({shipped_count} item(s) across {len(shipped)} plan(s) in {len(bundles)} bundle(s))"
+        )
+        if not bundles:
+            print("  None.")
+        else:
+            for bundle in bundles:
+                wave_title = bundle.get("wave_title") or bundle.get("wave_id") or "bundle"
+                wave_id = bundle.get("wave_id") or "?"
+                item_count = int(bundle.get("item_count") or 0)
+                plan_count = int(bundle.get("plan_count") or 0)
+                plans = bundle.get("plans") or []
+                plan_summary = ", ".join(
+                    f"{p.get('plan_id')} ({p.get('count', 0)})" for p in plans
+                )
+                print(f"  * {wave_title} [{wave_id}] — {item_count} item(s), {plan_count} plan(s)")
+                print(f"    Plans: {plan_summary}")
+                cmd = str(bundle.get("batch_sign_command") or "").strip()
+                if cmd:
+                    print(f"    Batch sign-off: {cmd}")
+            print("  UI (1-click Accept): http://127.0.0.1:8889/assets/aqos-progress-tracker.html")
     else:
-        for entry in shipped[:10]:
-            titles = ", ".join(entry.get("sample_titles") or [])
-            if len(titles) > 90:
-                titles = titles[:87] + "..."
-            print(f"  - {entry.get('plan_id')}: {entry.get('count', 0)} item(s) — {titles}")
-        if len(shipped) > 10:
-            print(f"  ... and {len(shipped) - 10} more plan(s)")
-        print("  UI (1-click Accept): http://127.0.0.1:8889/assets/aqos-progress-tracker.html")
-        print("  CLI: aq-owner-sign sign <tracker.json> && aq-dev-tracker accept <plan_id> <item_id> --by hyperd --sig-file <sig>")
+        print(f"[1] Shipped Awaiting Owner Acceptance ({shipped_count} item(s) across {len(shipped)} plan(s))")
+        if not shipped:
+            print("  None.")
+        else:
+            for entry in shipped[:10]:
+                titles = ", ".join(entry.get("sample_titles") or [])
+                if len(titles) > 90:
+                    titles = titles[:87] + "..."
+                print(f"  - {entry.get('plan_id')}: {entry.get('count', 0)} item(s) — {titles}")
+            if len(shipped) > 10:
+                print(f"  ... and {len(shipped) - 10} more plan(s)")
+            print("  UI (1-click Accept): http://127.0.0.1:8889/assets/aqos-progress-tracker.html")
+            print("  CLI: aq-owner-sign sign <tracker.json> && aq-dev-tracker accept <plan_id> <item_id> --by hyperd --sig-file <sig>")
     print()
 
     alerts = data.get("pending_alerts") or []
@@ -135,6 +163,11 @@ def main(argv: list[str] | None = None) -> int:
         description="Unified summary of all items awaiting owner authorization.",
     )
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON.")
+    parser.add_argument(
+        "--by-wave",
+        action="store_true",
+        help="Group SHIPPED items into wave/plan release bundles with copy-pasteable aq-owner-sign batch commands.",
+    )
     parser.add_argument("--local", action="store_true", help="Skip live dashboard HTTP call and read local SSOTs.")
     parser.add_argument("--repo-root", default=None, help="Override repository root for local fallback.")
     parser.add_argument("--timeout", type=float, default=3.0, help="HTTP timeout in seconds (default: 3.0).")
@@ -149,13 +182,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if data is None:
         repo_root = Path(args.repo_root) if args.repo_root else None
-        data = _owner_brief.build_owner_brief(repo_root=repo_root)
+        data = _owner_brief.build_owner_brief(repo_root=repo_root, by_wave=args.by_wave)
         source = "local-fallback" if not args.local else "local"
+    elif args.by_wave and "wave_bundles" not in data:
+        data = dict(data)
+        data["wave_bundles"] = _owner_brief.group_shipped_by_wave(
+            data.get("shipped_awaiting_acceptance") or []
+        )
 
     if args.as_json:
         print(json.dumps(data, indent=2, sort_keys=True))
     else:
-        _print_brief(data, source)
+        _print_brief(data, source, by_wave=args.by_wave)
     return 0
 
 

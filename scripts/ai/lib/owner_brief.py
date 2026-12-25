@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +19,8 @@ _MAX_ARTIFACT_BYTES = 1_048_576
 _MAX_ROUND_FILES = 256
 _SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 _CLOSED_BEADS_STATUSES = frozenset({"closed", "done", "shipped", "activated"})
+_WAVE_PREFIX_RE = re.compile(r"^wave-([a-z0-9]+)(?:-|$)", re.IGNORECASE)
+_DEFAULT_OWNER_KEY = "~/.ssh/id_ed25519"
 
 
 def resolve_repo_root(repo_root: Path | str | None = None) -> Path:
@@ -273,9 +277,123 @@ def _count_open_beads_tasks(repo_root: Path) -> int:
     return open_count
 
 
+def _classify_wave_bundle(entry: dict[str, Any]) -> tuple[str, str]:
+    """Map a shipped plan entry into a deterministic plan/wave release bundle."""
+    explicit_wave = str(entry.get("wave") or "").strip()
+    if explicit_wave:
+        slug = re.sub(r"[^a-z0-9-]+", "-", explicit_wave.lower()).strip("-") or "general"
+        return slug, explicit_wave
+
+    plan_id = str(entry.get("plan_id") or "").strip().lower()
+    wave_match = _WAVE_PREFIX_RE.match(plan_id)
+    if wave_match:
+        token = wave_match.group(1)
+        return f"wave-{token}", f"Wave {token.upper()} Release Bundle"
+
+    if plan_id.startswith("aqos-") and plan_id.endswith("-inventory"):
+        return "aqos-inventory", "AqOS Inventory Release Bundle"
+    if plan_id.startswith("aqos-"):
+        return "aqos-platform", "AqOS Platform Release Bundle"
+    if plan_id.startswith("factory-"):
+        return "factory-toolchain", "Factory & Toolchain Release Bundle"
+    if (
+        plan_id in {"agent-auth", "approval-control-plane", "aq-decide"}
+        or plan_id.startswith(("coordination-safety", "security-", "governance-"))
+    ):
+        return "governance-and-auth", "Governance, Auth & Safety Release Bundle"
+    if plan_id.startswith(("durable-", "herdr-", "network-", "local-context-", "cluster-")):
+        return "mesh-and-runtime", "Mesh, Runtime & Context Release Bundle"
+    if plan_id.startswith(("capability-", "ecc-", "frontier-", "portfolio-")):
+        return "capabilities-and-intake", "Capabilities & Evidence Intake Bundle"
+
+    prefix = plan_id.split("-", 1)[0] if plan_id else "misc"
+    return f"plan-{prefix}", f"{prefix.replace('-', ' ').title()} Release Bundle"
+
+
+def _build_batch_sign_command(tracker_paths: list[str], key_path: str = _DEFAULT_OWNER_KEY) -> str:
+    """Return a single copy-pasteable aq-owner-sign batch command for a bundle."""
+    if not tracker_paths:
+        return ""
+    if len(tracker_paths) == 1:
+        quoted = shlex.quote(tracker_paths[0])
+        return f"aq-owner-sign sign --payload-file {quoted} --key {key_path}"
+    quoted_list = " ".join(shlex.quote(path) for path in tracker_paths)
+    return (
+        f'for f in {quoted_list}; do '
+        f'aq-owner-sign sign --payload-file "$f" --key {key_path} || break; '
+        f"done"
+    )
+
+
+def group_shipped_by_wave(
+    shipped_entries: list[dict[str, Any]],
+    *,
+    key_path: str = _DEFAULT_OWNER_KEY,
+) -> list[dict[str, Any]]:
+    """Group shipped_awaiting_acceptance plans into wave release bundles with batch sign-off commands."""
+    buckets: dict[str, dict[str, Any]] = {}
+    for entry in shipped_entries:
+        if not isinstance(entry, dict):
+            continue
+        plan_id = str(entry.get("plan_id") or "").strip()
+        if not plan_id:
+            continue
+        count = int(entry.get("count") or 0)
+        if count <= 0:
+            continue
+        wave_id, wave_title = _classify_wave_bundle(entry)
+        bucket = buckets.setdefault(
+            wave_id,
+            {
+                "wave_id": wave_id,
+                "wave_title": wave_title,
+                "plan_count": 0,
+                "item_count": 0,
+                "plans": [],
+            },
+        )
+        tracker_path = f".agents/plans/{plan_id}/tracker.json"
+        bucket["plans"].append(
+            {
+                "plan_id": plan_id,
+                "plan_title": str(entry.get("plan_title") or plan_id).strip(),
+                "count": count,
+                "tracker_path": tracker_path,
+                "sample_item_ids": [
+                    str(item_id)
+                    for item_id in (entry.get("sample_item_ids") or [])
+                    if str(item_id).strip()
+                ],
+            }
+        )
+        bucket["plan_count"] += 1
+        bucket["item_count"] += count
+
+    bundles: list[dict[str, Any]] = []
+    for bucket in buckets.values():
+        plans = sorted(bucket["plans"], key=lambda row: (-int(row["count"]), str(row["plan_id"])))
+        tracker_paths = [str(p["tracker_path"]) for p in plans]
+        bundles.append(
+            {
+                "wave_id": bucket["wave_id"],
+                "wave_title": bucket["wave_title"],
+                "plan_count": bucket["plan_count"],
+                "item_count": bucket["item_count"],
+                "plans": plans,
+                "tracker_paths": tracker_paths,
+                "batch_sign_command": _build_batch_sign_command(tracker_paths, key_path=key_path),
+            }
+        )
+
+    bundles.sort(key=lambda row: (-int(row["item_count"]), str(row["wave_id"])))
+    return bundles
+
+
 def build_owner_brief(
     repo_root: Path | str | None = None,
     projected_progress: dict[str, Any] | None = None,
+    *,
+    by_wave: bool = False,
 ) -> dict[str, Any]:
     """Aggregate live, read-only owner-action items from existing SSOTs."""
     t0 = time.monotonic()
@@ -294,7 +412,7 @@ def build_owner_brief(
     legacy_rounds_count = len(legacy_rounds)
     total_action_items = shipped_count + pending_alerts_count + legacy_rounds_count
 
-    return {
+    payload: dict[str, Any] = {
         "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
         "summary": {
@@ -309,3 +427,6 @@ def build_owner_brief(
         "pending_alerts": pending_alerts,
         "legacy_rounds": legacy_rounds,
     }
+    if by_wave:
+        payload["wave_bundles"] = group_shipped_by_wave(shipped_grouped)
+    return payload
