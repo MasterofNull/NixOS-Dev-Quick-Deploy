@@ -1695,6 +1695,7 @@
         "scripts/testing/test-c6a-authorize-launch-service-coverage.py",
         "scripts/testing/test-c6c-owner-submission-service-coverage.py",
         "scripts/testing/test-cache-prewarm-effectiveness.py",
+        "scripts/testing/test-cachyos-perf-module.py",
         "scripts/testing/test-candidate-lifecycle.py",
         "scripts/testing/test-cargo-deny-ignore-expiry.py",
         "scripts/testing/test-cascade.py",
@@ -1739,6 +1740,7 @@
         "scripts/testing/test-opa-policy.py",
         "scripts/testing/test-athena-patterns.py",
         "scripts/testing/test-bitemporal-memory.py",
+        "nix/modules/hardware/cachyos-perf.nix",
         "scripts/testing/test-control-plane-consolidation.py"
       ],
       "needs": [
@@ -1820,6 +1822,7 @@
         "scripts/testing/test-c6a-authorize-launch-service-coverage.py",
         "scripts/testing/test-c6c-owner-submission-service-coverage.py",
         "scripts/testing/test-cache-prewarm-effectiveness.py",
+        "scripts/testing/test-cachyos-perf-module.py",
         "scripts/testing/test-candidate-lifecycle.py",
         "scripts/testing/test-cargo-deny-ignore-expiry.py",
         "scripts/testing/test-cascade.py",
