@@ -33,7 +33,18 @@ def resolve_repo_root(repo_root: Path | str | None = None) -> Path:
         p = Path(prsi).resolve().parents[1]
         if p.is_dir():
             return p
-    return Path(__file__).resolve().parents[3]
+    code_root = Path(__file__).resolve().parents[3]
+    if (code_root / ".agents" / "plans").is_dir():
+        return code_root
+    # Packaged under /nix/store: check CWD ancestors, then default checkout path.
+    cwd = Path.cwd().resolve()
+    for candidate in (cwd, *cwd.parents):
+        if (candidate / ".agents" / "plans").is_dir():
+            return candidate
+    default_repo = Path.home() / "Documents" / "NixOS-Dev-Quick-Deploy"
+    if (default_repo / ".agents" / "plans").is_dir():
+        return default_repo
+    return code_root
 
 
 def _read_json_bounded(path: Path) -> Any:

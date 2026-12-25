@@ -78,8 +78,14 @@ router = APIRouter(tags=["pm"])
 def _load_owner_brief() -> Any:
     if _OWNER_BRIEF_STATE["mod"] is not None:
         return _OWNER_BRIEF_STATE["mod"]
-    lib_dir = _DEV_TRACKER_LIB_DIR
-    if not (lib_dir / "owner_brief.py").is_file():
+    # Prefer deployed store bundle (parents[4]) before mutable REPO_ROOT checkout
+    # so newly switched dashboard generations work even before main fast-forwards.
+    code_lib_dir = Path(__file__).resolve().parents[4] / "scripts" / "ai" / "lib"
+    lib_dir = next(
+        (d for d in (code_lib_dir, _DEV_TRACKER_LIB_DIR) if (d / "owner_brief.py").is_file()),
+        None,
+    )
+    if lib_dir is None:
         return None
     lib_str = str(lib_dir)
     if lib_str not in sys.path:

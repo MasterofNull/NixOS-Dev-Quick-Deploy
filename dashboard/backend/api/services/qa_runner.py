@@ -87,6 +87,11 @@ def _aq_qa_bin() -> str:
 
 
 def _qa_command() -> list[str]:
+    # Prefer the deployed store bundle (parents[4]) before mutable REPO_ROOT
+    # so newly switched dashboard generations execute their matching phase0.py.
+    store_main = Path(__file__).resolve().parents[4] / "scripts" / "testing" / "harness_qa" / "main.py"
+    if store_main.is_file():
+        return [sys.executable, str(store_main)]
     harness_main = _repo_root() / "scripts" / "testing" / "harness_qa" / "main.py"
     if harness_main.is_file():
         return [sys.executable, str(harness_main)]
