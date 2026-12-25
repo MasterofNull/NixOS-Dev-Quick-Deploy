@@ -2790,6 +2790,62 @@ in {
       };
     })
 
+    # Agent Work Durability (s3-boot-resume / s7-coordinator-reconcile / s0b-retention):
+    # Boot-time step-journal & coordinator-state reconciliation + weekly idle-priority zstd retention.
+    (lib.mkIf roleEnabled {
+      systemd.services.ai-boot-reconcile = {
+        description = "Reconcile durable agent step journals and coordinator state after boot (aq-boot-reconcile)";
+        after = ["local-fs.target"];
+        wantedBy = ["multi-user.target"];
+        path = [pkgs.python3];
+        serviceConfig = {
+          Type = "oneshot";
+          Restart = "no";
+          User = cfg.primaryUser;
+          Group = "users";
+          WorkingDirectory = cfg.mcpServers.repoPath;
+          ExecStart = "${pkgs.python3}/bin/python3 ${cfg.mcpServers.repoPath}/scripts/ai/aq-boot-reconcile --reconcile --coordinator-state-check --json";
+          StandardOutput = "journal";
+          StandardError = "journal";
+          NoNewPrivileges = true;
+          TimeoutStartSec = "60";
+          MemoryMax = "256M";
+        };
+      };
+
+      systemd.services.ai-journal-retention = {
+        description = "Archive aged completed agent step journals with verified zstd (aq-boot-reconcile --retention)";
+        after = ["local-fs.target"];
+        path = [pkgs.python3 pkgs.zstd];
+        serviceConfig = {
+          Type = "oneshot";
+          Restart = "no";
+          User = cfg.primaryUser;
+          Group = "users";
+          WorkingDirectory = cfg.mcpServers.repoPath;
+          ExecStart = "${pkgs.python3}/bin/python3 ${cfg.mcpServers.repoPath}/scripts/ai/aq-boot-reconcile --retention --max-age-days 7 --json";
+          CPUSchedulingPolicy = "idle";
+          IOSchedulingClass = "idle";
+          Nice = 19;
+          StandardOutput = "journal";
+          StandardError = "journal";
+          NoNewPrivileges = true;
+          TimeoutStartSec = "180";
+          MemoryMax = "256M";
+        };
+      };
+
+      systemd.timers.ai-journal-retention = {
+        description = "Weekly idle-priority verified zstd retention for agent step journals";
+        wantedBy = ["timers.target"];
+        timerConfig = {
+          OnCalendar = "Sun 05:00:00";
+          Persistent = true;
+          RandomizedDelaySec = "15min";
+        };
+      };
+    })
+
     # Phase 18.5.2 — Weekly report auto-imports to AIDB every Sunday 08:00.
     (lib.mkIf roleEnabled {
       systemd.services.ai-weekly-report = {

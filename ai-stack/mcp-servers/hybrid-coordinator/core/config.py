@@ -28,6 +28,23 @@ from shared.stack_settings import HybridSettings
 
 logger = logging.getLogger("hybrid-coordinator")
 
+
+def resolve_coordinator_data_dir() -> Path:
+    """Resolve durable coordinator state dir, falling back to default_coordinator_state_dir() when DATA_DIR is unset (s6)."""
+    env_dir = (os.getenv("DATA_DIR") or "").strip()
+    if env_dir:
+        return Path(os.path.expanduser(env_dir))
+    ai_lib_dir = _MODULE_DIR.parent.parent.parent.parent / "scripts" / "ai" / "lib"
+    if ai_lib_dir.is_dir() and str(ai_lib_dir) not in sys.path:
+        sys.path.append(str(ai_lib_dir))
+    try:
+        from durable_step_journal import default_coordinator_state_dir
+
+        return default_coordinator_state_dir()
+    except Exception as exc:
+        logger.warning("default_coordinator_state_dir_fallback error=%s", exc)
+    return Path(os.path.expanduser("~/.local/share/nixos-ai-stack/hybrid"))
+
 HYBRID_SETTINGS = HybridSettings.load()
 STRICT_ENV = os.getenv("AI_STRICT_ENV", "true").strip().lower() in {"1", "true", "yes", "on"}
 AI_CROSS_ENCODER_ENABLED = os.getenv("AI_CROSS_ENCODER_ENABLED", "false").lower() == "true"
@@ -197,6 +214,7 @@ class Config:
     """Hybrid coordinator configuration."""
 
     QDRANT_URL = _require_env("QDRANT_URL") if STRICT_ENV else os.getenv("QDRANT_URL", HYBRID_SETTINGS.qdrant_url)
+    COORDINATOR_STATE_DIR = str(resolve_coordinator_data_dir())
     QDRANT_API_KEY_FILE = os.getenv("QDRANT_API_KEY_FILE", "")
     QDRANT_API_KEY = ""
     QDRANT_HNSW_M = int(os.getenv("QDRANT_HNSW_M", HYBRID_SETTINGS.qdrant_hnsw_m))
@@ -682,7 +700,7 @@ class RoutingConfig:
                 os.getenv(
                     "ROUTING_CONFIG_PATH",
                     os.path.join(
-                        os.getenv("DATA_DIR", "~/.local/share/nixos-ai-stack/hybrid"),
+                        str(resolve_coordinator_data_dir()),
                         "routing-config.json",
                     ),
                 )

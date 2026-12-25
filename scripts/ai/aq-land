@@ -2170,6 +2170,52 @@ class Lock:
         self.fh.close()
 
 
+def _acquire_land_queue_lock(
+    mode: str,
+    author_lane: str,
+    *,
+    state_dir: Path | str | None = None,
+):
+    """Acquire the single-writer land-queue lock in series mode (S1b), fail-closed on contention."""
+    if mode != "series":
+        return None
+    lib_dir = str(Path(__file__).resolve().parent / "lib")
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
+    from model_availability import DistributedLock, LockBusyError
+
+    lock = DistributedLock(
+        "land-queue:singleton",
+        f"aq-land:{author_lane}",
+        state_dir=state_dir,
+    )
+    try:
+        lock.acquire()
+    except LockBusyError as exc:
+        raise Stop("queue_lock", f"land-queue:singleton lock busy: {exc}", kind="queue_lock_busy") from exc
+    return lock
+
+
+def _acquire_branch_mutation_lock(
+    branch: str,
+    author_lane: str,
+    *,
+    state_dir: Path | str | None = None,
+):
+    """Acquire an exclusive TTL-fenced branch-mutation lock (S7), fail-closed on contention."""
+    lib_dir = str(Path(__file__).resolve().parent / "lib")
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
+    from model_availability import LockBusyError, acquire_branch_lock
+
+    cm = acquire_branch_lock(branch, f"aq-land:{author_lane}", state_dir=state_dir)
+    try:
+        cm.__enter__()
+    except LockBusyError as exc:
+        raise Stop("branch_lock", f"branch:{branch} lock busy: {exc}", kind="branch_lock_busy") from exc
+    return cm
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--worktree", default=os.getcwd())
@@ -2204,15 +2250,11 @@ def main():
     stage = "start"
     land = None
     _queue_lock = None
+    _branch_lock_cm = None
     try:
-        try:
-            sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
-            from model_availability import DistributedLock
-            if a.mode == "series":
-                _queue_lock = DistributedLock("land-queue:singleton", f"aq-land:{a.author_lane}")
-        except Exception:
-            _queue_lock = None
+        _queue_lock = _acquire_land_queue_lock(a.mode, a.author_lane)
         land = Land(a)
+        _branch_lock_cm = _acquire_branch_mutation_lock(land.branch, a.author_lane)
         return land.go()
     except Stop as e:
         print(f"aq-land: STOP {e.stage}: {e}", file=sys.stderr)
@@ -2221,6 +2263,16 @@ def main():
     except Exception as e:  # one line, no traceback
         print(f"aq-land: STOP {stage}: unexpected {e.__class__.__name__}: {str(e)[:200]}", file=sys.stderr)
     finally:
+        if _branch_lock_cm is not None:
+            try:
+                _branch_lock_cm.__exit__(None, None, None)
+            except Exception:
+                pass
+        if _queue_lock is not None:
+            try:
+                _queue_lock.release()
+            except Exception:
+                pass
         if land is not None:
             land.release_claim()
     return 1

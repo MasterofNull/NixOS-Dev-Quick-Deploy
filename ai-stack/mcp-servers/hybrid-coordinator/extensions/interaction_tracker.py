@@ -120,7 +120,9 @@ def _learning_sink_policy(interaction: Dict[str, Any]) -> Dict[str, bool]:
     return {"positive": positive, "negative": negative, "learning_eligible": positive or negative}
 
 
-def build_learning_lineage_event(interaction: Dict[str, Any], *, verified: bool = True, poisoned: bool = False) -> Dict[str, Any]:
+def build_learning_lineage_event(
+    interaction: dict[str, Any], *, verified: bool = True, poisoned: bool = False
+) -> dict[str, Any]:
     """Emit an OpenLineage + OTel GenAI attribution event for an interaction record (LA-2/LA-3)."""
     from telemetry.otel_genai import build_openlineage_learning_event
 
@@ -137,6 +139,50 @@ def build_learning_lineage_event(interaction: Dict[str, Any], *, verified: bool 
         verified=verified,
         poisoned=poisoned,
     )
+
+
+def _emit_learning_and_experience_telemetry(
+    interaction_id: str,
+    interaction: dict[str, Any],
+) -> None:
+    """Fail-open OpenLineage + OTel GenAI experience-yield telemetry hook (LA-2..LA-4 / EC-C1..M3)."""
+    try:
+        from telemetry.otel_genai import emit_experience_yield_span
+
+        payload = dict(interaction)
+        payload.setdefault("interaction_id", interaction_id)
+        lineage_event = build_learning_lineage_event(payload)
+        spool_path = (os.getenv("AQ_EXPERIENCE_SPOOL_PATH") or "").strip() or None
+        yield_span = emit_experience_yield_span(
+            run_id=interaction_id,
+            model=str(payload.get("model_used") or payload.get("model") or "local-default"),
+            model_version=str(payload.get("model_version") or "unknown"),
+            role=str(payload.get("agent_type") or "agent"),
+            outcome=str(payload.get("outcome") or "unknown"),
+            attribution=payload.get("attribution"),
+            attribution_supplied=payload.get("attribution_supplied") is True,
+            user_feedback=int(payload.get("user_feedback") or 0),
+            duration_ms=float(payload.get("latency_ms") or 0.0),
+            input_tokens=int(payload.get("input_tokens") or 0),
+            output_tokens=int(payload.get("output_tokens") or payload.get("tokens_used") or 0),
+            spool_path=spool_path,
+        )
+        if _record_telemetry is not None:
+            _record_telemetry(
+                "learning_lineage_emitted",
+                {
+                    "interaction_id": interaction_id,
+                    "learning_eligible": bool(
+                        lineage_event.get("run", {})
+                        .get("facets", {})
+                        .get("genai_attribution", {})
+                        .get("learning_eligible", False)
+                    ),
+                    "otel_ok": bool(yield_span.get("otel", {}).get("ok", False)),
+                },
+            )
+    except Exception as exc:
+        logger.debug("learning_experience_telemetry_skipped interaction_id=%s error=%s", interaction_id, exc)
 
 
 def estimate_reusability(query: str) -> float:
@@ -449,6 +495,7 @@ async def track_interaction(
                     "context_count": len(context_ids),
                 },
             )
+        _emit_learning_and_experience_telemetry(interaction_id, interaction)
         return interaction_id
     except Exception as exc:
         logger.error("Error tracking interaction: %s", exc)
@@ -481,6 +528,7 @@ async def update_interaction_outcome(
             points=[interaction_id],
         )
         logger.info("Updated interaction %s: outcome=%s, value=%.2f", interaction_id, outcome, value_score)
+        _emit_learning_and_experience_telemetry(interaction_id, interaction)
         try:
             import model_optimization as _model_optimization
 

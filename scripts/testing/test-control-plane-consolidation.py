@@ -8,22 +8,22 @@ import socketserver
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts" / "ai" / "lib"))
 
-import dispatch  # noqa: E402
-import model_availability as ma  # noqa: E402
+import dispatch
+import model_availability as ma
 
 
 class _MockLiteLLMHandler(http.server.BaseHTTPRequestHandler):
-    health_payload: dict = {}
-    models_payload: dict = {}
+    health_payload: ClassVar[dict] = {}
+    models_payload: ClassVar[dict] = {}
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         if self.path == "/health":
             body = json.dumps(self.health_payload).encode("utf-8")
         elif self.path == "/models":
@@ -38,7 +38,7 @@ class _MockLiteLLMHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+    def log_message(self, format: str, *args: object) -> None:
         return
 
 
@@ -146,9 +146,104 @@ class TestControlPlaneConsolidation(unittest.TestCase):
     def test_land_queue_singleton_lock_context_manager(self) -> None:
         with ma.acquire_land_queue_lock("lane-1", state_dir=self.state_dir) as lock:
             self.assertGreaterEqual(lock.fence_token, 1)
-            with self.assertRaises(ma.LockBusyError):
-                with ma.acquire_land_queue_lock("lane-2", state_dir=self.state_dir):
-                    pass
+            with self.assertRaises(ma.LockBusyError), ma.acquire_land_queue_lock(
+                "lane-2", state_dir=self.state_dir
+            ):
+                pass
+
+    def test_aq_land_live_queue_and_branch_locks_acquire_and_fail_closed(self) -> None:
+        """Rule 23: exercise real scripts/ai/aq-land lock helpers (S1b + S7)."""
+        import importlib.machinery
+        import importlib.util
+
+        aq_land_path = REPO / "scripts" / "ai" / "aq-land"
+        loader = importlib.machinery.SourceFileLoader("aq_land_mod", str(aq_land_path))
+        spec = importlib.util.spec_from_loader("aq_land_mod", loader)
+        assert spec is not None and spec.loader is not None
+        aq_land = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(aq_land)
+
+        lock = aq_land._acquire_land_queue_lock("series", "codex", state_dir=self.state_dir)
+        self.assertIsNotNone(lock)
+        try:
+            with self.assertRaises(aq_land.Stop) as ctx:
+                aq_land._acquire_land_queue_lock("series", "gemini", state_dir=self.state_dir)
+            self.assertEqual(ctx.exception.stage, "queue_lock")
+            self.assertEqual(ctx.exception.kind, "queue_lock_busy")
+        finally:
+            lock.release()
+
+        # Re-acquires cleanly after release.
+        lock2 = aq_land._acquire_land_queue_lock("series", "gemini", state_dir=self.state_dir)
+        self.assertIsNotNone(lock2)
+        lock2.release()
+
+        # Branch mutation lock (S7) also acquires and blocks concurrent writer.
+        cm = aq_land._acquire_branch_mutation_lock("feat/demo", "codex", state_dir=self.state_dir)
+        try:
+            with self.assertRaises(aq_land.Stop) as ctx:
+                aq_land._acquire_branch_mutation_lock("feat/demo", "gemini", state_dir=self.state_dir)
+            self.assertEqual(ctx.exception.stage, "branch_lock")
+            self.assertEqual(ctx.exception.kind, "branch_lock_busy")
+        finally:
+            cm.__exit__(None, None, None)
+
+    def test_dispatch_task_wires_live_route_plan_and_denies_forbidden(self) -> None:
+        """Rule 23: exercise live dispatch_task() S3/S4 route-policy admission."""
+        import os
+        import types
+        from unittest import mock
+
+        out_file = self.state_dir / "dispatch-out.txt"
+        statuses: list[str] = []
+        completions: list[str] = []
+
+        class _FakeRegistry:
+            delegation_dir = self.state_dir
+
+            def append(self, **_kw: object) -> None:
+                return None
+
+            def record_dispatch(self, **_kw: object) -> None:
+                return None
+
+            def update_status(self, _tid: str, st: str) -> None:
+                statuses.append(st)
+
+            def record_completion(self, _tid: str, st: str) -> None:
+                completions.append(st)
+
+            def update_model(self, _tid: str, _m: object) -> None:
+                return None
+
+        cfg = types.SimpleNamespace(
+            mode="direct",
+            role="implementer",
+            task_type="code",
+            llama_url="http://127.0.0.1:8080",
+            ralph_url="http://127.0.0.1:8004",
+            hybrid_url="http://127.0.0.1:8003",
+        )
+        env_patch = {
+            "AQ_DISPATCH_CANDIDATES": "claude-opus",
+            "AQ_DISPATCH_FORBIDDEN_MODELS": "claude-opus",
+            "AQ_DISPATCH_PROBE_REMOTE": "0",
+        }
+        with mock.patch.dict(os.environ, env_patch, clear=False), mock.patch.object(
+            dispatch, "_wait_for_service", return_value=True
+        ):
+            ok = dispatch.dispatch_task(
+                cfg,  # type: ignore[arg-type]
+                "test prompt",
+                "task-route-deny",
+                out_file,
+                _FakeRegistry(),  # type: ignore[arg-type]
+                self.state_dir,
+            )
+        self.assertFalse(ok)
+        self.assertIn("dispatch route denied", out_file.read_text(encoding="utf-8"))
+        self.assertEqual(statuses, ["failed"])
+        self.assertEqual(completions, ["failed"])
 
 
 if __name__ == "__main__":

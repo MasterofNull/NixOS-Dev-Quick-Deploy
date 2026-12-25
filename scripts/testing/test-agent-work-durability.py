@@ -25,7 +25,7 @@ CLI_PATH = REPO_ROOT / "scripts" / "ai" / "aq-boot-reconcile"
 if str(LIB_DIR) not in sys.path:
     sys.path.insert(0, str(LIB_DIR))
 
-from durable_step_journal import (  # noqa: E402
+from durable_step_journal import (
     StepJournal,
     archive_old_journals_zstd,
     default_coordinator_state_dir,
@@ -35,7 +35,7 @@ from durable_step_journal import (  # noqa: E402
 
 class TestAgentWorkDurability(unittest.TestCase):
     def test_s6_coordinator_state_rejects_tmpfs(self) -> None:
-        for bad in ("/tmp/coord-state", "/dev/shm/coord-state", "/var/tmp/coord-state"):
+        for bad in ("/tmp/coord-state", "/dev/shm/coord-state", "/var/tmp/coord-state"):  # noqa: S108
             with self.assertRaises(ValueError):
                 default_coordinator_state_dir(bad)
 
@@ -165,6 +165,36 @@ class TestAgentWorkDurability(unittest.TestCase):
             payload = json.loads(proc.stdout)
             self.assertTrue(payload["ok"])
             self.assertEqual(payload["reconcile"]["reconciled_count"], 1)
+
+    def test_s6_hybrid_coordinator_config_uses_default_coordinator_state_dir(self) -> None:
+        """Rule 23: verify hybrid-coordinator core/config.py falls back to default_coordinator_state_dir() when DATA_DIR is unset."""
+        hc_dir = REPO_ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator"
+        shared_dir = REPO_ROOT / "ai-stack" / "mcp-servers"
+        for p in (str(hc_dir), str(shared_dir)):
+            if p not in sys.path:
+                sys.path.insert(0, p)
+        old_strict = os.environ.get("AI_STRICT_ENV")
+        old_data = os.environ.pop("DATA_DIR", None)
+        old_state = os.environ.get("AQ_COORDINATOR_STATE_DIR")
+        try:
+            os.environ["AI_STRICT_ENV"] = "false"
+            target_dir = Path.home() / ".local" / "state" / "ouros" / "test-s6-hc-config"
+            os.environ["AQ_COORDINATOR_STATE_DIR"] = str(target_dir)
+            from core import config as hc_config
+
+            resolved = hc_config.resolve_coordinator_data_dir()
+            self.assertEqual(resolved, target_dir.resolve())
+        finally:
+            if old_strict is None:
+                os.environ.pop("AI_STRICT_ENV", None)
+            else:
+                os.environ["AI_STRICT_ENV"] = old_strict
+            if old_data is not None:
+                os.environ["DATA_DIR"] = old_data
+            if old_state is None:
+                os.environ.pop("AQ_COORDINATOR_STATE_DIR", None)
+            else:
+                os.environ["AQ_COORDINATOR_STATE_DIR"] = old_state
 
 
 if __name__ == "__main__":
