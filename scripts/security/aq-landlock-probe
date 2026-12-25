@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""aq-landlock-probe — Live kernel containment capability & Landlock ABI probe.
+
+Probes kernel-native sandboxing and runtime containment capabilities using
+Python stdlib + ctypes only (no third-party dependencies):
+  - Landlock ABI version via Linux syscall 444 (landlock_create_ruleset)
+  - Landlock feature matrix (FS access, refer, truncate, TCP net, ioctl_dev, IPC scoping, audit)
+  - Active Linux Security Modules (/sys/kernel/security/lsm: AppArmor, Landlock, BPF)
+  - Bubblewrap (bwrap) availability
+  - Cilium Tetragon systemd unit status (tetragon.service)
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aq_here = _aqo.path.dirname(_aqo.path.realpath(__file__))
+    for _aq_candidate in (
+        _aqo.path.join(_aq_here, "lib"),
+        _aqo.path.join(_aq_here, "..", "ai", "lib"),
+    ):
+        if _aqo.path.isdir(_aq_candidate) and _aq_candidate not in _aqs.path:
+            _aqs.path.insert(0, _aq_candidate)
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import ctypes
+import datetime as dt
+import errno
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+SCHEMA = "aqos.landlock-probe.v1"
+SYS_LANDLOCK_CREATE_RULESET = 444
+LANDLOCK_CREATE_RULESET_VERSION = 1 << 0
+LSM_PATH = Path("/sys/kernel/security/lsm")
+SYSTEMCTL_TIMEOUT_S = 3.0
+
+
+def probe_landlock_abi() -> dict[str, Any]:
+    """Query live kernel Landlock ABI version via syscall 444."""
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    except OSError as exc:
+        return {
+            "abi": 0,
+            "supported": False,
+            "error": f"failed to load libc.so.6: {exc}",
+        }
+
+    syscall_fn = libc.syscall
+    syscall_fn.restype = ctypes.c_long
+    syscall_fn.argtypes = [
+        ctypes.c_long,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.c_uint32,
+    ]
+
+    ctypes.set_errno(0)
+    ret = syscall_fn(
+        SYS_LANDLOCK_CREATE_RULESET,
+        None,
+        0,
+        LANDLOCK_CREATE_RULESET_VERSION,
+    )
+    if ret < 0:
+        err = ctypes.get_errno()
+        err_name = errno.errorcode.get(err, str(err))
+        return {
+            "abi": 0,
+            "supported": False,
+            "error": f"syscall {SYS_LANDLOCK_CREATE_RULESET} failed: {err_name} ({os.strerror(err)})",
+        }
+
+    return {
+        "abi": int(ret),
+        "supported": True,
+        "error": None,
+    }
+
+
+def landlock_feature_matrix(abi: int) -> dict[str, bool]:
+    """Map Landlock ABI version to kernel-supported containment features."""
+    return {
+        "fs_access": abi >= 1,
+        "fs_refer": abi >= 2,
+        "fs_truncate": abi >= 3,
+        "net_tcp": abi >= 4,
+        "fs_ioctl_dev": abi >= 5,
+        "ipc_scoping": abi >= 6,
+        "audit_logging": abi >= 7,
+    }
+
+
+def probe_lsm_list(lsm_path: Path = LSM_PATH) -> list[str]:
+    """Read active Linux Security Modules from /sys/kernel/security/lsm."""
+    try:
+        raw = lsm_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return []
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def probe_bwrap() -> dict[str, Any]:
+    """Check bubblewrap binary availability."""
+    path = shutil.which("bwrap")
+    return {
+        "available": path is not None,
+        "path": path,
+    }
+
+
+def probe_tetragon() -> dict[str, Any]:
+    """Inspect tetragon.service systemd unit status without mutating state."""
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        return {
+            "unit": "tetragon.service",
+            "state": "unavailable",
+            "active": False,
+            "installed": False,
+        }
+
+    def _run(args: list[str]) -> subprocess.CompletedProcess[str] | None:
+        try:
+            return subprocess.run(
+                [systemctl, *args],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=SYSTEMCTL_TIMEOUT_S,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+
+    active_proc = _run(["is-active", "tetragon.service"])
+    state = (active_proc.stdout.strip() if active_proc else "") or "unknown"
+    active = active_proc is not None and active_proc.returncode == 0 and state == "active"
+
+    unit_proc = _run(["list-unit-files", "tetragon.service", "--no-legend"])
+    installed = bool(unit_proc and unit_proc.returncode == 0 and "tetragon.service" in unit_proc.stdout)
+    if not installed and state in ("inactive", "unknown"):
+        state = "not-installed"
+
+    return {
+        "unit": "tetragon.service",
+        "state": state,
+        "active": active,
+        "installed": installed,
+    }
+
+
+def compute_readiness(
+    *,
+    abi: int,
+    lsm_flags: dict[str, bool],
+    bwrap_available: bool,
+    tetragon_active: bool,
+) -> tuple[int, str]:
+    """Compute 0-100 containment readiness score and tier."""
+    score = 0
+    if abi >= 1:
+        score += 30
+    if abi >= 4:
+        score += 10
+    if abi >= 6:
+        score += 10
+    if lsm_flags.get("apparmor"):
+        score += 15
+    if lsm_flags.get("bpf"):
+        score += 15
+    if bwrap_available:
+        score += 10
+    if tetragon_active:
+        score += 10
+
+    if score >= 80:
+        tier = "HIGH"
+    elif score >= 50:
+        tier = "MEDIUM"
+    else:
+        tier = "LOW"
+    return score, tier
+
+
+def collect_probe() -> dict[str, Any]:
+    """Run all kernel containment probes and return structured report."""
+    ll = probe_landlock_abi()
+    abi = ll["abi"]
+    features = landlock_feature_matrix(abi)
+    lsm_list = probe_lsm_list()
+    lsm_flags = {
+        "apparmor": "apparmor" in lsm_list,
+        "landlock": "landlock" in lsm_list,
+        "bpf": "bpf" in lsm_list,
+    }
+    bwrap = probe_bwrap()
+    tetragon = probe_tetragon()
+    score, tier = compute_readiness(
+        abi=abi,
+        lsm_flags=lsm_flags,
+        bwrap_available=bwrap["available"],
+        tetragon_active=tetragon["active"],
+    )
+    checked_at = dt.datetime.now(tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {
+        "schema": SCHEMA,
+        "checked_at": checked_at,
+        "kernel_release": platform.release(),
+        "landlock_abi": abi,
+        "landlock_supported": ll["supported"],
+        "landlock_error": ll["error"],
+        "features": features,
+        "lsm_list": lsm_list,
+        "lsm_flags": lsm_flags,
+        "bwrap": bwrap,
+        "tetragon": tetragon,
+        "readiness_score": score,
+        "readiness_tier": tier,
+    }
+
+
+def _format_human(report: dict[str, Any]) -> str:
+    enabled_features = [k for k, v in report["features"].items() if v]
+    lines = [
+        f"aq-landlock-probe [{report['readiness_tier']} {report['readiness_score']}/100] @ {report['checked_at']}",
+        f"  kernel:    {report['kernel_release']}",
+        f"  landlock:  ABI v{report['landlock_abi']} ({'supported' if report['landlock_supported'] else 'unsupported'})",
+        f"  features:  {', '.join(enabled_features) if enabled_features else 'none'}",
+        f"  lsm:       {', '.join(report['lsm_list']) if report['lsm_list'] else 'none'}",
+        f"  bwrap:     {'available (' + str(report['bwrap']['path']) + ')' if report['bwrap']['available'] else 'missing'}",
+        f"  tetragon:  {report['tetragon']['state']} (installed={report['tetragon']['installed']})",
+    ]
+    if report["landlock_error"]:
+        lines.append(f"  error:     {report['landlock_error']}")
+    return "\n".join(lines)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-landlock-probe",
+        description="Probe live Linux Landlock ABI, LSM stack, bwrap, and Tetragon readiness.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit structured JSON readiness report",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    report = collect_probe()
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=False))
+    else:
+        print(_format_human(report))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

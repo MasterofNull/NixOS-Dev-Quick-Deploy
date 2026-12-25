@@ -97,13 +97,27 @@ def _extract_expires_at(payload: Any) -> Any:
     return None
 
 
+def _has_refresh_token(payload: Any) -> bool:
+    """Return True iff a non-empty OAuth refreshToken is present (never returns its value)."""
+    if not isinstance(payload, dict):
+        return False
+    oauth = payload.get("claudeAiOauth")
+    if isinstance(oauth, dict) and "refreshToken" in oauth:
+        token = oauth.get("refreshToken")
+        return isinstance(token, str) and bool(token.strip())
+    if "refreshToken" in payload:
+        token = payload.get("refreshToken")
+        return isinstance(token, str) and bool(token.strip())
+    return False
+
+
 def check_claude_oauth(
     creds_path: Path,
     now_ts: float,
     warn_hours: float,
     crit_hours: float,
 ) -> dict[str, Any]:
-    """Inspect ONLY `expiresAt` from Claude OAuth credentials; never emit tokens."""
+    """Inspect ONLY `expiresAt` and refreshToken presence from Claude OAuth; never emit tokens."""
     result: dict[str, Any] = {
         "check": "claude_oauth",
         "status": "OK",
@@ -111,6 +125,7 @@ def check_claude_oauth(
         "file_present": False,
         "expires_at": None,
         "remaining_hours": None,
+        "has_refresh_token": False,
     }
     if not creds_path.exists():
         result["status"] = "SKIP"
@@ -134,7 +149,9 @@ def check_claude_oauth(
         raw_text = ""
 
     raw_expires = _extract_expires_at(parsed)
+    has_refresh = _has_refresh_token(parsed)
     parsed = None
+    result["has_refresh_token"] = has_refresh
     expires_ts = _parse_timestamp(raw_expires)
     if expires_ts is None:
         result["status"] = "WARN"
@@ -148,6 +165,9 @@ def check_claude_oauth(
     if remaining_hours <= 0:
         result["status"] = "CRITICAL"
         result["detail"] = f"expired {abs(remaining_hours):.2f}h ago"
+    elif has_refresh:
+        result["status"] = "OK"
+        result["detail"] = f"auto-refresh active (access token expires in {remaining_hours:.2f}h)"
     elif remaining_hours <= crit_hours:
         result["status"] = "CRITICAL"
         result["detail"] = f"expires in {remaining_hours:.2f}h (<= {crit_hours:g}h)"

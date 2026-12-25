@@ -34,5 +34,6 @@
     ./restic-backups.nix
     ./cluster-mesh.nix
     ./fleet-gitops.nix
+    ../security/default.nix
   ];
 }
