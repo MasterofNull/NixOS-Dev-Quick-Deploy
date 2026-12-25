@@ -1,0 +1,586 @@
+#!/usr/bin/env python3
+"""aq-pkg-upgrade — Flake Hygiene & Upstream Package Upgrade Canary CLI.
+
+Offline-first supply-chain auditor and upgrade planner for flake.lock inputs
+and tracked upstream AI packages. Enforces the canonical 48-hour supply-chain
+soak gate before recommending any input bump.
+
+Usage:
+  aq-pkg-upgrade audit [--json] [--stale-days 90] [--min-age-hours 48]
+  aq-pkg-upgrade plan --inputs llama-cpp,litellm,nixpkgs --dry-run [--json]
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import datetime
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+DEFAULT_STALE_DAYS = 90
+CANONICAL_MIN_SOAK_HOURS = 48
+
+# Non-flake placeholder inputs intentionally pinned to an immutable nixpkgs rev.
+PLACEHOLDER_INPUTS = frozenset({"hostLocal", "deployRev"})
+
+# Curated upstream package metadata for tracked AI packages that are not
+# standalone top-level flake inputs.
+TRACKED_PACKAGES: dict[str, dict[str, str]] = {
+    "llama-cpp": {
+        "kind": "pinned_package",
+        "pin_file": "nix/pins/llama-cpp.json",
+        "release_notes_url": "https://github.com/ggml-org/llama.cpp/releases",
+        "update_command": "scripts/ai/update-llama-cpp.sh --check && nix flake lock --update-input nixpkgs",
+        "flake_input": "nixpkgs",
+    },
+    "litellm": {
+        "kind": "tracked_package",
+        "release_notes_url": "https://github.com/BerriAI/litellm/releases",
+        "update_command": "nix flake lock --update-input nixpkgs-unstable",
+        "flake_input": "nixpkgs-unstable",
+    },
+}
+
+POST_BUMP_VERIFICATION_COMMANDS: list[str] = [
+    "bash scripts/governance/check-flake-age.sh",
+    "nix flake check --no-build",
+    "aq-model-bench --dry-run",
+    "ouros-vet",
+]
+
+
+def _resolve_repo_root(explicit_root: str | None) -> Path:
+    if explicit_root:
+        return Path(explicit_root).resolve()
+    env_root = os.environ.get("REPO_ROOT")
+    if env_root:
+        candidate = Path(env_root).resolve()
+        if (candidate / "flake.lock").is_file():
+            return candidate
+    cwd = Path.cwd().resolve()
+    if (cwd / "flake.lock").is_file():
+        return cwd
+    script_repo = Path(__file__).resolve().parents[2]
+    if (script_repo / "flake.lock").is_file():
+        return script_repo
+    return cwd
+
+
+def _load_json(path: Path) -> dict[str, Any]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected JSON object in {path}")
+    return raw
+
+
+def _release_notes_url_from_locked(locked: dict[str, Any]) -> str | None:
+    ltype = locked.get("type")
+    owner = locked.get("owner")
+    repo = locked.get("repo")
+    if ltype == "github" and isinstance(owner, str) and isinstance(repo, str):
+        return f"https://github.com/{owner}/{repo}/releases"
+    if ltype == "gitlab" and isinstance(owner, str) and isinstance(repo, str):
+        return f"https://gitlab.com/{owner}/{repo}/-/releases"
+    return None
+
+
+def _iso_from_epoch(epoch: int) -> str:
+    return datetime.datetime.fromtimestamp(epoch, tz=datetime.timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+
+
+def _node_referrers(nodes: dict[str, Any]) -> dict[str, list[str]]:
+    referrers: dict[str, list[str]] = {}
+    for parent_name, parent_node in nodes.items():
+        if not isinstance(parent_node, dict):
+            continue
+        inputs_map = parent_node.get("inputs")
+        if not isinstance(inputs_map, dict):
+            continue
+        for input_label, target in inputs_map.items():
+            if isinstance(target, str):
+                referrers.setdefault(target, []).append(f"{parent_name}.{input_label}")
+    for targets in referrers.values():
+        targets.sort()
+    return referrers
+
+
+def audit_flake_lock(
+    flake_lock_path: Path,
+    *,
+    now_epoch: int | None = None,
+    stale_days: int = DEFAULT_STALE_DAYS,
+    min_age_hours: int = CANONICAL_MIN_SOAK_HOURS,
+) -> dict[str, Any]:
+    """Audit flake.lock input ages, 48h soak compliance, and duplicate nixpkgs nodes."""
+    data = _load_json(flake_lock_path)
+    nodes = data.get("nodes")
+    root_key = data.get("root", "root")
+    if not isinstance(nodes, dict) or not isinstance(root_key, str) or root_key not in nodes:
+        raise ValueError(f"Invalid flake.lock graph in {flake_lock_path}")
+
+    root_node = nodes[root_key]
+    root_inputs_raw = root_node.get("inputs", {}) if isinstance(root_node, dict) else {}
+    root_inputs: dict[str, str] = {
+        str(k): str(v) for k, v in root_inputs_raw.items() if isinstance(v, str)
+    }
+    root_node_to_name = {node_id: name for name, node_id in root_inputs.items()}
+    referrers = _node_referrers(nodes)
+
+    now = (
+        int(now_epoch)
+        if now_epoch is not None
+        else int(datetime.datetime.now(tz=datetime.timezone.utc).timestamp())
+    )
+
+    entries: list[dict[str, Any]] = []
+    stale_inputs: list[dict[str, Any]] = []
+    soak_violations: list[dict[str, Any]] = []
+    nixpkgs_nodes: list[dict[str, Any]] = []
+    placeholder_nixpkgs_nodes: list[str] = []
+
+    for node_id in sorted(nodes.keys()):
+        if node_id == root_key:
+            continue
+        node = nodes[node_id]
+        if not isinstance(node, dict):
+            continue
+        locked = node.get("locked")
+        if not isinstance(locked, dict):
+            continue
+
+        is_root = node_id in root_node_to_name
+        display_name = root_node_to_name.get(node_id, node_id)
+        is_placeholder = display_name in PLACEHOLDER_INPUTS
+        last_modified = locked.get("lastModified")
+        owner = locked.get("owner")
+        repo = locked.get("repo")
+        rev = locked.get("rev")
+
+        age_hours: float | None = None
+        age_days: float | None = None
+        status = "unknown"
+        soak_eligible = True
+
+        if isinstance(last_modified, int) and not isinstance(last_modified, bool):
+            age_seconds = now - last_modified
+            age_hours = round(age_seconds / 3600.0, 2)
+            age_days = round(age_seconds / 86400.0, 2)
+            if last_modified > now:
+                status = "future_timestamp"
+                soak_eligible = False
+            elif age_hours < float(min_age_hours):
+                status = "too_fresh"
+                soak_eligible = False
+            elif age_days > float(stale_days):
+                status = "stale_placeholder" if is_placeholder else "stale"
+                soak_eligible = True
+            else:
+                status = "ok"
+                soak_eligible = True
+
+        entry: dict[str, Any] = {
+            "name": display_name,
+            "node": node_id,
+            "is_root": is_root,
+            "is_placeholder": is_placeholder,
+            "owner": owner if isinstance(owner, str) else None,
+            "repo": repo if isinstance(repo, str) else None,
+            "rev": rev if isinstance(rev, str) else None,
+            "last_modified": last_modified if isinstance(last_modified, int) else None,
+            "last_modified_iso": (
+                _iso_from_epoch(last_modified) if isinstance(last_modified, int) else None
+            ),
+            "age_hours": age_hours,
+            "age_days": age_days,
+            "status": status,
+            "soak_eligible": soak_eligible,
+            "release_notes_url": _release_notes_url_from_locked(locked),
+            "referenced_by": referrers.get(node_id, []),
+        }
+        entries.append(entry)
+
+        if status == "stale":
+            stale_inputs.append(entry)
+        if not soak_eligible:
+            soak_violations.append(
+                {
+                    "name": display_name,
+                    "node": node_id,
+                    "status": status,
+                    "age_hours": age_hours,
+                    "min_age_hours": min_age_hours,
+                }
+            )
+
+        is_nixpkgs_node = node_id == "nixpkgs" or node_id.startswith("nixpkgs_") or (
+            repo == "nixpkgs" and node_id != "nixpkgs-unstable"
+        )
+        if is_nixpkgs_node:
+            if is_placeholder or node.get("flake") is False:
+                placeholder_nixpkgs_nodes.append(node_id)
+            else:
+                nixpkgs_nodes.append(
+                    {
+                        "node": node_id,
+                        "name": display_name,
+                        "rev": rev if isinstance(rev, str) else None,
+                        "age_days": age_days,
+                        "referenced_by": referrers.get(node_id, []),
+                    }
+                )
+
+    distinct_nixpkgs_revs = sorted(
+        {str(n["rev"]) for n in nixpkgs_nodes if n.get("rev")}
+    )
+    duplicate_nixpkgs_count = max(0, len(nixpkgs_nodes) - 1)
+
+    return {
+        "schema_version": "1.0",
+        "flake_lock": str(flake_lock_path),
+        "now_epoch": now,
+        "now_iso": _iso_from_epoch(now),
+        "stale_days": stale_days,
+        "min_age_hours": min_age_hours,
+        "soak_gate": {
+            "min_age_hours": min_age_hours,
+            "passed": len(soak_violations) == 0,
+            "violations": soak_violations,
+        },
+        "summary": {
+            "total_locked_nodes": len(entries),
+            "root_inputs": len(root_inputs),
+            "stale_count": len(stale_inputs),
+            "soak_violation_count": len(soak_violations),
+            "nixpkgs_node_count": len(nixpkgs_nodes),
+            "duplicate_nixpkgs_count": duplicate_nixpkgs_count,
+            "distinct_nixpkgs_revs": len(distinct_nixpkgs_revs),
+        },
+        "stale_inputs": stale_inputs,
+        "duplicate_nixpkgs": {
+            "count": duplicate_nixpkgs_count,
+            "total_nodes": len(nixpkgs_nodes),
+            "distinct_revs": distinct_nixpkgs_revs,
+            "nodes": nixpkgs_nodes,
+            "non_flake_placeholders": sorted(placeholder_nixpkgs_nodes),
+        },
+        "inputs": entries,
+    }
+
+
+def _read_pin_metadata(repo_root: Path, pin_rel: str) -> dict[str, Any] | None:
+    pin_path = repo_root / pin_rel
+    if not pin_path.is_file():
+        return None
+    try:
+        data = _load_json(pin_path)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+    current = data.get("current")
+    if not isinstance(current, dict):
+        return None
+    return {
+        "version": current.get("version"),
+        "rev": current.get("rev"),
+        "date": current.get("date"),
+        "pin_file": pin_rel,
+    }
+
+
+def build_upgrade_plan(
+    repo_root: Path,
+    flake_lock_path: Path,
+    requested_inputs: list[str],
+    *,
+    dry_run: bool = True,
+    min_age_hours: int = CANONICAL_MIN_SOAK_HOURS,
+    allow_unsafe_soak: bool = False,
+    candidate_age_hours: float | None = None,
+    now_epoch: int | None = None,
+) -> dict[str, Any]:
+    """Produce a soak-gated upgrade plan for requested inputs/packages."""
+    if min_age_hours < CANONICAL_MIN_SOAK_HOURS and not allow_unsafe_soak:
+        raise ValueError(
+            f"Supply-chain soak gate requires --min-age-hours >= {CANONICAL_MIN_SOAK_HOURS} "
+            f"(got {min_age_hours})."
+        )
+
+    audit = audit_flake_lock(
+        flake_lock_path,
+        now_epoch=now_epoch,
+        min_age_hours=min_age_hours,
+    )
+    by_name: dict[str, dict[str, Any]] = {
+        str(entry["name"]): entry for entry in audit["inputs"] if entry.get("is_root")
+    }
+    by_node: dict[str, dict[str, Any]] = {
+        str(entry["node"]): entry for entry in audit["inputs"]
+    }
+
+    items: list[dict[str, Any]] = []
+    blocked_inputs: list[str] = []
+
+    for raw_name in requested_inputs:
+        name = raw_name.strip()
+        if not name:
+            continue
+
+        lock_entry = by_name.get(name) or by_node.get(name)
+        tracked = TRACKED_PACKAGES.get(name)
+
+        if lock_entry is not None:
+            kind = "flake_input"
+            update_cmd = f"nix flake lock --update-input {name}"
+            release_notes_url = lock_entry.get("release_notes_url")
+            current_rev = lock_entry.get("rev")
+            current_age_hours = lock_entry.get("age_hours")
+            current_age_days = lock_entry.get("age_days")
+            pin_info = None
+        elif tracked is not None:
+            kind = tracked["kind"]
+            update_cmd = tracked["update_command"]
+            release_notes_url = tracked["release_notes_url"]
+            backed_input = tracked.get("flake_input")
+            backed_entry = by_name.get(backed_input, {}) if backed_input else {}
+            pin_info = (
+                _read_pin_metadata(repo_root, tracked["pin_file"])
+                if "pin_file" in tracked
+                else None
+            )
+            current_rev = (
+                pin_info.get("rev")
+                if pin_info and pin_info.get("rev")
+                else backed_entry.get("rev")
+            )
+            current_age_hours = backed_entry.get("age_hours")
+            current_age_days = backed_entry.get("age_days")
+        else:
+            kind = "unknown_input"
+            update_cmd = f"nix flake lock --update-input {name}"
+            release_notes_url = None
+            current_rev = None
+            current_age_hours = None
+            current_age_days = None
+            pin_info = None
+
+        soak_reasons: list[str] = []
+        if candidate_age_hours is not None and candidate_age_hours < float(min_age_hours):
+            soak_reasons.append(
+                f"candidate_age_hours={candidate_age_hours} < min_age_hours={min_age_hours}"
+            )
+        if (
+            isinstance(current_age_hours, (int, float))
+            and float(current_age_hours) < float(min_age_hours)
+        ):
+            soak_reasons.append(
+                f"locked_age_hours={current_age_hours} < min_age_hours={min_age_hours}"
+            )
+
+        soak_ok = len(soak_reasons) == 0
+        if not soak_ok:
+            blocked_inputs.append(name)
+
+        items.append(
+            {
+                "input": name,
+                "kind": kind,
+                "current_rev": current_rev,
+                "current_age_hours": current_age_hours,
+                "current_age_days": current_age_days,
+                "pin": pin_info,
+                "update_command": update_cmd,
+                "release_notes_url": release_notes_url,
+                "soak_gate": {
+                    "min_age_hours": min_age_hours,
+                    "candidate_age_hours": candidate_age_hours,
+                    "status": "eligible" if soak_ok else "blocked_too_fresh",
+                    "reasons": soak_reasons,
+                },
+                "recommended": soak_ok and kind != "unknown_input",
+            }
+        )
+
+    return {
+        "schema_version": "1.0",
+        "mode": "dry_run" if dry_run else "plan_only",
+        "mutated": False,
+        "flake_lock": str(flake_lock_path),
+        "now_epoch": audit["now_epoch"],
+        "min_age_hours": min_age_hours,
+        "soak_gate_passed": len(blocked_inputs) == 0,
+        "blocked_inputs": blocked_inputs,
+        "items": items,
+        "verification_commands": list(POST_BUMP_VERIFICATION_COMMANDS),
+    }
+
+
+def _print_audit(report: dict[str, Any]) -> None:
+    summary = report["summary"]
+    soak = report["soak_gate"]
+    dups = report["duplicate_nixpkgs"]
+    print(f"Flake Hygiene Audit ({report['flake_lock']})")
+    print("=" * 64)
+    print(
+        f"Nodes: {summary['total_locked_nodes']} locked ({summary['root_inputs']} root) | "
+        f"Stale (>{report['stale_days']}d): {summary['stale_count']} | "
+        f"48h Soak Gate: {'PASS' if soak['passed'] else 'FAIL'} "
+        f"({summary['soak_violation_count']} violations)"
+    )
+    print(
+        f"Duplicate nixpkgs nodes: {dups['count']} extra "
+        f"({dups['total_nodes']} total, {len(dups['distinct_revs'])} distinct revs)"
+    )
+
+    if report["stale_inputs"]:
+        print("\nStale Inputs:")
+        for item in report["stale_inputs"]:
+            print(
+                f"  - {item['name']} (node={item['node']}): "
+                f"{item['age_days']}d old (lastModified={item['last_modified_iso']})"
+            )
+
+    if soak["violations"]:
+        print("\n48h Supply-Chain Soak Violations:")
+        for v in soak["violations"]:
+            print(
+                f"  - {v['name']} (node={v['node']}): {v['status']} "
+                f"(age_hours={v['age_hours']}, min={v['min_age_hours']})"
+            )
+
+    if dups["nodes"]:
+        print("\nnixpkgs Nodes:")
+        for n in dups["nodes"]:
+            rev_short = str(n["rev"])[:10] if n.get("rev") else "unknown"
+            refs = ", ".join(n.get("referenced_by") or [])
+            print(f"  - {n['node']} rev={rev_short} age={n['age_days']}d refs=[{refs}]")
+
+
+def _print_plan(plan: dict[str, Any]) -> None:
+    print(f"Upstream Package Upgrade Plan (mode={plan['mode']}, min_age_hours={plan['min_age_hours']})")
+    print("=" * 64)
+    print(f"Soak Gate: {'PASS' if plan['soak_gate_passed'] else 'BLOCKED'}")
+    for item in plan["items"]:
+        status = item["soak_gate"]["status"]
+        print(f"\n- {item['input']} [{item['kind']}] -> {status}")
+        print(f"  update:        {item['update_command']}")
+        if item.get("release_notes_url"):
+            print(f"  release notes: {item['release_notes_url']}")
+        if item["soak_gate"]["reasons"]:
+            print(f"  blocked by:    {'; '.join(item['soak_gate']['reasons'])}")
+    print("\nPost-bump Verification:")
+    for cmd in plan["verification_commands"]:
+        print(f"  - {cmd}")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-pkg-upgrade",
+        description="Flake hygiene auditor and 48h soak-gated upstream package upgrade planner.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_audit = sub.add_parser("audit", help="Inspect flake.lock ages, soak gate, and duplicate nixpkgs.")
+    p_audit.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+    p_audit.add_argument("--stale-days", type=int, default=DEFAULT_STALE_DAYS)
+    p_audit.add_argument("--min-age-hours", type=int, default=CANONICAL_MIN_SOAK_HOURS)
+    p_audit.add_argument("--flake-lock", type=str, default=None)
+    p_audit.add_argument("--repo-root", type=str, default=None)
+    p_audit.add_argument("--now-epoch", type=int, default=None)
+    p_audit.add_argument("--strict", action="store_true", help="Exit 1 on soak gate violations.")
+
+    p_plan = sub.add_parser("plan", help="Generate a 48h soak-gated upgrade plan.")
+    p_plan.add_argument(
+        "--inputs",
+        required=True,
+        help="Comma-separated input or package names (e.g. llama-cpp,litellm,nixpkgs).",
+    )
+    p_plan.add_argument("--dry-run", action="store_true", default=True, help="Plan only; do not mutate.")
+    p_plan.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+    p_plan.add_argument("--min-age-hours", type=int, default=CANONICAL_MIN_SOAK_HOURS)
+    p_plan.add_argument("--allow-unsafe-soak", action="store_true", help=argparse.SUPPRESS)
+    p_plan.add_argument(
+        "--candidate-age-hours",
+        type=float,
+        default=None,
+        help="Age in hours of the proposed upstream candidate release to check against the soak gate.",
+    )
+    p_plan.add_argument("--flake-lock", type=str, default=None)
+    p_plan.add_argument("--repo-root", type=str, default=None)
+    p_plan.add_argument("--now-epoch", type=int, default=None)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    repo_root = _resolve_repo_root(args.repo_root)
+    flake_lock = Path(args.flake_lock).resolve() if args.flake_lock else (repo_root / "flake.lock")
+
+    if not flake_lock.is_file():
+        print(f"ERROR: flake.lock not found at {flake_lock}", file=sys.stderr)
+        return 2
+
+    if args.command == "audit":
+        try:
+            report = audit_flake_lock(
+                flake_lock,
+                now_epoch=args.now_epoch,
+                stale_days=args.stale_days,
+                min_age_hours=args.min_age_hours,
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(report, indent=2, sort_keys=False))
+        else:
+            _print_audit(report)
+        if args.strict and not report["soak_gate"]["passed"]:
+            return 1
+        return 0
+
+    if args.command == "plan":
+        requested = [part.strip() for part in args.inputs.split(",") if part.strip()]
+        if not requested:
+            print("ERROR: --inputs must name at least one input.", file=sys.stderr)
+            return 2
+        try:
+            plan = build_upgrade_plan(
+                repo_root,
+                flake_lock,
+                requested,
+                dry_run=bool(args.dry_run),
+                min_age_hours=args.min_age_hours,
+                allow_unsafe_soak=bool(args.allow_unsafe_soak),
+                candidate_age_hours=args.candidate_age_hours,
+                now_epoch=args.now_epoch,
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(plan, indent=2, sort_keys=False))
+        else:
+            _print_plan(plan)
+        return 0 if plan["soak_gate_passed"] else 1
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

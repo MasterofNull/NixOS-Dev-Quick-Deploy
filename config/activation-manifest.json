@@ -740,6 +740,27 @@
           "ref": "registry_slots"
         }
       ]
+    },
+    {
+      "feature": "Flake Hygiene & Upstream Package Upgrade Canary CLI (aq-pkg-upgrade)",
+      "entrypoint": "scripts/ai/aq-pkg-upgrade",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-pkg-upgrade:audit_flake_lock",
+      "state": "on: packaged in ouros-branding.nix (ourosAssetsPkg, mySystem.branding.enable defaults to true); audits flake.lock input ages, duplicate nixpkgs nodes, and enforces the 48h supply-chain soak gate for upgrade plans.",
+      "observed_by": "aq-pkg-upgrade audit --json; scripts/testing/test-pkg-upgrade-and-flake-hygiene.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-pkg-upgrade"
+        },
+        {
+          "path": "scripts/testing/test-pkg-upgrade-and-flake-hygiene.py",
+          "kind": "test-only",
+          "ref": "aq-pkg-upgrade"
+        }
+      ]
     }
   ]
 }

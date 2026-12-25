@@ -70,10 +70,6 @@
       url = "github:NixOS/nixpkgs/8c3cede7ddc26bd659d2d383b5610efbd2c7a16e";
       flake = false;
     };
-    nixos-rocm = {
-      url = "github:nixos-rocm/nixos-rocm";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     # Apple Silicon (Asahi Linux) — only needed for Apple M-series hosts.
     # When cpuVendor = "apple", set mySystem.hardware.nixosHardwareModule = "apple-m1"
     # (or apple-m2) in facts.nix to pull in the Asahi kernel + Mesa overlay via

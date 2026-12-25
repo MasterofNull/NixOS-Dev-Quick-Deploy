@@ -3158,6 +3158,21 @@
         "python3"
       ],
       "ci_workflow": ".github/workflows/test.yml#manifest-tests"
+    },
+    {
+      "id": "pkg-upgrade-and-flake-hygiene-test",
+      "cmd": "scripts/testing/test-pkg-upgrade-and-flake-hygiene.py",
+      "paths": [
+        "flake.nix",
+        "flake.lock",
+        "scripts/ai/aq-pkg-upgrade",
+        "nix/modules/core/ouros-branding.nix",
+        "scripts/testing/test-pkg-upgrade-and-flake-hygiene.py"
+      ],
+      "needs": [
+        "python3"
+      ],
+      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
     }
   ],
   "ci_exempt": [

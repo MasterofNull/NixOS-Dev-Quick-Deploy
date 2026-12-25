@@ -1343,7 +1343,7 @@ in {
           useFallback = llama.useFallback;
           # GPU acceleration flags based on resolved acceleration mode
           enableVulkan = resolvedAccel == "vulkan";
-          enableRocm = resolvedAccel == "rocm"; # Phase B: Enabled via nixos-rocm
+          enableRocm = resolvedAccel == "rocm"; # Upstream nixpkgs rocmPackages
           enableCuda = resolvedAccel == "cuda";
           vulkanAllowIgpuOffload = llama.vulkanAllowIgpuOffload;
           inherit rocmGpuTargets;
