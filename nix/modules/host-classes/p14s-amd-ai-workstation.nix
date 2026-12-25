@@ -27,6 +27,19 @@ in {
     # password. Unattended privilege goes through exact store-path rules only
     # (see command-center-dashboard.nix).
 
+    # Disable 2-second USB autosuspend on the Realtek RTL8852AE (0bda:4852)
+    # Bluetooth radio immediately on activation so BT links do not freeze/drop.
+    services.udev.extraRules = ''
+      ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="4852", ATTR{power/control}="on"
+    '';
+
+    # Keep Realtek RTL8852AE Wi-Fi/BT combo radio out of aggressive USB
+    # autosuspend and PCIe ASPM L1/L1SS states that stall btusb/rtw89_pci.
+    boot.extraModprobeConfig = ''
+      options btusb enable_autosuspend=0
+      options rtw89_pci disable_aspm_l1=y disable_aspm_l1ss=y
+    '';
+
     boot.kernelParams = lib.mkAfter (
       # Opt-in HPET fallback if a BIOS S3 resume quirk causes TSC instability;
       # defaults to false so Zen 3 constant_tsc/nonstop_tsc keeps fast vDSO TSC.

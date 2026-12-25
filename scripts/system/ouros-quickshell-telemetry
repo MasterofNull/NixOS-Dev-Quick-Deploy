@@ -46,8 +46,16 @@ NOTIFICATIONS_STATE_FILE = (
     / "ouros"
     / "notifications-history.json"
 )
+DISMISSED_RESOLVED_FILE = (
+    Path(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")))
+    / "ouros"
+    / "dismissed-resolved.json"
+)
 NOTIFICATIONS_MAX_ITEMS = 250
 NOTIFICATIONS_MAX_DISMISSED = 500
+RESOLVED_ALERTS_MAX_ITEMS = 25
+RESOLVED_ALERTS_TTL_SECONDS = 24 * 3600
+RESOLVED_ALERT_STATUSES = frozenset({"resolved", "approved", "auto_resolved"})
 
 DEFAULT_HUD_CONFIG: dict[str, Any] = {
     "theme_mode": "cosmic",
@@ -1539,18 +1547,174 @@ def _save_notifications_state(state: dict[str, Any]) -> None:
         raise
 
 
-def _collect_attention_notifications() -> list[dict[str, Any]]:
-    attn_dir = Path(os.environ.get("ATTENTION_QUEUE_DIR", str(DEFAULT_REPO / ".agents" / "attention")))
-    candidates = [
+def _attention_queue_candidates() -> list[Path]:
+    env_dir = os.environ.get("ATTENTION_QUEUE_DIR", "").strip()
+    if env_dir:
+        attn_dir = Path(env_dir)
+        return [
+            attn_dir / "ATTENTION.json",
+            attn_dir / "attention_queue.json",
+        ]
+    attn_dir = DEFAULT_REPO / ".agents" / "attention"
+    return [
         attn_dir / "ATTENTION.json",
         attn_dir / "attention_queue.json",
         Path("/var/lib/ai-stack/attention/ATTENTION.json"),
         Path("/var/lib/ai-stack/attention/attention_queue.json"),
     ]
+
+
+@contextlib.contextmanager
+def _dismissed_resolved_lock():
+    DISMISSED_RESOLVED_FILE.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = DISMISSED_RESOLVED_FILE.parent / f".{DISMISSED_RESOLVED_FILE.name}.lock"
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+
+def _load_dismissed_resolved_ids() -> list[str]:
+    if not DISMISSED_RESOLVED_FILE.is_file():
+        return []
+    try:
+        raw = json.loads(DISMISSED_RESOLVED_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    ids_raw = raw.get("dismissed_ids") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+    if not isinstance(ids_raw, list):
+        return []
+    return [str(x).strip() for x in ids_raw if isinstance(x, str) and x.strip()][-NOTIFICATIONS_MAX_DISMISSED:]
+
+
+def _save_dismissed_resolved_ids(dismissed_ids: list[str]) -> None:
+    DISMISSED_RESOLVED_FILE.parent.mkdir(parents=True, exist_ok=True)
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for item in dismissed_ids:
+        val = str(item).strip()
+        if val and val not in seen:
+            seen.add(val)
+            deduped.append(val)
+    payload = {
+        "dismissed_ids": deduped[-NOTIFICATIONS_MAX_DISMISSED:],
+        "updated_at": datetime.datetime.now(tz=datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=".dismissed-resolved-", suffix=".json", dir=str(DISMISSED_RESOLVED_FILE.parent)
+    )
+    try:
+        os.chmod(tmp_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp_path, DISMISSED_RESOLVED_FILE)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _format_age_label(ts: int, now: int | None = None) -> str:
+    ref = int(time.time()) if now is None else int(now)
+    diff = max(0, ref - int(ts))
+    if diff < 60:
+        return "just now"
+    if diff < 3600:
+        return f"{diff // 60}m ago"
+    if diff < 86400:
+        return f"{diff // 3600}h ago"
+    return f"{diff // 86400}d ago"
+
+
+def _format_resolved_how(alert: dict[str, Any], status: str) -> str:
+    note = str(alert.get("resolution_note") or "").strip()
+    reason = str(alert.get("reason") or "").strip()
+    resolved_by = str(alert.get("resolved_by") or "").strip()
+    primary = note or reason
+    if primary:
+        if resolved_by and resolved_by.lower() not in primary.lower():
+            return f"{primary} ({resolved_by})"[:220]
+        return primary[:220]
+    if resolved_by:
+        return f"Resolved by {resolved_by}"[:220]
+    if status == "auto_resolved":
+        return "Auto-healed"
+    return status.replace("_", " ").capitalize()
+
+
+def _collect_resolved_alerts(
+    now: int | None = None,
+    *,
+    include_dismissed: bool = False,
+) -> list[dict[str, Any]]:
+    now_ts = int(time.time()) if now is None else int(now)
+    dismissed = set() if include_dismissed else set(_load_dismissed_resolved_ids())
     collected: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
 
-    for path in candidates:
+    for path in _attention_queue_candidates():
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        alerts = data.get("alerts") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        if not isinstance(alerts, list):
+            continue
+        for a in alerts:
+            if not isinstance(a, dict):
+                continue
+            status = str(a.get("status", "")).strip().lower()
+            if status not in RESOLVED_ALERT_STATUSES:
+                continue
+            raw_id = str(a.get("id", "")).strip()
+            title = str(a.get("title", "")).strip()
+            if not raw_id and not title:
+                continue
+            raw_resolved_at = a.get("resolved_at") or a.get("updated_at") or a.get("created_at") or a.get("ts")
+            resolved_ts = _parse_ts(raw_resolved_at)
+            if (now_ts - resolved_ts) > RESOLVED_ALERTS_TTL_SECONDS:
+                continue
+            rid = raw_id or hashlib.sha1(f"{title}:{resolved_ts}".encode()).hexdigest()[:12]
+            if rid in seen_ids or rid in dismissed:
+                continue
+            seen_ids.add(rid)
+            if isinstance(a.get("resolved_at"), str) and str(a.get("resolved_at")).strip():
+                resolved_at_str = str(a.get("resolved_at")).strip()
+            else:
+                resolved_at_str = (
+                    datetime.datetime.fromtimestamp(resolved_ts, tz=datetime.timezone.utc)
+                    .isoformat()
+                    .replace("+00:00", "Z")
+                )
+            collected.append(
+                {
+                    "id": rid,
+                    "title": (title or "Resolved alert")[:120],
+                    "source": str(a.get("source") or "attention-queue")[:60],
+                    "status": status,
+                    "resolved_how": _format_resolved_how(a, status),
+                    "resolved_at": resolved_at_str,
+                    "resolved_ts": resolved_ts,
+                    "age_label": _format_age_label(resolved_ts, now=now_ts),
+                }
+            )
+
+    collected.sort(key=lambda x: int(x.get("resolved_ts", 0)), reverse=True)
+    return collected[:RESOLVED_ALERTS_MAX_ITEMS]
+
+
+def _collect_attention_notifications() -> list[dict[str, Any]]:
+    collected: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    for path in _attention_queue_candidates():
         if not path.is_file():
             continue
         try:
@@ -1563,6 +1727,9 @@ def _collect_attention_notifications() -> list[dict[str, Any]]:
         for a in alerts[:30]:
             if not isinstance(a, dict):
                 continue
+            status = str(a.get("status", "pending")).strip().lower()
+            if status in RESOLVED_ALERT_STATUSES:
+                continue
             raw_id = str(a.get("id", "")).strip()
             title = str(a.get("title", "")).strip()
             if not raw_id and not title:
@@ -1571,7 +1738,6 @@ def _collect_attention_notifications() -> list[dict[str, Any]]:
             if nid in seen_ids:
                 continue
             seen_ids.add(nid)
-            status = str(a.get("status", "pending")).strip().lower()
             ts = _parse_ts(a.get("updated_at") or a.get("resolved_at") or a.get("created_at") or a.get("ts"))
             detail = str(a.get("detail") or a.get("body") or a.get("proposed_action") or "").strip()
             if status and status != "pending":
@@ -1806,14 +1972,40 @@ def _collect_system_journal_notifications() -> list[dict[str, Any]]:
     return items
 
 
-def _format_notifications_output(items: list[dict[str, Any]]) -> dict[str, Any]:
+def _format_notifications_output(
+    items: list[dict[str, Any]],
+    resolved_alerts: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     ordered = sorted(items, key=lambda x: int(x.get("ts", 0)), reverse=True)[:NOTIFICATIONS_MAX_ITEMS]
     unread = sum(1 for it in ordered if not it.get("read", False))
+    resolved = _collect_resolved_alerts() if resolved_alerts is None else resolved_alerts
     return {
         "unread": unread,
         "total": len(ordered),
         "items": ordered,
+        "resolved_alerts": resolved,
+        "resolved_count": len(resolved),
     }
+
+
+def dismiss_resolved(target: str) -> dict[str, Any]:
+    """Dismiss one resolved alert ID or all currently visible resolved alerts."""
+    norm = str(target or "").strip()
+    with _dismissed_resolved_lock():
+        dismissed = _load_dismissed_resolved_ids()
+        if norm in ("--all", "all"):
+            for item in _collect_resolved_alerts(include_dismissed=False):
+                rid = str(item.get("id", "")).strip()
+                if rid and rid not in dismissed:
+                    dismissed.append(rid)
+        elif norm:
+            if norm not in dismissed:
+                dismissed.append(norm)
+        _save_dismissed_resolved_ids(dismissed)
+    with _notifications_lock():
+        state = _load_notifications_state()
+        items = list(state.get("items") or [])
+    return _format_notifications_output(items, resolved_alerts=_collect_resolved_alerts())
 
 
 def _read_notifications() -> dict[str, Any]:
@@ -2356,6 +2548,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Fire a test desktop notification via notify-send and record it in history",
     )
     parser.add_argument(
+        "--dismiss-resolved",
+        metavar="ID_OR_ALL",
+        help="Dismiss a resolved alert by ID or 'all' (also available as 'dismiss-resolved <id|--all>')",
+    )
+    parser.add_argument(
         "--refresh-tides",
         nargs="?",
         const="",
@@ -2367,7 +2564,35 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Fetch today's hourly weather forecast into cache",
     )
-    args = parser.parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if "dismiss-resolved" in raw_argv:
+        idx = raw_argv.index("dismiss-resolved")
+        pretty_flag = "--pretty" in raw_argv
+        rest = [tok for tok in raw_argv[idx + 1 :] if tok != "--pretty"]
+        if not rest:
+            parser.error("dismiss-resolved requires <id|--all>")
+        notif_out = dismiss_resolved(rest[0])
+        print(
+            json.dumps(
+                {"notifications": notif_out},
+                indent=2 if pretty_flag else None,
+                separators=None if pretty_flag else (",", ":"),
+            )
+        )
+        return 0
+
+    args = parser.parse_args(raw_argv)
+
+    if args.dismiss_resolved:
+        notif_out = dismiss_resolved(args.dismiss_resolved)
+        print(
+            json.dumps(
+                {"notifications": notif_out},
+                indent=2 if args.pretty else None,
+                separators=None if args.pretty else (",", ":"),
+            )
+        )
+        return 0
 
     if args.refresh_weather_hourly:
         res = refresh_weather_hourly_cache()

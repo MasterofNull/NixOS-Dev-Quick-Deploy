@@ -781,7 +781,7 @@ in {
           update: { available: false, behind: 0, head: "", origin: "", checked_at: "" },
           ai: { healthy: false, status: "down", model: "offline", rss_gib: 0, swap_gib: 0, total_rss_gib: 0, total_swap_gib: 0, instances: [] },
           defense: { tarpit_total: 0, tarpit_open: 0, trapped_seconds: 0, canary_trips: 0, crowdsec_bans: 0, crowdsec_active: false, alerts_pending: 0, alerts_top: [], pending_alerts: [], recent_events: [] },
-          notifications: { unread: 0, total: 0, items: [] },
+          notifications: { unread: 0, total: 0, items: [], resolved_alerts: [], resolved_count: 0 },
           dev: { port_count: 0, ports: [], containers: 0 },
           hardware: { cpu_pct: 0, temp_c: null, ram_used_gib: 0, ram_total_gib: 0, ram_pct: 0, power_profile: "unknown", ac_online: true, has_battery: false, battery_pct: null, battery_status: "", brightness: { has_screen: false, screen_pct: 0, has_kbd: false, kbd_level: 0, kbd_max: 0 } },
           network: { iface: "none", type: "offline", ssid: "Disconnected", ip: "--", gateway: "--", dns_servers: [], current_dns: "--", dns_preset: "DHCP", dot_status: "unknown", tailscale: "off", tailscale_ip: "" },
@@ -2395,6 +2395,9 @@ in {
                   spacing: 8
                   property var nd: root.telemetry.notifications || ({})
                   property var items: notifMenu.nd.items || []
+                  property var resolvedAlerts: notifMenu.nd.resolved_alerts || []
+                  property int resolvedN: notifMenu.resolvedAlerts.length
+                  property bool resolvedExpanded: false
                   property int unreadN: notifMenu.nd.unread || 0
                   property int totalN: notifMenu.nd.total || 0
 
@@ -2434,7 +2437,7 @@ in {
                   }
 
                   Text {
-                    visible: notifMenu.items.length === 0
+                    visible: notifMenu.items.length === 0 && notifMenu.resolvedN === 0
                     text: "No notifications in history. Click 'Send Test' to verify."
                     color: root.colMuted
                     font.family: root.hudFont
@@ -2525,6 +2528,130 @@ in {
                               wrapMode: Text.WordWrap
                               maximumLineCount: 2
                               elide: Text.ElideRight
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+
+                  // Collapsible Recently Resolved (Auto-Healed) Drawer (excluded from active alert badge counts)
+                  ColumnLayout {
+                    id: resolvedDrawer
+                    visible: notifMenu.resolvedN > 0
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Rectangle {
+                      Layout.fillWidth: true
+                      implicitHeight: 1
+                      color: root.colCardBorder
+                    }
+
+                    RowLayout {
+                      Layout.fillWidth: true
+                      spacing: 6
+
+                      ActionBtn {
+                        Layout.fillWidth: true
+                        active: notifMenu.resolvedExpanded
+                        text: (notifMenu.resolvedExpanded ? "▾ " : "▸ ") + "Recently Resolved (Auto-Healed) (" + notifMenu.resolvedN + ")"
+                        onClicked: notifMenu.resolvedExpanded = !notifMenu.resolvedExpanded
+                      }
+
+                      ActionBtn {
+                        text: "Dismiss All"
+                        onClicked: root.runAction("Dismiss All Resolved", [root.telemetryBin, "dismiss-resolved", "--all"])
+                      }
+                    }
+
+                    Flickable {
+                      visible: notifMenu.resolvedExpanded && notifMenu.resolvedN > 0
+                      Layout.fillWidth: true
+                      Layout.preferredHeight: Math.min(220, resolvedListCol.implicitHeight)
+                      contentWidth: width
+                      contentHeight: resolvedListCol.implicitHeight
+                      clip: true
+                      boundsBehavior: Flickable.StopAtBounds
+
+                      ColumnLayout {
+                        id: resolvedListCol
+                        width: parent.width
+                        spacing: 6
+
+                        Repeater {
+                          model: notifMenu.resolvedAlerts
+                          delegate: Rectangle {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            implicitHeight: resolvedItemCol.implicitHeight + 14
+                            radius: 6
+                            color: root.colCard
+                            border.width: 1
+                            border.color: root.colCardBorder
+
+                            ColumnLayout {
+                              id: resolvedItemCol
+                              anchors.left: parent.left
+                              anchors.right: parent.right
+                              anchors.top: parent.top
+                              anchors.margins: 7
+                              spacing: 3
+
+                              RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Rectangle {
+                                  implicitWidth: 8
+                                  implicitHeight: 8
+                                  radius: 4
+                                  color: root.colEmerald
+                                }
+                                Text {
+                                  Layout.fillWidth: true
+                                  text: modelData.title || "(resolved alert)"
+                                  color: root.colText
+                                  font.family: root.hudFont
+                                  font.pixelSize: 11
+                                  font.bold: true
+                                  elide: Text.ElideRight
+                                }
+                                Text {
+                                  text: modelData.age_label || ""
+                                  color: root.colMuted
+                                  font.family: root.hudFont
+                                  font.pixelSize: 10
+                                }
+                                ActionBtn {
+                                  text: "Dismiss"
+                                  onClicked: root.runAction("Dismiss Resolved", [root.telemetryBin, "dismiss-resolved", String(modelData.id)])
+                                }
+                              }
+
+                              RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Text {
+                                  text: (modelData.source || "attention-queue") + " · " + (modelData.resolved_at || "")
+                                  color: root.colMuted
+                                  font.family: root.hudFont
+                                  font.pixelSize: 10
+                                  elide: Text.ElideRight
+                                  Layout.fillWidth: true
+                                }
+                              }
+
+                              Text {
+                                visible: Boolean(modelData.resolved_how && modelData.resolved_how !== "")
+                                Layout.fillWidth: true
+                                text: "How: " + (modelData.resolved_how || "")
+                                color: root.colEmerald
+                                font.family: root.hudFont
+                                font.pixelSize: 10
+                                wrapMode: Text.WordWrap
+                                maximumLineCount: 2
+                                elide: Text.ElideRight
+                              }
                             }
                           }
                         }

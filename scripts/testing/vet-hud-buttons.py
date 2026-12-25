@@ -17,7 +17,6 @@ import os
 import re
 import shlex
 import shutil
-import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -173,8 +172,8 @@ def extract_binaries_from_shell_script(script: str) -> list[str]:
     """Extract primary command binaries invoked inside a `bash -c / -lc` string."""
     found: list[str] = []
     # Split on ; && ||
-    for chunk in re.split(r";|&&|\|\|", script):
-        chunk = chunk.strip()
+    for raw_chunk in re.split(r";|&&|\|\|", script):
+        chunk = raw_chunk.strip()
         if not chunk:
             continue
         # Remove leading env assignments or `exec`
@@ -261,11 +260,13 @@ def resolve_nix_ports(text: str, ports: dict[str, int]) -> str:
 
 
 def probe_url(url: str, timeout: float = 5.0) -> tuple[bool, str]:
+    if not url.startswith(("http://", "https://")):
+        return False, "ERR (unsupported scheme)"
     last_err = ""
     for _ in range(2):
         try:
-            req = urllib.request.Request(url, method="GET")
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            req = urllib.request.Request(url, method="GET")  # noqa: S310
+            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
                 ok = 200 <= resp.status < 400
                 return ok, f"HTTP {resp.status}"
         except urllib.error.HTTPError as e:
@@ -347,7 +348,7 @@ def extract_action_buttons(qml: str, start_line: int) -> list[dict[str, Any]]:
         is_ui_only = (
             not cmds
             and not menus
-            and any(k in body for k in ("closeMenu()", "settingsTab", "activeMenu"))
+            and any(k in body for k in ("closeMenu()", "settingsTab", "activeMenu", "resolvedExpanded"))
         )
         buttons.append(
             {
@@ -441,7 +442,7 @@ def main() -> int:
             btn_ok = btn_ok and m_ok
             details.append(f"menu:{menu}({'ok' if m_ok else 'MISSING'})")
 
-        for kind, tokens in btn["cmds"]:
+        for _kind, tokens in btn["cmds"]:
             extracted = extract_binaries_from_cmd_tokens(tokens)
             for b in extracted:
                 b_ok, _ = bin_results.get(b, resolve_binary(b, packaged_bins))

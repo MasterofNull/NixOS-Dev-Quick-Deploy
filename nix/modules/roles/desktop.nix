@@ -147,6 +147,18 @@ in {
     hardware.bluetooth = {
       enable = lib.mkDefault true;
       powerOnBoot = lib.mkDefault true;
+      settings = {
+        General = {
+          FastConnectable = lib.mkDefault true;
+          Experimental = lib.mkDefault true;
+          JustWorksRepairing = lib.mkDefault "always";
+        };
+        Policy = {
+          AutoEnable = lib.mkDefault true;
+          ReconnectAttempts = lib.mkDefault 7;
+          ReconnectIntervals = lib.mkDefault "1,2,4,8,16,32,64";
+        };
+      };
     };
     # COSMIC ships native CosmicAppletBluetooth (+ bluetui for power users);
     # keep blueman off on COSMIC so it does not spawn duplicate tray icons.
