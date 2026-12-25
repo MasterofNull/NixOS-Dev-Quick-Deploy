@@ -273,7 +273,7 @@ class TestLocalModelPerfAndRouting(unittest.TestCase):
         self.assertIn("aq-llama-warm", branding_nix)
 
         facts_nix = (REPO_ROOT / "nix" / "hosts" / "hyperd" / "facts.nix").read_text(encoding="utf-8")
-        self.assertIn('llamaCpp.specType = "ngram-mod";', facts_nix)
+        self.assertIn('llamaCpp.specType = "draft-mtp";', facts_nix)
 
         models_py = (REPO_ROOT / "dashboard" / "backend" / "api" / "routes" / "models.py").read_text(encoding="utf-8")
         self.assertIn('@router.get("/models/local-perf")', models_py)

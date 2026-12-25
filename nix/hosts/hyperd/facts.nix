@@ -49,6 +49,12 @@
       # "qwen3.6-35b-mtp-q5" if quality regresses (sudo aq-model-switch, no rebuild).
       # MTP draft heads enable speculative decoding (~1.5–2× throughput gain).
       llamaCpp.activeModel = "qwen3.6-35b-mtp";
+      # Hybrid DeltaNet/SSM MoE: offload all 40 attention + router + shared-expert + KV
+      # layers into 4 GiB Vega VRAM (--n-gpu-layers 99) while routed MoE experts stay in
+      # system RAM (--cpu-moe); suppresses unsupported --cache-reuse automatically.
+      llamaCpp.modelArchitecture = "moe_hybrid_ssm";
+      llamaCpp.cpuMoeLayers = "all";
+      llamaCpp.gpuLayers = 99;
       # This 27GB mobile workstation cannot keep the Q5_K_S chat
       # model mlocked while VSCodium, browser, dashboard, AIDB,
       # Qdrant, and the embedding server are active. Keep the local
@@ -76,29 +82,25 @@
         "8"
         "--threads-batch"
         "8"
-        # Renoir iGPU: 12 layers avoids ErrorDeviceLost at startup.
-        "--n-gpu-layers"
-        "12"
         # flash-attn is now enabled via ai-stack.nix kvCacheType block
         # (Phase 66.1: q8_0 KV cache requires --flash-attn)
         "--jinja"
       ];
-      # Zero-VRAM n-gram speculative decoding — Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
-      # does not activate draft-mtp heads on llama-server b13409 (/props reports
-      # speculative=null). ngram-mod is active with zero extra VRAM.
-      llamaCpp.specType = "ngram-mod";
+      # Baked MTP speculative decoding (Qwen3.6-35B-A3B blk.40.nextn.* weights).
+      llamaCpp.specType = "draft-mtp";
       llamaCpp.specDraftNMax = 2;
+      llamaCpp.specDraftNMin = 1;
       embeddingServer = {
         activeModel = "bge-m3";
         # useSymlink: embedding model also uses stable symlink path.
         # Swap with: sudo aq-model-switch --embed <key>
         useSymlink = true;
-        # Renoir iGPU shares VRAM with system RAM. --n-gpu-layers 99 in
-        # ai-stack.nix causes GPU OOM for inputs > ~400 tokens. Override
-        # to 12 layers (same as chat model) for reliable KV-cache headroom.
+        # Keep bge-m3 (606M) CPU-only on 4 AVX2 Zen 3 threads so 4 GiB Vega VRAM
+        # stays dedicated to Qwen3.6's 40 attention + router + KV layers.
+        gpuLayers = 0;
         # --kv-unified: an explicit --parallel disables the shared KV pool, splitting
         # ctx per slot (4096/4 = 1024) and 400-ing longer embed inputs.
-        extraArgs = ["--threads" "4" "--n-gpu-layers" "12" "--parallel" "4" "--kv-unified" "--ubatch-size" "2048"];
+        extraArgs = ["--threads" "4" "--parallel" "4" "--kv-unified" "--ubatch-size" "2048"];
       };
 
       switchboard.remoteModelAliases = {

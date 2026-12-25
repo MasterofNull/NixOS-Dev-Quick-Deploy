@@ -2088,7 +2088,10 @@
       "cmd": "scripts/testing/run-test-group.py tests-misc-i-m",
       "paths": [
         "nix/home/base.nix",
+        "nix/modules/core/options.nix",
+        "nix/modules/profiles/ai-dev.nix",
         "nix/modules/roles/ai-stack.nix",
+        "nix/hosts/hyperd/facts.nix",
         "docs/manual/zensical.toml",
         "docs/manual/docs/index.md",
         "docs/manual/docs/cheat-sheet.md",
@@ -2118,6 +2121,7 @@
         "scripts/testing/test-llama-apparmor-contract.py",
         "scripts/testing/test-llama-benchmark-observe.py",
         "scripts/testing/test-llama-benchmark.py",
+        "scripts/testing/test-llama-moe-mtp-config.py",
         "scripts/testing/test-llama-staging-status.py",
         "scripts/testing/test-llm-cassette.py",
         "scripts/testing/test-loop-scorer-certified.py",
@@ -2155,7 +2159,14 @@
         "scripts/testing/test-small-resident-embedder-consumers.py",
         "scripts/testing/test-learning-attribution-and-experience.py",
         "scripts/testing/test-litellm-routing.py",
-        "scripts/testing/test-mcp-pin-gate.py"
+        "scripts/testing/test-mcp-pin-gate.py",
+        "config/model-registry.json",
+        "scripts/ai/lib/model_registry.py",
+        "scripts/ai/aq-model-bench",
+        "scripts/ai/aq-model-adopt",
+        "dashboard/backend/api/routes/models.py",
+        "nix/modules/core/ouros-branding.nix",
+        "scripts/testing/test-model-bench-and-adopt.py"
       ],
       "needs": [
         "python3",
@@ -2187,6 +2198,7 @@
         "scripts/testing/test-llama-apparmor-contract.py",
         "scripts/testing/test-llama-benchmark-observe.py",
         "scripts/testing/test-llama-benchmark.py",
+        "scripts/testing/test-llama-moe-mtp-config.py",
         "scripts/testing/test-llama-staging-status.py",
         "scripts/testing/test-llm-cassette.py",
         "scripts/testing/test-loop-scorer-certified.py",
@@ -2222,7 +2234,8 @@
         "scripts/testing/test-multi-agent-coordination.py",
         "scripts/testing/test-multi-modal-retrieval-ranking.py",
         "scripts/testing/test-multidomain-sweeper.py",
-        "scripts/testing/test-small-resident-embedder-consumers.py"
+        "scripts/testing/test-small-resident-embedder-consumers.py",
+        "scripts/testing/test-model-bench-and-adopt.py"
       ]
     },
     {

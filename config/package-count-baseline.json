@@ -1,56 +1,56 @@
 {
   "nixosTargets": {
-    "aqos-install-vm-ai-dev": 513,
+    "aqos-install-vm-ai-dev": 514,
     "aqos-install-vm-gaming": 294,
     "aqos-install-vm-luks": 347,
     "aqos-install-vm-minimal": 176,
     "aqos-install-vm-plain": 346,
     "aqos-vm": 344,
-    "aqos-vm-ai-dev": 511,
+    "aqos-vm-ai-dev": 512,
     "aqos-vm-gaming": 292,
     "aqos-vm-minimal": 174,
-    "hyperd-ai-dev": 521,
+    "hyperd-ai-dev": 522,
     "hyperd-gaming": 312,
     "hyperd-minimal": 195
   },
   "homeTargets": {
-    "aqosvm": 81,
-    "aqosvm-aqos-install-vm": 81,
-    "aqosvm-aqos-vm": 81,
-    "hyperd": 82,
-    "hyperd-hyperd": 82
+    "aqosvm": 80,
+    "aqosvm-aqos-install-vm": 80,
+    "aqosvm-aqos-vm": 80,
+    "hyperd": 81,
+    "hyperd-hyperd": 81
   },
   "combinedTargets": {
     "aqos-install-vm-ai-dev": 594,
-    "aqos-install-vm-gaming": 375,
-    "aqos-install-vm-luks": 428,
-    "aqos-install-vm-minimal": 257,
-    "aqos-install-vm-plain": 427,
-    "aqos-vm": 425,
+    "aqos-install-vm-gaming": 374,
+    "aqos-install-vm-luks": 427,
+    "aqos-install-vm-minimal": 256,
+    "aqos-install-vm-plain": 426,
+    "aqos-vm": 424,
     "aqos-vm-ai-dev": 592,
-    "aqos-vm-gaming": 373,
-    "aqos-vm-minimal": 255,
+    "aqos-vm-gaming": 372,
+    "aqos-vm-minimal": 254,
     "hyperd-ai-dev": 603,
-    "hyperd-gaming": 394,
-    "hyperd-minimal": 277
+    "hyperd-gaming": 393,
+    "hyperd-minimal": 276
   },
   "summary": {
     "nixosTargetCount": 12,
     "homeTargetCount": 5,
     "systemPackages": {
       "min": 174,
-      "max": 521,
-      "avg": 335.42
+      "max": 522,
+      "avg": 335.67
     },
     "homePackages": {
-      "min": 81,
-      "max": 82,
-      "avg": 81.40
+      "min": 80,
+      "max": 81,
+      "avg": 80.40
     },
     "combinedPackages": {
-      "min": 255,
+      "min": 254,
       "max": 603,
-      "avg": 416.67
+      "avg": 415.92
     }
   }
 }

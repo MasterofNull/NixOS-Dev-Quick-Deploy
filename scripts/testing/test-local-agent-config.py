@@ -30,8 +30,11 @@ def main() -> int:
         "hyperd should pin the local llama.cpp lane to qwen3.6-35b-mtp (Q4_K_XL, owner decision 2026-11-12)",
     )
     assert_true(
-        '"--n-gpu-layers" "12"' in facts_text,
-        "hyperd should cap Qwen Vulkan offload layers for the local harness host",
+        'llamaCpp.modelArchitecture = "moe_hybrid_ssm";' in facts_text
+        and 'llamaCpp.cpuMoeLayers = "all";' in facts_text
+        and "llamaCpp.gpuLayers = 99;" in facts_text
+        and '"--n-gpu-layers" "12"' not in facts_text,
+        "hyperd should offload all attention/router/KV layers (--n-gpu-layers 99) with routed MoE experts on CPU (--cpu-moe)",
     )
     assert_true(
         "q8_0 KV cache requires --flash-attn" in facts_text,

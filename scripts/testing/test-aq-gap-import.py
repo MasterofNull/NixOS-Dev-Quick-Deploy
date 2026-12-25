@@ -333,11 +333,11 @@ class RuntimeUnitTests(unittest.TestCase):
         self.assertRegex(
             self.options,
             r"cacheReuse\s*=\s*lib\.mkOption\s*\{\s*"
-            r"type = lib\.types\.ints\.unsigned;\s*default = 256;",
+            r"type = lib\.types\.nullOr lib\.types\.ints\.unsigned;\s*default = 256;",
         )
         self.assertRegex(
             self.role,
-            r'lib\.optionals \(llamaHasCacheReuse && llama\.cacheReuse > 0\) \[\s*'
+            r'lib\.optionals \(llamaHasCacheReuse && llama\.cacheReuse != null && llama\.cacheReuse > 0 && llama\.modelArchitecture != "moe_hybrid_ssm"\) \[\s*'
             r'"--cache-reuse"\s*\(toString llama\.cacheReuse\)',
         )
         self.assertIn("--slot-save-path", self.role)

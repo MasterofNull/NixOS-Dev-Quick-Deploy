@@ -1371,19 +1371,79 @@
           '';
         };
 
+        modelArchitecture = lib.mkOption {
+          type = lib.types.enum ["moe_hybrid_ssm" "moe_attn" "dense"];
+          default = "dense";
+          example = "moe_hybrid_ssm";
+          description = ''
+            Model architecture traits used to gate llama-server flags cleanly:
+            - "moe_hybrid_ssm": MoE with hybrid DeltaNet/SSM layers (e.g. Qwen3.6-35B-A3B);
+              enables cpuMoeLayers offload and suppresses --cache-reuse (unsupported by hybrid SSM contexts).
+            - "moe_attn": pure-attention MoE; enables cpuMoeLayers offload and supports --cache-reuse.
+            - "dense": standard dense transformer; ignores cpuMoeLayers and supports --cache-reuse.
+          '';
+        };
+
+        cpuMoeLayers = lib.mkOption {
+          type = lib.types.nullOr (lib.types.either (lib.types.enum ["all"]) lib.types.ints.unsigned);
+          default = null;
+          example = "all";
+          description = ''
+            MoE routed-expert CPU placement when modelArchitecture starts with "moe_":
+            - "all": emit --cpu-moe (keeps all routed MoE experts in system RAM while
+              attention, router, shared-expert, and KV tensors stay in GPU VRAM via gpuLayers = 99).
+            - N (unsigned int): emit --n-cpu-moe N (keeps first N layers' MoE experts on CPU).
+            - null: do not emit --cpu-moe or --n-cpu-moe.
+            Ignored when modelArchitecture == "dense".
+          '';
+        };
+
+        gpuLayers = lib.mkOption {
+          type = lib.types.nullOr lib.types.ints.unsigned;
+          default = null;
+          example = 99;
+          description = ''
+            Maximum number of model layers to offload to GPU VRAM (--n-gpu-layers).
+            null defaults to 99 when GPU acceleration is active (omitted on CPU-only).
+            Pair gpuLayers = 99 with cpuMoeLayers = "all" on MoE models so all attention,
+            router, shared-expert, and KV tensors reside in VRAM while routed experts stay in RAM.
+          '';
+        };
+
         cacheReuse = lib.mkOption {
-          type = lib.types.ints.unsigned;
+          type = lib.types.nullOr lib.types.ints.unsigned;
           default = 256;
-          description = "Minimum prompt-cache chunk size for llama-server KV reuse. Set to 0 to disable.";
+          description = ''
+            Minimum prompt-cache chunk size for llama-server KV reuse (--cache-reuse).
+            Set to null or 0 to disable. Automatically suppressed when
+            modelArchitecture == "moe_hybrid_ssm" because hybrid DeltaNet/SSM
+            contexts do not support KV shifting.
+          '';
         };
 
         specType = lib.mkOption {
-          type = lib.types.str;
+          type = lib.types.enum [
+            ""
+            "none"
+            "draft-simple"
+            "draft-eagle3"
+            "draft-mtp"
+            "draft-dflash"
+            "draft-dspark"
+            "draft-dflash2"
+            "draft-lilicorr"
+            "ngram-simple"
+            "ngram-map-k"
+            "ngram-map-k4v"
+            "ngram-mod"
+            "ngram-cache"
+          ];
           default = "";
           example = "draft-mtp";
           description = ''
             Speculative decoding type for llama-server (--spec-type).
-            Set to "draft-mtp" to enable multi-token prediction.
+            Set to "draft-mtp" to enable baked or sidecar multi-token prediction
+            (e.g. Qwen3.6-35B-A3B blk.40.nextn.* MTP weights).
             Empty string disables speculative decoding.
             The coordinator reads AI_SPECULATIVE_DECODING_ENABLED from this.
           '';
@@ -1394,8 +1454,29 @@
           default = 2;
           description = ''
             Maximum number of draft tokens for speculative decoding (--spec-draft-n-max).
-            Only used when specType != "". Typical range: 1–4.
+            Only used when specType is a draft-* mode. Typical range: 1–4.
             Higher values improve throughput when acceptance rate > 60%.
+          '';
+        };
+
+        specDraftNMin = lib.mkOption {
+          type = lib.types.ints.positive;
+          default = 1;
+          description = ''
+            Minimum number of draft tokens for speculative decoding (--spec-draft-n-min).
+            Only emitted when specType is a draft-* mode (such as "draft-mtp").
+          '';
+        };
+
+        specDraftModel = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          example = "/var/lib/llama-cpp/models/qwen3.8-mtp-draft.gguf";
+          description = ''
+            Optional external/sidecar draft model path passed to llama-server via
+            --spec-draft-model (-md) for future models whose MTP/draft heads ship
+            in a separate GGUF (e.g. Qwen3.8+ sidecar MTP).
+            null = use baked draft heads or ngram speculation.
           '';
         };
 
@@ -1645,6 +1726,16 @@
           '';
         };
 
+        gpuLayers = lib.mkOption {
+          type = lib.types.ints.unsigned;
+          default = 0;
+          description = ''
+            GPU offload layers for the embedding llama-server instance (--n-gpu-layers).
+            Defaults to 0 (CPU-only on AVX2 threads) so the small embedding model (e.g. bge-m3 606M)
+            never steals shared 4 GiB APU VRAM from the primary chat model's attention + KV layers.
+          '';
+        };
+
         extraArgs = lib.mkOption {
           type = lib.types.listOf lib.types.str;
           default = [];
@@ -1786,14 +1877,24 @@
 
         threads = lib.mkOption {
           type = lib.types.ints.positive;
-          default = 2;
-          description = "CPU threads. Small so the 35B main model keeps its cores.";
+          default = 4;
+          description = "CPU threads. 4 Zen 3 threads gives fast classification/JSON repair without starving the main model.";
         };
 
         gpuLayers = lib.mkOption {
           type = lib.types.ints.unsigned;
           default = 0;
           description = "GPU offload layers. 0 (CPU-only): the Renoir GPU layer budget belongs to the main model.";
+        };
+
+        kvCacheType = lib.mkOption {
+          type = lib.types.str;
+          default = "q8_0";
+          example = "q8_0";
+          description = ''
+            KV cache quantization type for SMALL_RESIDENT (--cache-type-k / --cache-type-v,
+            paired with --flash-attn on). Set to "" to disable.
+          '';
         };
 
         memoryMax = lib.mkOption {

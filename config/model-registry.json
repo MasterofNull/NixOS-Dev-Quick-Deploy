@@ -1,0 +1,238 @@
+{
+  "_meta": {
+    "schema_version": "1.0",
+    "version": "1.0.0",
+    "owner": "ai-harness-maintainers",
+    "last_updated": "2026-12-25",
+    "description": "Capability-driven model registry SSOT mapping abstract local and remote slots to concrete models, GGUF metadata, optimal llama.cpp flags, and canary gates. Pure JSON (valid YAML 1.2) for zero-dependency stdlib loading."
+  },
+  "hardware_profile": {
+    "default_vram_gb": 4.0,
+    "default_ram_gb": 27.0,
+    "gpu_arch": "amd_renoir_igpu_vulkan"
+  },
+  "slots": {
+    "local-flagship": {
+      "kind": "local_gguf",
+      "service_unit": "llama-cpp.service",
+      "port_env": "LLAMA_PORT",
+      "port_option": "mySystem.aiStack.llamaCpp.port",
+      "model_id": "qwen3.6-35b-a3b",
+      "display_name": "Qwen3.6 35B-A3B (UD-Q4_K_XL)",
+      "gguf_file": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+      "active_symlink": "/var/lib/llama-cpp/models/active.gguf",
+      "arch_family": "moe_hybrid_ssm",
+      "gguf_architecture": "qwen35moe",
+      "total_params_b": 35.0,
+      "active_params_b": 3.0,
+      "expert_count": 256,
+      "expert_used_count": 8,
+      "block_count": 41,
+      "context_length": 262144,
+      "served_ctx_size": 8192,
+      "has_mtp_head": true,
+      "is_hybrid_ssm": true,
+      "supports_tool_calling": true,
+      "disable_thinking_default": true,
+      "recommended_flags": [
+        "--n-gpu-layers",
+        "99",
+        "--cpu-moe",
+        "--spec-type",
+        "draft-mtp",
+        "--spec-draft-n-max",
+        "2",
+        "--spec-draft-n-min",
+        "1",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0"
+      ],
+      "forbidden_flags": [
+        "--cache-reuse"
+      ],
+      "canary_gates": {
+        "min_predicted_tokps": 3.5,
+        "require_json_valid": true,
+        "max_swap_mib": 2048.0
+      },
+      "upgrade_candidates": [
+        "Qwen4-MoE-UD-Q4_K_XL",
+        "DeepSeek-V4-Lite-Q4_K_M"
+      ]
+    },
+    "local-fast": {
+      "kind": "local_gguf",
+      "service_unit": "llama-cpp-small-resident.service",
+      "port_env": "SMALL_RESIDENT_PORT",
+      "port_option": "mySystem.aiStack.smallResident.port",
+      "model_id": "qwen2.5-1.5b-instruct",
+      "display_name": "Qwen2.5 1.5B Instruct (Q6_K)",
+      "gguf_file": "qwen2.5-1.5b-instruct-q6_k.gguf",
+      "arch_family": "dense_transformer",
+      "gguf_architecture": "qwen2",
+      "total_params_b": 1.5,
+      "active_params_b": 1.5,
+      "block_count": 28,
+      "context_length": 32768,
+      "served_ctx_size": 4096,
+      "has_mtp_head": false,
+      "is_hybrid_ssm": false,
+      "supports_fim": true,
+      "supports_tool_calling": true,
+      "upgrade_candidate": "Qwen3-1.7B-Q4_K_M",
+      "upgrade_candidates": [
+        "Qwen3-1.7B-Q4_K_M",
+        "Qwen2.5-Coder-3B-Instruct-Q4_K_M"
+      ],
+      "recommended_flags": [
+        "--n-gpu-layers",
+        "0",
+        "--parallel",
+        "2",
+        "--threads",
+        "4",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0"
+      ],
+      "forbidden_flags": [],
+      "canary_gates": {
+        "min_predicted_tokps": 12.0,
+        "require_json_valid": true,
+        "max_swap_mib": 256.0
+      }
+    },
+    "local-embed": {
+      "kind": "local_gguf_embed",
+      "service_unit": "llama-cpp-embed.service",
+      "port_env": "EMBEDDINGS_PORT",
+      "port_option": "mySystem.aiStack.embeddingServer.port",
+      "model_id": "bge-m3",
+      "display_name": "BGE-M3 Embedding (Q8_0)",
+      "gguf_file": "embed-bge-m3-Q8_0.gguf",
+      "active_symlink": "/var/lib/llama-cpp/models/active-embed.gguf",
+      "arch_family": "encoder_bert",
+      "gguf_architecture": "bert",
+      "dimensions": 1024,
+      "supports_rerank": false,
+      "block_count": 24,
+      "context_length": 8192,
+      "served_ctx_size": 4096,
+      "has_mtp_head": false,
+      "is_hybrid_ssm": false,
+      "recommended_flags": [
+        "--embedding",
+        "--pooling",
+        "cls",
+        "--n-gpu-layers",
+        "0",
+        "--parallel",
+        "4",
+        "--kv-unified",
+        "--ubatch-size",
+        "2048"
+      ],
+      "forbidden_flags": [],
+      "canary_gates": {
+        "require_json_valid": false,
+        "max_swap_mib": 256.0
+      }
+    },
+    "remote-architect": {
+      "kind": "remote_api",
+      "provider_adapter": "anthropic_claude",
+      "coordinator_tier_ref": "tiers.anthropic.flagship",
+      "model_id": "claude-fable-5-1",
+      "fallback_models": [
+        "claude-opus-5-6",
+        "gemini-4-neon-xhigh",
+        "gpt-6.3-astra"
+      ],
+      "min_context_k": 200,
+      "roles": [
+        "architect",
+        "orchestrator",
+        "binding-acceptance"
+      ],
+      "capabilities": [
+        "architecture",
+        "planning",
+        "security",
+        "tradeoff_evaluation",
+        "synthesis"
+      ]
+    },
+    "remote-implementer": {
+      "kind": "remote_api",
+      "provider_adapter": "openai_codex",
+      "coordinator_tier_ref": "tiers.openai.balanced",
+      "model_id": "gpt-6.2-sol",
+      "fallback_models": [
+        "claude-sonnet-5-6",
+        "gemini-4-hydrogen-high",
+        "qwen3.6-35b-a3b"
+      ],
+      "min_context_k": 128,
+      "roles": [
+        "implementer",
+        "rsi"
+      ],
+      "capabilities": [
+        "implementation",
+        "refactoring",
+        "testing",
+        "debugging"
+      ]
+    },
+    "remote-reviewer": {
+      "kind": "remote_api",
+      "provider_adapter": "google_gemini_cli",
+      "coordinator_tier_ref": "tiers.google.gemini_lane.role_map.reviewer",
+      "model_id": "gemini-4-neon-high",
+      "fallback_models": [
+        "gemini-4-argon-high",
+        "claude-opus-5-6",
+        "gpt-6.3-astra"
+      ],
+      "min_context_k": 200,
+      "roles": [
+        "reviewer",
+        "auditor"
+      ],
+      "capabilities": [
+        "code_review",
+        "adversarial_audit",
+        "release_notes_verification",
+        "long_context"
+      ]
+    },
+    "remote-fast": {
+      "kind": "remote_api",
+      "provider_adapter": "anthropic_claude",
+      "coordinator_tier_ref": "tiers.anthropic.fast",
+      "model_id": "claude-haiku-5-5",
+      "fallback_models": [
+        "gemini-4-hydrogen-low",
+        "gpt-6-luna",
+        "gemini-3.5-flash-lite"
+      ],
+      "min_context_k": 128,
+      "roles": [
+        "triage",
+        "mechanical-edit"
+      ],
+      "capabilities": [
+        "fast_triage",
+        "mechanical_edits",
+        "classification"
+      ]
+    }
+  }
+}

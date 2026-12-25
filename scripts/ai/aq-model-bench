@@ -1,0 +1,677 @@
+#!/usr/bin/env python3
+"""aq-model-bench — Reproducible local llama.cpp inference benchmarker.
+
+Probes `/props`, executes 2 deterministic prompts (short code-gen + strict JSON
+tool-call with nested `chat_template_kwargs.enable_thinking=false`), records
+throughput, MTP speculative draft acceptance rates, JSON validity, and live
+`llama-server` RSS/VmSwap from `/proc`, and writes an atomic JSON receipt.
+
+Usage:
+  aq-model-bench                     # benchmark local llama-cpp and save receipt
+  aq-model-bench --json              # emit full receipt JSON to stdout
+  aq-model-bench --dry-run --json    # print benchmark plan without HTTP calls
+  aq-model-bench --url http://...    # override target llama.cpp URL
+  aq-model-bench --output FILE       # override receipt destination path
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import contextlib
+import datetime as dt
+import http.client
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+_HERE = Path(__file__).resolve().parent
+for _candidate in (
+    _HERE / "lib",
+    Path(os.environ.get("REPO_ROOT", "")).joinpath("scripts", "ai", "lib") if os.environ.get("REPO_ROOT") else None,
+):
+    if _candidate is not None and _candidate.is_dir() and str(_candidate) not in sys.path:
+        sys.path.insert(0, str(_candidate))
+
+import model_registry as _model_registry  # type: ignore[import-not-found]
+
+DETERMINISTIC_PROMPTS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "code_gen",
+        "kind": "code",
+        "system": "You are a concise Python engineer. Output only valid Python code without markdown commentary.",
+        "user": "Write a pure-Python function fib(n: int) -> int using iteration with O(1) space.",
+        "expect_json": False,
+    },
+    {
+        "id": "strict_json_tool_call",
+        "kind": "json_tool_call",
+        "system": "Return ONLY a single valid JSON object. No markdown fences, no prose.",
+        "user": (
+            'Emit a JSON tool call object with exact keys "tool", "arguments", and "confidence" '
+            'to inspect "/var/lib/llama-cpp/models/active.gguf" using tool "inspect_gguf_header".'
+        ),
+        "expect_json": True,
+        "required_keys": ["tool", "arguments"],
+    },
+)
+
+
+def _default_llama_url(slot: str = "local-flagship") -> str:
+    if slot == "local-fast":
+        port = os.environ.get("SMALL_RESIDENT_PORT", "8083").strip() or "8083"
+        return (
+            os.environ.get("SMALL_RESIDENT_URL")
+            or os.environ.get("LLAMA_SMALL_RESIDENT_URL")
+            or f"http://127.0.0.1:{port}"
+        ).rstrip("/")
+    if slot == "local-embed":
+        port = os.environ.get("EMBEDDINGS_PORT", "8081").strip() or "8081"
+        return (
+            os.environ.get("EMBEDDINGS_URL")
+            or f"http://127.0.0.1:{port}"
+        ).rstrip("/")
+    port = os.environ.get("LLAMA_PORT", "8080").strip() or "8080"
+    return (
+        os.environ.get("LLAMA_URL")
+        or os.environ.get("LLAMA_CPP_BASE_URL")
+        or f"http://127.0.0.1:{port}"
+    ).rstrip("/")
+
+
+def _validate_http_url(url: str) -> str:
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"Unsupported URL scheme or host: {url!r}")
+    return url.rstrip("/")
+
+
+def _http_json(
+    url: str,
+    *,
+    payload: dict[str, Any] | None = None,
+    timeout: float = 120.0,
+) -> dict[str, Any]:
+    base = _validate_http_url(url)
+    parsed = urlparse(base)
+    if not parsed.hostname:
+        raise ValueError(f"Missing hostname in URL: {url!r}")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    headers = {"Accept": "application/json"}
+    body: bytes | None = None
+    method = "GET"
+    if payload is not None:
+        body = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+        method = "POST"
+    conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+    conn = conn_cls(parsed.hostname, port, timeout=timeout)
+    try:
+        conn.request(method, path, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace")
+        if resp.status < 200 or resp.status >= 300:
+            raise OSError(f"HTTP {resp.status} from {url}: {raw[:200]}")
+    finally:
+        conn.close()
+    parsed_json = json.loads(raw)
+    if not isinstance(parsed_json, dict):
+        raise ValueError(f"Expected JSON object from {url}, got {type(parsed_json).__name__}")
+    return parsed_json
+
+
+def extract_props_summary(props: dict[str, Any]) -> dict[str, Any]:
+    """Normalize `/props` fields across llama.cpp versions."""
+    dgs = props.get("default_generation_settings")
+    dgs_dict = dgs if isinstance(dgs, dict) else {}
+    params = dgs_dict.get("params")
+    params_dict = params if isinstance(params, dict) else {}
+
+    model_path = props.get("model_path")
+    model_realpath: str | None = None
+    if isinstance(model_path, str) and model_path:
+        try:
+            p = Path(model_path)
+            if p.exists():
+                model_realpath = str(p.resolve())
+        except OSError:
+            model_realpath = None
+
+    spec = props.get("speculative")
+    spec_types: Any = None
+    if isinstance(spec, dict):
+        spec_types = spec.get("types") or spec.get("type")
+    elif isinstance(spec, str) and spec.strip():
+        spec_types = spec.strip()
+    if spec_types is None:
+        spec_types = params_dict.get("speculative.types") or "none"
+
+    n_ctx = props.get("n_ctx")
+    if n_ctx is None:
+        n_ctx = dgs_dict.get("n_ctx")
+
+    return {
+        "build_info": props.get("build_info"),
+        "model_path": model_path,
+        "model_realpath": model_realpath,
+        "n_ctx": n_ctx,
+        "total_slots": props.get("total_slots"),
+        "speculative_types": spec_types,
+    }
+
+
+def _parse_proc_status_kib(status_text: str, key: str) -> int | None:
+    prefix = f"{key}:"
+    for line in status_text.splitlines():
+        if line.startswith(prefix):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                return int(parts[1])
+    return None
+
+
+def sample_llama_proc_memory(target_port: int | None = None, proc_root: Path | None = None) -> dict[str, Any]:
+    """Read live `llama-server` VmRSS and VmSwap directly from `/proc` (pure stdlib)."""
+    root = proc_root or Path("/proc")
+    matches: list[tuple[bool, dict[str, Any]]] = []
+    port_str = str(target_port) if target_port is not None else None
+
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        entries = []
+
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            cmdline_raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if not cmdline_raw:
+            continue
+        argv = [arg.decode("utf-8", errors="replace") for arg in cmdline_raw.split(b"\x00") if arg]
+        if not argv:
+            continue
+        exe_name = Path(argv[0]).name
+        if exe_name != "llama-server" and "llama-server" not in exe_name:
+            continue
+
+        proc_port: str | None = None
+        for idx, arg in enumerate(argv):
+            if arg == "--port" and idx + 1 < len(argv):
+                proc_port = argv[idx + 1]
+                break
+            if arg.startswith("--port="):
+                proc_port = arg.split("=", 1)[1]
+                break
+
+        try:
+            status_text = (entry / "status").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+
+        rss_kib = _parse_proc_status_kib(status_text, "VmRSS")
+        swap_kib = _parse_proc_status_kib(status_text, "VmSwap")
+        port_matched = bool(port_str and proc_port == port_str)
+        matches.append(
+            (
+                port_matched,
+                {
+                    "pid": int(entry.name),
+                    "port": int(proc_port) if proc_port and proc_port.isdigit() else None,
+                    "matched_port": port_matched,
+                    "vm_rss_kib": rss_kib,
+                    "vm_swap_kib": swap_kib,
+                    "vm_rss_mib": round(rss_kib / 1024.0, 2) if rss_kib is not None else None,
+                    "vm_swap_mib": round(swap_kib / 1024.0, 2) if swap_kib is not None else None,
+                },
+            )
+        )
+
+    if not matches:
+        return {
+            "pid": None,
+            "port": target_port,
+            "matched_port": False,
+            "vm_rss_kib": None,
+            "vm_swap_kib": None,
+            "vm_rss_mib": None,
+            "vm_swap_mib": None,
+        }
+
+    matches.sort(key=lambda item: (not item[0], item[1]["pid"]))
+    return matches[0][1]
+
+
+def validate_strict_json_output(content: str, required_keys: list[str] | None = None) -> dict[str, Any]:
+    """Validate strict JSON object output (no prose, no markdown fences)."""
+    text = content.strip()
+    if not text:
+        return {"json_valid": False, "error": "empty_response", "parsed_keys": []}
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as exc:
+        return {"json_valid": False, "error": f"json_decode_error: {exc.msg}", "parsed_keys": []}
+    if not isinstance(parsed, dict):
+        return {"json_valid": False, "error": f"expected_object_got_{type(parsed).__name__}", "parsed_keys": []}
+    keys = sorted(str(k) for k in parsed)
+    missing = [k for k in (required_keys or []) if k not in parsed]
+    if missing:
+        return {
+            "json_valid": False,
+            "error": f"missing_required_keys: {','.join(missing)}",
+            "parsed_keys": keys,
+        }
+    return {"json_valid": True, "error": None, "parsed_keys": keys}
+
+
+def _safe_float(val: Any) -> float | None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    return round(float(val), 3)
+
+
+def _safe_int(val: Any) -> int | None:
+    if isinstance(val, bool) or not isinstance(val, int):
+        return None
+    return val
+
+
+def build_prompt_payload(spec: dict[str, Any], max_tokens: int) -> dict[str, Any]:
+    """Build deterministic llama.cpp chat completion payload with thinking disabled."""
+    payload: dict[str, Any] = {
+        "messages": [
+            {"role": "system", "content": spec["system"]},
+            {"role": "user", "content": spec["user"]},
+        ],
+        "max_tokens": max_tokens,
+        "temperature": 0.0,
+        "seed": 42,
+        "stream": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    if spec.get("expect_json"):
+        payload["response_format"] = {"type": "json_object"}
+    return payload
+
+
+def run_benchmark(
+    base_url: str,
+    *,
+    slot: str = "local-flagship",
+    max_tokens: int = 128,
+    timeout: float = 120.0,
+    proc_root: Path | None = None,
+) -> dict[str, Any]:
+    """Execute full reproducible benchmark against a live llama.cpp server."""
+    base = _validate_http_url(base_url)
+    parsed = urlparse(base)
+    target_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    started_at = dt.datetime.now(tz=dt.UTC)
+
+    props_raw = _http_json(f"{base}/props", timeout=min(timeout, 15.0))
+    props = extract_props_summary(props_raw)
+
+    prompt_results: list[dict[str, Any]] = []
+    prompt_tps_vals: list[float] = []
+    pred_tps_vals: list[float] = []
+    total_wall_ms = 0.0
+    draft_n_total = 0
+    draft_n_acc_total = 0
+    saw_draft = False
+    json_valid_overall: bool | None = None
+    all_ok = True
+
+    if slot == "local-embed":
+        t0 = time.monotonic()
+        error_msg = None
+        response = None
+        embed_dim: int | None = None
+        try:
+            response = _http_json(
+                f"{base}/v1/embeddings",
+                payload={"input": ["NixOS declarative local inference benchmark probe."]},
+                timeout=timeout,
+            )
+        except (http.client.HTTPException, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+            error_msg = str(exc)
+            all_ok = False
+        wall_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        total_wall_ms = wall_ms
+        if isinstance(response, dict):
+            data = response.get("data")
+            if isinstance(data, list) and data and isinstance(data[0], dict):
+                vec = data[0].get("embedding")
+                if isinstance(vec, list) and vec:
+                    embed_dim = len(vec)
+        if embed_dim is None:
+            all_ok = False
+            error_msg = error_msg or "missing non-empty data[0].embedding vector"
+        prompt_results.append(
+            {
+                "id": "embedding_probe",
+                "kind": "embedding",
+                "ok": all_ok,
+                "error": error_msg,
+                "wall_latency_ms": wall_ms,
+                "embedding_dimensions": embed_dim,
+            }
+        )
+        proc_mem = sample_llama_proc_memory(target_port=target_port, proc_root=proc_root)
+        return {
+            "schema_version": "1.0",
+            "timestamp": started_at.isoformat(),
+            "slot": slot,
+            "target_url": base,
+            "status": "ok" if all_ok else "degraded",
+            "props": props,
+            "prompts": prompt_results,
+            "summary": {
+                "all_prompts_ok": all_ok,
+                "json_valid": None,
+                "embedding_dimensions": embed_dim,
+                "avg_prompt_per_second": None,
+                "avg_predicted_per_second": None,
+                "total_wall_latency_ms": round(total_wall_ms, 2),
+                "draft_n_total": None,
+                "draft_n_accepted_total": None,
+                "mtp_acceptance_rate": None,
+            },
+            "process_memory": proc_mem,
+        }
+
+    for spec in DETERMINISTIC_PROMPTS:
+        payload = build_prompt_payload(spec, max_tokens=max_tokens)
+        t0 = time.monotonic()
+        error_msg: str | None = None
+        response: dict[str, Any] | None = None
+        try:
+            response = _http_json(f"{base}/v1/chat/completions", payload=payload, timeout=timeout)
+        except (http.client.HTTPException, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+            error_msg = str(exc)
+            all_ok = False
+        wall_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        total_wall_ms += wall_ms
+
+        content = ""
+        timings: dict[str, Any] = {}
+        usage: dict[str, Any] = {}
+        finish_reason: str | None = None
+        if isinstance(response, dict):
+            choices = response.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                finish_reason = choices[0].get("finish_reason")
+                msg = choices[0].get("message")
+                if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+                    content = msg["content"]
+            if isinstance(response.get("timings"), dict):
+                timings = response["timings"]
+            if isinstance(response.get("usage"), dict):
+                usage = response["usage"]
+
+        prompt_tps = _safe_float(timings.get("prompt_per_second"))
+        pred_tps = _safe_float(timings.get("predicted_per_second"))
+        prompt_n = _safe_int(timings.get("prompt_n"))
+        if prompt_n is None:
+            prompt_n = _safe_int(usage.get("prompt_tokens"))
+        predicted_n = _safe_int(timings.get("predicted_n"))
+        if predicted_n is None:
+            predicted_n = _safe_int(usage.get("completion_tokens"))
+
+        draft_n = _safe_int(timings.get("draft_n"))
+        draft_n_accepted = _safe_int(timings.get("draft_n_accepted"))
+        mtp_rate: float | None = None
+        if draft_n is not None and draft_n > 0 and draft_n_accepted is not None:
+            saw_draft = True
+            draft_n_total += draft_n
+            draft_n_acc_total += draft_n_accepted
+            mtp_rate = round(draft_n_accepted / float(draft_n), 4)
+
+        if prompt_tps is not None:
+            prompt_tps_vals.append(prompt_tps)
+        if pred_tps is not None:
+            pred_tps_vals.append(pred_tps)
+
+        json_check: dict[str, Any] | None = None
+        if spec.get("expect_json"):
+            if error_msg is None:
+                json_check = validate_strict_json_output(content, spec.get("required_keys"))
+                json_valid_overall = bool(json_check["json_valid"])
+            else:
+                json_check = {"json_valid": False, "error": error_msg, "parsed_keys": []}
+                json_valid_overall = False
+
+        prompt_results.append(
+            {
+                "id": spec["id"],
+                "kind": spec["kind"],
+                "ok": error_msg is None and bool(content.strip()),
+                "error": error_msg,
+                "finish_reason": finish_reason,
+                "wall_latency_ms": wall_ms,
+                "prompt_n": prompt_n,
+                "predicted_n": predicted_n,
+                "prompt_per_second": prompt_tps,
+                "predicted_per_second": pred_tps,
+                "draft_n": draft_n,
+                "draft_n_accepted": draft_n_accepted,
+                "mtp_acceptance_rate": mtp_rate,
+                "json_check": json_check,
+                "output_chars": len(content),
+            }
+        )
+        if error_msg is None and not content.strip():
+            all_ok = False
+
+    proc_mem = sample_llama_proc_memory(target_port=target_port, proc_root=proc_root)
+    avg_prompt_tps = round(sum(prompt_tps_vals) / len(prompt_tps_vals), 3) if prompt_tps_vals else None
+    avg_pred_tps = round(sum(pred_tps_vals) / len(pred_tps_vals), 3) if pred_tps_vals else None
+    overall_mtp_rate = (
+        round(draft_n_acc_total / float(draft_n_total), 4)
+        if saw_draft and draft_n_total > 0
+        else None
+    )
+
+    status = "ok" if (all_ok and json_valid_overall is not False) else "degraded"
+
+    return {
+        "schema_version": "1.0",
+        "timestamp": started_at.isoformat(),
+        "slot": slot,
+        "target_url": base,
+        "status": status,
+        "props": props,
+        "prompts": prompt_results,
+        "summary": {
+            "all_prompts_ok": all_ok,
+            "json_valid": json_valid_overall,
+            "avg_prompt_per_second": avg_prompt_tps,
+            "avg_predicted_per_second": avg_pred_tps,
+            "total_wall_latency_ms": round(total_wall_ms, 2),
+            "draft_n_total": draft_n_total if saw_draft else None,
+            "draft_n_accepted_total": draft_n_acc_total if saw_draft else None,
+            "mtp_acceptance_rate": overall_mtp_rate,
+        },
+        "process_memory": proc_mem,
+    }
+
+
+def save_receipt(receipt: dict[str, Any], output_path: Path | None = None) -> tuple[Path, bool, str | None]:
+    """Atomically write benchmark JSON receipt, falling back to /tmp if primary dir is non-writable."""
+    ts_slug = dt.datetime.now(tz=dt.UTC).strftime("%Y%m%dT%H%M%SZ")
+    primary_path = (
+        output_path
+        if output_path is not None
+        else _model_registry.get_benchmark_dir() / f"bench-{ts_slug}.json"
+    )
+    fallback_path = Path(_model_registry.FALLBACK_BENCHMARK_DIR) / primary_path.name
+
+    def _atomic_write(dest: Path) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(receipt, indent=2, sort_keys=True) + "\n"
+        fd, tmp_name = tempfile.mkstemp(prefix=".bench-", suffix=".tmp", dir=str(dest.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.replace(tmp_name, dest)
+        except Exception:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+            raise
+
+    try:
+        receipt["receipt_path"] = str(primary_path)
+        receipt["receipt_fallback"] = False
+        _atomic_write(primary_path)
+        return primary_path, False, None
+    except OSError as exc:
+        if output_path is not None:
+            raise
+        reason = f"{primary_path.parent} not writable ({exc}); saved to fallback {fallback_path}"
+        receipt["receipt_path"] = str(fallback_path)
+        receipt["receipt_fallback"] = True
+        receipt["fallback_reason"] = reason
+        _atomic_write(fallback_path)
+        return fallback_path, True, reason
+
+
+def _print_human(receipt: dict[str, Any]) -> None:
+    props = receipt.get("props") or {}
+    summary = receipt.get("summary") or {}
+    proc = receipt.get("process_memory") or {}
+    print(f"aq-model-bench [{receipt.get('status')}] — slot={receipt.get('slot')} url={receipt.get('target_url')}")
+    print("=" * 72)
+    print(
+        f"Model: {props.get('model_realpath') or props.get('model_path') or '?'}  "
+        f"(build={props.get('build_info') or '?'}, n_ctx={props.get('n_ctx')}, "
+        f"spec={props.get('speculative_types')})"
+    )
+    print(
+        f"Throughput: prompt={summary.get('avg_prompt_per_second')} tok/s | "
+        f"gen={summary.get('avg_predicted_per_second')} tok/s | "
+        f"wall={summary.get('total_wall_latency_ms')} ms"
+    )
+    print(
+        f"Quality/MTP: json_valid={summary.get('json_valid')} | "
+        f"draft={summary.get('draft_n_accepted_total')}/{summary.get('draft_n_total')} "
+        f"(rate={summary.get('mtp_acceptance_rate')})"
+    )
+    print(
+        f"Process Memory: pid={proc.get('pid')} | RSS={proc.get('vm_rss_mib')} MiB | "
+        f"VmSwap={proc.get('vm_swap_mib')} MiB"
+    )
+    for row in receipt.get("prompts") or []:
+        print(
+            f"  - {row.get('id')}: ok={row.get('ok')} wall={row.get('wall_latency_ms')}ms "
+            f"pp={row.get('prompt_per_second')} tg={row.get('predicted_per_second')} "
+            f"draft={row.get('draft_n_accepted')}/{row.get('draft_n')}"
+        )
+    if receipt.get("receipt_path"):
+        print(f"Receipt: {receipt['receipt_path']}")
+    if receipt.get("fallback_reason"):
+        print(f"Note: {receipt['fallback_reason']}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="aq-model-bench",
+        description="Reproducible local llama.cpp inference benchmarker with structured JSON receipts.",
+    )
+    parser.add_argument("--url", default=None, help="Target llama.cpp base URL (default: $LLAMA_URL or 127.0.0.1:$LLAMA_PORT).")
+    parser.add_argument("--slot", default="local-flagship", help="Registry slot name for this benchmark (default: local-flagship).")
+    parser.add_argument("--max-tokens", type=int, default=128, help="Max predicted tokens per prompt (default: 128).")
+    parser.add_argument("--timeout", type=float, default=120.0, help="Per-request HTTP timeout in seconds (default: 120).")
+    parser.add_argument("--output", default=None, help="Receipt JSON output path (default: $AI_BENCHMARK_DIR/bench-<ts>.json).")
+    parser.add_argument("--no-save", action="store_true", help="Do not write a benchmark receipt file to disk.")
+    parser.add_argument("--dry-run", action="store_true", help="Print benchmark plan without issuing live HTTP requests.")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+    args = parser.parse_args(argv)
+
+    base_url = _validate_http_url(args.url or _default_llama_url(args.slot))
+    ts_slug = dt.datetime.now(tz=dt.UTC).strftime("%Y%m%dT%H%M%SZ")
+    planned_output = (
+        Path(args.output)
+        if args.output
+        else _model_registry.get_benchmark_dir() / f"bench-{ts_slug}.json"
+    )
+
+    if args.dry_run:
+        plan = {
+            "mode": "dry_run",
+            "slot": args.slot,
+            "target_url": base_url,
+            "max_tokens": args.max_tokens,
+            "timeout_seconds": args.timeout,
+            "planned_output": None if args.no_save else str(planned_output),
+            "fallback_dir": _model_registry.FALLBACK_BENCHMARK_DIR,
+            "prompts": [
+                {
+                    "id": p["id"],
+                    "kind": p["kind"],
+                    "expect_json": p["expect_json"],
+                    "chat_template_kwargs": {"enable_thinking": False},
+                }
+                for p in DETERMINISTIC_PROMPTS
+            ],
+        }
+        if args.as_json:
+            print(json.dumps(plan, indent=2, sort_keys=True))
+        else:
+            print(f"aq-model-bench [dry-run] target={base_url} slot={args.slot}")
+            print(f"Prompts: {', '.join(p['id'] for p in DETERMINISTIC_PROMPTS)} (max_tokens={args.max_tokens})")
+            print(f"Planned receipt: {plan['planned_output'] or '(disabled via --no-save)'}")
+        return 0
+
+    try:
+        receipt = run_benchmark(
+            base_url,
+            slot=args.slot,
+            max_tokens=args.max_tokens,
+            timeout=args.timeout,
+        )
+    except (http.client.HTTPException, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+        err_obj = {
+            "schema_version": "1.0",
+            "timestamp": dt.datetime.now(tz=dt.UTC).isoformat(),
+            "slot": args.slot,
+            "target_url": base_url,
+            "status": "error",
+            "error": str(exc),
+        }
+        if args.as_json:
+            print(json.dumps(err_obj, indent=2, sort_keys=True))
+        else:
+            print(f"ERROR: aq-model-bench failed against {base_url}: {exc}", file=sys.stderr)
+        return 1
+
+    if not args.no_save:
+        save_receipt(receipt, output_path=Path(args.output) if args.output else None)
+
+    if args.as_json:
+        print(json.dumps(receipt, indent=2, sort_keys=True))
+    else:
+        _print_human(receipt)
+
+    return 0 if receipt.get("status") == "ok" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
