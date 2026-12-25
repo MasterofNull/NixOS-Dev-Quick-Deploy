@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 _HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_TARGET_RE = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._:\[\]-]+$")
+_TARGET_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*@[A-Za-z0-9\[][A-Za-z0-9._:\[\]-]*$")
 _FLAKE_RE = re.compile(r"^[A-Za-z0-9._:/+-]+$")
 _DISKO_MODES = ("disko", "format", "mount", "destroy,format,mount")
 
@@ -93,7 +93,7 @@ def build_plan(
         "nix --extra-experimental-features 'nix-command flakes' "
         "run github:numtide/nixos-facter"
     )
-    step1_argv = ["ssh", *extra_ssh, clean_target, facter_remote_cmd]
+    step1_argv = ["ssh", *extra_ssh, "--", clean_target, facter_remote_cmd]
     step1_cmd = f"{shlex.join(step1_argv)} > {shlex.quote(resolved_facter)}"
 
     step2_argv = [

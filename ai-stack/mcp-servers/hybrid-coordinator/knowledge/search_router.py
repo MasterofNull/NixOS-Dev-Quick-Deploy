@@ -39,7 +39,7 @@ try:
     import hybrid_rerank
 except ImportError:
     _hybrid_rerank_path = Path(__file__).resolve().parents[1] / "hybrid_rerank.py"
-    _hybrid_rerank_spec = importlib.util.spec_from_file_location("hybrid_rerank", _hybrid_rerank_path)
+    _hybrid_rerank_spec = importlib.util.spec_from_file_location("hybrid_rerank", _hybrid_rerank_path)  # contract: D20
     if _hybrid_rerank_spec is None or _hybrid_rerank_spec.loader is None:
         raise
     hybrid_rerank = importlib.util.module_from_spec(_hybrid_rerank_spec)

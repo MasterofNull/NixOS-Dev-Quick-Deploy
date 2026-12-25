@@ -60,11 +60,13 @@ def test_benign_noise_filtering() -> None:
     assert is_benign("notify-send", "Smoke test failed in /tmp/test-hud-123/foo.log", "")
     assert is_benign("health-spider", "Synthetic test alert for verification", "")
 
-    # Real errors must be preserved
+    # Real errors must be preserved (including real /tmp runtime failures)
     assert not is_benign("dbus-broker-launch", "Activation request failed: unit not found", "")
     assert not is_benign("gnome-keyring-daemon", "Failed to unlock login keyring: permission denied", "")
     assert not is_benign("systemd", "ai-aidb.service: Failed with result 'exit-code'.", "")
     assert not is_benign("health-spider", "Service ai-hybrid-coordinator failed health probe on :8003", "")
+    assert not is_benign("postgres", "could not write /tmp/pgsql.sock: No space left on device", "")
+    assert not is_benign("ai-coordinator", "failed: OSError writing /tmp/model-cache/x.bin", "")
     print("PASS: test_benign_noise_filtering")
 
 

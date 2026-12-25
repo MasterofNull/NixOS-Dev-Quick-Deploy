@@ -13,10 +13,7 @@ try:  # aq-usage-hook
     import importlib.util as _aqu
     import os as _aqo
 
-    _aqs = _aqu.spec_from_file_location(
-        "aq_usage",
-        _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"),
-    )
+    _aqs = _aqu.spec_from_file_location("aq_usage", _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"))  # contract: D20
     if _aqs is not None and _aqs.loader is not None:
         _aqm = _aqu.module_from_spec(_aqs)
         _aqs.loader.exec_module(_aqm)
@@ -71,7 +68,7 @@ _BENIGN_SOURCE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 _SYNTHETIC_TMP_RE = re.compile(
-    r"(?:^|[\s'\"(=:])/tmp/(?:[^\s'\"]*(?:test|pytest|wt-|hud|notify|aq-|tmp)[^\s'\"]*|\S+)",
+    r"(?:^|[\s'\"(=:])/tmp/(?:pytest-[^\s'\"]+|test[-_][^\s'\"]+|wt-[^\s'\"]+|tmp[a-z0-9_]{6,}(?:/[^\s'\"]*)?)",
     re.IGNORECASE,
 )
 _SYNTHETIC_MARKER_RE = re.compile(r"\b(?:synthetic[-_\s]+test|test[-_\s]+notification)\b", re.IGNORECASE)
