@@ -240,6 +240,57 @@ class TestTrainingPipelineHealth(unittest.TestCase):
         self.assertEqual(corrected, 1)
         self.assertEqual(used, "claude")
 
+    def test_collector_to_ingest_roundtrip(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts" / "ai" / "lib"))
+        import trajectory_collector as tc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            spool_dir = tmp_path / "spool"
+            spool_dir.mkdir()
+            out_dir = tmp_path / "trajectories"
+            out_file = out_dir / "verified-trajectories.jsonl"
+            dataset = tmp_path / "dataset.jsonl"
+
+            spool_record = {
+                "prompt": "Fix systemd tmpfiles ownership for trajectories.",
+                "response": "Added systemd.tmpfiles.rules for /var/lib/ai-stack/trajectories.",
+                "author_lane": "codex",
+                "reviewer_lane": "claude",
+                "openlineage": {
+                    "run": {
+                        "runId": "run-roundtrip-001",
+                        "facets": {
+                            "genai_attribution": {
+                                "model": "codex",
+                                "outcome": "success",
+                                "attribution": None,
+                                "attribution_supplied": False,
+                                "author_run_ids": ["author-1"],
+                                "reviewed_run_ids": ["reviewer-1"],
+                                "sink_gate_decision": "accepted",
+                            }
+                        },
+                    }
+                },
+            }
+            (spool_dir / "exp.jsonl").write_text(json.dumps(spool_record) + "\n", encoding="utf-8")
+            summary = tc.collect_verified_trajectories(
+                repo_root=ROOT,
+                output_path=out_file,
+                receipts_dir=tmp_path / "no-receipts",
+                receipts_ref="",
+                spool_dir=spool_dir,
+                limit=5,
+            )
+            self.assertEqual(summary["exported"], 1)
+            ingestor = self.training_ingest.TrainingIngestor(
+                dataset_path=dataset,
+                trajectory_dir=out_dir,
+            )
+            added = ingestor._ingest_trajectories()
+            self.assertEqual(added, 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
