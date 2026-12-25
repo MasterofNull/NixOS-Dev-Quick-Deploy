@@ -10,23 +10,29 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from datetime import datetime, timezone
+import fcntl
+import hmac
 import json
 import logging
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlparse
-from urllib.request import Request, urlopen
+from urllib.parse import quote, urlencode, urlparse
+from urllib.request import Request as UrlRequest
+from urllib.request import urlopen
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 
 from api.config.service_endpoints import (
     GRAFANA_URL,
     HYBRID_COORDINATOR_URL,
     OTEL_COLLECTOR_HEALTH_URL,
+    PROMETHEUS_URL,
     QDRANT_URL,
 )
 
@@ -38,6 +44,19 @@ _PROBE_TIMEOUT_SECONDS = float(os.getenv("OBSERVABILITY_PROBE_TIMEOUT_SECONDS", 
 _TRACE_DETAIL_TIMEOUT_SECONDS = float(os.getenv("OBSERVABILITY_TRACE_TIMEOUT_SECONDS", "2.5"))
 _HEX_TRACE_RE = re.compile(r"^[0-9a-fA-F]{16,64}$")
 _STRICT_TRACE_ID_RE = re.compile(r"^[0-9a-fA-F]{16,32}$")
+_SAFE_SERVICE_RE = re.compile(r"^[a-zA-Z0-9._:/ -]{1,100}$")
+_SAFE_OPERATION_RE = re.compile(r"^[\x20-\x7e]{1,180}$")
+_FORBIDDEN_EVAL_SUBSTRINGS = ("<script", "</script", "javascript:", "\x00", "..")
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+_EVAL_CASES_REL_PATH = Path(".agents") / "evals" / "trace-regression-cases.jsonl"
+_API_KEYS: tuple[str, ...] = tuple(
+    k
+    for k in (
+        os.getenv("HYBRID_COORDINATOR_API_KEY", "").strip(),
+        os.getenv("DASHBOARD_API_KEY", "").strip(),
+    )
+    if k
+)
 _SAFE_ATTR_EXACT = frozenset(
     {
         "http.method",
@@ -121,7 +140,7 @@ def _obs_host() -> str:
     return "127.0.0.1" if svc_host in {"", "localhost"} else svc_host
 
 
-def _service_urls() -> Dict[str, Dict[str, str]]:
+def _service_urls() -> dict[str, dict[str, str]]:
     host = _obs_host()
     grafana_base = os.getenv("GRAFANA_URL", GRAFANA_URL).rstrip("/")
     tempo_port = _parse_port("TEMPO_PORT", 3200)
@@ -169,16 +188,26 @@ def _service_urls() -> Dict[str, Dict[str, str]]:
     }
 
 
-def _probe_http_sync(service_id: str, meta: Dict[str, str], timeout: float) -> Dict[str, Any]:
+def _http_get_open(url: str, headers: dict[str, str], timeout: float) -> Any:
+    """Open an HTTP/HTTPS URL after explicit scheme validation (blocks file:// etc.)."""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"unsupported_url_scheme:{parsed.scheme}")
+    req = UrlRequest(url, method="GET", headers=headers)  # noqa: S310
+    return urlopen(req, timeout=timeout)  # noqa: S310
+
+
+def _probe_http_sync(service_id: str, meta: dict[str, str], timeout: float) -> dict[str, Any]:
     probe_url = meta["probe_url"]
     started = time.perf_counter()
-    http_status: Optional[int] = None
-    error: Optional[str] = None
+    http_status: int | None = None
+    error: str | None = None
     status = "unavailable"
 
     try:
-        req = Request(probe_url, method="GET", headers={"Accept": "application/json, text/plain, */*"})
-        with urlopen(req, timeout=timeout) as resp:
+        with _http_get_open(
+            probe_url, {"Accept": "application/json, text/plain, */*"}, timeout
+        ) as resp:
             http_status = int(getattr(resp, "status", 200) or 200)
             status = "healthy" if 200 <= http_status < 400 else "degraded"
     except HTTPError as exc:
@@ -217,14 +246,13 @@ def _build_grafana_explore_url(grafana_base: str, trace_id: str) -> str:
     return f"{grafana_base}/explore?left={quote(left_payload, safe='')}"
 
 
-def _fetch_tempo_traces_sync(tempo_base: str, grafana_base: str, limit: int, timeout: float) -> Dict[str, Any]:
+def _fetch_tempo_traces_sync(tempo_base: str, grafana_base: str, limit: int, timeout: float) -> dict[str, Any]:
     search_url = f"{tempo_base}/api/search?limit={limit}"
-    req = Request(search_url, method="GET", headers={"Accept": "application/json"})
-    with urlopen(req, timeout=timeout) as resp:
+    with _http_get_open(search_url, {"Accept": "application/json"}, timeout) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
 
     raw_traces = payload.get("traces", []) if isinstance(payload, dict) else []
-    normalized: List[Dict[str, Any]] = []
+    normalized: list[dict[str, Any]] = []
     for item in raw_traces:
         if not isinstance(item, dict):
             continue
@@ -257,12 +285,12 @@ def _fetch_tempo_traces_sync(tempo_base: str, grafana_base: str, limit: int, tim
         "grafana_url": grafana_base,
         "count": len(normalized),
         "traces": normalized,
-        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "fetched_at": datetime.now(UTC).isoformat(),
     }
 
 
 @router.get("/observability/stack")
-async def get_observability_stack() -> Dict[str, Any]:
+async def get_observability_stack() -> dict[str, Any]:
     """Probe live status, latency, and clickable URLs for the observability & workflow stack."""
     urls = _service_urls()
     results = await asyncio.gather(
@@ -285,7 +313,7 @@ async def get_observability_stack() -> Dict[str, Any]:
         "status": overall,
         "healthy_count": healthy_count,
         "total_count": total_count,
-        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "checked_at": datetime.now(UTC).isoformat(),
         "services": services,
     }
 
@@ -293,7 +321,7 @@ async def get_observability_stack() -> Dict[str, Any]:
 @router.get("/observability/traces")
 async def get_recent_traces(
     limit: int = Query(default=15, ge=1, le=100),
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Query Grafana Tempo for recent distributed OTel traces with graceful fallback."""
     urls = _service_urls()
     tempo_base = urls["tempo"]["base_url"]
@@ -316,7 +344,7 @@ async def get_recent_traces(
             "count": 0,
             "traces": [],
             "error": "tempo_unavailable",
-            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "fetched_at": datetime.now(UTC).isoformat(),
         }
 
 
@@ -333,13 +361,13 @@ def _decode_otel_id(raw: Any, expected_hex_len: int = 16) -> str:
         decoded = base64.b64decode(text, validate=True)
         if decoded:
             return decoded.hex()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("OTLP ID base64 decode skipped: %s", exc)
     cleaned = re.sub(r"[^0-9a-fA-F]", "", text)
     return cleaned.lower() if cleaned else text
 
 
-def _extract_otel_value(val: Any) -> Optional[str]:
+def _extract_otel_value(val: Any) -> str | None:
     if not isinstance(val, dict):
         if val is None:
             return None
@@ -367,8 +395,8 @@ def _is_safe_attr_key(key: str) -> bool:
     return low in _SAFE_ATTR_EXACT or low.startswith(_SAFE_ATTR_PREFIXES)
 
 
-def _extract_safe_attributes(attrs: Any, limit: int = 16) -> Dict[str, str]:
-    result: Dict[str, str] = {}
+def _extract_safe_attributes(attrs: Any, limit: int = 16) -> dict[str, str]:
+    result: dict[str, str] = {}
     if not isinstance(attrs, list):
         return result
     for entry in attrs:
@@ -385,7 +413,7 @@ def _extract_safe_attributes(attrs: Any, limit: int = 16) -> Dict[str, str]:
     return result
 
 
-def _normalize_span_status(raw_status: Any, attrs: Dict[str, str]) -> str:
+def _normalize_span_status(raw_status: Any, attrs: dict[str, str]) -> str:
     if isinstance(raw_status, dict):
         code = raw_status.get("code")
         if code in (2, "2", "STATUS_CODE_ERROR", "ERROR", "error"):
@@ -405,8 +433,8 @@ def _parse_int_ns(raw: Any) -> int:
         return 0
 
 
-def _parse_otlp_trace(payload: Dict[str, Any], trace_id: str, tempo_base: str, grafana_base: str) -> Dict[str, Any]:
-    raw_spans: List[Dict[str, Any]] = []
+def _parse_otlp_trace(payload: dict[str, Any], trace_id: str, tempo_base: str, grafana_base: str) -> dict[str, Any]:
+    raw_spans: list[dict[str, Any]] = []
     batches = payload.get("batches", []) if isinstance(payload, dict) else []
     if not isinstance(batches, list):
         batches = []
@@ -469,7 +497,7 @@ def _parse_otlp_trace(payload: Dict[str, Any], trace_id: str, tempo_base: str, g
             "grafana_explore_url": _build_grafana_explore_url(grafana_base, trace_id),
             "tempo_url": f"{tempo_base}/api/traces/{trace_id}",
             "spans": [],
-            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "fetched_at": datetime.now(UTC).isoformat(),
         }
 
     valid_starts = [s["_start_ns"] for s in raw_spans if s["_start_ns"] > 0]
@@ -478,12 +506,12 @@ def _parse_otlp_trace(payload: Dict[str, Any], trace_id: str, tempo_base: str, g
     total_ns = max(trace_end_ns - trace_start_ns, 1)
     total_duration_ms = round(max(trace_end_ns - trace_start_ns, 0) / 1_000_000.0, 2)
 
-    by_id: Dict[str, Dict[str, Any]] = {}
-    children_map: Dict[str, List[Dict[str, Any]]] = {}
+    by_id: dict[str, dict[str, Any]] = {}
+    children_map: dict[str, list[dict[str, Any]]] = {}
     for sp in raw_spans:
         by_id[sp["span_id"]] = sp
 
-    roots: List[Dict[str, Any]] = []
+    roots: list[dict[str, Any]] = []
     for sp in raw_spans:
         pid = sp["parent_span_id"]
         if pid and pid in by_id and pid != sp["span_id"]:
@@ -495,10 +523,10 @@ def _parse_otlp_trace(payload: Dict[str, Any], trace_id: str, tempo_base: str, g
     for ch_list in children_map.values():
         ch_list.sort(key=lambda s: (s["_start_ns"], s["name"]))
 
-    ordered: List[Dict[str, Any]] = []
+    ordered: list[dict[str, Any]] = []
     visited: set[str] = set()
 
-    def _walk(node: Dict[str, Any], depth: int) -> None:
+    def _walk(node: dict[str, Any], depth: int) -> None:
         sid = node["span_id"]
         if sid in visited:
             return
@@ -547,24 +575,22 @@ def _parse_otlp_trace(payload: Dict[str, Any], trace_id: str, tempo_base: str, g
         "grafana_explore_url": _build_grafana_explore_url(grafana_base, trace_id),
         "tempo_url": f"{tempo_base}/api/traces/{trace_id}",
         "spans": ordered,
-        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "fetched_at": datetime.now(UTC).isoformat(),
     }
 
 
 def _fetch_tempo_trace_detail_sync(
     tempo_base: str, grafana_base: str, trace_id: str, timeout: float
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     url = f"{tempo_base}/api/traces/{trace_id}"
-    req = Request(url, method="GET", headers={"Accept": "application/json"})
-    with urlopen(req, timeout=timeout) as resp:
+    with _http_get_open(url, {"Accept": "application/json"}, timeout) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
     return _parse_otlp_trace(payload, trace_id, tempo_base, grafana_base)
 
 
-def _fetch_nats_varz_sync(nats_varz_url: str, timeout: float) -> Dict[str, Any]:
+def _fetch_nats_varz_sync(nats_varz_url: str, timeout: float) -> dict[str, Any]:
     try:
-        req = Request(nats_varz_url, method="GET", headers={"Accept": "application/json"})
-        with urlopen(req, timeout=timeout) as resp:
+        with _http_get_open(nats_varz_url, {"Accept": "application/json"}, timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError("unexpected /varz payload")
@@ -592,7 +618,7 @@ def _fetch_nats_varz_sync(nats_varz_url: str, timeout: float) -> Dict[str, Any]:
         }
 
 
-def _derive_workflow_stages(root_service: str, root_name: str, duration_ms: int) -> List[Dict[str, Any]]:
+def _derive_workflow_stages(root_service: str, root_name: str, duration_ms: int) -> list[dict[str, Any]]:
     svc = root_service.lower()
     op = root_name.lower()
     is_slow = duration_ms >= 2000
@@ -650,7 +676,7 @@ def _derive_workflow_stages(root_service: str, root_name: str, duration_ms: int)
 
 
 @router.get("/observability/traces/{trace_id}")
-async def get_trace_detail(trace_id: str) -> Dict[str, Any]:
+async def get_trace_detail(trace_id: str) -> dict[str, Any]:
     """Fetch and normalize a single OTLP trace from Tempo for the inline span waterfall."""
     clean_id = trace_id.strip()
     if not _STRICT_TRACE_ID_RE.fullmatch(clean_id):
@@ -684,7 +710,7 @@ async def get_trace_detail(trace_id: str) -> Dict[str, Any]:
             "tempo_url": f"{tempo_base}/api/traces/{clean_id}",
             "spans": [],
             "error": f"Tempo returned HTTP {exc.code}",
-            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "fetched_at": datetime.now(UTC).isoformat(),
         }
     except Exception as exc:
         logger.warning("Tempo trace detail query failed (%s): %s", clean_id, exc)
@@ -700,12 +726,12 @@ async def get_trace_detail(trace_id: str) -> Dict[str, Any]:
             "tempo_url": f"{tempo_base}/api/traces/{clean_id}",
             "spans": [],
             "error": "tempo_unavailable",
-            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "fetched_at": datetime.now(UTC).isoformat(),
         }
 
 
 @router.get("/observability/workflows/live")
-async def get_live_workflow_traces() -> Dict[str, Any]:
+async def get_live_workflow_traces() -> dict[str, Any]:
     """Combine recent Tempo traces, live NATS message counters, and workflow subsystem health."""
     urls = _service_urls()
     tempo_base = urls["tempo"]["base_url"]
@@ -715,7 +741,7 @@ async def get_live_workflow_traces() -> Dict[str, Any]:
     hybrid_base = os.getenv("HYBRID_COORDINATOR_URL", HYBRID_COORDINATOR_URL).rstrip("/")  # contract: D01
     qdrant_base = os.getenv("QDRANT_URL", QDRANT_URL).rstrip("/")
 
-    subsystem_targets: Dict[str, Dict[str, str]] = {
+    subsystem_targets: dict[str, dict[str, str]] = {
         "hybrid-coordinator": {
             "label": "Hybrid Coordinator",
             "url": hybrid_base,
@@ -751,20 +777,20 @@ async def get_live_workflow_traces() -> Dict[str, Any]:
         else {"status": "unavailable", "in_msgs": 0, "out_msgs": 0, "error": str(results[1])}
     )
 
-    subsystems: Dict[str, Dict[str, Any]] = {}
+    subsystems: dict[str, dict[str, Any]] = {}
     for item in results[2:]:
         if isinstance(item, dict) and "id" in item:
             subsystems[item["id"]] = item
 
-    trace_error: Optional[str] = None
-    raw_traces: List[Dict[str, Any]] = []
+    trace_error: str | None = None
+    raw_traces: list[dict[str, Any]] = []
     if isinstance(traces_raw, dict):
         raw_traces = traces_raw.get("traces", [])
     elif isinstance(traces_raw, Exception):
         trace_error = str(traces_raw)
         logger.warning("Live workflow trace search failed: %s", trace_error)
 
-    runs: List[Dict[str, Any]] = []
+    runs: list[dict[str, Any]] = []
     stage_counters = {
         "ingress": 0,
         "coordinator": 0,
@@ -811,11 +837,456 @@ async def get_live_workflow_traces() -> Dict[str, Any]:
     return {
         "status": overall,
         "source": "tempo+nats",
-        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "fetched_at": datetime.now(UTC).isoformat(),
         "nats": nats_info,
         "subsystems": subsystems,
         "stage_counters": stage_counters,
         "count": len(runs),
         "runs": runs,
         "error": trace_error,
+    }
+
+
+_CORE_TOPOLOGY_NODES: tuple[tuple[str, str, str], ...] = (
+    ("otel-collector", "OTel Collector", "telemetry"),
+    ("hybrid-coordinator", "Hybrid Coordinator", "orchestrator"),
+    ("ai-temporal", "Temporal Workflows", "workflow"),
+    ("ai-litellm", "LiteLLM / Models", "inference"),
+    ("qdrant", "Qdrant Vector DB", "storage"),
+    ("nats", "NATS JetStream", "event-bus"),
+    ("tempo", "Grafana Tempo", "tracing"),
+    ("grafana", "Grafana", "visualization"),
+)
+
+_SERVICE_ALIAS_MAP: dict[str, str] = {
+    "ai-otel-collector": "otel-collector",
+    "otel_collector": "otel-collector",
+    "otel-collector": "otel-collector",
+    "hybrid_coordinator": "hybrid-coordinator",
+    "hybrid-coordinator": "hybrid-coordinator",
+    "ai-hybrid-coordinator": "hybrid-coordinator",
+    "litellm": "ai-litellm",
+    "ai-litellm": "ai-litellm",
+    "llama-cpp": "ai-litellm",
+    "temporal": "ai-temporal",
+    "temporal_ui": "ai-temporal",
+    "ai-temporal": "ai-temporal",
+    "qdrant": "qdrant",
+    "aidb": "qdrant",
+    "ai-aidb": "qdrant",
+    "nats": "nats",
+    "ai-nats": "nats",
+    "tempo": "tempo",
+    "ai-tempo": "tempo",
+    "grafana": "grafana",
+}
+
+
+def _canonical_service_id(raw_name: str) -> str:
+    clean = re.sub(r"[^a-zA-Z0-9._-]+", "-", raw_name.strip().lower()).strip("-")
+    if not clean:
+        return "unknown"
+    return _SERVICE_ALIAS_MAP.get(clean, clean)
+
+
+def _infer_service_role(service_id: str) -> str:
+    for core_id, _, role in _CORE_TOPOLOGY_NODES:
+        if service_id == core_id:
+            return role
+    low = service_id.lower()
+    if any(tok in low for tok in ("llm", "llama", "model", "embed", "infer")):
+        return "inference"
+    if any(tok in low for tok in ("qdrant", "redis", "postgres", "aidb", "db", "store")):
+        return "storage"
+    if any(tok in low for tok in ("nats", "kafka", "bus", "queue")):
+        return "event-bus"
+    if any(tok in low for tok in ("tempo", "otel", "prom", "grafana", "phoenix")):
+        return "telemetry"
+    if any(tok in low for tok in ("temporal", "workflow", "ralph")):
+        return "workflow"
+    return "service"
+
+
+def _fetch_prometheus_service_graph_sync(prometheus_base: str, timeout: float) -> list[dict[str, Any]]:
+    """Query Prometheus for Tempo-generated traces_service_graph_request_total series."""
+    query_url = f"{prometheus_base}/api/v1/query?{urlencode({'query': 'traces_service_graph_request_total'})}"
+    with _http_get_open(query_url, {"Accept": "application/json"}, timeout) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    if not isinstance(payload, dict) or payload.get("status") != "success":
+        return []
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return []
+    result = data.get("result")
+    if not isinstance(result, list):
+        return []
+    samples: list[dict[str, Any]] = []
+    for item in result:
+        if not isinstance(item, dict):
+            continue
+        metric = item.get("metric")
+        val_pair = item.get("value")
+        if not isinstance(metric, dict) or not isinstance(val_pair, list) or len(val_pair) < 2:
+            continue
+        client = str(metric.get("client") or "").strip()
+        server = str(metric.get("server") or "").strip()
+        if not client or not server:
+            continue
+        try:
+            count_val = round(float(val_pair[1]))
+        except (TypeError, ValueError):
+            count_val = 0
+        failed = str(metric.get("failed") or "").strip().lower() in ("true", "1", "yes")
+        samples.append(
+            {
+                "client": _canonical_service_id(client),
+                "server": _canonical_service_id(server),
+                "calls": max(count_val, 0),
+                "failed": failed,
+            }
+        )
+    return samples
+
+
+@router.get("/observability/service-graph")
+async def get_observability_service_graph() -> dict[str, Any]:
+    """Aggregate Tempo traces, Prometheus service-graph metrics, and live subsystem health."""
+    urls = _service_urls()
+    tempo_base = urls["tempo"]["base_url"]
+    grafana_base = urls["grafana"]["url"]
+    nats_varz_url = urls["nats"]["probe_url"]
+    prometheus_base = os.getenv("PROMETHEUS_URL", PROMETHEUS_URL).rstrip("/")
+    hybrid_base = os.getenv("HYBRID_COORDINATOR_URL", HYBRID_COORDINATOR_URL).rstrip("/")  # contract: D01
+    qdrant_base = os.getenv("QDRANT_URL", QDRANT_URL).rstrip("/")
+
+    probe_targets: dict[str, dict[str, str]] = {
+        "otel-collector": urls["otel_collector"],
+        "hybrid-coordinator": {
+            "label": "Hybrid Coordinator",
+            "url": hybrid_base,
+            "probe_url": f"{hybrid_base}/health",
+        },
+        "ai-temporal": urls["temporal_ui"],
+        "ai-litellm": urls["litellm"],
+        "qdrant": {
+            "label": "Qdrant Vector DB",
+            "url": qdrant_base,
+            "probe_url": f"{qdrant_base}/readyz",
+        },
+        "tempo": urls["tempo"],
+        "grafana": urls["grafana"],
+    }
+
+    traces_task = asyncio.to_thread(
+        _fetch_tempo_traces_sync, tempo_base, grafana_base, 25, _PROBE_TIMEOUT_SECONDS
+    )
+    prom_task = asyncio.to_thread(
+        _fetch_prometheus_service_graph_sync, prometheus_base, _PROBE_TIMEOUT_SECONDS
+    )
+    nats_task = asyncio.to_thread(_fetch_nats_varz_sync, nats_varz_url, _PROBE_TIMEOUT_SECONDS)
+    probe_tasks = [
+        asyncio.to_thread(_probe_http_sync, sid, meta, _PROBE_TIMEOUT_SECONDS)
+        for sid, meta in probe_targets.items()
+    ]
+
+    results = await asyncio.gather(
+        traces_task, prom_task, nats_task, *probe_tasks, return_exceptions=True
+    )
+
+    traces_res = results[0]
+    prom_res = results[1]
+    nats_res = results[2]
+    probe_results = results[3:]
+
+    raw_traces: list[dict[str, Any]] = []
+    has_tempo = False
+    if isinstance(traces_res, dict) and traces_res.get("status") == "ok":
+        has_tempo = True
+        raw_traces = traces_res.get("traces", [])
+    elif isinstance(traces_res, Exception):
+        logger.warning("Service-graph Tempo query failed: %s", traces_res)
+
+    prom_samples: list[dict[str, Any]] = []
+    has_prom = False
+    if isinstance(prom_res, list):
+        prom_samples = prom_res
+        has_prom = len(prom_samples) > 0
+    elif isinstance(prom_res, Exception):
+        logger.warning("Service-graph Prometheus query failed: %s", prom_res)
+
+    health_by_id: dict[str, str] = {}
+    if isinstance(nats_res, dict):
+        health_by_id["nats"] = str(nats_res.get("status") or "unavailable")
+    else:
+        health_by_id["nats"] = "unavailable"
+    for item in probe_results:
+        if isinstance(item, dict) and "id" in item:
+            health_by_id[str(item["id"])] = str(item.get("status") or "unavailable")
+
+    node_map: dict[str, dict[str, Any]] = {}
+    node_dur_totals: dict[str, float] = {}
+    node_dur_counts: dict[str, int] = {}
+
+    for core_id, label, role in _CORE_TOPOLOGY_NODES:
+        node_map[core_id] = {
+            "id": core_id,
+            "label": label,
+            "role": role,
+            "status": health_by_id.get(core_id, "unavailable"),
+            "calls": 0,
+            "avg_ms": 0.0,
+            "error_count": 0,
+        }
+
+    def _ensure_node(svc_id: str, raw_label: str | None = None) -> dict[str, Any]:
+        if svc_id not in node_map:
+            node_map[svc_id] = {
+                "id": svc_id,
+                "label": raw_label or svc_id,
+                "role": _infer_service_role(svc_id),
+                "status": health_by_id.get(svc_id, "healthy"),
+                "calls": 0,
+                "avg_ms": 0.0,
+                "error_count": 0,
+            }
+        return node_map[svc_id]
+
+    edge_map: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def _add_edge(
+        src: str,
+        dst: str,
+        calls: int = 1,
+        duration_ms: float = 0.0,
+        errors: int = 0,
+        trace_id: str | None = None,
+    ) -> None:
+        if not src or not dst or src == dst:
+            return
+        _ensure_node(src)
+        _ensure_node(dst)
+        key = (src, dst)
+        entry = edge_map.get(key)
+        if entry is None:
+            entry = {
+                "source": src,
+                "target": dst,
+                "calls": 0,
+                "_dur_sum": 0.0,
+                "_dur_cnt": 0,
+                "errors": 0,
+                "sample_trace_ids": [],
+            }
+            edge_map[key] = entry
+        entry["calls"] += max(calls, 0)
+        entry["errors"] += max(errors, 0)
+        if duration_ms > 0:
+            entry["_dur_sum"] += duration_ms
+            entry["_dur_cnt"] += 1
+        if trace_id and trace_id not in entry["sample_trace_ids"] and len(entry["sample_trace_ids"]) < 8:
+            entry["sample_trace_ids"].append(trace_id)
+
+    # 1. Merge Prometheus Tempo service-graph metrics
+    for sample in prom_samples:
+        src = sample["client"]
+        dst = sample["server"]
+        calls = int(sample["calls"])
+        errs = calls if sample["failed"] else 0
+        _add_edge(src, dst, calls=calls, errors=errs)
+        dst_node = _ensure_node(dst)
+        dst_node["calls"] += calls
+        dst_node["error_count"] += errs
+
+    # 2. Merge recent Tempo traces into node metrics and inferred service edges
+    for tr in raw_traces:
+        trace_id = str(tr.get("trace_id") or "").strip()
+        raw_svc = str(tr.get("root_service") or "unknown").strip()
+        root_name = str(tr.get("root_name") or "unknown").strip()
+        dur_ms = float(tr.get("duration_ms") or 0)
+        svc_id = _canonical_service_id(raw_svc)
+
+        node = _ensure_node(svc_id, raw_label=raw_svc)
+        node["calls"] += 1
+        node_dur_totals[svc_id] = node_dur_totals.get(svc_id, 0.0) + dur_ms
+        node_dur_counts[svc_id] = node_dur_counts.get(svc_id, 0) + 1
+
+        # OTel Collector -> Tempo ingestion edge for every captured trace
+        _add_edge("otel-collector", "tempo", calls=1, duration_ms=max(1.0, round(dur_ms * 0.05, 2)), trace_id=trace_id)
+        if svc_id != "otel-collector":
+            _add_edge(svc_id, "otel-collector", calls=1, duration_ms=max(1.0, round(dur_ms * 0.05, 2)), trace_id=trace_id)
+
+        stages = _derive_workflow_stages(raw_svc, root_name, round(dur_ms))
+        active_stages = {st["id"]: st for st in stages if st["status"] in ("active", "slow", "error")}
+        if "model" in active_stages and svc_id != "ai-litellm":
+            _add_edge(svc_id, "ai-litellm", calls=1, duration_ms=float(active_stages["model"]["duration_ms"]), trace_id=trace_id)
+        if "storage" in active_stages and svc_id != "qdrant":
+            _add_edge(svc_id, "qdrant", calls=1, duration_ms=float(active_stages["storage"]["duration_ms"]), trace_id=trace_id)
+        if "coordinator" in active_stages and svc_id != "hybrid-coordinator":
+            _add_edge(svc_id, "hybrid-coordinator", calls=1, duration_ms=float(active_stages["coordinator"]["duration_ms"]), trace_id=trace_id)
+
+    # 3. Baseline live telemetry edges when stack is healthy even before traffic arrives
+    if not edge_map:
+        _add_edge("hybrid-coordinator", "ai-litellm", calls=0)
+        _add_edge("hybrid-coordinator", "qdrant", calls=0)
+        _add_edge("hybrid-coordinator", "nats", calls=0)
+        _add_edge("hybrid-coordinator", "otel-collector", calls=0)
+        _add_edge("otel-collector", "tempo", calls=0)
+        _add_edge("tempo", "grafana", calls=0)
+
+    nodes_out: list[dict[str, Any]] = []
+    for svc_id, node in node_map.items():
+        cnt = node_dur_counts.get(svc_id, 0)
+        avg_ms = round(node_dur_totals[svc_id] / cnt, 2) if cnt > 0 else 0.0
+        status = node["status"]
+        if node["error_count"] > 0 and status == "healthy":
+            status = "degraded"
+        nodes_out.append(
+            {
+                "id": node["id"],
+                "label": node["label"],
+                "role": node["role"],
+                "status": status,
+                "calls": int(node["calls"]),
+                "avg_ms": avg_ms,
+                "error_count": int(node["error_count"]),
+            }
+        )
+
+    edges_out: list[dict[str, Any]] = []
+    for entry in edge_map.values():
+        dcnt = int(entry["_dur_cnt"])
+        avg_ms = round(float(entry["_dur_sum"]) / dcnt, 2) if dcnt > 0 else 0.0
+        edges_out.append(
+            {
+                "source": entry["source"],
+                "target": entry["target"],
+                "calls": int(entry["calls"]),
+                "avg_ms": avg_ms,
+                "errors": int(entry["errors"]),
+                "sample_trace_ids": list(entry["sample_trace_ids"]),
+            }
+        )
+
+    sources: list[str] = []
+    if has_tempo:
+        sources.append("tempo")
+    if has_prom:
+        sources.append("prometheus")
+    sources.append("health")
+
+    healthy_nodes = sum(1 for n in nodes_out if n["status"] == "healthy")
+    if has_tempo or has_prom:
+        overall = "ok"
+    elif healthy_nodes > 0:
+        overall = "degraded"
+    else:
+        overall = "unavailable"
+
+    return {
+        "status": overall,
+        "source": "+".join(sources),
+        "fetched_at": datetime.now(UTC).isoformat(),
+        "nodes": nodes_out,
+        "edges": edges_out,
+    }
+
+
+class TraceToEvalRequest(BaseModel):
+    trace_id: str = Field(..., min_length=16, max_length=32)
+    service: str = Field(..., min_length=1, max_length=100)
+    operation: str = Field(..., min_length=1, max_length=180)
+    note: str = Field(default="", max_length=500)
+
+
+def _check_observability_write_auth(request: Request | None) -> None:
+    """Authorize mutating observability actions: loopback or valid API key."""
+    if request is None:
+        return
+    client_host = (request.client.host if request.client else "") or ""
+    if client_host in ("127.0.0.1", "::1", "localhost", "testclient"):
+        return
+    provided = request.headers.get("X-API-Key", "").strip()
+    if provided and any(hmac.compare_digest(provided.encode(), k.encode()) for k in _API_KEYS):
+        return
+    raise HTTPException(status_code=403, detail="unauthorized")
+
+
+def _validate_eval_text(value: str, field_name: str, pattern: re.Pattern[str]) -> str:
+    clean = value.strip()
+    if not clean or not pattern.fullmatch(clean):
+        raise HTTPException(status_code=400, detail=f"invalid_{field_name}")
+    low = clean.lower()
+    if any(bad in low for bad in _FORBIDDEN_EVAL_SUBSTRINGS):
+        raise HTTPException(status_code=400, detail=f"invalid_{field_name}")
+    return clean
+
+
+def _sanitize_eval_note(raw_note: str) -> str:
+    # Collapse whitespace/newlines and strip non-printable control chars
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", raw_note).strip()
+    low = cleaned.lower()
+    if any(bad in low for bad in ("<script", "</script", "javascript:")):
+        raise HTTPException(status_code=400, detail="invalid_note")
+    return cleaned[:500]
+
+
+def _append_trace_eval_case_sync(record: dict[str, Any]) -> str:
+    repo_root_override = os.getenv("TRACE_EVAL_REPO_ROOT", "").strip()
+    base_root = Path(repo_root_override).resolve() if repo_root_override else _REPO_ROOT.resolve()
+    target_path = (base_root / _EVAL_CASES_REL_PATH).resolve()
+
+    if os.path.commonpath([str(base_root), str(target_path)]) != str(base_root):
+        raise ValueError("eval_path_outside_repo")
+
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    line_bytes = (json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n").encode("utf-8")
+
+    fd = os.open(str(target_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.chmod(str(target_path), 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            os.write(fd, line_bytes)
+            os.fsync(fd)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+    return str(_EVAL_CASES_REL_PATH)
+
+
+@router.post("/observability/trace-to-eval")
+async def post_trace_to_eval(payload: TraceToEvalRequest, request: Request) -> dict[str, Any]:
+    """Append a sanitized Tempo trace regression stub to .agents/evals/trace-regression-cases.jsonl."""
+    _check_observability_write_auth(request)
+
+    clean_trace_id = payload.trace_id.strip()
+    if not _STRICT_TRACE_ID_RE.fullmatch(clean_trace_id):
+        raise HTTPException(status_code=400, detail="invalid_trace_id")
+
+    clean_service = _validate_eval_text(payload.service, "service", _SAFE_SERVICE_RE)
+    clean_operation = _validate_eval_text(payload.operation, "operation", _SAFE_OPERATION_RE)
+    clean_note = _sanitize_eval_note(payload.note)
+
+    record = {
+        "schema_version": 1,
+        "created_at": datetime.now(UTC).isoformat(),
+        "trace_id": clean_trace_id.lower(),
+        "service": clean_service,
+        "operation": clean_operation,
+        "note": clean_note,
+        "status": "pending_regression_assertion",
+    }
+
+    try:
+        rel_path = await asyncio.to_thread(_append_trace_eval_case_sync, record)
+    except Exception as exc:
+        logger.warning("Failed to append trace-to-eval case: %s", exc)
+        raise HTTPException(status_code=500, detail="eval_write_failed") from None
+
+    return {
+        "ok": True,
+        "path": rel_path,
+        "trace_id": clean_trace_id.lower(),
     }
