@@ -155,6 +155,8 @@
       install -m 0644 ${../../../scripts/ai/lib/durable_step_journal.py} "$out/bin/lib/durable_step_journal.py"
       install -m 0755 ${../../../scripts/ai/aq-trajectory-collect} "$out/bin/aq-trajectory-collect"
       install -m 0644 ${../../../scripts/ai/lib/trajectory_collector.py} "$out/bin/lib/trajectory_collector.py"
+      install -m 0755 ${../../../scripts/ai/aq-replay-run} "$out/bin/aq-replay-run"
+      install -m 0644 ${../../../scripts/ai/lib/tape_recorder.py} "$out/bin/lib/tape_recorder.py"
       install -m 0644 ${../../../ai-stack/mcp-servers/hybrid-coordinator/telemetry/otel_genai.py} "$out/bin/lib/telemetry/otel_genai.py"
       install -m 0755 ${../../../scripts/data/aq-qdrant-optimize} "$out/bin/aq-qdrant-optimize"
       install -m 0755 ${../../../scripts/deploy/aq-hw-profile} "$out/bin/aq-hw-profile"

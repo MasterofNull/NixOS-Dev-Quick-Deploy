@@ -1103,7 +1103,10 @@
         "scripts/testing/test-aq-topbar-tray.py",
         "scripts/ai/aq-race",
         "scripts/ai/lib/speculative_race.py",
-        "scripts/testing/test-aq-race.py"
+        "scripts/testing/test-aq-race.py",
+        "scripts/testing/test-aq-replay-run.py",
+        "scripts/ai/aq-replay-run",
+        "scripts/ai/lib/tape_recorder.py"
       ],
       "needs": [
         "python3",
@@ -1224,7 +1227,8 @@
         "scripts/testing/test-s2-findings.py",
         "scripts/testing/test-s4-reboot-ready.py",
         "scripts/testing/test-skill-frontmatter-keys.py",
-        "scripts/testing/test-work-ledger.py"
+        "scripts/testing/test-work-ledger.py",
+        "scripts/testing/test-aq-replay-run.py"
       ]
     },
     {
