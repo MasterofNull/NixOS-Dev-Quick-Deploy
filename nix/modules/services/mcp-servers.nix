@@ -453,7 +453,13 @@ let
       otlp_grpc/tempo:
         endpoint: 127.0.0.1:${toString cfg.monitoring.tracing.tempoOtlpGrpcPort}
         tls:
-          insecure: true
+          insecure: true${lib.optionalString cfg.monitoring.tracing.phoenixEnable ''
+
+      # Opt-in Arize Phoenix OTLP HTTP dual-export for LLM trace evaluation.
+      otlphttp/phoenix:
+        endpoint: http://127.0.0.1:${toString cfg.monitoring.tracing.phoenixPort}
+        tls:
+          insecure: true''}
 
     service:
       extensions: [health_check]
@@ -471,7 +477,7 @@ let
         traces:
           receivers: [otlp]
           processors: [batch]
-          exporters: [otlp_grpc/tempo]
+          exporters: [otlp_grpc/tempo${lib.optionalString cfg.monitoring.tracing.phoenixEnable ", otlphttp/phoenix"}]
   '';
   requiredSecretFiles = [
     (secretPath aidbApiKeySecret)

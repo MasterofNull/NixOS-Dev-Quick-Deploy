@@ -10864,87 +10864,587 @@ async function loadSotaObservability() {
   if (tracesBody) {
     const td = tracesRes.status === "fulfilled" ? tracesRes.value : null;
     const traces = Array.isArray(td && td.traces) ? td.traces : [];
-    if (tracesBadge) {
+    _obsDataFlowState.traces = traces;
+    _obsDataFlowState.tracesPayload = td;
+    _renderObsTracesTable(traces, td);
+  }
+}
+
+const _obsDataFlowState = {
+  graph: null,
+  traces: [],
+  tracesPayload: null,
+  selectedNodeId: null,
+  selectedEdgeKey: null,
+};
+
+function _renderObsTracesTable(traces, td, filterLabel = "") {
+  const tracesBody = document.getElementById("obsTracesTableBody");
+  const tracesBadge = document.getElementById("obsTracesBadge");
+  if (!tracesBody) return;
+
+  if (tracesBadge) {
+    if (filterLabel) {
+      tracesBadge.textContent = `${traces.length} MATCHING (${filterLabel})`;
+      tracesBadge.className = "card-badge badge-info";
+    } else {
       tracesBadge.textContent =
         td && td.status === "ok" ? `${traces.length} TRACES` : "TEMPO OFFLINE";
       tracesBadge.className = `card-badge badge-${td && td.status === "ok" ? "ok" : "warn"}`;
     }
-    const frag = document.createDocumentFragment();
-    if (!traces.length) {
+  }
+
+  const frag = document.createDocumentFragment();
+  if (!traces.length) {
+    const tr = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 5;
+    cell.style.cssText = "padding:.5rem .4rem;color:var(--fg3)";
+    cell.textContent = filterLabel
+      ? `No recent traces matched filter "${filterLabel}".`
+      : td && td.error
+        ? `No traces available (${td.error}).`
+        : "No recent Tempo traces captured yet.";
+    tr.appendChild(cell);
+    frag.appendChild(tr);
+  } else {
+    for (const t of traces) {
       const tr = document.createElement("tr");
-      const cell = document.createElement("td");
-      cell.colSpan = 5;
-      cell.style.cssText = "padding:.5rem .4rem;color:var(--fg3)";
-      cell.textContent =
-        td && td.error
-          ? `No traces available (${td.error}).`
-          : "No recent Tempo traces captured yet.";
-      tr.appendChild(cell);
+      tr.style.borderBottom = "1px solid rgba(255,255,255,.05)";
+
+      const tdSvc = document.createElement("td");
+      tdSvc.style.cssText = "padding:.32rem .4rem;color:var(--cyan);font-weight:600";
+      tdSvc.textContent = String(t.root_service || "unknown");
+
+      const tdOp = document.createElement("td");
+      tdOp.style.cssText = "padding:.32rem .4rem;color:var(--fg1)";
+      tdOp.textContent = String(t.root_name || "unknown");
+
+      const tdDur = document.createElement("td");
+      const durMs = Number(t.duration_ms) || 0;
+      tdDur.style.cssText = `padding:.32rem .4rem;font-family:var(--hud);color:${durMs > 1000 ? "var(--yel)" : "var(--grn)"}`;
+      tdDur.textContent = `${durMs}ms`;
+
+      const tdId = document.createElement("td");
+      tdId.style.cssText = "padding:.32rem .4rem;font-family:var(--hud);color:var(--fg3)";
+      const fullId = String(t.trace_id || "");
+      tdId.title = fullId;
+      tdId.textContent = fullId.length > 16 ? `${fullId.slice(0, 16)}…` : fullId;
+
+      const tdAct = document.createElement("td");
+      tdAct.style.cssText = "padding:.32rem .4rem;text-align:right;white-space:nowrap";
+
+      const inspectBtn = document.createElement("button");
+      inspectBtn.type = "button";
+      inspectBtn.className = "mini-btn";
+      inspectBtn.style.cssText =
+        "font-size:.52rem;padding:.12rem .38rem;margin-right:.25rem;border-color:var(--cyan);color:var(--cyan)";
+      inspectBtn.textContent = "Inspect Waterfall";
+      inspectBtn.addEventListener("click", () => inspectTraceWaterfall(fullId, "observe"));
+
+      const viewLink = document.createElement("a");
+      viewLink.href = _safeHttpUrl(t.grafana_explore_url);
+      viewLink.target = "_blank";
+      viewLink.rel = "noopener noreferrer";
+      viewLink.className = "mini-btn";
+      viewLink.style.cssText = "font-size:.52rem;padding:.12rem .38rem;text-decoration:none;margin-right:.25rem";
+      viewLink.textContent = "Grafana ↗";
+
+      const rawLink = document.createElement("a");
+      rawLink.href = _safeHttpUrl(t.tempo_url);
+      rawLink.target = "_blank";
+      rawLink.rel = "noopener noreferrer";
+      rawLink.className = "mini-btn";
+      rawLink.style.cssText = "font-size:.5rem;padding:.12rem .3rem;text-decoration:none;opacity:.85";
+      rawLink.textContent = "JSON";
+
+      tdAct.appendChild(inspectBtn);
+      tdAct.appendChild(viewLink);
+      tdAct.appendChild(rawLink);
+
+      tr.appendChild(tdSvc);
+      tr.appendChild(tdOp);
+      tr.appendChild(tdDur);
+      tr.appendChild(tdId);
+      tr.appendChild(tdAct);
       frag.appendChild(tr);
-    } else {
-      for (const t of traces) {
-        const tr = document.createElement("tr");
-        tr.style.borderBottom = "1px solid rgba(255,255,255,.05)";
-
-        const tdSvc = document.createElement("td");
-        tdSvc.style.cssText = "padding:.32rem .4rem;color:var(--cyan);font-weight:600";
-        tdSvc.textContent = String(t.root_service || "unknown");
-
-        const tdOp = document.createElement("td");
-        tdOp.style.cssText = "padding:.32rem .4rem;color:var(--fg1)";
-        tdOp.textContent = String(t.root_name || "unknown");
-
-        const tdDur = document.createElement("td");
-        const durMs = Number(t.duration_ms) || 0;
-        tdDur.style.cssText = `padding:.32rem .4rem;font-family:var(--hud);color:${durMs > 1000 ? "var(--yel)" : "var(--grn)"}`;
-        tdDur.textContent = `${durMs}ms`;
-
-        const tdId = document.createElement("td");
-        tdId.style.cssText = "padding:.32rem .4rem;font-family:var(--hud);color:var(--fg3)";
-        const fullId = String(t.trace_id || "");
-        tdId.title = fullId;
-        tdId.textContent = fullId.length > 16 ? `${fullId.slice(0, 16)}…` : fullId;
-
-        const tdAct = document.createElement("td");
-        tdAct.style.cssText = "padding:.32rem .4rem;text-align:right;white-space:nowrap";
-
-        const inspectBtn = document.createElement("button");
-        inspectBtn.type = "button";
-        inspectBtn.className = "mini-btn";
-        inspectBtn.style.cssText =
-          "font-size:.52rem;padding:.12rem .38rem;margin-right:.25rem;border-color:var(--cyan);color:var(--cyan)";
-        inspectBtn.textContent = "Inspect Waterfall";
-        inspectBtn.addEventListener("click", () => inspectTraceWaterfall(fullId, "observe"));
-
-        const viewLink = document.createElement("a");
-        viewLink.href = _safeHttpUrl(t.grafana_explore_url);
-        viewLink.target = "_blank";
-        viewLink.rel = "noopener noreferrer";
-        viewLink.className = "mini-btn";
-        viewLink.style.cssText = "font-size:.52rem;padding:.12rem .38rem;text-decoration:none;margin-right:.25rem";
-        viewLink.textContent = "Grafana ↗";
-
-        const rawLink = document.createElement("a");
-        rawLink.href = _safeHttpUrl(t.tempo_url);
-        rawLink.target = "_blank";
-        rawLink.rel = "noopener noreferrer";
-        rawLink.className = "mini-btn";
-        rawLink.style.cssText = "font-size:.5rem;padding:.12rem .3rem;text-decoration:none;opacity:.85";
-        rawLink.textContent = "JSON";
-
-        tdAct.appendChild(inspectBtn);
-        tdAct.appendChild(viewLink);
-        tdAct.appendChild(rawLink);
-
-        tr.appendChild(tdSvc);
-        tr.appendChild(tdOp);
-        tr.appendChild(tdDur);
-        tr.appendChild(tdId);
-        tr.appendChild(tdAct);
-        frag.appendChild(tr);
-      }
     }
-    tracesBody.replaceChildren(frag);
+  }
+  tracesBody.replaceChildren(frag);
+}
+
+function showObsDataFlowToast(message, isError = false) {
+  const existing = document.getElementById("obsDataFlowToast");
+  if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+  const toast = document.createElement("div");
+  toast.id = "obsDataFlowToast";
+  toast.className = "df-toast";
+  toast.style.borderColor = isError ? "var(--red)" : "var(--grn)";
+  toast.textContent = String(message || "");
+  document.body.appendChild(toast);
+  setTimeout(() => {
+    if (toast.parentNode) toast.parentNode.removeChild(toast);
+  }, 4200);
+}
+
+async function submitTraceToEval(traceDetail, btnEl) {
+  if (!traceDetail || !traceDetail.trace_id) return;
+  const spans = Array.isArray(traceDetail.spans) ? traceDetail.spans : [];
+  const rootSpan = spans[0] || {};
+  const service = String(rootSpan.service || (Array.isArray(traceDetail.services) && traceDetail.services[0]) || "unknown").slice(0, 100);
+  const operation = String(rootSpan.name || "trace_root").slice(0, 180);
+  const totalMs = Number(traceDetail.total_duration_ms || 0);
+  const note = `Captured from span waterfall (${spans.length} spans, ${totalMs}ms)`;
+
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = "Saving...";
+  }
+  try {
+    const res = await apiFetch(
+      "/observability/trace-to-eval",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          trace_id: String(traceDetail.trace_id),
+          service,
+          operation,
+          note,
+        }),
+      },
+      6000
+    );
+    if (res && res.ok) {
+      showObsDataFlowToast(`Added trace ${res.trace_id} to ${res.path}`);
+      if (btnEl) {
+        btnEl.textContent = "✓ Added to Eval Suite";
+        btnEl.style.borderColor = "var(--grn)";
+        btnEl.style.color = "var(--grn)";
+      }
+    } else {
+      throw new Error((res && res.detail) || "unexpected_response");
+    }
+  } catch (err) {
+    showObsDataFlowToast(
+      `Failed to add trace to eval suite: ${err && err.message ? err.message : "request_failed"}`,
+      true
+    );
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = "+ Add to Eval Suite";
+    }
+  }
+}
+
+function openObserveDataFlowMap() {
+  if (typeof setLens === "function") {
+    setLens("observe");
+  }
+  const el = document.getElementById("section-data-flow-map");
+  if (el) {
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+}
+
+function _dfStatusColor(status) {
+  if (status === "healthy" || status === "ok") return "#34d399";
+  if (status === "degraded") return "#fbbf24";
+  return "#f87171";
+}
+
+function _dfRoleColumn(role, id) {
+  const r = String(role || "").toLowerCase();
+  const s = String(id || "").toLowerCase();
+  if (r === "orchestrator" || s.includes("hybrid")) return 0;
+  if (r === "workflow" || r === "inference" || s.includes("litellm") || s.includes("temporal")) return 1;
+  if (r === "storage" || r === "event-bus" || s.includes("qdrant") || s.includes("nats")) return 2;
+  if (r === "telemetry" || s.includes("otel")) return 3;
+  if (r === "tracing" || r === "visualization" || s.includes("tempo") || s.includes("grafana")) return 4;
+  return 2;
+}
+
+function _updateDataFlowFilterChrome(label) {
+  const pill = document.getElementById("obsDataFlowFilterPill");
+  const clearBtn = document.getElementById("obsDataFlowClearBtn");
+  if (pill) {
+    if (label) {
+      pill.textContent = `FILTER: ${label}`;
+      pill.style.display = "inline-flex";
+    } else {
+      pill.style.display = "none";
+    }
+  }
+  if (clearBtn) {
+    clearBtn.style.display = label ? "inline-flex" : "none";
+  }
+}
+
+function clearObsDataFlowFilter() {
+  _obsDataFlowState.selectedNodeId = null;
+  _obsDataFlowState.selectedEdgeKey = null;
+  _updateDataFlowFilterChrome("");
+  _renderObsTracesTable(_obsDataFlowState.traces, _obsDataFlowState.tracesPayload, "");
+  if (_obsDataFlowState.graph) {
+    _renderAllDataFlowMaps(_obsDataFlowState.graph);
+  }
+}
+
+function _matchesServiceToken(trace, svcId) {
+  const raw = String(trace && trace.root_service || "").toLowerCase();
+  const target = String(svcId || "").toLowerCase();
+  if (!target) return false;
+  if (raw === target || raw.includes(target) || target.includes(raw)) return true;
+  const compactRaw = raw.replace(/[^a-z0-9]/g, "");
+  const compactTarget = target.replace(/[^a-z0-9]/g, "");
+  return Boolean(compactRaw && compactTarget && (compactRaw.includes(compactTarget) || compactTarget.includes(compactRaw)));
+}
+
+function selectDataFlowNode(node, fromMirror = false) {
+  if (!node || !node.id) return;
+  if (fromMirror) openObserveDataFlowMap();
+  _obsDataFlowState.selectedNodeId = node.id;
+  _obsDataFlowState.selectedEdgeKey = null;
+  _updateDataFlowFilterChrome(node.label || node.id);
+
+  const graphEdges = (_obsDataFlowState.graph && _obsDataFlowState.graph.edges) || [];
+  const edgeTraceIds = new Set();
+  for (const e of graphEdges) {
+    if (e.source === node.id || e.target === node.id) {
+      for (const tid of e.sample_trace_ids || []) edgeTraceIds.add(String(tid));
+    }
+  }
+
+  const allTraces = _obsDataFlowState.traces || [];
+  const filtered = allTraces.filter(
+    (t) => edgeTraceIds.has(String(t.trace_id || "")) || _matchesServiceToken(t, node.id)
+  );
+  _renderObsTracesTable(filtered, _obsDataFlowState.tracesPayload, node.label || node.id);
+  if (_obsDataFlowState.graph) _renderAllDataFlowMaps(_obsDataFlowState.graph);
+
+  const firstTraceId =
+    (filtered[0] && filtered[0].trace_id) ||
+    Array.from(edgeTraceIds)[0] ||
+    "";
+  if (firstTraceId) {
+    inspectTraceWaterfall(firstTraceId, "observe");
+  }
+}
+
+function selectDataFlowEdge(edge, fromMirror = false) {
+  if (!edge || !edge.source || !edge.target) return;
+  if (fromMirror) openObserveDataFlowMap();
+  const edgeKey = `${edge.source}->${edge.target}`;
+  _obsDataFlowState.selectedNodeId = null;
+  _obsDataFlowState.selectedEdgeKey = edgeKey;
+  _updateDataFlowFilterChrome(`${edge.source} → ${edge.target}`);
+
+  const sampleSet = new Set((edge.sample_trace_ids || []).map((id) => String(id)));
+  const allTraces = _obsDataFlowState.traces || [];
+  const filtered = allTraces.filter(
+    (t) =>
+      sampleSet.has(String(t.trace_id || "")) ||
+      _matchesServiceToken(t, edge.source) ||
+      _matchesServiceToken(t, edge.target)
+  );
+  _renderObsTracesTable(filtered, _obsDataFlowState.tracesPayload, `${edge.source}→${edge.target}`);
+  if (_obsDataFlowState.graph) _renderAllDataFlowMaps(_obsDataFlowState.graph);
+
+  const firstTraceId =
+    (edge.sample_trace_ids && edge.sample_trace_ids[0]) ||
+    (filtered[0] && filtered[0].trace_id) ||
+    "";
+  if (firstTraceId) {
+    inspectTraceWaterfall(firstTraceId, "observe");
+  }
+}
+
+function renderDataFlowGraphSvg(containerEl, graphData, opts = {}) {
+  if (!containerEl) return;
+  const svgNs = "http://www.w3.org/2000/svg";
+  const nodes = Array.isArray(graphData && graphData.nodes) ? graphData.nodes : [];
+  const edges = Array.isArray(graphData && graphData.edges) ? graphData.edges : [];
+  const prefix = String(opts.markerPrefix || "obs");
+  const isMirror = Boolean(opts.isMirror);
+
+  if (!nodes.length) {
+    const empty = document.createElement("div");
+    empty.style.cssText = "color:var(--fg3);font-size:.58rem;padding:.5rem";
+    empty.textContent = "No live service graph nodes available.";
+    containerEl.replaceChildren(empty);
+    return;
+  }
+
+  // Group nodes into layered columns for clean left-to-right data flow
+  const columns = new Map();
+  for (const n of nodes) {
+    const col = _dfRoleColumn(n.role, n.id);
+    if (!columns.has(col)) columns.set(col, []);
+    columns.get(col).push(n);
+  }
+  const sortedCols = Array.from(columns.keys()).sort((a, b) => a - b);
+  const nodeW = 158;
+  const nodeH = 62;
+  const colGap = 78;
+  const rowGap = 24;
+  const padX = 24;
+  const padY = 24;
+
+  let maxRows = 1;
+  for (const colIdx of sortedCols) {
+    maxRows = Math.max(maxRows, columns.get(colIdx).length);
+  }
+  const svgW = Math.max(760, padX * 2 + sortedCols.length * nodeW + Math.max(0, sortedCols.length - 1) * colGap);
+  const svgH = Math.max(isMirror ? 200 : 260, padY * 2 + maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap);
+
+  const posById = new Map();
+  sortedCols.forEach((colIdx, ci) => {
+    const colNodes = columns.get(colIdx);
+    const colHeight = colNodes.length * nodeH + Math.max(0, colNodes.length - 1) * rowGap;
+    const startY = Math.max(padY, (svgH - colHeight) / 2);
+    const x = padX + ci * (nodeW + colGap);
+    colNodes.forEach((n, ri) => {
+      const y = startY + ri * (nodeH + rowGap);
+      posById.set(n.id, { x, y, cx: x + nodeW / 2, cy: y + nodeH / 2 });
+    });
+  });
+
+  const svg = document.createElementNS(svgNs, "svg");
+  svg.setAttribute("viewBox", `0 0 ${svgW} ${svgH}`);
+  svg.setAttribute("width", "100%");
+  svg.setAttribute("height", String(isMirror ? Math.min(svgH, 240) : svgH));
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Live Data-Flow Service Graph");
+  svg.style.display = "block";
+
+  // Arrowhead marker definition (unique per container prefix)
+  const defs = document.createElementNS(svgNs, "defs");
+  const markerId = `df-arrow-${prefix}`;
+  const marker = document.createElementNS(svgNs, "marker");
+  marker.setAttribute("id", markerId);
+  marker.setAttribute("viewBox", "0 0 10 10");
+  marker.setAttribute("refX", "9");
+  marker.setAttribute("refY", "5");
+  marker.setAttribute("markerWidth", "6");
+  marker.setAttribute("markerHeight", "6");
+  marker.setAttribute("orient", "auto-start-reverse");
+  const arrowPath = document.createElementNS(svgNs, "path");
+  arrowPath.setAttribute("d", "M 0 1 L 10 5 L 0 9 z");
+  arrowPath.setAttribute("fill", "#38bdf8");
+  marker.appendChild(arrowPath);
+  defs.appendChild(marker);
+  svg.appendChild(defs);
+
+  // Layer 1: Edges
+  const edgeLayer = document.createElementNS(svgNs, "g");
+  for (const e of edges) {
+    const srcPos = posById.get(e.source);
+    const dstPos = posById.get(e.target);
+    if (!srcPos || !dstPos) continue;
+
+    const edgeKey = `${e.source}->${e.target}`;
+    const isSelected = _obsDataFlowState.selectedEdgeKey === edgeKey;
+    const hasErr = Number(e.errors || 0) > 0;
+    const isActive = Number(e.calls || 0) > 0;
+    const strokeCol = hasErr ? "#f87171" : isActive ? "#38bdf8" : "#475569";
+
+    const x1 = srcPos.cx <= dstPos.cx ? srcPos.x + nodeW : srcPos.x;
+    const y1 = srcPos.cy;
+    const x2 = srcPos.cx <= dstPos.cx ? dstPos.x : dstPos.x + nodeW;
+    const y2 = dstPos.cy;
+    const midX = (x1 + x2) / 2;
+    const midY = (y1 + y2) / 2;
+    const ctrlOffset = Math.max(24, Math.abs(x2 - x1) * 0.35);
+
+    const path = document.createElementNS(svgNs, "path");
+    const d = `M ${x1} ${y1} C ${x1 + (x2 >= x1 ? ctrlOffset : -ctrlOffset)} ${y1}, ${x2 + (x2 >= x1 ? -ctrlOffset : ctrlOffset)} ${y2}, ${x2} ${y2}`;
+    path.setAttribute("d", d);
+    path.setAttribute("stroke", strokeCol);
+    path.setAttribute("stroke-width", isSelected ? "3.2" : isActive ? "2.1" : "1.4");
+    path.setAttribute("opacity", isSelected ? "1" : isActive ? "0.88" : "0.55");
+    path.setAttribute("marker-end", `url(#${markerId})`);
+    path.setAttribute("class", `df-edge-line${isSelected ? " df-edge-selected" : ""}`);
+
+    const titleEl = document.createElementNS(svgNs, "title");
+    titleEl.textContent = `${e.source} → ${e.target} · ${e.calls || 0} calls · ${e.avg_ms || 0}ms avg${hasErr ? ` · ${e.errors} errors` : ""}`;
+    path.appendChild(titleEl);
+    path.addEventListener("click", () => selectDataFlowEdge(e, isMirror));
+    edgeLayer.appendChild(path);
+
+    if (isActive || hasErr) {
+      const labelGrp = document.createElementNS(svgNs, "g");
+      labelGrp.style.cursor = "pointer";
+      const lblText = `${e.calls}c · ${Math.round(Number(e.avg_ms || 0))}ms`;
+      const pillW = Math.max(58, lblText.length * 5.6 + 10);
+      const pill = document.createElementNS(svgNs, "rect");
+      pill.setAttribute("x", String(midX - pillW / 2));
+      pill.setAttribute("y", String(midY - 9));
+      pill.setAttribute("width", String(pillW));
+      pill.setAttribute("height", "16");
+      pill.setAttribute("rx", "3");
+      pill.setAttribute("fill", "rgba(15, 23, 42, 0.92)");
+      pill.setAttribute("stroke", strokeCol);
+      pill.setAttribute("stroke-width", "1");
+
+      const txt = document.createElementNS(svgNs, "text");
+      txt.setAttribute("x", String(midX));
+      txt.setAttribute("y", String(midY + 2.5));
+      txt.setAttribute("text-anchor", "middle");
+      txt.setAttribute("fill", hasErr ? "#fca5a5" : "#e2e8f0");
+      txt.setAttribute("font-size", "9");
+      txt.setAttribute("font-family", "monospace");
+      txt.textContent = lblText;
+
+      labelGrp.appendChild(pill);
+      labelGrp.appendChild(txt);
+      labelGrp.addEventListener("click", () => selectDataFlowEdge(e, isMirror));
+      edgeLayer.appendChild(labelGrp);
+    }
+  }
+  svg.appendChild(edgeLayer);
+
+  // Layer 2: Nodes
+  const nodeLayer = document.createElementNS(svgNs, "g");
+  for (const n of nodes) {
+    const pos = posById.get(n.id);
+    if (!pos) continue;
+
+    const isSelected = _obsDataFlowState.selectedNodeId === n.id;
+    const statusCol = _dfStatusColor(n.status);
+    const g = document.createElementNS(svgNs, "g");
+    g.setAttribute("class", `df-node-group${isSelected ? " df-node-selected" : ""}`);
+    g.setAttribute("transform", `translate(${pos.x}, ${pos.y})`);
+
+    const rect = document.createElementNS(svgNs, "rect");
+    rect.setAttribute("class", "df-node-card");
+    rect.setAttribute("width", String(nodeW));
+    rect.setAttribute("height", String(nodeH));
+    rect.setAttribute("rx", "6");
+    rect.setAttribute("fill", "rgba(15, 23, 42, 0.92)");
+    rect.setAttribute("stroke", statusCol);
+    rect.setAttribute("stroke-width", isSelected ? "2.4" : "1.3");
+    g.appendChild(rect);
+
+    const dot = document.createElementNS(svgNs, "circle");
+    dot.setAttribute("cx", "14");
+    dot.setAttribute("cy", "17");
+    dot.setAttribute("r", "4.2");
+    dot.setAttribute("fill", statusCol);
+    g.appendChild(dot);
+
+    const labelEl = document.createElementNS(svgNs, "text");
+    labelEl.setAttribute("x", "25");
+    labelEl.setAttribute("y", "20");
+    labelEl.setAttribute("fill", "#f8fafc");
+    labelEl.setAttribute("font-size", "11");
+    labelEl.setAttribute("font-weight", "700");
+    const rawLbl = String(n.label || n.id);
+    labelEl.textContent = rawLbl.length > 18 ? `${rawLbl.slice(0, 17)}…` : rawLbl;
+    g.appendChild(labelEl);
+
+    const roleEl = document.createElementNS(svgNs, "text");
+    roleEl.setAttribute("x", "12");
+    roleEl.setAttribute("y", "36");
+    roleEl.setAttribute("fill", "#94a3b8");
+    roleEl.setAttribute("font-size", "9");
+    roleEl.setAttribute("font-family", "monospace");
+    roleEl.textContent = `${String(n.role || "service").toUpperCase()} · ${String(n.status || "unknown").toUpperCase()}`;
+    g.appendChild(roleEl);
+
+    const metricsEl = document.createElementNS(svgNs, "text");
+    metricsEl.setAttribute("x", "12");
+    metricsEl.setAttribute("y", "52");
+    metricsEl.setAttribute("fill", Number(n.error_count || 0) > 0 ? "#f87171" : "#38bdf8");
+    metricsEl.setAttribute("font-size", "9.5");
+    metricsEl.setAttribute("font-family", "monospace");
+    const errSuffix = Number(n.error_count || 0) > 0 ? ` · ${n.error_count} err` : "";
+    metricsEl.textContent = `${Number(n.calls || 0)} calls · ${Number(n.avg_ms || 0)}ms${errSuffix}`;
+    g.appendChild(metricsEl);
+
+    const titleEl = document.createElementNS(svgNs, "title");
+    titleEl.textContent = `${n.label || n.id} (${n.role}) — ${n.status} · ${n.calls} calls · ${n.avg_ms}ms avg`;
+    g.appendChild(titleEl);
+
+    g.addEventListener("click", () => selectDataFlowNode(n, isMirror));
+    nodeLayer.appendChild(g);
+  }
+  svg.appendChild(nodeLayer);
+
+  containerEl.replaceChildren(svg);
+}
+
+function _renderAllDataFlowMaps(graphData) {
+  const obsWrap = document.getElementById("obsDataFlowSvgWrap");
+  const neuralWrap = document.getElementById("neuralDataFlowSvgWrap");
+  if (obsWrap) {
+    renderDataFlowGraphSvg(obsWrap, graphData, { markerPrefix: "obs", isMirror: false });
+  }
+  if (neuralWrap) {
+    renderDataFlowGraphSvg(neuralWrap, graphData, { markerPrefix: "neural", isMirror: true });
+  }
+}
+
+async function loadObservabilityServiceGraph() {
+  const obsBadge = document.getElementById("obsDataFlowBadge");
+  const obsSummary = document.getElementById("obsDataFlowSummary");
+  const neuralBadge = document.getElementById("neuralDataFlowBadge");
+  const neuralSummary = document.getElementById("neuralDataFlowSummary");
+  const obsWrap = document.getElementById("obsDataFlowSvgWrap");
+  const neuralWrap = document.getElementById("neuralDataFlowSvgWrap");
+  if (!obsWrap && !neuralWrap) return;
+
+  try {
+    const data = await apiFetch("/observability/service-graph", {}, 6500);
+    _obsDataFlowState.graph = data;
+    const nodes = Array.isArray(data && data.nodes) ? data.nodes : [];
+    const edges = Array.isArray(data && data.edges) ? data.edges : [];
+    const healthy = nodes.filter((n) => n.status === "healthy").length;
+    const statusClass =
+      data && data.status === "ok"
+        ? "ok"
+        : data && data.status === "degraded"
+          ? "warn"
+          : "err";
+    const badgeTxt = `${nodes.length} NODES · ${edges.length} EDGES (${String((data && data.source) || "live").toUpperCase()})`;
+
+    if (obsBadge) {
+      obsBadge.textContent = badgeTxt;
+      obsBadge.className = `card-badge badge-${statusClass}`;
+    }
+    if (neuralBadge) {
+      neuralBadge.textContent = `${healthy}/${nodes.length} HEALTHY`;
+      neuralBadge.className = `card-badge badge-${statusClass}`;
+    }
+    if (obsSummary) {
+      obsSummary.textContent = `Source: ${(data && data.source) || "live"} · ${healthy}/${nodes.length} healthy nodes · Click any node or edge to filter traces & inspect waterfall.`;
+    }
+    if (neuralSummary) {
+      neuralSummary.textContent = `${nodes.length} nodes · ${edges.length} edges · click any node to drill down in Observe`;
+    }
+
+    _renderAllDataFlowMaps(data);
+  } catch (err) {
+    const msg = "Service graph probe unavailable.";
+    if (obsBadge) {
+      obsBadge.textContent = "OFFLINE";
+      obsBadge.className = "card-badge badge-err";
+    }
+    if (neuralBadge) {
+      neuralBadge.textContent = "OFFLINE";
+      neuralBadge.className = "card-badge badge-err";
+    }
+    if (obsWrap) {
+      const box = document.createElement("div");
+      box.style.cssText = "color:var(--red);font-size:.58rem;padding:.5rem";
+      box.textContent = msg;
+      obsWrap.replaceChildren(box);
+    }
+    if (neuralWrap) {
+      const box = document.createElement("div");
+      box.style.cssText = "color:var(--red);font-size:.58rem;padding:.5rem";
+      box.textContent = msg;
+      neuralWrap.replaceChildren(box);
+    }
   }
 }
 
@@ -11217,7 +11717,17 @@ function renderSpanWaterfall(containerEl, traceDetail) {
   left.appendChild(meta);
 
   const right = document.createElement("div");
-  right.style.cssText = "display:flex;align-items:center;gap:.35rem";
+  right.style.cssText = "display:flex;align-items:center;gap:.35rem;flex-wrap:wrap";
+  if (traceDetail.trace_id) {
+    const evalBtn = document.createElement("button");
+    evalBtn.type = "button";
+    evalBtn.className = "mini-btn";
+    evalBtn.style.cssText =
+      "font-size:.52rem;padding:.12rem .42rem;border-color:var(--pur);color:var(--pur);font-weight:700";
+    evalBtn.textContent = "+ Add to Eval Suite";
+    evalBtn.addEventListener("click", () => submitTraceToEval(traceDetail, evalBtn));
+    right.appendChild(evalBtn);
+  }
   if (traceDetail.grafana_explore_url) {
     const grafLink = document.createElement("a");
     grafLink.href = _safeHttpUrl(traceDetail.grafana_explore_url);
@@ -11426,6 +11936,7 @@ async function selectWorkflowRun(run) {
 }
 
 async function loadLiveWorkflowTraces() {
+  loadObservabilityServiceGraph().catch(() => {});
   const runListEl = document.getElementById("wfTraceRunList");
   const canvasEl = document.getElementById("wfTraceCanvas");
   const pillEl = document.getElementById("wfTraceLivePill");
@@ -11611,6 +12122,7 @@ function closeObsWaterfallDrawer() {
 
 async function loadObservability() {
   await Promise.allSettled([
+    loadObservabilityServiceGraph(),
     loadSotaObservability(),
     loadLocalAgentMonitor(),
     loadEffectivenessScorecard(),

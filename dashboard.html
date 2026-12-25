@@ -2489,6 +2489,57 @@
       gap: 0.25rem 0.75rem;
       font-size: 0.54rem;
     }
+    @keyframes df-dash-flow {
+      to { stroke-dashoffset: -24; }
+    }
+    .df-svg-stage {
+      width: 100%;
+      min-height: 270px;
+      background: radial-gradient(circle at 20% 20%, rgba(56, 189, 248, 0.06), transparent 60%), var(--bg2);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      overflow-x: auto;
+      padding: 0.35rem;
+    }
+    .df-edge-line {
+      fill: none;
+      stroke-dasharray: 6 6;
+      animation: df-dash-flow 1.4s linear infinite;
+      cursor: pointer;
+      transition: stroke-width 0.15s ease, opacity 0.15s ease;
+    }
+    .df-edge-line:hover,
+    .df-edge-selected {
+      stroke-width: 3.2 !important;
+      opacity: 1 !important;
+    }
+    .df-node-group {
+      cursor: pointer;
+      transition: opacity 0.15s ease;
+    }
+    .df-node-group:hover rect.df-node-card {
+      stroke: var(--cyan);
+      stroke-width: 2;
+    }
+    .df-node-selected rect.df-node-card {
+      stroke: var(--cyan) !important;
+      stroke-width: 2.5 !important;
+      filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.45));
+    }
+    .df-toast {
+      position: fixed;
+      right: 1.1rem;
+      bottom: 1.1rem;
+      z-index: 9999;
+      background: var(--bg1);
+      border: 1px solid var(--cyan);
+      color: var(--fg0);
+      padding: 0.55rem 0.85rem;
+      border-radius: 4px;
+      font-size: 0.62rem;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      max-width: 380px;
+    }
   </style>
 </head>
 
@@ -5039,6 +5090,24 @@
       </div>
     </div>
 
+    <!-- Live Data-Flow Service Graph Mirror (links to full 4-level map in Agent Observability) -->
+    <div class="card full" id="section-neural-data-flow-mirror" style="margin-bottom:.8rem">
+      <div class="card-hd">
+        <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">
+          <span class="card-title">LIVE DATA-FLOW &amp; DRILL-DOWN MAP</span>
+          <span class="card-badge badge-info" id="neuralDataFlowBadge">SYNCING...</span>
+          <span id="neuralDataFlowSummary" style="font-size:.54rem;color:var(--fg3);font-family:var(--hud)">Tempo + Prometheus service graph</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap">
+          <button class="mini-btn" onclick="loadObservabilityServiceGraph()" style="font-size:.54rem;padding:.15rem .45rem">Refresh Map</button>
+          <button class="mini-btn" onclick="openObserveDataFlowMap()" style="font-size:.54rem;padding:.15rem .45rem;border-color:var(--cyan);color:var(--cyan)">Open Full 4-Level Map in Observe ↗</button>
+        </div>
+      </div>
+      <div class="df-svg-stage" id="neuralDataFlowSvgWrap" style="min-height:210px">
+        <div style="color:var(--fg3);font-size:.58rem;padding:.5rem">Loading live service graph topology...</div>
+      </div>
+    </div>
+
     <!-- Unified Live Workflow Trace Canvas + Inline Tempo Span Waterfall -->
     <div class="card full" id="section-live-workflow-trace" style="margin-bottom:.8rem">
       <div class="card-hd">
@@ -5176,6 +5245,29 @@
     </div>
 
     <div class="panel-grid g2">
+
+      <!-- Interactive 4-Level Live Data-Flow & Drill-Down Map — full width -->
+      <div class="card full" id="section-data-flow-map">
+        <div class="card-hd">
+          <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">
+            <span class="card-title">LIVE DATA-FLOW &amp; DRILL-DOWN MAP</span>
+            <span style="font-size:.54rem;color:var(--cyan);border:1px solid var(--cyan);padding:.1rem .3rem;border-radius:2px">L1 MACRO → L2 TRACES → L3 WATERFALL → L4 EVAL</span>
+            <span class="card-badge badge-info" id="obsDataFlowBadge">LOADING...</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap">
+            <span class="card-badge badge-warn" id="obsDataFlowFilterPill" style="display:none">FILTERED</span>
+            <button class="mini-btn" id="obsDataFlowClearBtn" onclick="clearObsDataFlowFilter()" style="display:none;font-size:.54rem;padding:.15rem .45rem">Clear Filter</button>
+            <button class="mini-btn" onclick="loadObservabilityServiceGraph()" style="font-size:.54rem;padding:.15rem .45rem">Refresh Map</button>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap;font-size:.54rem;color:var(--fg3);margin-bottom:.5rem">
+          <span id="obsDataFlowSummary">Click any service node or animated edge to filter Tempo traces below and inspect its span waterfall.</span>
+          <span style="font-family:var(--hud)">● <span style="color:var(--grn)">Healthy</span> · ● <span style="color:var(--yel)">Degraded</span> · ● <span style="color:var(--red)">Error/Offline</span></span>
+        </div>
+        <div class="df-svg-stage" id="obsDataFlowSvgWrap">
+          <div style="color:var(--fg3);font-size:.58rem;padding:.5rem">Loading Tempo service graph &amp; subsystem topology...</div>
+        </div>
+      </div>
 
       <!-- SOTA Observability & Live Trace Console — full width -->
       <div class="card full" id="section-sota-observability">

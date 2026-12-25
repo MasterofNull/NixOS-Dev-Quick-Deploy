@@ -9,7 +9,7 @@
   },
   "live_source_manifest": {
     "scripts/ai/aq-chat": "b0181653b767757cc3b5954ccb1ee256b25af52a7c5f3abf7ed3960fdafe8fae",
-    "scripts/ai/lib/dispatch.py": "9c84049f485066fbd35d1e9297ed75b9e83148e031d828efc1f6c3cff2181718",
+    "scripts/ai/lib/dispatch.py": "ef2901e46dd4710d264c6428106afdda0bca356d5a7226cfb2ded3ec646d3f70",
     "ai-stack/mcp-servers/shared/llm_config.py": "64525b9c322ab1b1f113dcd539c94a2fdaa69572c02abce248576c8619a9bab1",
     "ai-stack/mcp-servers/hybrid-coordinator/core/route_handler.py": "4fbb13249e3828c2b5b13b60eb8cf33bfc93c7e7203332e1a6160713391246ba",
     "ai-stack/mcp-servers/hybrid-coordinator/core/llm_client.py": "e4b4d6999a1ec34f9589827fd9386147d140127c3688adcf8f79c4969afbac8e",
