@@ -12667,10 +12667,10 @@ async function loadAgenticGoldenSignals() {
   const [perfRes, sgRes, wfRes, scRes, fsRes, ragRes] = await Promise.allSettled([
     fetchLocalModelPerf(),
     apiFetch("/observability/service-graph", {}, 8000),
-    apiFetch("/observability/live-workflow-traces", {}, 8000),
+    apiFetch("/observability/workflows/live", {}, 8000),
     apiFetch("/aistack/effectiveness/scorecard", {}, 8000),
     apiFetch("/factory/scorecard", {}, 8000),
-    apiFetch("/insights/rag-quality", {}, 8000),
+    apiFetch("/eval/trend", {}, 8000),
   ]);
 
   const perf = perfRes.status === "fulfilled" ? perfRes.value : null;

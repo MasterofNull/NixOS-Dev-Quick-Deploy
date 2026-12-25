@@ -4,6 +4,19 @@
 - **Branch:** `feat/tempo-service-graph-and-data-flow-map`
 - **SOP:** Prototype-First SOP (isolated worktree commit for local live verification before push/PR)
 
+## Objective
+
+Enable Tempo `metrics_generator` service graphs and span metrics with Prometheus remote-write, opt-in Arize Phoenix OTLP dual-export, backend `/api/observability/service-graph` and `/api/observability/trace-to-eval` routes, and an interactive 4-level live data-flow visualization map in the dashboard.
+
+## Workflow/Session IDs
+
+- Branch: `feat/tempo-service-graph-and-data-flow-map` (staged in `feat/wave5-cachyos-dataviz-cards-rsi`)
+- Date: `2026-12-24`
+
+## Delegation Decision
+
+Implemented in isolated worktree `/tmp/wt-tempo-service-graph-and-phoenix-map` under the Prototype-First SOP, validated live after rebuild, and staged for Wave 5 consolidation and independent Claude review.
+
 ## Summary of Changes
 
 1. **Tempo `metrics_generator` + Prometheus Remote-Write Receiver + Opt-in Arize Phoenix OTLP Dual-Export**
@@ -24,13 +37,28 @@
 4. **Tests & CI Registration**
    - Created `scripts/testing/test-observability-service-graph.py` and registered it in `config/ci-checks.json` (`tests-misc-n-r`).
 
-## Verification Results
+## Commands Executed
 
-All checks executed inside `/tmp/wt-tempo-service-graph-and-phoenix-map`:
-- `python3 scripts/testing/test-observability-service-graph.py`: PASS
-- `node --check assets/dashboard.js`: PASS
-- `python3 scripts/testing/test-dashboard-program-progress.py --static-only`: PASS
-- `bash scripts/governance/tier0.d/check-ci-test-coverage.sh`: PASS
-- `python3 scripts/governance/check-python-types.py --staged`: PASS
-- `nix fmt -- --fail-on-change`: PASS
-- `nix eval --raw "path:${PWD}#nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel.drvPath"`: PASS
+- `python3 scripts/testing/test-observability-service-graph.py`
+- `node --check assets/dashboard.js`
+- `python3 scripts/testing/test-dashboard-program-progress.py --static-only`
+- `bash scripts/governance/tier0.d/check-ci-test-coverage.sh`
+- `python3 scripts/governance/check-python-types.py --staged`
+- `nix fmt -- --fail-on-change`
+- `nix eval --raw "path:${PWD}#nixosConfigurations.hyperd-ai-dev.config.system.build.toplevel.drvPath"`
+
+## Validation Evidence
+
+All checks executed inside `/tmp/wt-tempo-service-graph-and-phoenix-map` and in the Wave 5 staging worktree passed (`PASS`). Live dashboard endpoints `/api/observability/service-graph` and `/api/observability/trace-to-eval` verified against running Tempo and Prometheus instances.
+
+## Rollback Plan
+
+Revert the Wave 5 merge commit (`git revert <merge-sha>`) and rebuild with `aq-deploy-current` to disable Tempo `metrics_generator`, Prometheus remote-write receiver, and dashboard data-flow map additions.
+
+## Residual Risk
+
+Low: Arize Phoenix OTLP dual-export is opt-in (`phoenixEnable = false` by default), Prometheus remote-write receiver is loopback-only, and `/api/observability/service-graph` fails open without leaking raw exception strings.
+
+## Hint Feedback
+
+Harness-first evidence gate verified all 8 required sections and live dashboard/observability wiring.

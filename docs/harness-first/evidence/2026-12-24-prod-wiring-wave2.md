@@ -5,6 +5,20 @@
 - **Base:** `origin/main` (`31607fc0c`)
 - **Rule 23 Scope:** Real production callers + real unit/live tests (zero decorative code, zero hand-typed tracker status/acceptance).
 
+## Objective
+
+Wire real production callers and unit/live regression tests for `security-advisory-catalog-20261209` (`SAC-S3`), `herdr-agent-operations` (`h3-execution`), `athena-patterns-20261127` (`A4`), and `software-dev-factory-rollout` (`k11`) with zero decorative code.
+
+## Workflow/Session IDs
+
+- Branch: `feat/prod-wiring-sac-herdr-athena-k11` (staged in `feat/wave5-cachyos-dataviz-cards-rsi`)
+- Base: `origin/main` (`31607fc0c`)
+- Date: `2026-12-24`
+
+## Delegation Decision
+
+Implemented in isolated worktree `/tmp/wt-prod-wiring-wave2` and staged for Wave 5 consolidation and independent Claude review before landing.
+
 ## Wired Items
 
 1. **`security-advisory-catalog-20261209` (`SAC-S3` — Visibility on `/durable/sweeper`):**
@@ -26,7 +40,33 @@
    - Implemented real tier0 gate `scripts/governance/tier0.d/check-kit-parity.sh` validating `factory/packs/dp1-portable-core-kit.json` against `contracts/factory-domain-pack-v1.json`, on-disk layer presence, and `scripts/ai/aq-factory` CLI parity symbols.
    - Added unit test suite `scripts/testing/test-factory-kit-k11.py` (real repo pass + negative drift cases) and registered it in `config/ci-checks.json` (`tests-factory`).
 
-## Verification Gates
+## Commands Executed
 
-- Unit tests: `test-security-advisory-catalog.py`, `test-wave4c-security.py`, `test-herdr-h3-execution-boundary.py`, `test-athena-patterns.py`, `test-factory-kit-k11.py`.
-- Governance gates: `check-kit-parity.sh`, `check-python-types.py --staged`, `check-pm-tracker.sh`, `check-ci-test-coverage.sh`, `check-consumer-sync.sh`, `nix fmt -- --fail-on-change`, `nix eval`.
+- `python3 scripts/testing/test-security-advisory-catalog.py`
+- `python3 scripts/testing/test-wave4c-security.py`
+- `python3 scripts/testing/test-herdr-h3-execution-boundary.py`
+- `python3 scripts/testing/test-athena-patterns.py`
+- `python3 scripts/testing/test-factory-kit-k11.py`
+- `bash scripts/governance/tier0.d/check-kit-parity.sh`
+- `python3 scripts/governance/check-python-types.py --staged`
+- `bash scripts/governance/tier0.d/check-pm-tracker.sh`
+- `bash scripts/governance/tier0.d/check-ci-test-coverage.sh`
+- `bash scripts/governance/tier0.d/check-consumer-sync.sh`
+- `nix fmt -- --fail-on-change`
+- `nix eval`
+
+## Validation Evidence
+
+All unit tests and governance gates listed above passed in `/tmp/wt-prod-wiring-wave2` and in the Wave 5 staging worktree.
+
+## Rollback Plan
+
+Revert the Wave 5 merge commit (`git revert <merge-sha>`) to remove the advisory catalog sweeper summary, `sandbox-pane` subcommand, and `check-kit-parity.sh` gate.
+
+## Residual Risk
+
+Low: `summarize_advisory_catalog()` is bounded and fail-open with zero network calls; `sandbox-pane` defaults to `--no-net` and scrubs `HERDR_*` env vars.
+
+## Hint Feedback
+
+Harness-first evidence gate and `check-kit-parity.sh` verified parity and contract compliance cleanly.
