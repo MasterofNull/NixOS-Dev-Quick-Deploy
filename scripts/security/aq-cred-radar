@@ -1,0 +1,562 @@
+#!/usr/bin/env python3
+"""aq-cred-radar — Proactive credential & quota expiry radar (read-only, zero secret leakage).
+
+Monitors credential and quota health and flags anything expiring within
+--warn-hours (default 72h -> WARN) or --crit-hours (default 24h -> CRITICAL)
+without ever printing or reading secret values:
+  - Claude CLI OAuth credential expiry (`~/.claude/.credentials.json` `expiresAt` only)
+  - Codex quota/cooldown status (`.agents/delegation/.codex-quota-cooldown` & cooldown state)
+  - GitHub CLI auth validity (`gh auth status` exit code only, bounded 5s timeout)
+  - Runtime secrets readability & file age (`/run/secrets/*` stat/mtime only)
+
+Exit codes:
+  0 — all checks OK / SKIP
+  1 — one or more checks WARN or CRITICAL
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aq_here = _aqo.path.dirname(_aqo.path.realpath(__file__))
+    for _aq_candidate in (
+        _aqo.path.join(_aq_here, "lib"),
+        _aqo.path.join(_aq_here, "..", "ai", "lib"),
+    ):
+        if _aqo.path.isdir(_aq_candidate) and _aq_candidate not in _aqs.path:
+            _aqs.path.insert(0, _aq_candidate)
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import datetime as dt
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+SCHEMA = "aqos.cred-radar.v1"
+DEFAULT_WARN_HOURS = 72.0
+DEFAULT_CRIT_HOURS = 24.0
+DEFAULT_SECRET_MAX_AGE_DAYS = 90.0
+GH_TIMEOUT_SECONDS = 5.0
+
+
+def _iso_utc(ts: float) -> str:
+    return dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_timestamp(value: Any) -> float | None:
+    """Parse epoch seconds, epoch milliseconds, or ISO-8601 UTC timestamp."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+        if num <= 0:
+            return None
+        # Heuristic: values above 1e12 are epoch milliseconds (e.g. JS Date.now()).
+        return num / 1000.0 if num > 1e12 else num
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        if raw.isdigit():
+            return _parse_timestamp(int(raw))
+        normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+        try:
+            parsed = dt.datetime.fromisoformat(normalized)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.timestamp()
+    return None
+
+
+def _extract_expires_at(payload: Any) -> Any:
+    """Extract ONLY the `expiresAt` field from a Claude credentials JSON object."""
+    if not isinstance(payload, dict):
+        return None
+    oauth = payload.get("claudeAiOauth")
+    if isinstance(oauth, dict) and "expiresAt" in oauth:
+        return oauth.get("expiresAt")
+    if "expiresAt" in payload:
+        return payload.get("expiresAt")
+    for val in payload.values():
+        if isinstance(val, dict) and "expiresAt" in val:
+            return val.get("expiresAt")
+    return None
+
+
+def check_claude_oauth(
+    creds_path: Path,
+    now_ts: float,
+    warn_hours: float,
+    crit_hours: float,
+) -> dict[str, Any]:
+    """Inspect ONLY `expiresAt` from Claude OAuth credentials; never emit tokens."""
+    result: dict[str, Any] = {
+        "check": "claude_oauth",
+        "status": "OK",
+        "detail": "",
+        "file_present": False,
+        "expires_at": None,
+        "remaining_hours": None,
+    }
+    if not creds_path.exists():
+        result["status"] = "SKIP"
+        result["detail"] = "credentials file not present"
+        return result
+
+    result["file_present"] = True
+    try:
+        raw_text = creds_path.read_text(encoding="utf-8")
+        parsed = json.loads(raw_text)
+    except PermissionError:
+        result["status"] = "WARN"
+        result["detail"] = "credentials file not readable (permission denied)"
+        return result
+    except (OSError, ValueError):
+        result["status"] = "WARN"
+        result["detail"] = "credentials file could not be parsed as JSON"
+        return result
+    finally:
+        # Avoid holding raw credential text longer than necessary.
+        raw_text = ""
+
+    raw_expires = _extract_expires_at(parsed)
+    parsed = None
+    expires_ts = _parse_timestamp(raw_expires)
+    if expires_ts is None:
+        result["status"] = "WARN"
+        result["detail"] = "expiresAt timestamp missing or invalid"
+        return result
+
+    remaining_hours = round((expires_ts - now_ts) / 3600.0, 2)
+    result["expires_at"] = _iso_utc(expires_ts)
+    result["remaining_hours"] = remaining_hours
+
+    if remaining_hours <= 0:
+        result["status"] = "CRITICAL"
+        result["detail"] = f"expired {abs(remaining_hours):.2f}h ago"
+    elif remaining_hours <= crit_hours:
+        result["status"] = "CRITICAL"
+        result["detail"] = f"expires in {remaining_hours:.2f}h (<= {crit_hours:g}h)"
+    elif remaining_hours <= warn_hours:
+        result["status"] = "WARN"
+        result["detail"] = f"expires in {remaining_hours:.2f}h (<= {warn_hours:g}h)"
+    else:
+        result["status"] = "OK"
+        result["detail"] = f"valid for {remaining_hours:.2f}h"
+    return result
+
+
+def check_codex_quota(
+    cooldown_file: Path,
+    payload_audit_cooldown: Path | None,
+    now_ts: float,
+) -> dict[str, Any]:
+    """Check Codex quota cooldown marker files without reading prompts or outputs."""
+    active_markers: list[dict[str, Any]] = []
+    stale_markers: list[str] = []
+
+    candidates: list[tuple[str, Path]] = [("codex_quota_cooldown", cooldown_file)]
+    if payload_audit_cooldown is not None:
+        candidates.append(("payload_audit_cooldown", payload_audit_cooldown))
+
+    for label, path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if not text:
+            continue
+        ts: float | None = None
+        if text.startswith("{"):
+            try:
+                obj = json.loads(text)
+                if isinstance(obj, dict):
+                    for key in ("cooldown_until", "reset_at", "expires_at", "until"):
+                        if key in obj:
+                            ts = _parse_timestamp(obj.get(key))
+                            if ts is not None:
+                                break
+            except ValueError:
+                ts = None
+        else:
+            ts = _parse_timestamp(text.splitlines()[0])
+
+        if ts is None:
+            stale_markers.append(label)
+            continue
+
+        remaining_hours = round((ts - now_ts) / 3600.0, 2)
+        if remaining_hours > 0:
+            active_markers.append(
+                {
+                    "marker": label,
+                    "cooldown_until": _iso_utc(ts),
+                    "remaining_hours": remaining_hours,
+                }
+            )
+        else:
+            stale_markers.append(label)
+
+    if active_markers:
+        soonest = active_markers[0]
+        return {
+            "check": "codex_quota",
+            "status": "WARN",
+            "detail": (
+                f"active cooldown ({soonest['marker']}) until "
+                f"{soonest['cooldown_until']} ({soonest['remaining_hours']:.2f}h remaining)"
+            ),
+            "active_cooldown": True,
+            "markers": active_markers,
+            "stale_markers": stale_markers,
+        }
+
+    return {
+        "check": "codex_quota",
+        "status": "OK",
+        "detail": "no active quota cooldown",
+        "active_cooldown": False,
+        "markers": [],
+        "stale_markers": stale_markers,
+    }
+
+
+def check_gh_auth(gh_bin: str = "gh", timeout_s: float = GH_TIMEOUT_SECONDS) -> dict[str, Any]:
+    """Check `gh auth status` exit code only with a bounded timeout."""
+    resolved = shutil.which(gh_bin) if os.sep not in gh_bin else (gh_bin if os.access(gh_bin, os.X_OK) else None)
+    if not resolved:
+        return {
+            "check": "gh_auth",
+            "status": "SKIP",
+            "detail": "gh CLI not found",
+            "returncode": None,
+        }
+    try:
+        proc = subprocess.run(
+            [resolved, "auth", "status"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "check": "gh_auth",
+            "status": "WARN",
+            "detail": f"gh auth status timed out after {timeout_s:g}s",
+            "returncode": None,
+        }
+    except OSError:
+        return {
+            "check": "gh_auth",
+            "status": "WARN",
+            "detail": "failed to invoke gh CLI",
+            "returncode": None,
+        }
+
+    if proc.returncode == 0:
+        return {
+            "check": "gh_auth",
+            "status": "OK",
+            "detail": "authenticated",
+            "returncode": 0,
+        }
+    return {
+        "check": "gh_auth",
+        "status": "CRITICAL",
+        "detail": f"gh auth status failed (exit {proc.returncode})",
+        "returncode": proc.returncode,
+    }
+
+
+def check_runtime_secrets(
+    secrets_dir: Path,
+    now_ts: float,
+    max_age_days: float = DEFAULT_SECRET_MAX_AGE_DAYS,
+) -> dict[str, Any]:
+    """Inspect /run/secrets/* readability & mtime age ONLY; never open secret files."""
+    if not secrets_dir.exists() or not secrets_dir.is_dir():
+        return {
+            "check": "runtime_secrets",
+            "status": "SKIP",
+            "detail": "secrets directory not present",
+            "total_files": 0,
+            "readable_count": 0,
+            "restricted_count": 0,
+            "broken_symlinks": 0,
+            "oldest_age_hours": None,
+            "newest_age_hours": None,
+            "entries": [],
+        }
+
+    try:
+        raw_entries = sorted(secrets_dir.iterdir(), key=lambda p: p.name)
+    except PermissionError:
+        return {
+            "check": "runtime_secrets",
+            "status": "WARN",
+            "detail": "secrets directory not listable (permission denied)",
+            "total_files": 0,
+            "readable_count": 0,
+            "restricted_count": 0,
+            "broken_symlinks": 0,
+            "oldest_age_hours": None,
+            "newest_age_hours": None,
+            "entries": [],
+        }
+    except OSError:
+        return {
+            "check": "runtime_secrets",
+            "status": "WARN",
+            "detail": "secrets directory could not be inspected",
+            "total_files": 0,
+            "readable_count": 0,
+            "restricted_count": 0,
+            "broken_symlinks": 0,
+            "oldest_age_hours": None,
+            "newest_age_hours": None,
+            "entries": [],
+        }
+
+    entries: list[dict[str, Any]] = []
+    readable_count = 0
+    restricted_count = 0
+    broken_symlinks = 0
+    ages: list[float] = []
+
+    for entry in raw_entries:
+        try:
+            st = entry.stat()
+        except FileNotFoundError:
+            broken_symlinks += 1
+            entries.append(
+                {
+                    "name": entry.name,
+                    "readable": False,
+                    "broken_symlink": True,
+                    "age_hours": None,
+                    "mtime": None,
+                }
+            )
+            continue
+        except OSError:
+            restricted_count += 1
+            continue
+
+        if not stat.S_ISREG(st.st_mode):
+            continue
+
+        readable = os.access(entry, os.R_OK)
+        if readable:
+            readable_count += 1
+        else:
+            restricted_count += 1
+
+        age_hours = round(max(0.0, (now_ts - st.st_mtime) / 3600.0), 2)
+        ages.append(age_hours)
+        entries.append(
+            {
+                "name": entry.name,
+                "readable": readable,
+                "broken_symlink": False,
+                "age_hours": age_hours,
+                "mtime": _iso_utc(st.st_mtime),
+            }
+        )
+
+    oldest = round(max(ages), 2) if ages else None
+    newest = round(min(ages), 2) if ages else None
+    status = "OK"
+    reasons: list[str] = []
+
+    if broken_symlinks > 0:
+        status = "WARN"
+        reasons.append(f"{broken_symlinks} broken symlink(s)")
+    if max_age_days > 0 and oldest is not None and oldest > max_age_days * 24.0:
+        status = "WARN"
+        reasons.append(f"oldest secret age {oldest:.1f}h exceeds {max_age_days:g}d")
+    if os.geteuid() == 0 and restricted_count > 0:
+        status = "WARN"
+        reasons.append(f"{restricted_count} secret(s) unreadable as root")
+
+    detail = (
+        "; ".join(reasons)
+        if reasons
+        else f"{len(ages)} secret(s) ({readable_count} readable, {restricted_count} restricted)"
+    )
+    return {
+        "check": "runtime_secrets",
+        "status": status,
+        "detail": detail,
+        "total_files": len(ages),
+        "readable_count": readable_count,
+        "restricted_count": restricted_count,
+        "broken_symlinks": broken_symlinks,
+        "oldest_age_hours": oldest,
+        "newest_age_hours": newest,
+        "entries": entries,
+    }
+
+
+def _default_repo_root() -> Path:
+    env_root = os.environ.get("REPO_ROOT", "").strip()
+    if env_root:
+        return Path(env_root)
+    candidate = Path(__file__).resolve().parents[2]
+    if (candidate / ".agents").is_dir():
+        return candidate
+    cwd = Path.cwd()
+    if (cwd / ".agents").is_dir():
+        return cwd
+    return candidate
+
+
+def run_radar(
+    *,
+    warn_hours: float = DEFAULT_WARN_HOURS,
+    crit_hours: float = DEFAULT_CRIT_HOURS,
+    claude_creds_file: Path | None = None,
+    codex_cooldown_file: Path | None = None,
+    payload_audit_cooldown: Path | None = None,
+    secrets_dir: Path | None = None,
+    secret_max_age_days: float = DEFAULT_SECRET_MAX_AGE_DAYS,
+    gh_bin: str = "gh",
+    skip_gh: bool = False,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Execute all credential & quota checks and return a structured report."""
+    ts = time.time() if now_ts is None else now_ts
+    repo_root = _default_repo_root()
+
+    claude_path = claude_creds_file or (Path.home() / ".claude" / ".credentials.json")
+    codex_path = codex_cooldown_file or (repo_root / ".agents" / "delegation" / ".codex-quota-cooldown")
+    audit_cooldown = payload_audit_cooldown or (repo_root / ".agents" / "delegation" / ".payload-audit-cooldown")
+    sec_dir = secrets_dir or Path("/run/secrets")
+
+    checks: list[dict[str, Any]] = [
+        check_claude_oauth(claude_path, ts, warn_hours, crit_hours),
+        check_codex_quota(codex_path, audit_cooldown, ts),
+        (
+            {"check": "gh_auth", "status": "SKIP", "detail": "skipped by --skip-gh", "returncode": None}
+            if skip_gh
+            else check_gh_auth(gh_bin=gh_bin)
+        ),
+        check_runtime_secrets(sec_dir, ts, max_age_days=secret_max_age_days),
+    ]
+
+    statuses = {c["status"] for c in checks}
+    if "CRITICAL" in statuses:
+        overall = "CRITICAL"
+    elif "WARN" in statuses:
+        overall = "WARN"
+    else:
+        overall = "OK"
+
+    return {
+        "schema": SCHEMA,
+        "checked_at": _iso_utc(ts),
+        "overall_status": overall,
+        "thresholds": {
+            "warn_hours": warn_hours,
+            "crit_hours": crit_hours,
+            "secret_max_age_days": secret_max_age_days,
+        },
+        "checks": checks,
+    }
+
+
+def _format_human(report: dict[str, Any]) -> str:
+    lines = [
+        f"aq-cred-radar [{report['overall_status']}] @ {report['checked_at']}",
+        f"  thresholds: warn<={report['thresholds']['warn_hours']:g}h crit<={report['thresholds']['crit_hours']:g}h",
+    ]
+    for item in report["checks"]:
+        lines.append(f"  - {item['check']:16s} {item['status']:8s} {item['detail']}")
+    return "\n".join(lines)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-cred-radar",
+        description="Proactive credential & quota expiry radar (zero secret leakage).",
+    )
+    parser.add_argument(
+        "--warn-hours",
+        type=float,
+        default=DEFAULT_WARN_HOURS,
+        help=f"Hours before expiry to flag WARN (default: {DEFAULT_WARN_HOURS:g})",
+    )
+    parser.add_argument(
+        "--crit-hours",
+        type=float,
+        default=DEFAULT_CRIT_HOURS,
+        help=f"Hours before expiry to flag CRITICAL (default: {DEFAULT_CRIT_HOURS:g})",
+    )
+    parser.add_argument(
+        "--secret-max-age-days",
+        type=float,
+        default=DEFAULT_SECRET_MAX_AGE_DAYS,
+        help=f"Max age in days for /run/secrets/* before WARN (0 disables; default: {DEFAULT_SECRET_MAX_AGE_DAYS:g})",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit structured JSON report",
+    )
+    parser.add_argument("--claude-creds-file", type=Path, default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--codex-cooldown-file", type=Path, default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--payload-audit-cooldown", type=Path, default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--secrets-dir", type=Path, default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--gh-bin", default="gh", help=argparse.SUPPRESS)
+    parser.add_argument("--skip-gh", action="store_true", help=argparse.SUPPRESS)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.crit_hours < 0 or args.warn_hours < 0:
+        print("error: --warn-hours and --crit-hours must be non-negative", file=sys.stderr)
+        return 2
+    if args.crit_hours > args.warn_hours:
+        print("error: --crit-hours must be <= --warn-hours", file=sys.stderr)
+        return 2
+
+    report = run_radar(
+        warn_hours=args.warn_hours,
+        crit_hours=args.crit_hours,
+        claude_creds_file=args.claude_creds_file,
+        codex_cooldown_file=args.codex_cooldown_file,
+        payload_audit_cooldown=args.payload_audit_cooldown,
+        secrets_dir=args.secrets_dir,
+        secret_max_age_days=args.secret_max_age_days,
+        gh_bin=args.gh_bin,
+        skip_gh=args.skip_gh,
+    )
+
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=False))
+    else:
+        print(_format_human(report))
+
+    return 0 if report["overall_status"] == "OK" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1750,6 +1750,7 @@
         "scripts/testing/test-control-channel.py",
         "scripts/testing/test-coordinator-prsi-canonical-queue.py",
         "scripts/testing/test-coordinator-strangler-route-ownership.py",
+        "scripts/testing/test-cred-radar.py",
         "scripts/testing/test-cross-agent-contradiction-detection.py",
         "scripts/testing/test-curated-web-research.py",
         "scripts/governance/check-python-types.py",
@@ -1881,6 +1882,7 @@
         "scripts/testing/test-control-plane-consolidation.py",
         "scripts/testing/test-coordinator-prsi-canonical-queue.py",
         "scripts/testing/test-coordinator-strangler-route-ownership.py",
+        "scripts/testing/test-cred-radar.py",
         "scripts/testing/test-cross-agent-contradiction-detection.py",
         "scripts/testing/test-curated-web-research.py"
       ]

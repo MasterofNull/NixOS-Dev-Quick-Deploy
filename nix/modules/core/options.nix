@@ -315,6 +315,20 @@
       };
     };
 
+    networking = {
+      strictEncryptedDns = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Enforce strict DNS-over-TLS (DNSOverTLS = "true") and DNSSEC
+          (DNSSEC = "true") with SNI-pinned DoT upstream servers
+          (1.1.1.1#cloudflare-dns.com, 9.9.9.9#dns.quad9.net) in
+          systemd-resolved. Defaults to false so captive-portal Wi-Fi networks
+          continue to work cleanly with opportunistic DoT.
+        '';
+      };
+    };
+
     # Tiered unattended update pipeline (.agents/plans/tiered-auto-update-prd-r3-20261001/FREEZE.md,
     # slice U3). Ships DISABLED. Implemented by scripts/maintenance/aq-auto-update
     # and nix/modules/core/auto-update.nix.

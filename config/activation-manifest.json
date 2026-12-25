@@ -824,6 +824,22 @@
           "ref": "aq-battery-mode"
         }
       ]
+    },
+    {
+      "feature": "Proactive credential & quota expiry radar (aq-cred-radar)",
+      "entrypoint": "scripts/security/aq-cred-radar",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/security/aq-cred-radar:run_radar",
+      "state": "on: packaged in ouros-branding.nix (mySystem.branding.enable defaults to true); checks Claude OAuth expiresAt, Codex quota cooldown markers, gh auth status exit code, and /run/secrets/* metadata without reading or printing secrets.",
+      "observed_by": "aq-cred-radar --json; scripts/testing/test-cred-radar.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-cred-radar"
+        }
+      ]
     }
   ]
 }

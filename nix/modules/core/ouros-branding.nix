@@ -130,6 +130,7 @@
       EOF
       chmod 0755 "$out/bin/aq-llama-warm"
       install -m 0755 ${../../../scripts/security/aq-advisory-sync} "$out/bin/aq-advisory-sync"
+      install -m 0755 ${../../../scripts/security/aq-cred-radar} "$out/bin/aq-cred-radar"
       install -m 0755 ${../../../scripts/security/aq-foundation-c-audit} "$out/bin/aq-foundation-c-audit"
       install -m 0755 ${../../../scripts/security/aq-owner-sign} "$out/bin/aq-owner-sign"
       mkdir -p "$out/bin/lib" "$out/bin/lib/telemetry"
