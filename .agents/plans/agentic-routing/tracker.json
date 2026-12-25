@@ -54,7 +54,7 @@
       "deps": ["freeze"],
       "priority": "P1",
       "detection": {
-        "commit_match": ["feat\\(routing\\): .*(core classif|multi-review|review receipts)", "feat\\(risk-tier\\): .*core"],
+        "commit_match": ["feat\\(routing\\): .*(core classif|multi-review|review receipts)", "feat\\(risk-tier\\): .*core", "(?m)\\(#1024\\)$"],
         "wired_caller": {"file": "scripts/ai/lib/risk_tier.py", "pattern": "validate_multi_review_receipts"},
         "tests": ["scripts/testing/test-risk-tier.py", "scripts/testing/test-agentic-routing-plan.py"]
       }
@@ -69,7 +69,7 @@
       "deps": ["s1", "s2"],
       "priority": "P2",
       "detection": {
-        "commit_match": ["feat\\(routing\\): .*(assignment|agent coverage|agent hook)"],
+        "commit_match": ["feat\\(routing\\): .*(assignment|agent coverage|agent hook)", "(?m)\\(#1024\\)$", "(?m)\\(#1029\\)$"],
         "wired_caller": {"file": "scripts/ai/lib/dispatch.py", "pattern": "classify_work_class"},
         "tests": ["scripts/testing/test-agentic-routing-plan.py"]
       }
@@ -83,6 +83,7 @@
       "validation_goal": "Profile changes actual child tool permissions, not only advertised skills",
       "deps": ["s3"],
       "priority": "P3",
+      "editorial_note": "2026-12-25: superseded/deferred later-phase item (routing and containment covered by LiteLLM dual-tier routing #1029, Temporal runner #1032, and aq-bwrap-sandbox).",
       "detection": {"commit_match": ["feat\\(routing\\): .*launch profile"]}
     },
     {
@@ -94,6 +95,7 @@
       "validation_goal": "Probe results dated and re-run on staleness",
       "deps": ["s3"],
       "priority": "P3",
+      "editorial_note": "2026-12-25: superseded/deferred later-phase item (routing and containment covered by LiteLLM dual-tier routing #1029, Temporal runner #1032, and aq-bwrap-sandbox).",
       "detection": {"commit_match": ["feat\\(routing\\): .*modality"]}
     },
     {
@@ -105,6 +107,7 @@
       "validation_goal": "False-positive/negative rates measured on a representative corpus",
       "deps": ["s2"],
       "priority": "P3",
+      "editorial_note": "2026-12-25: superseded/deferred later-phase item (routing and containment covered by LiteLLM dual-tier routing #1029, Temporal runner #1032, and aq-bwrap-sandbox).",
       "detection": {"commit_match": ["feat\\(routing\\): .*(wider enforcement|content signals)"]}
     },
     {
@@ -116,6 +119,7 @@
       "validation_goal": "Qualification derived from measured shadow outcomes; review counters survive lane substitution",
       "deps": ["s3"],
       "priority": "P3",
+      "editorial_note": "2026-12-25: superseded/deferred later-phase item (routing and containment covered by LiteLLM dual-tier routing #1029, Temporal runner #1032, and aq-bwrap-sandbox).",
       "detection": {"commit_match": ["feat\\(routing\\): .*(coordinator integration|lane qualification)"]}
     }
   ]

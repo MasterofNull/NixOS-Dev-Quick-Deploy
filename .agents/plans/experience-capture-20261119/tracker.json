@@ -120,6 +120,10 @@
         "EC-M1"
       ],
       "detection": {
+        "commit_match": [
+          "(?m)\\(#1024\\)$",
+          "(?m)\\(#1021\\)$"
+        ],
         "wired_caller": {
           "file": "ai-stack/mcp-servers/hybrid-coordinator/extensions/interaction_tracker.py",
           "pattern": "yield_span = emit_experience_yield_span\\("
@@ -140,6 +144,10 @@
         "EC-C1"
       ],
       "detection": {
+        "commit_match": [
+          "(?m)\\(#1024\\)$",
+          "(?m)\\(#1021\\)$"
+        ],
         "wired_caller": {
           "file": "ai-stack/mcp-servers/hybrid-coordinator/extensions/interaction_tracker.py",
           "pattern": "_emit_learning_and_experience_telemetry\\(interaction_id"
@@ -161,6 +169,10 @@
         "EC-M1"
       ],
       "detection": {
+        "commit_match": [
+          "(?m)\\(#1024\\)$",
+          "(?m)\\(#1021\\)$"
+        ],
         "wired_caller": {
           "file": "ai-stack/mcp-servers/hybrid-coordinator/extensions/interaction_tracker.py",
           "pattern": "emit_experience_yield_span\\("
@@ -180,6 +192,7 @@
       "deps": [
         "EC-C2"
       ],
+      "editorial_note": "2026-12-25: deferred behind owner decision #4 (30-day soak of EC-M1 baseline and DESIGN.md entry criteria).",
       "detection": {
         "commit_match": [
           "experience_emit claude",
@@ -197,6 +210,7 @@
       "deps": [
         "EC-M3"
       ],
+      "editorial_note": "2026-12-25: deferred behind owner decision #4 (30-day soak of EC-M1 baseline and DESIGN.md entry criteria).",
       "detection": {
         "commit_match": [
           "version_priors"
@@ -213,6 +227,7 @@
       "deps": [
         "EC-M3"
       ],
+      "editorial_note": "2026-12-25: deferred behind owner decision #4 (30-day soak of EC-M1 baseline and DESIGN.md entry criteria).",
       "detection": {
         "commit_match": [
           "experience-rollup"
@@ -229,6 +244,7 @@
       "deps": [
         "EC-M3"
       ],
+      "editorial_note": "2026-12-25: deferred behind owner decision #4 (30-day soak of EC-M1 baseline and DESIGN.md entry criteria).",
       "detection": {
         "commit_match": [
           "prompt-eval replay"
@@ -246,6 +262,7 @@
         "EC-M3",
         "EC-P2"
       ],
+      "editorial_note": "2026-12-25: deferred behind owner decision #4 (30-day soak of EC-M1 baseline and DESIGN.md entry criteria).",
       "detection": {
         "commit_match": [
           "experiment engine",
@@ -263,6 +280,7 @@
       "deps": [
         "EC-M3"
       ],
+      "editorial_note": "2026-12-25: deferred behind owner decision #4 (30-day soak of EC-M1 baseline and DESIGN.md entry criteria).",
       "detection": {
         "commit_match": [
           "calibrated ranking"
@@ -280,6 +298,7 @@
         "EC-P3",
         "EC-P8"
       ],
+      "editorial_note": "2026-12-25: deferred behind owner decision #4 (30-day soak of EC-M1 baseline and DESIGN.md entry criteria).",
       "detection": {
         "commit_match": [
           "routing weights"

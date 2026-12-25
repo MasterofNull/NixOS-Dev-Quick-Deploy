@@ -42,7 +42,7 @@
       "validation_goal": "Clean-room smoke test installs and runs deterministic Tier-0 + contract validation on a non-NixOS container and on NixOS.",
       "deps": [],
       "detection": {
-        "commit_match": ["(?m)\\(#1024\\)$"],
+        "commit_match": ["(?m)\\(#1024\\)$", "(?m)\\(#1026\\)$"],
         "wired_caller": {"file": "scripts/ai/aq-factory", "pattern": "cmd_validate_pack"},
         "tests": ["scripts/testing/test-factory-domain-packs.py", "scripts/testing/test-open-factory-spec-layout.py"]
       },
@@ -63,6 +63,7 @@
       "deps": [
         "dp1-portable-core-kit"
       ],
+      "editorial_note": "2026-12-25: post-MVP community domain pack queued behind dp1-portable-core-kit owner acceptance.",
       "detection": {
         "blocker_note": "Queued behind DP1 acceptance and Core Factory S5b (isolated ARTEX harness)."
       },
@@ -83,6 +84,7 @@
       "deps": [
         "dp1-portable-core-kit"
       ],
+      "editorial_note": "2026-12-25: post-MVP community domain pack queued behind dp1-portable-core-kit owner acceptance.",
       "detection": {
         "blocker_note": "Queued behind DP1 acceptance and Core Factory S5/S7."
       },
@@ -103,6 +105,7 @@
       "deps": [
         "dp1-portable-core-kit"
       ],
+      "editorial_note": "2026-12-25: post-MVP community domain pack queued behind dp1-portable-core-kit owner acceptance.",
       "detection": {
         "blocker_note": "Queued behind DP1 acceptance and Core Factory S0b."
       },
@@ -124,6 +127,7 @@
         "dp1-portable-core-kit",
         "dp2-exploit-closure-reciprocity"
       ],
+      "editorial_note": "2026-12-25: post-MVP community domain pack queued behind dp1-portable-core-kit owner acceptance.",
       "detection": {
         "blocker_note": "Queued behind DP1/DP2."
       },
@@ -145,6 +149,7 @@
         "dp2-exploit-closure-reciprocity",
         "dp5-web-api-network-infra"
       ],
+      "editorial_note": "2026-12-25: post-MVP community domain pack queued behind dp1-portable-core-kit owner acceptance.",
       "detection": {
         "blocker_note": "Queued behind DP2/DP5."
       },
@@ -166,6 +171,7 @@
         "dp2-exploit-closure-reciprocity",
         "dp6-games-as-security"
       ],
+      "editorial_note": "2026-12-25: post-MVP community domain pack queued behind dp1-portable-core-kit owner acceptance.",
       "detection": {
         "blocker_note": "Queued behind DP2/DP6."
       },

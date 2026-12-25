@@ -134,7 +134,7 @@
       "deps": [
         "c2sci-build"
       ],
-      "editorial_note": "owner-gated; NOT done (default-OFF)",
+      "editorial_note": "2026-12-25: owner-gated SOPS/key flip NOT shipped; aq-foundation-c-audit (#1024) wired and tested",
       "detection": {
         "activation_subject": "c2-scheduler-context-issuer-ACTIVATE",
         "commit_match": [
@@ -220,7 +220,7 @@
       "deps": [
         "c6-main"
       ],
-      "editorial_note": "Active in dev under owner authorization",
+      "editorial_note": "2026-12-25: owner-gated A1 owner key + flag flip NOT shipped; aq-foundation-c-audit (#1024) wired and tested",
       "detection": {
         "activation_subject": "c6-ACTIVATE",
         "wired_caller": {
@@ -277,6 +277,9 @@
       ],
       "editorial_note": "SHIPPED via C4 network egress confinement suite and broker audit invariants",
       "detection": {
+        "commit_match": [
+          "(?m)\\(#1024\\)$"
+        ],
         "blocker_note": "gated on C6 activation",
         "wired_caller": {
           "file": "scripts/security/aq-foundation-c-audit",
