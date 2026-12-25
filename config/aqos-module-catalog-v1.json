@@ -480,9 +480,7 @@
       },
       "deps": [],
       "conflicts": [],
-      "projected_mysystem_fields": [
-        "hardware.cachyosPerf.enable"
-      ],
+      "projected_mysystem_fields": [],
       "source": "nix/modules/hardware/cachyos-perf.nix"
     },
     {

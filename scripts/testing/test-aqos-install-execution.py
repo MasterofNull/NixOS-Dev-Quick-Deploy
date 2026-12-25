@@ -73,7 +73,8 @@ def artifacts() -> tuple[dict, dict, dict]:
     # through the resolved lock and compiled projection into this receipt; the
     # MAC still binds every receipt field and is not weakened for this re-pin.
     # Re-pinned 2026-12-09: factory-runner role added to the module catalog.
-    assert receipt["mac_hmac_sha256"] == "291e36b8730f76753c23772130b6b861845c77fc0da8e5042d63767a8b0eee8c"
+    # Re-pinned 2026-12-25: platform.cachyos-perf entry added to the module catalog.
+    assert receipt["mac_hmac_sha256"] == "a5b1a1971c97e89fa0959123fb9e76a2a0cf799e3cd1348846b39253ada6949e"
     return lock, projection, receipt
 
 

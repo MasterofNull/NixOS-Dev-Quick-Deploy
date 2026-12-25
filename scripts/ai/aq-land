@@ -2106,7 +2106,26 @@ class Land:
             self.stage_ready(n, self.cp["review"], self.head())
         else:
             with Lock(self.state_root / "lock", env_int("AQ_LAND_LOCK_WAIT_S", 7200), self.branch):
-                n = self.locked()
+                _lock_state_dir = _resolve_land_lock_state_dir(self.a.worktree)
+                _queue_lock = _acquire_land_queue_lock(self.a.mode, self.a.author_lane, state_dir=_lock_state_dir)
+                _branch_lock_cm = None
+                try:
+                    if self.branch:
+                        _branch_lock_cm = _acquire_branch_mutation_lock(
+                            self.branch, self.a.author_lane, state_dir=_lock_state_dir
+                        )
+                    n = self.locked()
+                finally:
+                    if _branch_lock_cm is not None:
+                        try:
+                            _branch_lock_cm.__exit__(None, None, None)
+                        except Exception:
+                            pass
+                    if _queue_lock is not None:
+                        try:
+                            _queue_lock.release()
+                        except Exception:
+                            pass
         self.wait_and_merge(n, self.head())
         self.record_resolutions(self.head())
         self.close_queue_item(n)
@@ -2277,15 +2296,8 @@ def main():
         ap.error("--mode flood requires a non-empty --flood-reason")
     stage = "start"
     land = None
-    _queue_lock = None
-    _branch_lock_cm = None
     try:
-        _lock_state_dir = _resolve_land_lock_state_dir(a.worktree)
-        _queue_lock = _acquire_land_queue_lock(a.mode, a.author_lane, state_dir=_lock_state_dir)
         land = Land(a)
-        _branch = getattr(land, "branch", "")
-        if _branch:
-            _branch_lock_cm = _acquire_branch_mutation_lock(_branch, a.author_lane, state_dir=_lock_state_dir)
         return land.go()
     except Stop as e:
         print(f"aq-land: STOP {e.stage}: {e}", file=sys.stderr)
@@ -2294,16 +2306,6 @@ def main():
     except Exception as e:  # one line, no traceback
         print(f"aq-land: STOP {stage}: unexpected {e.__class__.__name__}: {str(e)[:200]}", file=sys.stderr)
     finally:
-        if _branch_lock_cm is not None:
-            try:
-                _branch_lock_cm.__exit__(None, None, None)
-            except Exception:
-                pass
-        if _queue_lock is not None:
-            try:
-                _queue_lock.release()
-            except Exception:
-                pass
         if land is not None:
             land.release_claim()
     return 1
