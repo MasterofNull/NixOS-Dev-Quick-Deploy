@@ -34,6 +34,7 @@
     ./restic-backups.nix
     ./cluster-mesh.nix
     ./fleet-gitops.nix
+    ./voice-cockpit.nix
     ../security/default.nix
   ];
 }

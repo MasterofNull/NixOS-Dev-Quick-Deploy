@@ -1,14 +1,25 @@
 {
   config,
+  lib,
+  pkgs,
   ...
 }: {
   # Keep Bluetooth HID peripherals (e.g. RD 75-1 keyboard, BT5.4 Mouse) active
   # across idle windows and disable USB autosuspend on the Realtek 0bda:4852
   # Bluetooth controller immediately on activation and on udev add/change.
-  environment.etc."bluetooth/input.conf".text = ''
-    [General]
-    IdleTimeout=0
-    UserspaceHID=true
+  environment.etc."bluetooth/input.conf".source = lib.mkForce (
+    pkgs.writeText "bluetooth-input.conf" "[General]\nIdleTimeout=0\nUserspaceHID=true\n"
+  );
+
+  hardware.bluetooth.settings.LE = {
+    MinConnectionInterval = lib.mkDefault 6;
+    MaxConnectionInterval = lib.mkDefault 9;
+    ConnectionLatency = lib.mkDefault 0;
+    ConnectionSupervisionTimeout = lib.mkDefault 400;
+  };
+
+  boot.extraModprobeConfig = ''
+    options rtw89_core disable_ps_mode=y
   '';
 
   systemd.services.bluetooth.restartTriggers = [
