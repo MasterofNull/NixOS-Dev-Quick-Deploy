@@ -13364,8 +13364,8 @@ async function loadMaintenanceHealth() {
     set("maintScoreBadge", brief.maintenance_score + "/100");
     set("maintFirmwareVal", brief.layers.firmware?.status ?? "--");
     set("maintStorageVal", `/ free ${free} · smartd ${storage.units?.["smartd.service"] ?? "--"}`);
-    const actions = brief.owner_actions;
-    set("maintActionsVal", actions.length ? `${actions.length} · ${actions[0]}` : "0");
+    const actions = Array.isArray(brief.owner_actions) ? brief.owner_actions : [];
+    set("maintActionsVal", actions.length > 0 ? `${actions.length} · ${actions[0]}` : "none");
     set("maintMetaNote", brief.source + (brief.cached ? " · cached" : "") + " · " + brief.generated_at);
   } catch {
     for (const id of ["maintScoreBadge", "maintFirmwareVal", "maintStorageVal", "maintActionsVal"]) {
