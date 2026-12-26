@@ -1,34 +1,22 @@
-# Commercial licensing
+# Ouros Commercial Licensing
 
-NixOS-Dev-Quick-Deploy (AQ-OS) is released under the **GNU Affero General Public
-License v3.0 or later (AGPL-3.0-or-later)**. For most people that is all you need:
+Ouros (formerly NixOS-Dev-Quick-Deploy / AQ-OS) is released under the **GNU Affero
+General Public License v3.0 or later (`AGPL-3.0-or-later`)** with Section 7(b)
+attribution terms (see `LICENSE` and `NOTICE`).
 
-- **Personal use, learning, research, internal experimentation** — free, under the AGPL.
-- **Open contribution back** — fork, improve, and publish your source under the AGPL,
-  or share findings in public repositories, papers, or write-ups. This is the
-  reciprocity the project is built on, and it costs nothing.
+- **Stewards, indie developers, students, researchers, and open-source maintainers** —
+  free forever under `AGPL-3.0-or-later` and reciprocity.
+- **Closed-source/proprietary products, private corporate deployments seeking to avoid
+  applicable AGPL-3.0 source disclosure, attribution removal, white-labeling, or
+  commercial AI training/scraping/dataset ingestion** — require a paid Commercial License.
 
-## When you may want a commercial license
+Commercial Licenses are granted solely at the copyright holder's discretion. The
+copyright holder expressly reserves the right to refuse a Commercial License to any
+entity, including proprietary frontier-AI vendors.
 
-The AGPL asks one substantial thing of anyone who builds on this software and
-offers it to others — including **over a network** (AGPL §13): you must make the
-complete corresponding source of your modified version available to those users,
-under the AGPL.
+For full commercial dual-licensing terms and inquiry instructions (GitHub Discussions or
+direct repository owner contact — keep confidential details out of public discussions),
+see **`docs/development/COMMERCIAL-LICENSE.md`**.
 
-If your organization wants to use this software in a **paid product or hosted
-service and cannot or does not wish to release its modifications under the
-AGPL**, that use requires a separate commercial license. A commercial license
-can grant:
-
-- the right to distribute or host modified versions without AGPL source-disclosure;
-- negotiated support, warranty, or indemnification terms.
-
-## How to obtain one
-
-A commercial license is granted by the copyright holder on terms agreed in
-writing. To start a conversation, open a GitHub issue titled
-`commercial-license request` (no confidential details in the issue), and the
-copyright holder will follow up through a private channel.
-
-Until a written commercial agreement is signed, all use remains governed by the
-AGPL-3.0-or-later in `LICENSE`. Nothing in this document grants rights by itself.
+Until a written commercial agreement is executed by MasterofNull, all use remains
+governed by `LICENSE` and `NOTICE`. Nothing in this document grants additional rights.
