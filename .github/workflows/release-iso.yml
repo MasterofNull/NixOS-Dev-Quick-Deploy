@@ -39,7 +39,7 @@ jobs:
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/share/swift /usr/local/share/boost
-          docker system prune --all --volumes -f || true
+          docker system prune --all --volumes -f || true # NON-GATING: disk cleanup
           df -h /
       - uses: cachix/install-nix-action@08dcb3a5e62fa31e2da3d490afc4176ef55ecd72
       - name: Build ISO
@@ -58,7 +58,7 @@ jobs:
             --arg sha256 "$(cut -c1-64 "$GITHUB_WORKSPACE/SHA256SUMS")" \
             --arg built_at_utc "$(date -u +%FT%TZ)" \
             '$ARGS.named' > "$GITHUB_WORKSPACE/ouros-iso-manifest.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ouros-iso-metadata
           path: |
