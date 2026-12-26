@@ -18,7 +18,7 @@ try:  # aq-usage-hook
     import importlib.util as _aqu
     import os as _aqo
 
-    _aqs = _aqu.spec_from_file_location(
+    _aqs = _aqu.spec_from_file_location(  # contract: D20
         "aq_usage",
         _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"),
     )

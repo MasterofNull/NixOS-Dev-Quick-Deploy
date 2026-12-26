@@ -115,7 +115,7 @@ def _default_repo_root() -> Path:
 
 
 def _default_hybrid_url() -> str:
-    base = (os.environ.get("HYBRID_URL") or "").strip().rstrip("/")
+    base = (os.environ.get("HYBRID_URL") or "").strip().rstrip("/")  # contract: D01
     if base:
         return base
     port = (

@@ -13366,7 +13366,7 @@ async function loadPositiveMomentum() {
     const score = Number.isFinite(Number(d.momentum_score)) ? Math.round(Number(d.momentum_score)) : null;
     const badge = document.getElementById("momentumScoreBadge");
     if (badge) {
-      badge.textContent = score != null ? `SCORE ${score}/100` : "SCORE --/100";
+      badge.textContent = score != null ? `SCORE ${score}/100` : "--";
       badge.className = `card-badge ${score != null && score >= 75 ? "badge-ok" : "badge-info"}`;
     }
 

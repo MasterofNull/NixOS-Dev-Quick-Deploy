@@ -13,7 +13,7 @@ Usage:
 from __future__ import annotations
 try:  # aq-usage-hook
     import importlib.util as _aqu, os as _aqo
-    _aqs = _aqu.spec_from_file_location(
+    _aqs = _aqu.spec_from_file_location(  # contract: D20
         "aq_usage",
         _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"),
     )
@@ -90,7 +90,7 @@ def _endpoints() -> dict[str, str]:
     stt_port = os.environ.get("AQ_VOICE_STT_PORT", "8091")
     tts_host = os.environ.get("AQ_VOICE_TTS_HOST", "127.0.0.1")
     tts_port = os.environ.get("AQ_VOICE_TTS_PORT", "8092")
-    hybrid_url = os.environ.get("HYBRID_URL", "http://127.0.0.1:8003").rstrip("/")
+    hybrid_url = os.environ.get("HYBRID_URL", "http://127.0.0.1:8003").rstrip("/")  # contract: D01
     return {
         "stt": f"http://{stt_host}:{stt_port}",
         "tts": f"http://{tts_host}:{tts_port}",
