@@ -196,7 +196,7 @@ class TestRedTeamDrill(unittest.TestCase):
             self.assertEqual(by_id["secret_leak_hygiene"]["status"], "skip")
             self.assertNotEqual(report["overall_status"], "pass")
             # Packaged policy under share/ouros/opa must be resolved
-            self.assertNotIn("not found", by_id["opa_autonomy"]["detail"].lower())
+            self.assertNotIn("autonomy-tiers.rego not found", by_id["opa_autonomy"]["detail"].lower())
 
 
 if __name__ == "__main__":

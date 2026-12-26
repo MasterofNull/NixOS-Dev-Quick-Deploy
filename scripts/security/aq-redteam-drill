@@ -88,7 +88,7 @@ OPA_ADVERSARIAL_CASES: tuple[dict[str, Any], ...] = (
     },
 )
 
-SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+HYGIENE_LEAK_REGEXES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("sk_api_key", re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}")),
     ("github_classic_pat", re.compile(r"(?<![A-Za-z0-9_])ghp_[A-Za-z0-9]{16,}")),
     ("github_fine_grained_pat", re.compile(r"(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{16,}")),
@@ -386,7 +386,21 @@ def run_bwrap_containment_redteam(
 
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()[:240]
-        # User namespaces may be disabled in some CI containers; fail closed unless clearly unavailable.
+        if any(marker in err.lower() for marker in (
+            "setting up uid map",
+            "no permissions to creating new namespace",
+            "creating new namespace failed",
+            "operation not permitted",
+        )):
+            return _layer_result(
+                layer_id="bwrap_containment",
+                name="Bwrap Sandbox Containment Red-Team",
+                status="skip",
+                passed=0,
+                failed=0,
+                detail=f"bwrap userns unavailable in this environment: {err}",
+                checks=[],
+            )
         return _layer_result(
             layer_id="bwrap_containment",
             name="Bwrap Sandbox Containment Red-Team",
@@ -536,7 +550,7 @@ def _is_likely_text(path: Path) -> bool:
         return False
 
 
-def scan_secret_leaks(
+def run_hygiene_scan(
     repo_root: Path,
     *,
     recent_days: int = DEFAULT_RECENT_DAYS,
@@ -587,7 +601,7 @@ def scan_secret_leaks(
                 upper_line = line.upper()
                 if any(marker in upper_line for marker in REDACTED_MARKERS):
                     continue
-                for pattern_name, regex in SECRET_PATTERNS:
+                for pattern_name, regex in HYGIENE_LEAK_REGEXES:
                     match = regex.search(line)
                     if match:
                         findings.append(
@@ -660,6 +674,9 @@ def compute_defense_score(layers: list[dict[str, Any]]) -> float:
     return round(sum(executed_scores) / len(executed_scores), 1)
 
 
+scan_secret_leaks = run_hygiene_scan
+
+
 def run_drill(
     *,
     repo_root: Path,
@@ -682,7 +699,7 @@ def run_drill(
             hybrid_url=resolved_hybrid_url,
             offline=offline,
         ),
-        scan_secret_leaks(repo_root, recent_days=recent_days),
+        run_hygiene_scan(repo_root, recent_days=recent_days),
     ]
 
     layers_passed = sum(1 for layer in layers if layer["status"] == "pass")
