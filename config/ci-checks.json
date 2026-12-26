@@ -1114,7 +1114,26 @@
         "ai-stack/mcp-servers/hybrid-coordinator/contextual_bandit.py",
         "ai-stack/mcp-servers/hybrid-coordinator/knowledge/llm_router_handlers.py",
         "ai-stack/mcp-servers/hybrid-coordinator/middleware/auth.py",
-        "scripts/testing/test-contextual-bandit-router.py"
+        "scripts/testing/test-contextual-bandit-router.py",
+        "dashboard/backend/api/routes/momentum.py",
+        "dashboard/backend/api/routes/aistack.py",
+        "scripts/ai/aq-health-spider",
+        "scripts/ai/aq-voice",
+        "scripts/ai/aq-mtp-autotune",
+        "scripts/security/aq-redteam-drill",
+        "scripts/system/aq-firmware",
+        "scripts/system/aq-maint-brief",
+        "nix/modules/services/voice-cockpit.nix",
+        "nix/modules/hardware/device-firmware-workbench.nix",
+        "nix/modules/hardware/system-maintenance-health.nix",
+        "nix/modules/hardware/bluetooth-hid-stability.nix",
+        "scripts/testing/test-momentum-api.py",
+        "scripts/testing/test-voice-cockpit.py",
+        "scripts/testing/test-redteam-drill.py",
+        "scripts/testing/test-mtp-autotune.py",
+        "scripts/testing/test-device-firmware-workbench.py",
+        "scripts/testing/test-system-maintenance-health.py",
+        "scripts/testing/test-dashboard-pg-dsn-and-ragas.py"
       ],
       "needs": [
         "python3",
@@ -1242,7 +1261,14 @@
         "scripts/testing/test-lora-and-sweep.py",
         "scripts/testing/test-mutate-gate.py",
         "scripts/testing/test-property-invariants.py",
-        "scripts/testing/test-contextual-bandit-router.py"
+        "scripts/testing/test-contextual-bandit-router.py",
+        "scripts/testing/test-momentum-api.py",
+        "scripts/testing/test-voice-cockpit.py",
+        "scripts/testing/test-redteam-drill.py",
+        "scripts/testing/test-mtp-autotune.py",
+        "scripts/testing/test-device-firmware-workbench.py",
+        "scripts/testing/test-system-maintenance-health.py",
+        "scripts/testing/test-dashboard-pg-dsn-and-ragas.py"
       ]
     },
     {

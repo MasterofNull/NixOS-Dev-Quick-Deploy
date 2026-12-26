@@ -312,6 +312,9 @@ app.include_router(factory_scorecard_mod.router, prefix="/api", tags=["factory-s
 from .routes import observability as observability_mod  # noqa: E402
 app.include_router(observability_mod.router, prefix="/api", tags=["observability"])
 
+from .routes import momentum as momentum_mod  # noqa: E402
+app.include_router(momentum_mod.router, prefix="/api", tags=["momentum"])
+
 
 # ── Direct routes — must be registered BEFORE the StaticFiles mount ──────────
 # app.mount("/", StaticFiles(...)) is a catch-all that shadows any route

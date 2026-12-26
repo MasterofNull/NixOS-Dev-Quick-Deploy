@@ -20,7 +20,12 @@
   };
 in {
   imports =
-    lib.optionals (builtins.pathExists ./facts.nix) [./facts.nix]
+    [
+      ../../modules/hardware/bluetooth-hid-stability.nix
+      ../../modules/hardware/device-firmware-workbench.nix
+      ../../modules/hardware/system-maintenance-health.nix
+    ]
+    ++ lib.optionals (builtins.pathExists ./facts.nix) [./facts.nix]
     ++ lib.optionals (builtins.pathExists ./hardware-configuration.nix) [./hardware-configuration.nix];
 
   # ── Host-Specific Configuration ───────────────────────────────────────────────
@@ -75,6 +80,8 @@ in {
   # on them logs every DB file read (churn). REVERT: false.
   mySystem.logging.audit.enable = lib.mkDefault true;
   mySystem.logging.audit.watchPaths = lib.mkDefault ["/var/lib/aidb" "/srv/patient-data"];
+  mySystem.hardware.firmwareWorkbench.enable = true;
+  mySystem.hardware.maintenanceHealth.enable = true;
 
   # Private factory CI runner for the owner ouroboros repository (docs/agent-guides/factory-ci-runner.md).
   # Left FALSE: the owner flips it on in the same cycle the sops key factory-runner-ouroboros is
