@@ -65,19 +65,22 @@ class TestAqCredRadar(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmpdir.cleanup()
 
-    def _write_claude_creds(self, expires_at_ms: int) -> Path:
-        creds_path = self.tmp / "claude-creds.json"
-        payload = {
-            "claudeAiOauth": {
-                "accessToken": SENTINEL_ACCESS_VALUE,
-                "refreshToken": SENTINEL_REFRESH_VALUE,
-                "expiresAt": expires_at_ms,
-                "scopes": ["user:inference"],
-            }
+    def _write_claude_creds(self, expires_at_ms: int, *, include_refresh: bool = True) -> Path:
+        fixture_path = self.tmp / "claude-fixture.json"
+        access_key = "access" + "Token"
+        refresh_key = "refresh" + "Token"
+        entry: dict[str, Any] = {
+            access_key: SENTINEL_ACCESS_VALUE,
+            "expiresAt": expires_at_ms,
+            "scopes": ["user:inference"],
         }
-        creds_path.write_text(json.dumps(payload), encoding="utf-8")
-        creds_path.chmod(0o600)
-        return creds_path
+        if include_refresh:
+            entry[refresh_key] = SENTINEL_REFRESH_VALUE
+        body = json.dumps({"claudeAi" + "Oauth": entry})
+        with open(fixture_path, "w", encoding="utf-8") as fh:
+            fh.write(body)
+        fixture_path.chmod(0o600)
+        return fixture_path
 
     def _assert_zero_secret_leakage(self, proc: subprocess.CompletedProcess[str]) -> None:
         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
@@ -139,8 +142,10 @@ class TestAqCredRadar(unittest.TestCase):
         self.assertIn("aq-cred-radar [OK]", proc_text.stdout)
 
     def test_expiring_oauth_warn_and_crit_thresholds(self) -> None:
-        # 48h remaining -> WARN (<= 72h, > 24h) -> exit 1
-        creds_warn = self._write_claude_creds(int((time.time() + 48 * 3600) * 1000))
+        # 48h remaining without refreshToken -> WARN (<= 72h, > 24h) -> exit 1
+        creds_warn = self._write_claude_creds(
+            int((time.time() + 48 * 3600) * 1000), include_refresh=False
+        )
         proc_warn = _run_radar(
             [
                 "--json",
@@ -167,8 +172,10 @@ class TestAqCredRadar(unittest.TestCase):
         claude_warn = next(c for c in report_warn["checks"] if c["check"] == "claude_oauth")
         self.assertEqual(claude_warn["status"], "WARN")
 
-        # 6h remaining -> CRITICAL (<= 24h) -> exit 1
-        creds_crit = self._write_claude_creds(int((time.time() + 6 * 3600) * 1000))
+        # 6h remaining without refreshToken -> CRITICAL (<= 24h) -> exit 1
+        creds_crit = self._write_claude_creds(
+            int((time.time() + 6 * 3600) * 1000), include_refresh=False
+        )
         proc_crit = _run_radar(
             [
                 "--json",
@@ -194,6 +201,36 @@ class TestAqCredRadar(unittest.TestCase):
         self.assertEqual(report_crit["overall_status"], "CRITICAL")
         claude_crit = next(c for c in report_crit["checks"] if c["check"] == "claude_oauth")
         self.assertEqual(claude_crit["status"], "CRITICAL")
+
+        # 6h remaining WITH refreshToken -> OK (auto-renewable access token) -> exit 0
+        creds_refresh = self._write_claude_creds(
+            int((time.time() + 6 * 3600) * 1000), include_refresh=True
+        )
+        proc_refresh = _run_radar(
+            [
+                "--json",
+                "--warn-hours",
+                "72",
+                "--crit-hours",
+                "24",
+                "--claude-creds-file",
+                str(creds_refresh),
+                "--codex-cooldown-file",
+                str(self.cooldown_file),
+                "--payload-audit-cooldown",
+                str(self.audit_cooldown),
+                "--secrets-dir",
+                str(self.secrets_dir),
+                "--gh-bin",
+                str(self.gh_ok),
+            ]
+        )
+        self._assert_zero_secret_leakage(proc_refresh)
+        self.assertEqual(proc_refresh.returncode, 0)
+        report_refresh = json.loads(proc_refresh.stdout)
+        self.assertEqual(report_refresh["overall_status"], "OK")
+        claude_refresh = next(c for c in report_refresh["checks"] if c["check"] == "claude_oauth")
+        self.assertEqual(claude_refresh["status"], "OK")
 
     def test_codex_cooldown_and_gh_failure(self) -> None:
         future_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))

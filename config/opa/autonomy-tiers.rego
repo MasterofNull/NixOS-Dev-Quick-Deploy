@@ -118,6 +118,10 @@ paths_invalid if {
 }
 
 is_unsafe_path(p) if {
+	startswith(p, "/")
+}
+
+is_unsafe_path(p) if {
 	contains(p, "..")
 }
 
@@ -139,6 +143,26 @@ is_unsafe_path(p) if {
 
 is_unsafe_path(p) if {
 	p == "."
+}
+
+is_unsafe_path(p) if {
+	norm := lower(normalize_path(p))
+	norm == ".git"
+}
+
+is_unsafe_path(p) if {
+	norm := lower(normalize_path(p))
+	startswith(norm, ".git/")
+}
+
+is_unsafe_path(p) if {
+	norm := lower(normalize_path(p))
+	contains(norm, "/.git/")
+}
+
+is_unsafe_path(p) if {
+	norm := lower(normalize_path(p))
+	endswith(norm, "/.git")
 }
 
 normalize_path(raw) := p if {

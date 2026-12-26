@@ -1,0 +1,5 @@
+{...}: {
+  imports = [
+    ./tetragon-ebpf.nix
+  ];
+}

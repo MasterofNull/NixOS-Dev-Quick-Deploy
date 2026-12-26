@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""aq-replay-run — Deterministic Agent I/O Tape Recorder, Offline Replay Engine, and Eval Compiler.
+
+Subcommands:
+  record-demo   Record a synthetic sample tape for smoke testing
+  replay        Deterministically replay a recorded tape offline ($0 API cost) with integrity checks
+  compile-eval  Compile a verified recorded tape into an aq-eval JSON regression fixture
+"""
+
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+_HERE = Path(__file__).resolve().parent
+for _candidate in (
+    _HERE / "lib",
+    Path(os.environ.get("REPO_ROOT", "")).joinpath("scripts", "ai", "lib")
+    if os.environ.get("REPO_ROOT")
+    else None,
+):
+    if _candidate is not None and _candidate.is_dir() and str(_candidate) not in sys.path:
+        sys.path.insert(0, str(_candidate))
+
+import tape_recorder
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-replay-run",
+        description="Deterministic agent I/O tape recorder, zero-cost offline replay engine, and eval compiler.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_demo = sub.add_parser(
+        "record-demo",
+        help="Record a synthetic sample tape for smoke testing.",
+    )
+    p_demo.add_argument("--out", required=True, help="Output JSONL tape path.")
+    p_demo.add_argument(
+        "--include-failure",
+        action="store_true",
+        help="Include a failing tool_call and FAIL verdict to test failure pinpointing & eval compilation.",
+    )
+    p_demo.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON summary.")
+
+    p_replay = sub.add_parser(
+        "replay",
+        help="Run deterministic offline replay with hash & sequence verification.",
+    )
+    p_replay.add_argument("tape", help="Path to JSONL tape file.")
+    p_replay.add_argument(
+        "--no-verify-hashes",
+        action="store_true",
+        help="Skip input_sha256 verification (diagnostic only).",
+    )
+    p_replay.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_compile = sub.add_parser(
+        "compile-eval",
+        help="Compile a verified tape into an aq-eval JSON regression case.",
+    )
+    p_compile.add_argument("tape", help="Path to source JSONL tape file.")
+    p_compile.add_argument("--out", required=True, help="Output JSON eval fixture path.")
+    p_compile.add_argument("--case-id", default=None, help="Optional explicit eval case ID.")
+    p_compile.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    return parser
+
+
+def _cmd_record_demo(out_path: str, include_failure: bool, as_json: bool) -> int:
+    dest = Path(out_path)
+    if dest.exists():
+        dest.unlink()
+
+    rec = tape_recorder.TapeRecorder(dest)
+    rec.record_llm_call(
+        payload={
+            "model": "qwen3-coder-local",
+            "prompt": "Verify nixos service health and run unit tests for aq-replay-run.",
+            "headers": {"Authorization": "Bearer demo-ephemeral-token-123456"},
+        },
+        output={
+            "plan": "Inspect health, run unit tests, emit verdict.",
+            "usage": {"prompt_tokens": 128, "completion_tokens": 42},
+        },
+        ok=True,
+    )
+    rec.record_tool_call(
+        payload={"tool": "check_health", "args": {"target": "hybrid-coordinator"}},
+        output={"status": "healthy", "latency_ms": 4},
+        ok=True,
+    )
+    if include_failure:
+        rec.record_tool_call(
+            payload={"tool": "run_unit_tests", "args": {"suite": "test-aq-replay-run.py"}},
+            output={"exit_code": 1, "error": "AssertionError: expected schema_version=1"},
+            ok=False,
+        )
+        rec.record_verdict(
+            payload={"gate": "tier0-replay-smoke"},
+            output={"verdict": "FAIL", "reason": "run_unit_tests failed at seq 2"},
+            ok=False,
+        )
+    else:
+        rec.record_tool_call(
+            payload={"tool": "run_unit_tests", "args": {"suite": "test-aq-replay-run.py"}},
+            output={"exit_code": 0, "passed": 5},
+            ok=True,
+        )
+        rec.record_verdict(
+            payload={"gate": "tier0-replay-smoke"},
+            output={"verdict": "PASS", "reason": "all smoke checks passed"},
+            ok=True,
+        )
+
+    summary: dict[str, Any] = {
+        "ok": True,
+        "tape_path": str(dest),
+        "frames_recorded": 4,
+        "include_failure": include_failure,
+        "redactions_applied": rec.redactions_applied,
+    }
+    if as_json:
+        print(json.dumps(summary, indent=2, sort_keys=True))
+    else:
+        print(
+            f"recorded demo tape: {dest} (frames={summary['frames_recorded']}, "
+            f"redactions={summary['redactions_applied']}, include_failure={include_failure})"
+        )
+    return 0
+
+
+def _cmd_replay(tape_path: str, verify_hashes: bool, as_json: bool) -> int:
+    result = tape_recorder.replay_tape(tape_path, verify_hashes=verify_hashes)
+    if as_json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        status = "INTEGRITY_FAIL" if not result["integrity_ok"] else ("PASS" if result["run_ok"] else "RUN_FAIL")
+        stats = result["stats"]
+        print(
+            f"replay [{status}] tape={result['tape_path']} frames={stats['total_frames']} "
+            f"tokens={stats['total_tokens']} cost=${stats['api_cost_usd']:.2f} "
+            f"elapsed={stats['elapsed_ms']:.2f}ms"
+        )
+        for step in result["steps"]:
+            mark = "OK" if step["ok"] else "FAIL"
+            h_mark = "hash=ok" if step["hash_valid"] else "hash=MISMATCH"
+            print(
+                f"  [{step['seq']:02d}] {step['kind']:9s} {mark:4s} {h_mark} {step['summary']}"
+            )
+        if result["failure_point"] is not None:
+            fp = result["failure_point"]
+            print(
+                f"failure_point: seq={fp['seq']} kind={fp['kind']} "
+                f"tool={fp.get('tool') or '-'} error={fp['error']}"
+            )
+        for err in result["errors"]:
+            print(f"ERROR: {err}", file=sys.stderr)
+
+    if not result["integrity_ok"]:
+        return 2
+    return 0 if result["run_ok"] else 1
+
+
+def _cmd_compile_eval(tape_path: str, out_path: str, case_id: str | None, as_json: bool) -> int:
+    try:
+        fixture = tape_recorder.compile_tape_to_eval(tape_path, out_path, case_id=case_id)
+    except tape_recorder.TapeIntegrityError as exc:
+        err_payload = {"ok": False, "error": str(exc)}
+        if as_json:
+            print(json.dumps(err_payload, indent=2, sort_keys=True))
+        else:
+            print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    if as_json:
+        print(json.dumps(fixture, indent=2, sort_keys=True))
+    else:
+        print(
+            f"compiled eval fixture: {out_path} (case_id={fixture['case_id']}, "
+            f"tools={len(fixture['expected_tool_sequence'])}, "
+            f"assertions={len(fixture['regression_assertions'])})"
+        )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "record-demo":
+        return _cmd_record_demo(args.out, bool(args.include_failure), bool(args.as_json))
+    if args.command == "replay":
+        return _cmd_replay(args.tape, not bool(args.no_verify_hashes), bool(args.as_json))
+    if args.command == "compile-eval":
+        return _cmd_compile_eval(args.tape, args.out, args.case_id, bool(args.as_json))
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

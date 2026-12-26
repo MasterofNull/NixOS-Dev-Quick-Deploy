@@ -177,7 +177,8 @@
         "/cache/",
         "/harness/",
         "/parity/",
-        "/operator/"
+        "/operator/",
+        "/api/routing/"
       ],
       "methods": [
         "GET"
@@ -189,6 +190,7 @@
       "prefixes": [
         "/memory/",
         "/api/memory/facts",
+        "/api/routing/",
         "/feedback",
         "/learning/"
       ],

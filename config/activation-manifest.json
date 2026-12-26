@@ -1052,6 +1052,48 @@
           "ref": "aq-flywheels"
         }
       ]
+    },
+    {
+      "feature": "Best-of-N multi-model speculative worktree racing CLI (aq-race)",
+      "entrypoint": "scripts/ai/aq-race",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/ai/aq-race:cmd_run",
+      "state": "on: packaged in ouros-branding.nix (ourosAssetsPkg, mySystem.branding.enable defaults to true) alongside scripts/ai/lib/speculative_race.py; runs N isolated candidate worktrees with deterministic fail-closed objective scoring and race receipt persistence.",
+      "observed_by": "aq-race run --dry-run --json; aq-race list --json; scripts/testing/test-aq-race.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-race"
+        },
+        {
+          "path": "scripts/testing/test-aq-race.py",
+          "kind": "test-only",
+          "ref": "aq-race"
+        }
+      ]
+    },
+    {
+      "feature": "Deterministic Agent I/O Tape Recorder, Offline Replay Engine, and Replay-to-Eval Compiler (aq-replay-run + tape_recorder.py)",
+      "entrypoint": "scripts/ai/aq-replay-run",
+      "live_caller": "nix/modules/core/ouros-branding.nix",
+      "enable": null,
+      "health_signal": "scripts/ai/lib/tape_recorder.py:replay_tape",
+      "state": "on: packaged in ouros-branding.nix (ourosAssetsPkg, mySystem.branding.enable defaults to true); records secret-scrubbed canonical JSONL agent tapes, verifies SHA-256 input commitments and sequence continuity offline at $0 API cost, and compiles verified tapes into deterministic aq-eval regression fixtures.",
+      "observed_by": "aq-replay-run record-demo --out /tmp/demo.jsonl --json; aq-replay-run replay /tmp/demo.jsonl --json; scripts/testing/test-aq-replay-run.py",
+      "consumers": [
+        {
+          "path": "nix/modules/core/ouros-branding.nix",
+          "kind": "caller",
+          "ref": "aq-replay-run"
+        },
+        {
+          "path": "scripts/testing/test-aq-replay-run.py",
+          "kind": "test-only",
+          "ref": "aq-replay-run"
+        }
+      ]
     }
   ]
 }

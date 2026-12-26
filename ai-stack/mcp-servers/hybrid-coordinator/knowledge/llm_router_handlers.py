@@ -244,3 +244,7 @@ def register_routes(http_app: web.Application) -> None:
     http_app.router.add_post("/control/llm/route", handle_llm_router_route)
     http_app.router.add_post("/control/llm/execute", handle_llm_router_execute)
     http_app.router.add_get("/control/llm/metrics", handle_llm_router_metrics)
+    # Moonshot Slice 3: Online Contextual-Bandit Router telemetry & outcome feedback
+    import contextual_bandit
+
+    contextual_bandit.register_routes(http_app)

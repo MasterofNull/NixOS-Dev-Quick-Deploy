@@ -1,0 +1,665 @@
+#!/usr/bin/env python3
+"""aq-inference-sweep — Empirical ceiling-finder for local llama.cpp MTP & KV-cache configs.
+
+Evaluates candidate profiles across MTP draft depth (2, 3, 4) and KV-cache
+quantization (q8_0, q4_0) using config/model-registry.json, computes estimated
+KV-cache RAM savings, and supports live deterministic 64-token probing against
+llama-server (/health, /props, /v1/chat/completions, /metrics, and /proc RSS/VmSwap).
+
+Usage:
+  aq-inference-sweep --plan [--slot local-flagship] [--json] [--out FILE]
+  aq-inference-sweep --probe-live [--url URL] [--json] [--out FILE]
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+DEFAULT_SLOT = "local-flagship"
+DEFAULT_MTP_VALUES = (2, 3, 4)
+DEFAULT_KV_TYPES = ("q8_0", "q4_0")
+DEFAULT_PROBE_MAX_TOKENS = 64
+HTTP_TIMEOUT_S = 30.0
+
+# Effective bytes per element for llama.cpp KV-cache quantization types:
+# - f16:  2.0 bytes/elem
+# - q8_0: 34 bytes / 32 elems = 1.0625 bytes/elem
+# - q4_0: 18 bytes / 32 elems = 0.5625 bytes/elem
+KV_BYTES_PER_ELEMENT: dict[str, float] = {
+    "f32": 4.0,
+    "f16": 2.0,
+    "bf16": 2.0,
+    "q8_0": 34.0 / 32.0,
+    "q5_1": 24.0 / 32.0,
+    "q5_0": 22.0 / 32.0,
+    "q4_1": 20.0 / 32.0,
+    "q4_0": 18.0 / 32.0,
+}
+
+# Fallback GQA geometry when not explicitly present in model-registry.json
+DEFAULT_KV_HEADS = 8
+DEFAULT_HEAD_DIM = 128
+
+DETERMINISTIC_PROBE_SYSTEM = "You are a concise systems engineer. Answer directly without filler."
+DETERMINISTIC_PROBE_USER = (
+    "List 6 concrete Linux kernel and llama.cpp optimizations for low-RAM local LLM inference "
+    "as short numbered bullets."
+)
+
+
+def default_repo_root() -> Path:
+    env_root = os.environ.get("REPO_ROOT", "").strip()
+    if env_root:
+        return Path(env_root)
+    return Path(__file__).resolve().parents[2]
+
+
+def default_registry_path() -> Path:
+    return default_repo_root() / "config" / "model-registry.json"
+
+
+def default_llama_url() -> str:
+    env_url = os.environ.get("LLAMA_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    port = os.environ.get("LLAMA_PORT", "8080").strip() or "8080"
+    return f"http://127.0.0.1:{port}"
+
+
+def load_model_registry(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        raise FileNotFoundError(f"Model registry not found: {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("slots"), dict):
+        raise ValueError(f"Invalid model registry schema in {path}")
+    return data
+
+
+def estimate_kv_cache_mib(
+    slot_cfg: dict[str, Any],
+    kv_type: str,
+    ctx_size: int | None = None,
+    parallel_slots: int = 1,
+) -> float:
+    """Estimate total K+V cache size in MiB for a given KV quantization type."""
+    if kv_type not in KV_BYTES_PER_ELEMENT:
+        raise ValueError(f"Unsupported kv_cache_type: {kv_type!r}")
+
+    bytes_per_elem = KV_BYTES_PER_ELEMENT[kv_type]
+    ctx = int(ctx_size or slot_cfg.get("served_ctx_size") or 8192)
+    block_count = int(slot_cfg.get("block_count") or 32)
+    # Hybrid SSM/MoE architectures only allocate full attention KV cache on ~25% of blocks
+    effective_attn_layers = (
+        max(1, round(block_count * 0.25)) if slot_cfg.get("is_hybrid_ssm") else block_count
+    )
+    kv_heads = int(slot_cfg.get("kv_head_count") or DEFAULT_KV_HEADS)
+    head_dim = int(slot_cfg.get("head_dim") or DEFAULT_HEAD_DIM)
+
+    # 2 tensors (K and V) * layers * ctx * kv_heads * head_dim * bytes_per_elem * parallel
+    total_bytes = 2.0 * effective_attn_layers * ctx * kv_heads * head_dim * bytes_per_elem * max(1, parallel_slots)
+    return round(total_bytes / (1024.0 * 1024.0), 2)
+
+
+def _rewrite_flags(
+    base_flags: list[str],
+    forbidden_flags: list[str],
+    mtp_draft_max: int,
+    kv_type: str,
+    has_mtp_head: bool,
+) -> list[str]:
+    forbidden = set(forbidden_flags)
+    overrides: dict[str, str] = {
+        "--cache-type-k": kv_type,
+        "--cache-type-v": kv_type,
+    }
+    if has_mtp_head:
+        overrides["--spec-type"] = "draft-mtp"
+        overrides["--spec-draft-n-max"] = str(mtp_draft_max)
+        overrides["--spec-draft-n-min"] = "1"
+
+    out: list[str] = []
+    seen: set[str] = set()
+    i = 0
+    while i < len(base_flags):
+        tok = str(base_flags[i])
+        if tok in forbidden:
+            i += 1
+            if i < len(base_flags) and not str(base_flags[i]).startswith("--"):
+                i += 1
+            continue
+        if tok in overrides:
+            out.extend([tok, overrides[tok]])
+            seen.add(tok)
+            i += 1
+            if i < len(base_flags) and not str(base_flags[i]).startswith("--"):
+                i += 1
+            continue
+        out.append(tok)
+        i += 1
+
+    for key, val in overrides.items():
+        if key not in seen:
+            out.extend([key, val])
+    return out
+
+
+def build_sweep_plan(
+    registry: dict[str, Any],
+    slot: str = DEFAULT_SLOT,
+    mtp_values: tuple[int, ...] = DEFAULT_MTP_VALUES,
+    kv_types: tuple[str, ...] = DEFAULT_KV_TYPES,
+    ctx_size: int | None = None,
+) -> dict[str, Any]:
+    slots = registry.get("slots", {})
+    if slot not in slots:
+        raise KeyError(f"Slot {slot!r} not found in model registry (available: {sorted(slots)})")
+
+    slot_cfg = slots[slot]
+    served_ctx = int(ctx_size or slot_cfg.get("served_ctx_size") or 8192)
+    base_flags = [str(f) for f in slot_cfg.get("recommended_flags", [])]
+    forbidden_flags = [str(f) for f in slot_cfg.get("forbidden_flags", [])]
+    has_mtp_head = bool(slot_cfg.get("has_mtp_head", True))
+
+    fp16_mib = estimate_kv_cache_mib(slot_cfg, "f16", ctx_size=served_ctx)
+    q8_mib = estimate_kv_cache_mib(slot_cfg, "q8_0", ctx_size=served_ctx)
+
+    profiles: list[dict[str, Any]] = []
+    for mtp in mtp_values:
+        for kv in kv_types:
+            kv_mib = estimate_kv_cache_mib(slot_cfg, kv, ctx_size=served_ctx)
+            savings_vs_fp16_mib = round(fp16_mib - kv_mib, 2)
+            savings_vs_fp16_pct = round((savings_vs_fp16_mib / fp16_mib) * 100.0, 2) if fp16_mib > 0 else 0.0
+            savings_vs_q8_mib = round(q8_mib - kv_mib, 2)
+            savings_vs_q8_pct = round((savings_vs_q8_mib / q8_mib) * 100.0, 2) if q8_mib > 0 else 0.0
+
+            flags = _rewrite_flags(base_flags, forbidden_flags, mtp, kv, has_mtp_head)
+            nix_list = " ".join(f'"{flag}"' for flag in flags)
+            nix_snippet = f"mySystem.aiStack.llamaCpp.extraArgs = [ {nix_list} ];"
+
+            profiles.append(
+                {
+                    "profile_id": f"mtp{mtp}-kv-{kv}",
+                    "mtp_draft_max": mtp,
+                    "kv_cache_type": kv,
+                    "served_ctx_size": served_ctx,
+                    "kv_cache_mib_estimated": kv_mib,
+                    "kv_cache_mib_fp16_baseline": fp16_mib,
+                    "kv_cache_mib_q8_0_baseline": q8_mib,
+                    "savings_vs_fp16_mib": savings_vs_fp16_mib,
+                    "savings_vs_fp16_pct": savings_vs_fp16_pct,
+                    "savings_vs_q8_0_mib": savings_vs_q8_mib,
+                    "savings_vs_q8_0_pct": savings_vs_q8_pct,
+                    "llama_server_flags": flags,
+                    "nix_extra_flags_snippet": nix_snippet,
+                }
+            )
+
+    return {
+        "timestamp_utc": dt.datetime.now(tz=dt.timezone.utc).isoformat(),
+        "mode": "plan",
+        "slot": slot,
+        "model_id": slot_cfg.get("model_id"),
+        "display_name": slot_cfg.get("display_name"),
+        "arch_family": slot_cfg.get("arch_family"),
+        "is_hybrid_ssm": bool(slot_cfg.get("is_hybrid_ssm", False)),
+        "has_mtp_head": has_mtp_head,
+        "served_ctx_size": served_ctx,
+        "hardware_profile": registry.get("hardware_profile", {}),
+        "canary_gates": slot_cfg.get("canary_gates", {}),
+        "matrix_dimensions": {
+            "mtp_draft_max": list(mtp_values),
+            "kv_cache_type": list(kv_types),
+            "total_profiles": len(profiles),
+        },
+        "profiles": profiles,
+    }
+
+
+def _http_request(
+    url: str,
+    method: str = "GET",
+    payload: Any = None,
+    timeout: float = HTTP_TIMEOUT_S,
+) -> tuple[int, str, str | None]:
+    headers: dict[str, str] = {}
+    data: bytes | None = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", resp.getcode()))
+            body = resp.read().decode("utf-8", errors="replace")
+            return status, body, None
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        return int(exc.code), body, f"HTTP {exc.code}: {exc.reason}"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return 0, "", str(exc)
+
+
+def parse_prometheus_metrics(metrics_text: str) -> dict[str, float | None]:
+    """Extract throughput and speculative draft acceptance metrics from llama-server /metrics."""
+    values: dict[str, float] = {}
+    line_re = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{[^}]*\})?\s+([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)$")
+    for raw_line in metrics_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = line_re.match(line)
+        if not m:
+            continue
+        metric_name, num_str = m.group(1), m.group(2)
+        try:
+            values[metric_name] = float(num_str)
+        except ValueError:
+            continue
+
+    def _first(*names: str) -> float | None:
+        for name in names:
+            if name in values:
+                return values[name]
+        return None
+
+    predicted_tokps = _first(
+        "llamacpp:predicted_tokens_seconds",
+        "llama_predicted_tokens_seconds",
+        "predicted_tokens_seconds",
+    )
+    prompt_tokps = _first(
+        "llamacpp:prompt_tokens_seconds",
+        "llama_prompt_tokens_seconds",
+        "prompt_tokens_seconds",
+    )
+    draft_accepted = _first(
+        "llamacpp:draft_n_accepted",
+        "llamacpp:n_draft_accepted",
+        "llamacpp:speculative_draft_accepted_total",
+        "draft_n_accepted",
+    )
+    draft_total = _first(
+        "llamacpp:draft_n",
+        "llamacpp:n_draft",
+        "llamacpp:speculative_draft_total",
+        "draft_n",
+    )
+    draft_ratio: float | None = None
+    if draft_accepted is not None and draft_total is not None and draft_total > 0:
+        draft_ratio = round(draft_accepted / draft_total, 4)
+
+    return {
+        "predicted_tokens_seconds": predicted_tokps,
+        "prompt_tokens_seconds": prompt_tokps,
+        "draft_accepted": draft_accepted,
+        "draft_total": draft_total,
+        "draft_accepted_ratio": draft_ratio,
+    }
+
+
+def read_llama_proc_memory(proc_root: Path = Path("/proc")) -> dict[str, Any]:
+    """Inspect /proc for llama-server VmRSS and VmSwap in MiB."""
+    if not proc_root.is_dir():
+        return {"found": False, "pid": None, "rss_mib": None, "vm_swap_mib": None}
+
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            cmdline = (entry / "cmdline").read_bytes().decode("utf-8", errors="ignore")
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="ignore").strip()
+            if "llama-server" not in cmdline and comm != "llama-server":
+                continue
+            status_text = (entry / "status").read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+
+        rss_kb = 0.0
+        swap_kb = 0.0
+        for line in status_text.splitlines():
+            if line.startswith("VmRSS:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    rss_kb = float(parts[1])
+            elif line.startswith("VmSwap:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    swap_kb = float(parts[1])
+        return {
+            "found": True,
+            "pid": int(entry.name),
+            "rss_mib": round(rss_kb / 1024.0, 2),
+            "vm_swap_mib": round(swap_kb / 1024.0, 2),
+        }
+
+    return {"found": False, "pid": None, "rss_mib": None, "vm_swap_mib": None}
+
+
+def probe_live_server(
+    base_url: str,
+    registry: dict[str, Any],
+    slot: str = DEFAULT_SLOT,
+    max_tokens: int = DEFAULT_PROBE_MAX_TOKENS,
+    timeout: float = HTTP_TIMEOUT_S,
+) -> dict[str, Any]:
+    base = base_url.rstrip("/")
+    slot_cfg = registry.get("slots", {}).get(slot, {})
+    canary_gates = slot_cfg.get("canary_gates", {})
+
+    health_code, health_body, health_err = _http_request(f"{base}/health", timeout=timeout)
+    props_code, props_body, props_err = _http_request(f"{base}/props", timeout=timeout)
+
+    props_json: Any = None
+    if props_code == 200 and props_body:
+        try:
+            props_json = json.loads(props_body)
+        except json.JSONDecodeError:
+            props_json = None
+
+    chat_payload = {
+        "messages": [
+            {"role": "system", "content": DETERMINISTIC_PROBE_SYSTEM},
+            {"role": "user", "content": DETERMINISTIC_PROBE_USER},
+        ],
+        "max_tokens": max_tokens,
+        "temperature": 0.0,
+        "seed": 42,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+
+    t0 = time.perf_counter()
+    comp_code, comp_body, comp_err = _http_request(
+        f"{base}/v1/chat/completions",
+        method="POST",
+        payload=chat_payload,
+        timeout=timeout,
+    )
+    elapsed_s = round(time.perf_counter() - t0, 4)
+
+    comp_json: dict[str, Any] = {}
+    if comp_code == 200 and comp_body:
+        try:
+            parsed = json.loads(comp_body)
+            if isinstance(parsed, dict):
+                comp_json = parsed
+        except json.JSONDecodeError:
+            pass
+
+    usage = comp_json.get("usage") if isinstance(comp_json.get("usage"), dict) else {}
+    timings = comp_json.get("timings") if isinstance(comp_json.get("timings"), dict) else {}
+    completion_tokens = int(usage.get("completion_tokens") or timings.get("predicted_n") or 0)
+
+    metrics_code, metrics_body, metrics_err = _http_request(f"{base}/metrics", timeout=timeout)
+    metrics = (
+        parse_prometheus_metrics(metrics_body)
+        if metrics_code == 200 and metrics_body
+        else {
+            "predicted_tokens_seconds": None,
+            "prompt_tokens_seconds": None,
+            "draft_accepted": None,
+            "draft_total": None,
+            "draft_accepted_ratio": None,
+        }
+    )
+
+    # Fallback to timings in completion payload if /metrics lacked any field
+    if metrics["predicted_tokens_seconds"] is None and timings.get("predicted_per_second") is not None:
+        metrics["predicted_tokens_seconds"] = round(float(timings["predicted_per_second"]), 3)
+    if metrics["predicted_tokens_seconds"] is None and completion_tokens > 0 and elapsed_s > 0:
+        metrics["predicted_tokens_seconds"] = round(completion_tokens / elapsed_s, 3)
+    if metrics["prompt_tokens_seconds"] is None and timings.get("prompt_per_second") is not None:
+        metrics["prompt_tokens_seconds"] = round(float(timings["prompt_per_second"]), 3)
+    if (
+        metrics["draft_accepted_ratio"] is None
+        and timings.get("draft_n")
+        and timings.get("draft_n_accepted") is not None
+    ):
+        metrics["draft_accepted"] = float(timings["draft_n_accepted"])
+        metrics["draft_total"] = float(timings["draft_n"])
+        if float(timings["draft_n"]) > 0:
+            metrics["draft_accepted_ratio"] = round(
+                float(timings["draft_n_accepted"]) / float(timings["draft_n"]), 4
+            )
+
+    proc_mem = read_llama_proc_memory()
+
+    gate_checks: dict[str, Any] = {}
+    min_tokps = canary_gates.get("min_predicted_tokps")
+    if min_tokps is not None and metrics["predicted_tokens_seconds"] is not None:
+        gate_checks["min_predicted_tokps"] = {
+            "threshold": min_tokps,
+            "observed": metrics["predicted_tokens_seconds"],
+            "pass": metrics["predicted_tokens_seconds"] >= float(min_tokps),
+        }
+    max_swap = canary_gates.get("max_swap_mib")
+    if max_swap is not None and proc_mem.get("vm_swap_mib") is not None:
+        gate_checks["max_swap_mib"] = {
+            "threshold": max_swap,
+            "observed": proc_mem["vm_swap_mib"],
+            "pass": float(proc_mem["vm_swap_mib"]) <= float(max_swap),
+        }
+
+    ok = health_code == 200 and comp_code == 200
+    return {
+        "ok": ok,
+        "timestamp_utc": dt.datetime.now(tz=dt.timezone.utc).isoformat(),
+        "mode": "probe-live",
+        "slot": slot,
+        "model_id": slot_cfg.get("model_id"),
+        "server_url": base,
+        "health": {"http_status": health_code, "ok": health_code == 200, "error": health_err},
+        "props": {
+            "http_status": props_code,
+            "ok": props_code == 200,
+            "error": props_err,
+            "default_generation_settings": (
+                props_json.get("default_generation_settings") if isinstance(props_json, dict) else None
+            ),
+            "total_slots": props_json.get("total_slots") if isinstance(props_json, dict) else None,
+        },
+        "probe": {
+            "http_status": comp_code,
+            "ok": comp_code == 200,
+            "error": comp_err,
+            "max_tokens": max_tokens,
+            "completion_tokens": completion_tokens,
+            "elapsed_seconds": elapsed_s,
+        },
+        "metrics": {
+            "http_status": metrics_code,
+            "error": metrics_err,
+            **metrics,
+        },
+        "process_memory": proc_mem,
+        "canary_gate_checks": gate_checks,
+    }
+
+
+def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=str(path.parent),
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        delete=False,
+    ) as tmp:
+        json.dump(data, tmp, indent=2)
+        tmp.write("\n")
+        tmp_path = Path(tmp.name)
+    os.replace(tmp_path, path)
+
+
+def _print_plan_human(plan: dict[str, Any]) -> None:
+    print(
+        f"Inference Sweep Plan: slot={plan['slot']} model={plan['model_id']} "
+        f"ctx={plan['served_ctx_size']} hybrid_ssm={plan['is_hybrid_ssm']}"
+    )
+    print(f"{'PROFILE':<18} {'MTP':<4} {'KV':<6} {'KV MiB':>8} {'vs f16':>10} {'vs q8_0':>10}")
+    for p in plan["profiles"]:
+        print(
+            f"{p['profile_id']:<18} {p['mtp_draft_max']:<4} {p['kv_cache_type']:<6} "
+            f"{p['kv_cache_mib_estimated']:>8.2f} "
+            f"{p['savings_vs_fp16_pct']:>9.2f}% {p['savings_vs_q8_0_pct']:>9.2f}%"
+        )
+
+
+def _print_probe_human(probe: dict[str, Any]) -> None:
+    status = "OK" if probe["ok"] else "FAILED"
+    m = probe["metrics"]
+    mem = probe["process_memory"]
+    print(f"Live Probe: {probe['server_url']} [{status}] elapsed={probe['probe']['elapsed_seconds']}s")
+    print(
+        f"  predicted_tok/s={m['predicted_tokens_seconds']} "
+        f"prompt_tok/s={m['prompt_tokens_seconds']} "
+        f"draft_accepted_ratio={m['draft_accepted_ratio']}"
+    )
+    print(
+        f"  proc pid={mem['pid']} rss_mib={mem['rss_mib']} vm_swap_mib={mem['vm_swap_mib']}"
+    )
+
+
+def _parse_int_csv(raw: str) -> tuple[int, ...]:
+    vals = tuple(int(part.strip()) for part in raw.split(",") if part.strip())
+    if not vals:
+        raise argparse.ArgumentTypeError("must contain at least one integer")
+    return vals
+
+
+def _parse_str_csv(raw: str) -> tuple[str, ...]:
+    vals = tuple(part.strip() for part in raw.split(",") if part.strip())
+    if not vals:
+        raise argparse.ArgumentTypeError("must contain at least one value")
+    return vals
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-inference-sweep",
+        description="Empirical ceiling-finder for local llama.cpp MTP & KV-cache configurations",
+    )
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--plan",
+        action="store_true",
+        help="Generate Nix / llama-server flag matrix for MTP (2,3,4) x KV (q8_0,q4_0)",
+    )
+    mode.add_argument(
+        "--probe-live",
+        action="store_true",
+        help="Run deterministic 64-token probe against live llama-server and read /metrics + /proc",
+    )
+
+    parser.add_argument("--slot", default=DEFAULT_SLOT, help="Model registry slot (default: local-flagship)")
+    parser.add_argument(
+        "--registry",
+        type=Path,
+        default=default_registry_path(),
+        help="Path to config/model-registry.json",
+    )
+    parser.add_argument("--url", default=default_llama_url(), help="llama-server base URL (env: LLAMA_URL)")
+    parser.add_argument(
+        "--mtp-values",
+        type=_parse_int_csv,
+        default=DEFAULT_MTP_VALUES,
+        help="Comma-separated MTP draft max values (default: 2,3,4)",
+    )
+    parser.add_argument(
+        "--kv-types",
+        type=_parse_str_csv,
+        default=DEFAULT_KV_TYPES,
+        help="Comma-separated KV cache types (default: q8_0,q4_0)",
+    )
+    parser.add_argument("--ctx-size", type=int, default=None, help="Override served_ctx_size for KV estimate")
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=DEFAULT_PROBE_MAX_TOKENS,
+        help="Completion token budget for --probe-live (default: 64)",
+    )
+    parser.add_argument("--timeout", type=float, default=HTTP_TIMEOUT_S, help="HTTP timeout in seconds")
+    parser.add_argument("--out", type=Path, help="Write JSON report atomically to this path")
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    try:
+        registry = load_model_registry(args.registry)
+    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+        else:
+            print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.plan:
+        try:
+            report = build_sweep_plan(
+                registry,
+                slot=args.slot,
+                mtp_values=args.mtp_values,
+                kv_types=args.kv_types,
+                ctx_size=args.ctx_size,
+            )
+        except (KeyError, ValueError) as exc:
+            if args.json:
+                print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            else:
+                print(f"error: {exc}", file=sys.stderr)
+            return 2
+
+        if args.out:
+            _write_json_atomic(args.out, report)
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            _print_plan_human(report)
+        return 0
+
+    if args.probe_live:
+        report = probe_live_server(
+            args.url,
+            registry,
+            slot=args.slot,
+            max_tokens=args.max_tokens,
+            timeout=args.timeout,
+        )
+        if args.out:
+            _write_json_atomic(args.out, report)
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            _print_probe_human(report)
+        return 0 if report["ok"] else 1
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

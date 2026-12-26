@@ -1,0 +1,615 @@
+#!/usr/bin/env python3
+"""aq-lora-manager — Hot-swappable LoRA adapter manager & DPO/ShareGPT exporter for llama.cpp.
+
+Manages runtime LoRA adapters on a live llama-server (0 extra base VRAM) and
+exports verified winning trajectories / golden exemplars into Unsloth/TRL-ready
+ShareGPT + DPO JSONL with automatic secret scrubbing.
+
+Usage:
+  aq-lora-manager --status [--url URL] [--lora-dir DIR] [--json]
+  aq-lora-manager --apply --adapter-id 0 --scale 0.8 [--dry-run] [--json]
+  aq-lora-manager --export-dpo --trajectories PATH --out OUT.jsonl [--json]
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import datetime as dt
+import json
+import math
+import os
+import re
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+DEFAULT_LORA_DIR = "/var/lib/llama-cpp/loras"
+MIN_SCALE = 0.0
+MAX_SCALE = 2.0
+HTTP_TIMEOUT_S = 10.0
+
+# Ordered secret-scrubbing patterns (most specific first)
+SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    (
+        "pem_private_key",
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+            re.MULTILINE,
+        ),
+        "[REDACTED_PRIVATE_KEY]",
+    ),
+    (
+        "bearer_token",
+        re.compile(r"\b(Bearer)\s+[A-Za-z0-9._\-+/=]{8,}\b", re.IGNORECASE),
+        r"\1 [REDACTED]",
+    ),
+    (
+        "github_token",
+        re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+        "[REDACTED_GITHUB_TOKEN]",
+    ),
+    (
+        "sk_api_key",
+        re.compile(r"\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_\-]{12,}\b"),
+        "[REDACTED_API_KEY]",
+    ),
+    (
+        "google_api_key",
+        re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b"),
+        "[REDACTED_API_KEY]",
+    ),
+    (
+        "slack_token",
+        re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b"),
+        "[REDACTED_TOKEN]",
+    ),
+    (
+        "aws_access_key",
+        re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+        "[REDACTED_AWS_KEY]",
+    ),
+    (
+        "kv_secret_assignment",
+        re.compile(
+            r"""(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|x-api-key)\b(\s*[:=]\s*)(["']?)([A-Za-z0-9._\-+/=]{10,})\3"""
+        ),
+        r"\1\2\3[REDACTED]\3",
+    ),
+)
+
+
+def default_llama_url() -> str:
+    env_url = os.environ.get("LLAMA_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    port = os.environ.get("LLAMA_PORT", "8080").strip() or "8080"
+    return f"http://127.0.0.1:{port}"
+
+
+def default_lora_dir() -> str:
+    return os.environ.get("LLAMA_LORA_DIR", DEFAULT_LORA_DIR).strip() or DEFAULT_LORA_DIR
+
+
+def validate_scale(scale: float) -> float:
+    if not isinstance(scale, (int, float)) or isinstance(scale, bool):
+        raise ValueError(f"scale must be a number, got {type(scale).__name__}")
+    val = float(scale)
+    if not math.isfinite(val):
+        raise ValueError(f"scale must be finite, got {scale!r}")
+    if val < MIN_SCALE or val > MAX_SCALE:
+        raise ValueError(f"scale {val} out of allowed bounds [{MIN_SCALE}, {MAX_SCALE}]")
+    return val
+
+
+def validate_adapter_id(adapter_id: int) -> int:
+    if not isinstance(adapter_id, int) or isinstance(adapter_id, bool):
+        raise ValueError(f"adapter_id must be an integer, got {type(adapter_id).__name__}")
+    if adapter_id < 0:
+        raise ValueError(f"adapter_id must be >= 0, got {adapter_id}")
+    return adapter_id
+
+
+def http_json_request(
+    url: str,
+    method: str = "GET",
+    payload: Any = None,
+    timeout: float = HTTP_TIMEOUT_S,
+) -> tuple[int, Any, str | None]:
+    headers = {"Accept": "application/json"}
+    data: bytes | None = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", resp.getcode()))
+            raw = resp.read().decode("utf-8", errors="replace").strip()
+            if not raw:
+                return status, None, None
+            try:
+                return status, json.loads(raw), None
+            except json.JSONDecodeError:
+                return status, raw, None
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace").strip()
+        try:
+            parsed = json.loads(body) if body else None
+        except json.JSONDecodeError:
+            parsed = body or None
+        return int(exc.code), parsed, f"HTTP {exc.code}: {exc.reason}"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return 0, None, str(exc)
+
+
+def scan_lora_dir(lora_dir: Path) -> list[dict[str, Any]]:
+    if not lora_dir.exists() or not lora_dir.is_dir():
+        return []
+    adapters: list[dict[str, Any]] = []
+    for entry in sorted(lora_dir.glob("*.gguf")):
+        if not entry.is_file():
+            continue
+        stat = entry.stat()
+        adapters.append(
+            {
+                "name": entry.name,
+                "path": str(entry.resolve()),
+                "size_bytes": stat.st_size,
+                "mtime_utc": dt.datetime.fromtimestamp(stat.st_mtime, tz=dt.timezone.utc).isoformat(),
+            }
+        )
+    return adapters
+
+
+def parse_loaded_adapters(raw: Any) -> list[dict[str, Any]]:
+    if isinstance(raw, dict):
+        items = raw.get("data") or raw.get("adapters") or raw.get("lora_adapters") or []
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        items = []
+
+    loaded: list[dict[str, Any]] = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        adapter_id = item.get("id", idx)
+        path_val = str(item.get("path", ""))
+        scale_val = float(item.get("scale", 0.0))
+        loaded.append(
+            {
+                "id": adapter_id,
+                "path": path_val,
+                "name": Path(path_val).name if path_val else f"adapter-{adapter_id}",
+                "scale": scale_val,
+                "active": scale_val > 0.0,
+            }
+        )
+    return loaded
+
+
+def get_lora_status(base_url: str, lora_dir: Path, timeout: float = HTTP_TIMEOUT_S) -> dict[str, Any]:
+    endpoint = f"{base_url.rstrip('/')}/lora-adapters"
+    status_code, body, err = http_json_request(endpoint, method="GET", timeout=timeout)
+    reachable = status_code == 200
+    loaded = parse_loaded_adapters(body) if reachable else []
+    available = scan_lora_dir(lora_dir)
+
+    loaded_by_path = {a["path"]: a for a in loaded if a.get("path")}
+    loaded_by_name = {a["name"]: a for a in loaded if a.get("name")}
+
+    available_annotated: list[dict[str, Any]] = []
+    for avail in available:
+        match = loaded_by_path.get(avail["path"]) or loaded_by_name.get(avail["name"])
+        item = dict(avail)
+        item["loaded"] = match is not None
+        item["active"] = bool(match and match.get("active"))
+        item["adapter_id"] = match["id"] if match is not None else None
+        item["scale"] = match["scale"] if match is not None else None
+        available_annotated.append(item)
+
+    return {
+        "timestamp_utc": dt.datetime.now(tz=dt.timezone.utc).isoformat(),
+        "server_url": base_url.rstrip("/"),
+        "endpoint": endpoint,
+        "server_reachable": reachable,
+        "http_status": status_code,
+        "error": err,
+        "lora_dir": str(lora_dir),
+        "lora_dir_exists": lora_dir.is_dir(),
+        "loaded_count": len(loaded),
+        "active_count": sum(1 for a in loaded if a["active"]),
+        "available_count": len(available_annotated),
+        "loaded_adapters": loaded,
+        "available_adapters": available_annotated,
+    }
+
+
+def apply_lora_adapter(
+    base_url: str,
+    adapter_id: int,
+    scale: float,
+    dry_run: bool = False,
+    timeout: float = HTTP_TIMEOUT_S,
+) -> dict[str, Any]:
+    validated_id = validate_adapter_id(adapter_id)
+    validated_scale = validate_scale(scale)
+    endpoint = f"{base_url.rstrip('/')}/lora-adapters"
+    payload = [{"id": validated_id, "scale": validated_scale}]
+
+    result: dict[str, Any] = {
+        "timestamp_utc": dt.datetime.now(tz=dt.timezone.utc).isoformat(),
+        "server_url": base_url.rstrip("/"),
+        "endpoint": endpoint,
+        "method": "POST",
+        "adapter_id": validated_id,
+        "scale": validated_scale,
+        "payload": payload,
+        "dry_run": dry_run,
+    }
+
+    if dry_run:
+        result["ok"] = True
+        result["http_status"] = None
+        result["response"] = None
+        return result
+
+    status_code, body, err = http_json_request(
+        endpoint,
+        method="POST",
+        payload=payload,
+        timeout=timeout,
+    )
+    result["ok"] = 200 <= status_code < 300
+    result["http_status"] = status_code
+    result["response"] = body
+    result["error"] = err
+    return result
+
+
+def redact_sensitive_patterns(text: str) -> tuple[str, int]:
+    if not text:
+        return text, 0
+    redactions = 0
+    cleaned = text
+    for _name, pattern, replacement in SECRET_PATTERNS:
+        cleaned, count = pattern.subn(replacement, cleaned)
+        redactions += count
+    return cleaned, redactions
+
+
+def _scrub_obj(value: Any) -> tuple[Any, int]:
+    if isinstance(value, str):
+        return redact_sensitive_patterns(value)
+    if isinstance(value, list):
+        total = 0
+        out_list = []
+        for item in value:
+            cleaned, count = _scrub_obj(item)
+            out_list.append(cleaned)
+            total += count
+        return out_list, total
+    if isinstance(value, dict):
+        total = 0
+        out_dict = {}
+        for k, v in value.items():
+            cleaned, count = _scrub_obj(v)
+            out_dict[k] = cleaned
+            total += count
+        return out_dict, total
+    return value, 0
+
+
+def _load_trajectory_records(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        raise FileNotFoundError(f"Trajectories path not found: {path}")
+
+    files: list[Path]
+    if path.is_dir():
+        files = sorted(
+            p for p in path.iterdir() if p.is_file() and p.suffix.lower() in {".jsonl", ".json"}
+        )
+    else:
+        files = [path]
+
+    records: list[dict[str, Any]] = []
+    for file_path in files:
+        raw = file_path.read_text(encoding="utf-8").strip()
+        if not raw:
+            continue
+        if file_path.suffix.lower() == ".jsonl":
+            for line_no, line in enumerate(raw.splitlines(), start=1):
+                line = line.strip()
+                if not line:
+                    continue
+                obj = json.loads(line)
+                if not isinstance(obj, dict):
+                    raise ValueError(f"{file_path}:{line_no}: expected JSON object")
+                records.append(obj)
+        else:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                records.extend(item for item in parsed if isinstance(item, dict))
+            elif isinstance(parsed, dict):
+                for key in ("trajectories", "examples", "exemplars", "items", "records"):
+                    if isinstance(parsed.get(key), list):
+                        records.extend(item for item in parsed[key] if isinstance(item, dict))
+                        break
+                else:
+                    records.append(parsed)
+    return records
+
+
+def _is_verified_winning(record: dict[str, Any]) -> bool:
+    if record.get("verified") is False:
+        return False
+    status = str(record.get("status", "")).strip().lower()
+    if status in {"failed", "rejected", "error", "invalid"}:
+        return False
+    outcome = str(record.get("outcome", "")).strip().lower()
+    if outcome in {"fail", "failed", "loss", "rejected"}:
+        return False
+    return True
+
+
+def _extract_dpo_and_sharegpt(record: dict[str, Any]) -> dict[str, Any] | None:
+    if not _is_verified_winning(record):
+        return None
+
+    system_prompt = str(record.get("system") or record.get("system_prompt") or "").strip()
+    prompt = str(
+        record.get("prompt")
+        or record.get("instruction")
+        or record.get("query")
+        or record.get("task")
+        or ""
+    ).strip()
+    chosen = str(
+        record.get("chosen")
+        or record.get("winning_response")
+        or record.get("response")
+        or record.get("output")
+        or record.get("completion")
+        or ""
+    ).strip()
+    rejected = str(
+        record.get("rejected")
+        or record.get("losing_response")
+        or record.get("baseline_response")
+        or ""
+    ).strip()
+
+    conversations: list[dict[str, str]] = []
+    if isinstance(record.get("conversations"), list) and record["conversations"]:
+        for turn in record["conversations"]:
+            if not isinstance(turn, dict):
+                continue
+            role = str(turn.get("from") or turn.get("role") or "").strip().lower()
+            val = str(turn.get("value") or turn.get("content") or "").strip()
+            if not val:
+                continue
+            mapped_role = {
+                "system": "system",
+                "user": "human",
+                "human": "human",
+                "assistant": "gpt",
+                "gpt": "gpt",
+                "model": "gpt",
+            }.get(role, role or "human")
+            conversations.append({"from": mapped_role, "value": val})
+        if not prompt:
+            for turn in conversations:
+                if turn["from"] == "human":
+                    prompt = turn["value"]
+                    break
+        if not chosen:
+            for turn in reversed(conversations):
+                if turn["from"] == "gpt":
+                    chosen = turn["value"]
+                    break
+    else:
+        if system_prompt:
+            conversations.append({"from": "system", "value": system_prompt})
+        if prompt:
+            conversations.append({"from": "human", "value": prompt})
+        if chosen:
+            conversations.append({"from": "gpt", "value": chosen})
+
+    if not prompt or not chosen:
+        return None
+
+    scrubbed_prompt, c1 = redact_sensitive_patterns(prompt)
+    scrubbed_chosen, c2 = redact_sensitive_patterns(chosen)
+    scrubbed_rejected, c3 = redact_sensitive_patterns(rejected)
+    scrubbed_convs, c4 = _scrub_obj(conversations)
+
+    raw_meta = record.get("metadata") if isinstance(record.get("metadata"), dict) else {}
+    metadata: dict[str, Any] = dict(raw_meta)
+    for field in ("id", "task_id", "model", "score", "reward", "verified", "source", "tags"):
+        if field in record and field not in metadata:
+            metadata[field] = record[field]
+    scrubbed_meta, c5 = _scrub_obj(metadata)
+    scrubbed_meta["redaction_count"] = c1 + c2 + c3 + c4 + c5
+
+    return {
+        "prompt": scrubbed_prompt,
+        "chosen": scrubbed_chosen,
+        "rejected": scrubbed_rejected,
+        "conversations": scrubbed_convs,
+        "metadata": scrubbed_meta,
+    }
+
+
+def export_dpo_dataset(trajectories_path: Path, out_path: Path) -> dict[str, Any]:
+    records = _load_trajectory_records(trajectories_path)
+    exported: list[dict[str, Any]] = []
+    skipped = 0
+    total_redactions = 0
+
+    for record in records:
+        converted = _extract_dpo_and_sharegpt(record)
+        if converted is None:
+            skipped += 1
+            continue
+        total_redactions += int(converted["metadata"].get("redaction_count", 0))
+        exported.append(converted)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=str(out_path.parent),
+        prefix=f".{out_path.name}.",
+        suffix=".tmp",
+        delete=False,
+    ) as tmp:
+        for row in exported:
+            tmp.write(json.dumps(row, ensure_ascii=False) + "\n")
+        tmp_path = Path(tmp.name)
+    os.replace(tmp_path, out_path)
+
+    return {
+        "ok": True,
+        "timestamp_utc": dt.datetime.now(tz=dt.timezone.utc).isoformat(),
+        "trajectories_path": str(trajectories_path),
+        "out_path": str(out_path),
+        "input_records": len(records),
+        "exported_records": len(exported),
+        "skipped_records": skipped,
+        "redaction_count": total_redactions,
+        "secrets_scrubbed": total_redactions,
+        "format": "sharegpt+dpo_jsonl",
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-lora-manager",
+        description="Hot-swappable LoRA adapter manager & DPO/ShareGPT exporter for llama.cpp",
+    )
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--status", action="store_true", help="Query loaded vs available LoRA adapters")
+    mode.add_argument("--apply", action="store_true", help="Apply scale to a loaded LoRA adapter")
+    mode.add_argument(
+        "--export-dpo",
+        action="store_true",
+        help="Export verified trajectories into Unsloth/TRL ShareGPT + DPO JSONL",
+    )
+
+    parser.add_argument("--url", default=default_llama_url(), help="llama-server base URL (env: LLAMA_URL)")
+    parser.add_argument("--lora-dir", default=default_lora_dir(), help="Directory containing *.gguf LoRA adapters")
+    parser.add_argument("--adapter-id", type=int, help="Loaded adapter ID for --apply")
+    parser.add_argument("--scale", type=float, help="LoRA scale in [0.0, 2.0] for --apply")
+    parser.add_argument("--dry-run", action="store_true", help="Validate and print request without calling server")
+    parser.add_argument("--trajectories", type=Path, help="Input trajectories JSON/JSONL file or directory")
+    parser.add_argument("--out", type=Path, help="Output JSONL path for --export-dpo")
+    parser.add_argument("--timeout", type=float, default=HTTP_TIMEOUT_S, help="HTTP timeout in seconds")
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+    return parser
+
+
+def _print_status_human(data: dict[str, Any]) -> None:
+    reach = "ONLINE" if data["server_reachable"] else f"OFFLINE ({data.get('error') or 'unreachable'})"
+    print(f"llama-server: {data['server_url']} [{reach}]")
+    print(f"lora-dir:     {data['lora_dir']} (exists={data['lora_dir_exists']})")
+    print(
+        f"adapters:     loaded={data['loaded_count']} active={data['active_count']} "
+        f"available={data['available_count']}"
+    )
+    if data["loaded_adapters"]:
+        print("Loaded adapters:")
+        for item in data["loaded_adapters"]:
+            state = "ACTIVE" if item["active"] else "IDLE"
+            print(f"  - id={item['id']} scale={item['scale']:.3f} [{state}] {item['path'] or item['name']}")
+    if data["available_adapters"]:
+        print("Available (*.gguf):")
+        for item in data["available_adapters"]:
+            tag = f"loaded(id={item['adapter_id']}, scale={item['scale']})" if item["loaded"] else "unloaded"
+            print(f"  - {item['name']} ({item['size_bytes']} bytes) [{tag}]")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.status:
+        result = get_lora_status(args.url, Path(args.lora_dir), timeout=args.timeout)
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            _print_status_human(result)
+        return 0 if result["server_reachable"] or result["available_count"] >= 0 else 1
+
+    if args.apply:
+        if args.adapter_id is None or args.scale is None:
+            parser.error("--apply requires both --adapter-id and --scale")
+        try:
+            result = apply_lora_adapter(
+                args.url,
+                args.adapter_id,
+                args.scale,
+                dry_run=args.dry_run,
+                timeout=args.timeout,
+            )
+        except ValueError as exc:
+            err_payload = {"ok": False, "error": str(exc)}
+            if args.json:
+                print(json.dumps(err_payload, indent=2))
+            else:
+                print(f"error: {exc}", file=sys.stderr)
+            return 2
+
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            prefix = "[dry-run] " if result["dry_run"] else ""
+            status = "OK" if result["ok"] else f"FAILED ({result.get('error')})"
+            print(
+                f"{prefix}POST {result['endpoint']} adapter_id={result['adapter_id']} "
+                f"scale={result['scale']:.3f} -> {status}"
+            )
+        return 0 if result["ok"] else 1
+
+    if args.export_dpo:
+        if args.trajectories is None or args.out is None:
+            parser.error("--export-dpo requires both --trajectories and --out")
+        try:
+            result = export_dpo_dataset(args.trajectories, args.out)
+        except (FileNotFoundError, ValueError, json.JSONDecodeError, OSError) as exc:
+            err_payload = {"ok": False, "error": str(exc)}
+            if args.json:
+                print(json.dumps(err_payload, indent=2))
+            else:
+                print(f"error: {exc}", file=sys.stderr)
+            return 1
+
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            redactions = int(result.get("redaction_count", 0))
+            print(
+                f"Exported {result['exported_records']}/{result['input_records']} records "
+                f"(skipped={result['skipped_records']}, redactions={redactions}) "
+                f"-> {result['out_path']}"
+            )
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

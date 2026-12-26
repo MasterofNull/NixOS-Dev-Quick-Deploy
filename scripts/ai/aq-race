@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""aq-race — Best-of-N Multi-Model Speculative Worktree Racing CLI.
+
+Runs N candidate implementations in isolated git worktrees, verifies each with
+an objective test + diff-hygiene + optional Semgrep rubric (fail-closed),
+writes a structured race receipt JSON, and preserves the winning worktree
+without ever mutating `main`.
+
+Usage:
+  aq-race run --task "<desc>" --lanes claude,gemini,local-qwen --verify-cmd "<cmd>" [--dry-run] [--json]
+  aq-race list [--limit N] [--json]
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+_HERE = Path(__file__).resolve().parent
+for _candidate in (
+    _HERE / "lib",
+    Path(os.environ.get("REPO_ROOT", "")).joinpath("scripts", "ai", "lib") if os.environ.get("REPO_ROOT") else None,
+):
+    if _candidate is not None and _candidate.is_dir() and str(_candidate) not in sys.path:
+        sys.path.insert(0, str(_candidate))
+
+import speculative_race
+
+
+def _parse_candidates(
+    lanes_csv: str,
+    candidates_file: str | None,
+    candidate_overrides: list[str],
+) -> list[speculative_race.CandidateSpec]:
+    if candidates_file:
+        raw = json.loads(Path(candidates_file).expanduser().read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            raise ValueError("candidates file must contain a JSON array")
+        specs: list[speculative_race.CandidateSpec] = []
+        for entry in raw:
+            if not isinstance(entry, dict):
+                raise ValueError("each candidate entry must be a JSON object")
+            specs.append(
+                speculative_race.CandidateSpec(
+                    lane=str(entry.get("lane", "")).strip(),
+                    model=str(entry.get("model", "")).strip(),
+                    command_or_patch=str(entry.get("command_or_patch", "")),
+                )
+            )
+        return specs
+
+    override_map: dict[str, str] = {}
+    for item in candidate_overrides:
+        if "=" not in item:
+            raise ValueError(f"--candidate must be LANE=COMMAND_OR_PATCH, got: {item!r}")
+        lane_key, spec_val = item.split("=", 1)
+        override_map[lane_key.strip()] = spec_val
+
+    specs = []
+    for raw_lane in lanes_csv.split(","):
+        token = raw_lane.strip()
+        if not token:
+            continue
+        if ":" in token:
+            lane, model = token.split(":", 1)
+        else:
+            lane, model = token, ""
+        lane = lane.strip()
+        specs.append(
+            speculative_race.CandidateSpec(
+                lane=lane,
+                model=model.strip(),
+                command_or_patch=override_map.get(lane, ""),
+            )
+        )
+    return specs
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-race",
+        description="Best-of-N multi-model speculative worktree racing with objective verification.",
+    )
+    parser.add_argument("--race-dir", default=None, help="Override race receipt directory (default: AQ_RACE_DIR or /var/lib/ai-stack/races).")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_run = sub.add_parser("run", help="Run a speculative worktree race across candidate lanes.")
+    p_run.add_argument("--task", required=True, help="Task description for the race.")
+    p_run.add_argument("--lanes", default="claude,gemini,local-qwen", help="Comma-separated lanes (optional lane:model).")
+    p_run.add_argument("--verify-cmd", required=True, help="Objective verification command run inside each worktree.")
+    p_run.add_argument("--repo-root", default=None, help="Override target git repository root.")
+    p_run.add_argument("--candidates-file", default=None, help="Optional JSON file defining CandidateSpec entries.")
+    p_run.add_argument(
+        "--candidate",
+        action="append",
+        default=[],
+        help="Optional per-lane fixture override in LANE=COMMAND_OR_PATCH form (repeatable).",
+    )
+    p_run.add_argument("--dry-run", action="store_true", help="Evaluate isolated worktrees/fixtures without calling external paid APIs.")
+    p_run.add_argument("--semgrep", action="store_true", help="Run Semgrep ERROR/HIGH scan on changed files.")
+    p_run.add_argument("--timeout", type=int, default=300, help="Per-candidate timeout in seconds (default: 300).")
+    p_run.add_argument("--max-workers", type=int, default=None, help="Max concurrent candidate workers.")
+    p_run.add_argument("--keep-all-worktrees", action="store_true", help="Keep all candidate worktrees after scoring.")
+    p_run.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON output.")
+
+    p_list = sub.add_parser("list", help="List recent race receipts.")
+    p_list.add_argument("--limit", type=int, default=20, help="Maximum receipts to list (default: 20).")
+    p_list.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON output.")
+
+    return parser
+
+
+def _print_run(receipt_dict: dict[str, Any], as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(receipt_dict, indent=2, sort_keys=True))
+        return
+    print(f"race_id: {receipt_dict['race_id']} ({receipt_dict['mode']})")
+    print(f"receipt: {receipt_dict['receipt_path']}")
+    winner = receipt_dict.get("winner")
+    if isinstance(winner, dict):
+        diff = winner.get("diff_stats", {})
+        sc = winner.get("score", {})
+        print(
+            f"winner: {winner['candidate_id']} (lane={winner['lane']}, score={sc.get('score')}, "
+            f"diff=+{diff.get('added', 0)}/-{diff.get('deleted', 0)} across {diff.get('files', 0)} files)"
+        )
+        if winner.get("worktree_preserved"):
+            print(f"winning_worktree: {winner['worktree_path']}")
+    else:
+        print("winner: NONE (all candidates disqualified)")
+    for cand in receipt_dict.get("candidates", []):
+        sc = cand["score"]
+        diff = cand["diff_stats"]
+        status = "ELIGIBLE" if sc["eligible"] else f"DISQUALIFIED({','.join(sc['disqualification_reasons'])})"
+        print(
+            f"  #{cand['rank']} {cand['candidate_id']} [{status}] "
+            f"score={sc['score']} tests={sc['tests_passed']}/{sc['tests_total']} "
+            f"diff_lines={diff['total_lines']} dur={cand['duration_s']}s"
+        )
+
+
+def _print_list(items: list[dict[str, Any]], as_json: bool) -> None:
+    if as_json:
+        print(json.dumps({"races": items, "count": len(items)}, indent=2, sort_keys=True))
+        return
+    if not items:
+        print("No race receipts found.")
+        return
+    for item in items:
+        print(
+            f"{item['race_id']}  {item['created_at']}  mode={item['mode']}  "
+            f"winner={item['winner_lane'] or 'NONE'}  score={item['winner_score']}"
+        )
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    candidates = _parse_candidates(args.lanes, args.candidates_file, args.candidate)
+    receipt = speculative_race.run_race(
+        task=args.task,
+        candidates=candidates,
+        verify_cmd=args.verify_cmd,
+        repo_root=args.repo_root,
+        dry_run=args.dry_run,
+        race_dir=args.race_dir,
+        enable_semgrep=args.semgrep,
+        timeout_s=args.timeout,
+        max_workers=args.max_workers,
+        keep_all_worktrees=args.keep_all_worktrees,
+    )
+    payload = receipt.to_dict()
+    _print_run(payload, args.as_json)
+    return 0 if payload.get("winner") is not None else 1
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    items = speculative_race.list_races(race_dir=args.race_dir, limit=args.limit)
+    _print_list(items, args.as_json)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "run":
+        return cmd_run(args)
+    if args.command == "list":
+        return cmd_list(args)
+    parser.error(f"unknown command: {args.command}")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

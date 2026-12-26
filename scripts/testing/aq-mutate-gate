@@ -1,0 +1,537 @@
+#!/usr/bin/env python3
+"""aq-mutate-gate: Lightweight Proof-Carrying Mutation Testing Gate (Python stdlib only).
+
+Detects vacuous tests and weak assertions by applying bounded AST mutations to a
+temporary copy of a Python target (never modifying the working tree) and running
+``--test-cmd`` against each mutant to compute the Mutation Kill Score.
+
+Also supports ``--rust-crate <path>`` which delegates to ``cargo mutants`` when
+installed and skips gracefully with a clear message when absent.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import copy
+import dataclasses
+import hashlib
+import json
+import os
+import random
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+_CMP_FLIPS: dict[type[ast.cmpop], type[ast.cmpop]] = {
+    ast.Eq: ast.NotEq,
+    ast.NotEq: ast.Eq,
+    ast.Lt: ast.LtE,
+    ast.LtE: ast.Lt,
+    ast.Gt: ast.GtE,
+    ast.GtE: ast.Gt,
+}
+
+_BOOL_OP_FLIPS: dict[type[ast.boolop], type[ast.boolop]] = {
+    ast.And: ast.Or,
+    ast.Or: ast.And,
+}
+
+_SITECUSTOMIZE_TEMPLATE = '''"""Temporary import interceptor for aq-mutate-gate (never touches working tree)."""
+from __future__ import annotations
+
+import importlib.abc
+import importlib.machinery
+import importlib.util
+import os
+import sys
+from pathlib import Path
+
+_ORIG_RAW = os.environ.get("AQ_MUTATE_ORIG_FILE", "")
+_MUTATED_RAW = os.environ.get("AQ_MUTATE_TEMP_FILE", "")
+
+if _ORIG_RAW and _MUTATED_RAW:
+    _ORIG = Path(_ORIG_RAW).resolve()
+    _MUTATED = str(Path(_MUTATED_RAW).resolve())
+
+    class _MutantMetaPathFinder(importlib.abc.MetaPathFinder):
+        def __init__(self) -> None:
+            self._active = False
+
+        def find_spec(self, fullname, path, target=None):
+            if self._active:
+                return None
+            self._active = True
+            try:
+                spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
+                if spec is not None and spec.origin:
+                    try:
+                        if Path(spec.origin).resolve() == _ORIG:
+                            return importlib.util.spec_from_file_location(fullname, _MUTATED)  # contract: D20
+                    except OSError:
+                        pass
+                return None
+            finally:
+                self._active = False
+
+    sys.meta_path.insert(0, _MutantMetaPathFinder())
+
+    _real_spec_from_file = importlib.util.spec_from_file_location
+
+    def _patched_spec_from_file(name, location=None, *args, **kwargs):
+        if location is not None:
+            try:
+                if Path(location).resolve() == _ORIG:
+                    location = _MUTATED
+            except OSError:
+                pass
+        return _real_spec_from_file(name, location, *args, **kwargs)
+
+    importlib.util.spec_from_file_location = _patched_spec_from_file
+'''
+
+
+@dataclasses.dataclass(frozen=True)
+class MutantSpec:
+    mutant_id: int
+    kind: str
+    lineno: int
+    description: str
+    source: str
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _unparse_mutant(tree: ast.AST) -> str | None:
+    try:
+        ast.fix_missing_locations(tree)
+        code = ast.unparse(tree)
+        compile(code, "<mutant>", "exec")
+        return code
+    except (SyntaxError, ValueError, TypeError):
+        return None
+
+
+def _is_docstring_expr(parent: ast.AST | None, node: ast.AST) -> bool:
+    if not isinstance(node, ast.Expr):
+        return False
+    if not (isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
+        return False
+    body = getattr(parent, "body", None)
+    return isinstance(body, list) and bool(body) and body[0] is node
+
+
+def discover_mutants(source: str) -> list[MutantSpec]:
+    """Enumerate safe, bounded AST mutations for a Python source file."""
+    base_tree = ast.parse(source)
+    # Build deterministic node index list in ast.walk preorder.
+    nodes = list(ast.walk(base_tree))
+    candidates: list[MutantSpec] = []
+    next_id = 1
+
+    for idx, node in enumerate(nodes):
+        lineno = int(getattr(node, "lineno", 0) or 0)
+
+        if isinstance(node, ast.Compare):
+            for op_idx, op in enumerate(node.ops):
+                flipped_cls = _CMP_FLIPS.get(type(op))
+                if flipped_cls is None:
+                    continue
+                cloned = copy.deepcopy(base_tree)
+                target_node = list(ast.walk(cloned))[idx]
+                assert isinstance(target_node, ast.Compare)
+                target_node.ops[op_idx] = flipped_cls()
+                mutated_src = _unparse_mutant(cloned)
+                if mutated_src is not None and mutated_src != source:
+                    candidates.append(
+                        MutantSpec(
+                            mutant_id=next_id,
+                            kind="compare_flip",
+                            lineno=lineno,
+                            description=f"line {lineno}: {type(op).__name__} -> {flipped_cls.__name__}",
+                            source=mutated_src,
+                        )
+                    )
+                    next_id += 1
+
+        elif isinstance(node, ast.BoolOp):
+            flipped_cls = _BOOL_OP_FLIPS.get(type(node.op))
+            if flipped_cls is not None:
+                cloned = copy.deepcopy(base_tree)
+                target_node = list(ast.walk(cloned))[idx]
+                assert isinstance(target_node, ast.BoolOp)
+                target_node.op = flipped_cls()
+                mutated_src = _unparse_mutant(cloned)
+                if mutated_src is not None and mutated_src != source:
+                    candidates.append(
+                        MutantSpec(
+                            mutant_id=next_id,
+                            kind="boolop_flip",
+                            lineno=lineno,
+                            description=f"line {lineno}: {type(node.op).__name__} -> {flipped_cls.__name__}",
+                            source=mutated_src,
+                        )
+                    )
+                    next_id += 1
+
+        elif isinstance(node, ast.Constant) and isinstance(node.value, bool):
+            cloned = copy.deepcopy(base_tree)
+            target_node = list(ast.walk(cloned))[idx]
+            assert isinstance(target_node, ast.Constant)
+            target_node.value = not node.value
+            mutated_src = _unparse_mutant(cloned)
+            if mutated_src is not None and mutated_src != source:
+                candidates.append(
+                    MutantSpec(
+                        mutant_id=next_id,
+                        kind="bool_const_flip",
+                        lineno=lineno,
+                        description=f"line {lineno}: {node.value!r} -> {not node.value!r}",
+                        source=mutated_src,
+                    )
+                )
+                next_id += 1
+
+        elif isinstance(node, ast.Return) and node.value is not None:
+            if isinstance(node.value, ast.Constant) and node.value.value is None:
+                continue
+            cloned = copy.deepcopy(base_tree)
+            target_node = list(ast.walk(cloned))[idx]
+            assert isinstance(target_node, ast.Return)
+            target_node.value = ast.Constant(value=None)
+            mutated_src = _unparse_mutant(cloned)
+            if mutated_src is not None and mutated_src != source:
+                candidates.append(
+                    MutantSpec(
+                        mutant_id=next_id,
+                        kind="return_none",
+                        lineno=lineno,
+                        description=f"line {lineno}: return <expr> -> return None",
+                        source=mutated_src,
+                    )
+                )
+                next_id += 1
+
+    return candidates
+
+
+def select_mutants(candidates: list[MutantSpec], max_mutants: int, seed: int) -> list[MutantSpec]:
+    if max_mutants <= 0 or len(candidates) <= max_mutants:
+        return list(candidates)
+    rng = random.Random(seed)
+    indices = sorted(rng.sample(range(len(candidates)), max_mutants))
+    return [candidates[i] for i in indices]
+
+
+def _run_test_cmd(
+    test_cmd: str,
+    *,
+    env: dict[str, str],
+    timeout_s: float,
+    target_replacement: Path | None = None,
+) -> tuple[str, int]:
+    rendered = test_cmd.replace("{target}", str(target_replacement)) if target_replacement else test_cmd
+    argv = shlex.split(rendered)
+    try:
+        proc = subprocess.run(
+            argv,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        return ("killed" if proc.returncode != 0 else "survived", proc.returncode)
+    except subprocess.TimeoutExpired:
+        return ("timeout", 124)
+
+
+def run_rust_mutants(crate_path: Path, *, dry_run: bool, as_json: bool) -> int:
+    cargo_mutants = shutil.which("cargo-mutants")
+    if not cargo_mutants:
+        payload = {
+            "mode": "rust",
+            "crate": str(crate_path),
+            "status": "skipped",
+            "reason": "cargo-mutants not installed on PATH; skipping Rust mutation gate gracefully",
+            "passed": True,
+        }
+        if as_json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"[aq-mutate-gate] SKIP: {payload['reason']} (crate={crate_path})")
+        return 0
+
+    cmd = ["cargo", "mutants", "--manifest-path", str(crate_path / "Cargo.toml")]
+    if dry_run:
+        cmd.append("--list")
+    proc = subprocess.run(cmd, text=True, capture_output=True, check=False)
+    passed = proc.returncode == 0
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "mode": "rust",
+                    "crate": str(crate_path),
+                    "status": "passed" if passed else "failed",
+                    "returncode": proc.returncode,
+                    "passed": passed,
+                    "stdout": proc.stdout[-2000:],
+                    "stderr": proc.stderr[-2000:],
+                },
+                indent=2,
+            )
+        )
+    else:
+        if proc.stdout:
+            print(proc.stdout, end="")
+        if proc.stderr:
+            print(proc.stderr, end="", file=sys.stderr)
+    return 0 if passed else 1
+
+
+def run_python_mutation_gate(
+    target_path: Path,
+    test_cmd: str,
+    *,
+    max_mutants: int,
+    min_kill_rate: float,
+    timeout_s: float,
+    seed: int,
+    dry_run: bool,
+    as_json: bool,
+) -> int:
+    resolved_target = target_path.resolve()
+    if not resolved_target.is_file():
+        print(f"[aq-mutate-gate] ERROR: target file not found: {resolved_target}", file=sys.stderr)
+        return 2
+
+    source = resolved_target.read_text(encoding="utf-8")
+    target_sha256 = _sha256_file(resolved_target)
+    all_candidates = discover_mutants(source)
+    selected = select_mutants(all_candidates, max_mutants=max_mutants, seed=seed)
+
+    if dry_run:
+        report: dict[str, Any] = {
+            "mode": "python",
+            "dry_run": True,
+            "target": str(resolved_target),
+            "target_sha256": target_sha256,
+            "total_candidates": len(all_candidates),
+            "selected_mutants": len(selected),
+            "min_kill_rate": min_kill_rate,
+            "mutants": [
+                {
+                    "id": m.mutant_id,
+                    "kind": m.kind,
+                    "lineno": m.lineno,
+                    "description": m.description,
+                }
+                for m in selected
+            ],
+            "passed": True,
+        }
+        if as_json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(
+                f"[aq-mutate-gate] DRY-RUN target={resolved_target.name} "
+                f"candidates={len(all_candidates)} selected={len(selected)}"
+            )
+            for m in selected:
+                print(f"  #{m.mutant_id} [{m.kind}] {m.description}")
+        return 0
+
+    if not test_cmd.strip():
+        print("[aq-mutate-gate] ERROR: --test-cmd is required unless --dry-run is set", file=sys.stderr)
+        return 2
+
+    # Baseline check: verify test command passes on unmutated target first.
+    base_env = os.environ.copy()
+    baseline_status, baseline_rc = _run_test_cmd(
+        test_cmd,
+        env=base_env,
+        timeout_s=timeout_s,
+        target_replacement=resolved_target,
+    )
+    if baseline_rc != 0:
+        report = {
+            "mode": "python",
+            "target": str(resolved_target),
+            "target_sha256": target_sha256,
+            "baseline_passed": False,
+            "baseline_returncode": baseline_rc,
+            "kill_rate": 0.0,
+            "min_kill_rate": min_kill_rate,
+            "passed": False,
+        }
+        if as_json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(
+                f"[aq-mutate-gate] FAIL: baseline test command failed (rc={baseline_rc}, status={baseline_status})",
+                file=sys.stderr,
+            )
+        return 1
+
+    if not selected:
+        report = {
+            "mode": "python",
+            "target": str(resolved_target),
+            "target_sha256": target_sha256,
+            "baseline_passed": True,
+            "total_candidates": 0,
+            "tested_mutants": 0,
+            "killed": 0,
+            "survived": 0,
+            "timed_out": 0,
+            "kill_rate": 0.0,
+            "min_kill_rate": min_kill_rate,
+            "passed": False,
+            "reason": "no_mutants_generated",
+        }
+        if as_json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(f"[aq-mutate-gate] FAIL: no mutable AST sites found in {resolved_target}", file=sys.stderr)
+        return 1
+
+    results: list[dict[str, Any]] = []
+    killed = 0
+    survived = 0
+    timed_out = 0
+
+    with tempfile.TemporaryDirectory(prefix="aq-mutate-") as tmp_str:
+        tmp_dir = Path(tmp_str)
+        (tmp_dir / "sitecustomize.py").write_text(_SITECUSTOMIZE_TEMPLATE, encoding="utf-8")
+        mutated_file = tmp_dir / resolved_target.name
+
+        for mutant in selected:
+            mutated_file.write_text(mutant.source, encoding="utf-8")
+            run_env = base_env.copy()
+            existing_pp = run_env.get("PYTHONPATH", "")
+            run_env["PYTHONPATH"] = f"{tmp_dir}{os.pathsep}{existing_pp}" if existing_pp else str(tmp_dir)
+            run_env["AQ_MUTATE_ORIG_FILE"] = str(resolved_target)
+            run_env["AQ_MUTATE_TEMP_FILE"] = str(mutated_file)
+            run_env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+            outcome, rc = _run_test_cmd(
+                test_cmd,
+                env=run_env,
+                timeout_s=timeout_s,
+                target_replacement=mutated_file,
+            )
+            if outcome == "killed":
+                killed += 1
+            elif outcome == "timeout":
+                killed += 1
+                timed_out += 1
+            else:
+                survived += 1
+
+            results.append(
+                {
+                    "id": mutant.mutant_id,
+                    "kind": mutant.kind,
+                    "lineno": mutant.lineno,
+                    "description": mutant.description,
+                    "outcome": outcome,
+                    "returncode": rc,
+                }
+            )
+
+    total_tested = len(selected)
+    kill_rate = round(killed / total_tested, 4) if total_tested else 0.0
+    passed = kill_rate >= min_kill_rate
+
+    report = {
+        "mode": "python",
+        "target": str(resolved_target),
+        "target_sha256": target_sha256,
+        "baseline_passed": True,
+        "total_candidates": len(all_candidates),
+        "tested_mutants": total_tested,
+        "killed": killed,
+        "survived": survived,
+        "timed_out": timed_out,
+        "kill_rate": kill_rate,
+        "min_kill_rate": min_kill_rate,
+        "passed": passed,
+        "mutants": results,
+    }
+
+    if as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        status_label = "PASS" if passed else "FAIL"
+        print(
+            f"[aq-mutate-gate] {status_label}: target={resolved_target.name} "
+            f"killed={killed}/{total_tested} (timeout={timed_out}, survived={survived}) "
+            f"kill_rate={kill_rate:.2%} min={min_kill_rate:.2%}"
+        )
+        for item in results:
+            if item["outcome"] == "survived":
+                print(f"  SURVIVED #{item['id']} [{item['kind']}] {item['description']}")
+
+    return 0 if passed else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-mutate-gate",
+        description="Proof-carrying AST mutation testing gate for Python and Rust targets.",
+    )
+    parser.add_argument("--target", type=Path, help="Python target file to mutate (evaluated in a temp copy).")
+    parser.add_argument("--test-cmd", default="", help="Test command to run against each mutant.")
+    parser.add_argument("--max-mutants", type=int, default=10, help="Max mutants to test (default: 10).")
+    parser.add_argument(
+        "--min-kill-rate",
+        type=float,
+        default=0.6,
+        help="Minimum kill rate [0.0..1.0] required to pass (default: 0.6).",
+    )
+    parser.add_argument("--timeout", type=float, default=15.0, help="Per-mutant timeout in seconds (default: 15.0).")
+    parser.add_argument("--seed", type=int, default=42, help="Deterministic seed for mutant sampling (default: 42).")
+    parser.add_argument(
+        "--rust-crate",
+        type=Path,
+        help="Rust crate directory to evaluate via `cargo mutants` (gracefully skips if absent).",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="List candidate mutations without executing tests.")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON output.")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.rust_crate is not None:
+        return run_rust_mutants(args.rust_crate, dry_run=args.dry_run, as_json=args.as_json)
+
+    if args.target is None:
+        parser.error("either --target or --rust-crate must be specified")
+
+    return run_python_mutation_gate(
+        args.target,
+        args.test_cmd,
+        max_mutants=args.max_mutants,
+        min_kill_rate=args.min_kill_rate,
+        timeout_s=args.timeout,
+        seed=args.seed,
+        dry_run=args.dry_run,
+        as_json=args.as_json,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
