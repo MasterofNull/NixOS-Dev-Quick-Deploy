@@ -2484,7 +2484,12 @@
         "docs/development/COMMUNITY-CHARTER.md",
         "nix/hosts/community/**",
         ".github/PULL_REQUEST_TEMPLATE/upstream-reciprocity.md",
-        "scripts/testing/test-public-launch-l6-community.py"
+        "scripts/testing/test-public-launch-l6-community.py",
+        "scripts/deploy/ouros-host-init",
+        "scripts/deploy/aq-hw-profile",
+        "nix/hosts/_example/*.nix.sample",
+        "nix/modules/core/ouros-branding.nix",
+        "scripts/testing/test-ouros-init-hw-agnostic.py"
       ],
       "needs": [
         "python3",
@@ -2626,7 +2631,8 @@
         "scripts/testing/test-runtime-state-out-of-tracked-config.py",
         "scripts/testing/test-runtime-writers-leave-checkout-clean.py",
         "scripts/testing/test-training-loop-pulse-label.py",
-        "scripts/testing/test-public-launch-l6-community.py"
+        "scripts/testing/test-public-launch-l6-community.py",
+        "scripts/testing/test-ouros-init-hw-agnostic.py"
       ]
     },
     {

@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""ouros-host-init — Hardware-agnostic Ouros host configuration generator.
+
+Purpose: Generate nix/hosts/<host>/{default.nix,facts.nix,home.nix} from
+scripts/deploy/aq-hw-profile and nix/hosts/_example/*.sample with zero
+hyperd assumptions and safe RAM/GPU-matched local AI defaults.
+"""
+
+import argparse
+import contextlib
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SCRIPT_PATH = Path(__file__).resolve()
+CHECKOUT_HOSTS = SCRIPT_PATH.parents[2] / "nix/hosts" if len(SCRIPT_PATH.parents) > 2 else Path("/nonexistent")
+PACKAGED_SHARE = SCRIPT_PATH.parents[1] / "share/ouros/host-init" if len(SCRIPT_PATH.parents) > 1 else Path("/nonexistent")
+VALID_IGPU_VENDORS = frozenset({"amd", "intel", "apple", "none"})
+
+
+def sample(name: str) -> str:
+    for base in (PACKAGED_SHARE / "_example", CHECKOUT_HOSTS / "_example"):
+        cand = base / f"{name}.nix.sample"
+        if cand.is_file():
+            return cand.read_text()
+    raise FileNotFoundError(f"missing {name}.nix.sample")
+
+
+def resolve_hw_profile() -> Path:
+    for cand in (PACKAGED_SHARE / "aq-hw-profile", SCRIPT_PATH.with_name("aq-hw-profile")):
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError("missing aq-hw-profile")
+
+
+def resolve_igpu_vendor(hw: dict[str, object], facter_path: str | None) -> str:
+    """Return secondary iGPU vendor on hybrid systems, or none for single-GPU / unsupported SoCs."""
+    primary = str(hw.get("gpu_vendor") or "none").lower()
+    if hw.get("gpu_is_igpu"):
+        return "none"
+    secondary = str(hw.get("secondary_igpu_vendor") or "none").lower()
+    if secondary in VALID_IGPU_VENDORS and secondary not in ("none", primary):
+        return secondary
+    if facter_path:
+        try:
+            fdata = json.loads(Path(facter_path).read_text(encoding="utf-8"))
+            cards = fdata.get("hardware", {}).get("graphics_card", [])
+            for card in cards if isinstance(cards, list) else []:
+                if not isinstance(card, dict):
+                    continue
+                if card.get("dedicated") is True or card.get("is_igpu") is False:
+                    continue
+                vram = card.get("vram_gib") or card.get("vram_mb") or card.get("vram_bytes") or 0
+                if isinstance(vram, (int, float)) and vram > 0 and card.get("is_igpu") is not True:
+                    continue
+                v = str(card.get("vendor", {}).get("name", "") if isinstance(card.get("vendor"), dict) else (card.get("vendor") or "")).lower()
+                m = str(card.get("device", {}).get("name", "") if isinstance(card.get("device"), dict) else (card.get("model") or card.get("name") or "")).lower()
+                if any(tok in m for tok in ("rx ", "radeon pro", "arc a", "arc b", "rtx ", "gtx ", "quadro")):
+                    continue
+                for cand in ("intel", "amd", "apple"):
+                    if cand in v and cand != primary:
+                        return cand
+        except (OSError, ValueError):
+            pass
+    return "none"
+
+
+def resolve_host_traits(facter_path: str | None) -> tuple[str, bool, str, list[str]]:
+    """Detect (storageType, isMobile, firmwareType, warnings) from facter JSON or live sysfs."""
+    warnings: list[str] = []
+    if facter_path:
+        try:
+            fdata = json.loads(Path(facter_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            fdata = {}
+        hw_block = fdata.get("hardware", {}) if isinstance(fdata, dict) else {}
+        if not isinstance(hw_block, dict):
+            hw_block = {}
+
+        # firmwareType
+        fw_raw = str(
+            fdata.get("firmware_type")
+            or (hw_block.get("firmware", {}).get("type") if isinstance(hw_block.get("firmware"), dict) else "")
+            or ""
+        ).lower()
+        if fw_raw in ("efi", "uefi"):
+            firmware_type = "efi"
+        elif fw_raw in ("bios", "legacy"):
+            firmware_type = "bios"
+        else:
+            firmware_type = "efi"
+            warnings.append("firmwareType not present in facter report; defaulted to efi")
+
+        # isMobile
+        if isinstance(fdata.get("is_mobile"), bool):
+            is_mobile = bool(fdata["is_mobile"])
+        else:
+            chassis = hw_block.get("chassis", {})
+            chassis_raw = chassis.get("type") if isinstance(chassis, dict) else chassis
+            chassis_type = str(chassis_raw or "").lower()
+            batteries = hw_block.get("battery")
+            if chassis_type:
+                is_mobile = chassis_type in ("laptop", "notebook", "portable", "convertible", "detachable", "tablet", "handset")
+            elif isinstance(batteries, list):
+                is_mobile = len(batteries) > 0
+            else:
+                is_mobile = False
+                warnings.append("isMobile not present in facter report; defaulted to false")
+
+        # storageType
+        st_raw = str(fdata.get("storage_type") or "").lower()
+        if st_raw in ("nvme", "ssd", "hdd"):
+            storage_type = st_raw
+        else:
+            disks = hw_block.get("disk", [])
+            if isinstance(disks, list) and disks:
+                names = " ".join(str(d).lower() for d in disks)
+                if "nvme" in names:
+                    storage_type = "nvme"
+                elif any(isinstance(d, dict) and d.get("rotational") is False for d in disks) or "ssd" in names:
+                    storage_type = "ssd"
+                else:
+                    storage_type = "hdd"
+            else:
+                storage_type = "nvme"
+                warnings.append("storageType not present in facter report; defaulted to nvme")
+        return storage_type, is_mobile, firmware_type, warnings
+
+    # Live sysfs probe
+    firmware_type = "efi" if Path("/sys/firmware/efi").is_dir() else "bios"
+    has_bat = any(Path("/sys/class/power_supply").glob("BAT*")) if Path("/sys/class/power_supply").is_dir() else False
+    chassis_code = ""
+    with contextlib.suppress(OSError):
+        chassis_code = Path("/sys/class/dmi/id/chassis_type").read_text(encoding="utf-8").strip()
+    is_mobile = has_bat or chassis_code in {"8", "9", "10", "11", "14", "30", "31", "32"}
+
+    storage_type = "hdd"
+    block_dir = Path("/sys/block")
+    if block_dir.is_dir():
+        devs = [p for p in sorted(block_dir.iterdir()) if not p.name.startswith(("loop", "ram", "zram", "dm-", "sr"))]
+        if any(p.name.startswith("nvme") for p in devs):
+            storage_type = "nvme"
+        else:
+            rot_vals: list[str] = []
+            for p in devs:
+                try:
+                    rot_vals.append((p / "queue/rotational").read_text(encoding="utf-8").strip())
+                except OSError:
+                    continue
+            if "0" in rot_vals:
+                storage_type = "ssd"
+            elif "1" in rot_vals:
+                storage_type = "hdd"
+            else:
+                storage_type = "nvme"
+                warnings.append("storageType could not be determined from /sys/block; defaulted to nvme")
+    else:
+        storage_type = "nvme"
+        warnings.append("storageType could not be determined (/sys/block unavailable); defaulted to nvme")
+    return storage_type, is_mobile, firmware_type, warnings
+
+
+def resolve_system_arch(hw: dict[str, object], facter_path: str | None) -> str:
+    """Map detected CPU vendor/arch or facter system field to NixOS system tuple."""
+    if facter_path:
+        try:
+            fdata = json.loads(Path(facter_path).read_text(encoding="utf-8"))
+            sys_val = str(fdata.get("system") or "").lower()
+            if sys_val in ("aarch64-linux", "x86_64-linux"):
+                return sys_val
+        except (OSError, ValueError):
+            pass
+    else:
+        machine = platform.machine().lower()
+        if machine in ("aarch64", "arm64"):
+            return "aarch64-linux"
+        if machine in ("x86_64", "amd64"):
+            return "x86_64-linux"
+    cpu = str(hw.get("cpu_vendor") or "").lower()
+    return "aarch64-linux" if cpu in ("arm", "apple", "aarch64") else "x86_64-linux"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate hardware-agnostic Ouros host Nix files.")
+    parser.add_argument("--host", required=True)
+    parser.add_argument("--user", required=True)
+    parser.add_argument(
+        "--profile", choices=["ai-dev", "minimal", "gaming"], default="ai-dev"
+    )
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--facter")
+    for flag in ("dry-run", "json", "force"):
+        parser.add_argument("--" + flag, action="store_true")
+    args = parser.parse_args()
+    for field, value, pattern in [
+        ("host", args.host, "[a-z][a-z0-9-]{0,31}"),
+        ("user", args.user, "[a-z_][a-z0-9_-]{0,31}"),
+    ]:
+        if not re.fullmatch(pattern, value):
+            parser.error(f"invalid {field}")
+
+    target = args.output_dir or (CHECKOUT_HOSTS if CHECKOUT_HOSTS.is_dir() else Path.cwd() / "nix/hosts") / args.host
+    command = [sys.executable, str(resolve_hw_profile()), "--json"]
+    if args.facter:
+        command.extend(["--facter", args.facter])
+    report = json.loads(subprocess.check_output(command))
+    hw = report["hardware"]
+    tier = report["tier"]
+    ram = int(hw["ram_gb_int"])
+    ram_gib = float(hw.get("ram_gib") or ram)
+    # 16 GiB physical hosts report ~15.2-15.6 GiB MemTotal after firmware/iGPU carveout.
+    model = "qwen3-4b" if tier and ram_gib >= 14.5 and args.profile == "ai-dev" else None
+    layers = 12 if model and tier == 3 else 0
+    storage_type, is_mobile, firmware_type, trait_warnings = resolve_host_traits(args.facter)
+    gpu = str(hw["gpu_vendor"])
+    values: dict[str, object] = {
+        "hostName": args.host,
+        "primaryUser": args.user,
+        "profile": args.profile,
+        "gpuVendor": gpu,
+        "igpuVendor": resolve_igpu_vendor(hw, args.facter),
+        "system": resolve_system_arch(hw, args.facter),
+        "cpuVendor": hw["cpu_vendor"],
+        "systemRamGb": ram,
+        "storageType": storage_type,
+        "isMobile": is_mobile,
+        "firmwareType": firmware_type,
+    }
+    facts = sample("facts")
+    for key, value in values.items():
+        facts, count = re.subn(
+            rf"(?m)^( +{key} += )[^;]+", rf"\g<1>{json.dumps(value)}", facts
+        )
+        if count != 1:
+            parser.error(f"invalid sample field {key}")
+    default = sample("default").replace('"myhostname"', json.dumps(args.host))
+    options = ""
+    if ram < 12 and args.profile == "ai-dev":
+        options += (
+            "  mySystem.roles.aiStack.enable = lib.mkForce false;\n"
+            "  mySystem.mcpServers.enable = lib.mkForce false;\n"
+        )
+    options += f"  mySystem.aiStack.llamaCpp.enable = lib.mkForce {str(bool(model)).lower()};\n"
+    if model:
+        options += (
+            f'  mySystem.aiStack.llamaCpp.activeModel = lib.mkForce "{model}";\n'
+            '  mySystem.aiStack.llamaCpp.modelArchitecture = lib.mkForce "dense";\n'
+            '  mySystem.aiStack.llamaCpp.specType = lib.mkForce "none";\n'
+            f"  mySystem.aiStack.llamaCpp.gpuLayers = lib.mkForce {layers};\n"
+        )
+    files = {
+        "default.nix": default.rstrip()[:-1] + options + "}\n",
+        "facts.nix": facts,
+        "home.nix": sample("home")
+        .replace("NixOS User", args.user)
+        .replace("user@localhost", args.user + "@localhost"),
+    }
+    summary = {
+        "tier": tier,
+        "model": model,
+        "gpu_layers": layers,
+        "igpu_vendor": values["igpuVendor"],
+        "system": values["system"],
+        "storage_type": storage_type,
+        "is_mobile": is_mobile,
+        "firmware_type": firmware_type,
+        "warnings": trait_warnings,
+        "files": [str(target / name) for name in files],
+    }
+    if args.dry_run:
+        summary["contents"] = files
+    else:
+        if target.is_symlink() or any((target / name).is_symlink() for name in files):
+            parser.error("symlink destination")
+        if any((target / name).is_dir() for name in files):
+            parser.error("directory destination")
+        existing = [name for name in files if (target / name).exists()]
+        if existing and not args.force:
+            raise FileExistsError(f"refusing to overwrite {', '.join(existing)} in {target} without --force")
+        target.mkdir(parents=True, exist_ok=True)
+        staged: list[tuple[Path, Path]] = []
+        try:
+            for name, content in files.items():
+                fd, tmp_name = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=str(target))
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write(content)
+                    os.chmod(tmp_name, 0o644)
+                except OSError:
+                    Path(tmp_name).unlink(missing_ok=True)
+                    raise
+                staged.append((Path(tmp_name), target / name))
+            for tmp, dest in staged:
+                tmp.replace(dest)
+        except OSError:
+            for tmp, _ in staged:
+                tmp.unlink(missing_ok=True)
+            raise
+    if args.json:
+        print(json.dumps(summary))
+    else:
+        print(f"Tier {tier}, model {model}, GPU layers {layers} ({storage_type}, mobile={is_mobile}, {firmware_type})")
+        for warn in trait_warnings:
+            print(f"WARN: {warn}", file=sys.stderr)
+        for name, content in files.items():
+            print(target / name)
+            if args.dry_run:
+                print(content)
+        if not args.dry_run:
+            print(
+                f"Next: run `nixos-generate-config --show-hardware-config > {target / 'hardware-configuration.nix'}` "
+                f"and deploy with `sudo nixos-rebuild switch --flake path:.#{args.host}-{args.profile}` "
+                "(path: includes local facts.nix without committing machine-specific facts to git)."
+            )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+        sys.exit(f"ouros-host-init: {error}")
