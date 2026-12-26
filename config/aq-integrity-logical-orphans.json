@@ -25,94 +25,6 @@
       "rationale": "Referenced outside ai-stack import graph; verify runtime/QA/dashboard coverage. Examples: .agent/skills/webapp-testing/scripts/with_server.py, ai-stack/agents/skills/webapp-testing/scripts/with_server.py, nix/modules/core/base.nix"
     },
     {
-      "action": "keep-skill-asset",
-      "classification": "skill_asset_candidate",
-      "module": "check_fillable_fields",
-      "owner": "unassigned",
-      "path": "ai-stack/agents/skills/pdf/scripts/check_fillable_fields.py",
-      "rationale": "Bundled skill asset invoked by skill workflows or templates; not expected to have inbound ai-stack imports."
-    },
-    {
-      "action": "verify-entrypoint-coverage",
-      "classification": "referenced_entrypoint_candidate",
-      "module": "convert_pdf_to_images",
-      "owner": "unassigned",
-      "path": "ai-stack/agents/skills/pdf/scripts/convert_pdf_to_images.py",
-      "rationale": "Referenced outside ai-stack import graph; verify runtime/QA/dashboard coverage. Examples: .agent/skills/pdf/forms.md, .agent/skills/pdf/scripts/convert_pdf_to_images.py, .agent/skills/skill-creator/scripts/init_skill.py"
-    },
-    {
-      "action": "verify-entrypoint-coverage",
-      "classification": "referenced_entrypoint_candidate",
-      "module": "create_validation_image",
-      "owner": "unassigned",
-      "path": "ai-stack/agents/skills/pdf/scripts/create_validation_image.py",
-      "rationale": "Referenced outside ai-stack import graph; verify runtime/QA/dashboard coverage. Examples: .agent/skills/pdf/forms.md, .agent/skills/pdf/scripts/create_validation_image.py, ai-stack/agents/skills/pdf/forms.md"
-    },
-    {
-      "action": "verify-entrypoint-coverage",
-      "classification": "referenced_entrypoint_candidate",
-      "module": "fill_fillable_fields",
-      "owner": "unassigned",
-      "path": "ai-stack/agents/skills/pdf/scripts/fill_fillable_fields.py",
-      "rationale": "Referenced outside ai-stack import graph; verify runtime/QA/dashboard coverage. Examples: .agent/skills/pdf/forms.md, .agent/skills/pdf/scripts/fill_fillable_fields.py, .agent/skills/skill-creator/scripts/init_skill.py"
-    },
-    {
-      "action": "verify-entrypoint-coverage",
-      "classification": "referenced_entrypoint_candidate",
-      "module": "fill_pdf_form_with_annotations",
-      "owner": "unassigned",
-      "path": "ai-stack/agents/skills/pdf/scripts/fill_pdf_form_with_annotations.py",
-      "rationale": "Referenced outside ai-stack import graph; verify runtime/QA/dashboard coverage. Examples: .agent/skills/pdf/forms.md, .agent/skills/pdf/scripts/fill_pdf_form_with_annotations.py, ai-stack/agents/skills/pdf/forms.md"
-    },
-    {
-      "action": "verify-entrypoint-coverage",
-      "classification": "referenced_entrypoint_candidate",
-      "module": "pack",
-      "owner": "unassigned",
-      "path": "ai-stack/agents/skills/pptx/ooxml/scripts/pack.py",
-      "rationale": "Referenced outside ai-stack import graph; verify runtime/QA/dashboard coverage. Examples: .agent/skills/pptx/SKILL.md, .agent/skills/pptx/ooxml/scripts/pack.py, .agent/skills/pptx/ooxml/scripts/unpack.py"
-    },
-    {
-      "action": "verify-entrypoint-coverage",
-      "classification": "referenced_entrypoint_candidate",
-      "module": "unpack",
-      "owner": "unassigned",
-      "path": "ai-stack/agents/skills/pptx/ooxml/scripts/unpack.py",
-      "rationale": "Referenced outside ai-stack import graph; verify runtime/QA/dashboard coverage. Examples: .agent/skills/pptx/SKILL.md, .agent/skills/pptx/ooxml/scripts/unpack.py, ai-stack/agents/skills/pptx/SKILL.md"
-    },
-    {
-      "action": "verify-entrypoint-coverage",
-      "classification": "referenced_entrypoint_candidate",
-      "module": "validate",
-      "owner": "unassigned",
-      "path": "ai-stack/agents/skills/pptx/ooxml/scripts/validate.py",
-      "rationale": "Referenced outside ai-stack import graph; verify runtime/QA/dashboard coverage. Examples: .agent/skills/pptx/SKILL.md, .agent/skills/pptx/ooxml/scripts/validate.py, .agent/skills/skill-creator/scripts/quick_validate.py"
-    },
-    {
-      "action": "verify-entrypoint-coverage",
-      "classification": "referenced_entrypoint_candidate",
-      "module": "rearrange",
-      "owner": "unassigned",
-      "path": "ai-stack/agents/skills/pptx/scripts/rearrange.py",
-      "rationale": "Referenced outside ai-stack import graph; verify runtime/QA/dashboard coverage. Examples: .agent/skills/pptx/SKILL.md, .agent/skills/pptx/scripts/rearrange.py, ai-stack/agents/skills/pptx/SKILL.md"
-    },
-    {
-      "action": "verify-entrypoint-coverage",
-      "classification": "referenced_entrypoint_candidate",
-      "module": "replace",
-      "owner": "unassigned",
-      "path": "ai-stack/agents/skills/pptx/scripts/replace.py",
-      "rationale": "Referenced outside ai-stack import graph; verify runtime/QA/dashboard coverage. Examples: .agent/skills/pptx/SKILL.md, .agent/skills/pptx/scripts/replace.py, ai-stack/agents/skills/pptx/SKILL.md"
-    },
-    {
-      "action": "verify-entrypoint-coverage",
-      "classification": "referenced_entrypoint_candidate",
-      "module": "thumbnail",
-      "owner": "unassigned",
-      "path": "ai-stack/agents/skills/pptx/scripts/thumbnail.py",
-      "rationale": "Referenced outside ai-stack import graph; verify runtime/QA/dashboard coverage. Examples: .agent/skills/pptx/SKILL.md, .agent/skills/pptx/scripts/thumbnail.py, ai-stack/agents/skills/pptx/SKILL.md"
-    },
-    {
       "action": "verify-entrypoint-coverage",
       "classification": "referenced_entrypoint_candidate",
       "module": "init_skill",
@@ -239,14 +151,6 @@
       "owner": "unassigned",
       "path": "ai-stack/agents/skills/webapp-testing/scripts/with_server.py",
       "rationale": "Referenced outside ai-stack import graph; verify runtime/QA/dashboard coverage. Examples: .agent/skills/webapp-testing/SKILL.md, .agent/skills/webapp-testing/scripts/with_server.py, ai-stack/agents/skills/webapp-testing/SKILL.md"
-    },
-    {
-      "action": "verify-entrypoint-coverage",
-      "classification": "referenced_entrypoint_candidate",
-      "module": "recalc",
-      "owner": "unassigned",
-      "path": "ai-stack/agents/skills/xlsx/recalc.py",
-      "rationale": "Referenced outside ai-stack import graph; verify runtime/QA/dashboard coverage. Examples: .agent/skills/xlsx/SKILL.md, .agent/skills/xlsx/recalc.py, ai-stack/agents/skills/xlsx/SKILL.md"
     },
     {
       "action": "verify-entrypoint-coverage",
@@ -606,7 +510,7 @@
       "module": "adapter_audit",
       "owner": "unassigned",
       "path": "ai-stack/security/adapter_audit.py",
-      "rationale": "MIC-G Phase 164B P1/P2: supply-chain RCE + CoLoRA combinatorial risk guard. Imported by coordinator adapter loading path once wired; referenced in .agents/designs/MODEL-INTEGRITY-CAPABILITY-GUARD.md \u00a73.1. Verify coordinator import and QA coverage after rebuild."
+      "rationale": "MIC-G Phase 164B P1/P2: supply-chain RCE + CoLoRA combinatorial risk guard. Imported by coordinator adapter loading path once wired; referenced in .agents/designs/MODEL-INTEGRITY-CAPABILITY-GUARD.md §3.1. Verify coordinator import and QA coverage after rebuild."
     },
     {
       "action": "verify-entrypoint-coverage",
@@ -614,7 +518,7 @@
       "module": "capability_guard",
       "owner": "unassigned",
       "path": "ai-stack/security/capability_guard.py",
-      "rationale": "MIC-G Phase 164B P3/P4/P5/P10: provider neutralization layer + refusal backdoor detection. Probes model lanes for RLHF suppression; CapabilityGuard singleton consumed by switchboard profile selection. Referenced in .agents/designs/MODEL-INTEGRITY-CAPABILITY-GUARD.md \u00a73.2-3.3. Verify switchboard wiring after rebuild."
+      "rationale": "MIC-G Phase 164B P3/P4/P5/P10: provider neutralization layer + refusal backdoor detection. Probes model lanes for RLHF suppression; CapabilityGuard singleton consumed by switchboard profile selection. Referenced in .agents/designs/MODEL-INTEGRITY-CAPABILITY-GUARD.md §3.2-3.3. Verify switchboard wiring after rebuild."
     },
     {
       "action": "verify-entrypoint-coverage",
@@ -622,7 +526,7 @@
       "module": "context_sanitizer",
       "owner": "unassigned",
       "path": "ai-stack/security/context_sanitizer.py",
-      "rationale": "MIC-G Phase 164B P7/P8: context window poisoning + prompt injection via tool results. sanitize_tool_result() consumed by agent_executor.py tool result injection path; sanitize_search_results() consumed by AIDB search handlers. Referenced in .agents/designs/MODEL-INTEGRITY-CAPABILITY-GUARD.md \u00a73.4. Verify agent_executor + AIDB handler wiring."
+      "rationale": "MIC-G Phase 164B P7/P8: context window poisoning + prompt injection via tool results. sanitize_tool_result() consumed by agent_executor.py tool result injection path; sanitize_search_results() consumed by AIDB search handlers. Referenced in .agents/designs/MODEL-INTEGRITY-CAPABILITY-GUARD.md §3.4. Verify agent_executor + AIDB handler wiring."
     },
     {
       "action": "verify-entrypoint-wiring",

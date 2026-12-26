@@ -585,7 +585,6 @@ reference_exceptions:
 # pre-commit and FAIL in `--maintenance`. Clear entries by contracting the call, not by editing here.
 boundary_exceptions:
   - {path: "ai-stack/agents/runtimes/local_agent_runtime.py", kind: http, count: 21, owner: UNASSIGNED, reason: "S1 baseline of a pre-existing call; shrinks by slice", expiry: "2027-03-31", source_sha256: "8bbcbe1b9aefeca3b7bc6bd6a46b8861fd31e60cd16807c020667b4b613359c3"}
-  - {path: "ai-stack/agents/skills/pptx/scripts/replace.py", kind: dynamic, count: 1, owner: UNASSIGNED, reason: "S1 baseline of a pre-existing call; shrinks by slice", expiry: "2027-03-31", source_sha256: "8a590747551be847a904e3296fb2f35aa4e7feeb4970a61596c2375306462820"}
   - {path: "ai-stack/aidb/benchmarks/performance_bench.py", kind: dynamic, count: 1, owner: UNASSIGNED, reason: "S1 baseline of a pre-existing call; shrinks by slice", expiry: "2027-03-31", source_sha256: "496e77ee87324599e8d409bbc6f71aac92fadd66249696695576d831a8bb1098"}
   - {path: "ai-stack/aidb/benchmarks/recall_accuracy.py", kind: dynamic, count: 1, owner: UNASSIGNED, reason: "S1 baseline of a pre-existing call; shrinks by slice", expiry: "2027-03-31", source_sha256: "1d76f786d2ce0bcbc93272c028aeb0d7e52de775d42675d2816eb9f567022031"}
   - {path: "ai-stack/autoresearch/autoresearch.py", kind: http, count: 2, owner: UNASSIGNED, reason: "S1 baseline of a pre-existing call; shrinks by slice", expiry: "2027-03-31", source_sha256: "0543f77fb5059d0525da4955f8f8a526e73436f345ffcca032ca12ce79b0fdaa"}
