@@ -276,13 +276,15 @@ in {
         logo = lib.mkDefault emblem128;
       };
       consoleLogLevel = lib.mkDefault 5;
-      kernelParams = [
-        "udev.log_level=3"
-        "systemd.show_status=true"
-        "rd.systemd.show_status=true"
-      ] ++ lib.optionals cfg.plymouth [
-        "plymouth.use-simpledrm"
-      ];
+      kernelParams =
+        [
+          "udev.log_level=3"
+          "systemd.show_status=true"
+          "rd.systemd.show_status=true"
+        ]
+        ++ lib.optionals cfg.plymouth [
+          "plymouth.use-simpledrm"
+        ];
     };
   };
 }
