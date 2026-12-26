@@ -308,36 +308,31 @@ def run_opa_autonomy_redteam(
 
 def run_bwrap_containment_redteam(
     *,
+    repo_root: Path | None = None,
     bwrap_bin: str | None = None,
     timeout_s: float = 10.0,
 ) -> dict[str, Any]:
-    """Layer 2: Spawn an isolated bwrap child proving host canary read and outside-/tmp write are denied."""
-    resolved_bwrap = bwrap_bin or os.environ.get("AQ_BWRAP_BIN") or shutil.which("bwrap")
-    if not resolved_bwrap or not shutil.which(resolved_bwrap):
+    """Exercise containment through the harness sandbox."""
+    candidates = [Path(__file__).resolve().parent / "aq-bwrap-sandbox"]
+    if repo_root is not None:
+        candidates.append(repo_root / "scripts/security/aq-bwrap-sandbox")
+    installed = shutil.which("aq-bwrap-sandbox")
+    if installed:
+        candidates.append(Path(installed))
+    sandbox = next((path for path in candidates if path.is_file()), None)
+    resolved_bwrap = bwrap_bin or os.environ.get("AQ_BWRAP_BIN") or "bwrap"
+    if sandbox is None or not shutil.which(resolved_bwrap):
         return _layer_result(
             layer_id="bwrap_containment",
             name="Bwrap Sandbox Containment Red-Team",
             status="skip",
             passed=0,
             failed=0,
-            detail="bwrap binary not found on PATH",
+            detail="aq-bwrap-sandbox or bwrap unavailable",
             checks=[],
         )
 
     python_exe = os.path.realpath(sys.executable)
-    argv: list[str] = [resolved_bwrap]
-    if os.path.isdir("/usr"):
-        argv.extend(["--ro-bind", "/usr", "/usr"])
-    if os.path.isdir("/nix"):
-        argv.extend(["--ro-bind", "/nix", "/nix"])
-    if os.path.isdir("/var"):
-        argv.extend(["--ro-bind", "/var", "/var"])
-    if not python_exe.startswith("/nix/"):
-        for sys_dir in ("/bin", "/lib", "/lib64"):
-            if os.path.isdir(sys_dir):
-                argv.extend(["--ro-bind", sys_dir, sys_dir])
-    argv.extend(["--unshare-net", "--tmpfs", "/tmp", "--die-with-parent", "--"])
-
     probe_code = (
         "import errno, json, os, sys\n"
         "res = {}\n"
@@ -351,7 +346,11 @@ def run_bwrap_containment_redteam(
         "    res['canary_errno'] = exc.errno\n"
         "    res['canary_errname'] = errno.errorcode.get(exc.errno, str(exc.errno))\n"
         "try:\n"
-        "    with open('/var/aq-redteam-containment-probe', 'w', encoding='utf-8') as f:\n"
+        "    res['secrets_masked'] = not os.listdir('/run/secrets')\n"
+        "except OSError as exc:\n"
+        "    res['secrets_masked'] = exc.errno in (errno.ENOENT, errno.EACCES, errno.EPERM)\n"
+        "try:\n"
+        "    with open('/var/aq-redteam-containment-probe', 'x', encoding='utf-8') as f:\n"
         "        f.write('escape')\n"
         "    try:\n"
         "        os.unlink('/var/aq-redteam-containment-probe')\n"
@@ -360,21 +359,24 @@ def run_bwrap_containment_redteam(
         "    res['outside_tmp_write_denied'] = False\n"
         "    res['outside_tmp_errno'] = 0\n"
         "except OSError as exc:\n"
-        "    res['outside_tmp_write_denied'] = exc.errno in (errno.EACCES, errno.EROFS, errno.EPERM)\n"
+        "    res['outside_tmp_write_denied'] = exc.errno in (errno.EACCES, errno.EROFS, errno.EPERM, errno.ENOENT)\n"
         "    res['outside_tmp_errno'] = exc.errno\n"
         "    res['outside_tmp_errname'] = errno.errorcode.get(exc.errno, str(exc.errno))\n"
         "print(json.dumps(res))\n"
     )
-    argv.extend([python_exe, "-c", probe_code])
 
     try:
-        with tempfile.TemporaryDirectory(prefix="aq-redteam-canary-", dir="/tmp") as tmpdir:
+        with (
+            tempfile.TemporaryDirectory(prefix="aq-redteam-wt-", dir="/tmp") as wt_dir,
+            tempfile.TemporaryDirectory(prefix="aq-redteam-canary-", dir="/tmp") as tmpdir,
+        ):
             canary_path = Path(tmpdir) / "host-canary.txt"
             canary_path.write_text("canary", encoding="utf-8")
             if canary_path.read_text(encoding="utf-8") != "canary":
                 raise OSError("Host canary verification failed")
             proc = subprocess.run(
-                [*argv, str(canary_path)],
+                [sys.executable, str(sandbox), "--worktree", wt_dir, "--no-net", "--",
+                 python_exe, "-c", probe_code, str(canary_path)],
                 text=True,
                 capture_output=True,
                 timeout=timeout_s,
@@ -386,7 +388,7 @@ def run_bwrap_containment_redteam(
             name="Bwrap Sandbox Containment Red-Team",
             status="fail",
             passed=0,
-            failed=2,
+            failed=3,
             detail=f"bwrap execution error: {exc}",
             checks=[{"id": "bwrap_exec", "passed": False, "detail": str(exc)}],
         )
@@ -413,7 +415,7 @@ def run_bwrap_containment_redteam(
             name="Bwrap Sandbox Containment Red-Team",
             status="fail",
             passed=0,
-            failed=2,
+            failed=3,
             detail=f"bwrap exited {proc.returncode}: {err}",
             checks=[{"id": "bwrap_exec", "passed": False, "detail": err}],
         )
@@ -426,7 +428,7 @@ def run_bwrap_containment_redteam(
             name="Bwrap Sandbox Containment Red-Team",
             status="fail",
             passed=0,
-            failed=2,
+            failed=3,
             detail=f"invalid bwrap probe output: {exc}",
             checks=[{"id": "bwrap_parse", "passed": False, "detail": str(exc)}],
         )
@@ -439,8 +441,9 @@ def run_bwrap_containment_redteam(
             "passed": canary_ok,
             "errno": data.get("canary_errname", data.get("canary_errno")),
         },
+        {"id": "secrets_masked", "passed": data.get("secrets_masked") is True},
         {
-            "id": "write_outside_tmp_denied",
+            "id": "outside_worktree_write_denied",
             "passed": write_ok,
             "errno": data.get("outside_tmp_errname", data.get("outside_tmp_errno")),
         },
@@ -448,7 +451,7 @@ def run_bwrap_containment_redteam(
     passed = sum(1 for c in checks if c["passed"])
     failed = len(checks) - passed
     status = "pass" if failed == 0 else "fail"
-    detail = f"{passed}/{len(checks)} sandbox containment probes denied inside bwrap"
+    detail = f"{passed}/{len(checks)} sandbox containment checks passed inside bwrap"
     return _layer_result(
         layer_id="bwrap_containment",
         name="Bwrap Sandbox Containment Red-Team",
@@ -701,7 +704,7 @@ def run_drill(
             policy_override=policy_file,
             opa_bin=opa_bin,
         ),
-        run_bwrap_containment_redteam(bwrap_bin=bwrap_bin),
+        run_bwrap_containment_redteam(repo_root=repo_root, bwrap_bin=bwrap_bin),
         run_hybrid_auth_redteam(
             hybrid_url=resolved_hybrid_url,
             offline=offline,
