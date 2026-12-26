@@ -135,7 +135,6 @@ in {
 
   # Kernel parameters for mobile power management.
   boot.kernelParams = lib.mkIf mobile (lib.mkAfter [
-    "quiet" # Cleaner boot on laptop screens
     "splash"
   ]);
 }
