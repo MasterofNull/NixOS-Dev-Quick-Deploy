@@ -1,0 +1,139 @@
+{
+  "plan": {
+    "id": "ouros-public-launch-v01",
+    "title": "Ouros v0.1.0-alpha Public Launch & Universal Onboarding",
+    "prd_ref": ".agent/PROJECT-OUROS-PUBLIC-LAUNCH-V01-PRD.md",
+    "owner": "hyperd",
+    "goal": "Ship Ouros v0.1.0-alpha as a 10-minute bootable, hardware-agnostic, local-first NixOS + COSMIC + AI workstation with Progressive Disclosure (Starter <-> Operator modes) so beginners, youths, tinkerers, and senior systems engineers share one sovereign engine.",
+    "success_criteria": [
+      "CI builds and publishes a signed bootable COSMIC ISO with SHA256SUMS and VM smoke verification",
+      "Hardware-agnostic host generator and First-Boot Welcome Wizard auto-configure GPU layers and RAM-matched local models without manual Nix edits",
+      "Dashboard :8889 provides an instant Starter vs. Operator mode toggle with >_ Show Command/Nix glass-box reveals and zero Operator regressions",
+      "Public CONTRIBUTING.md, Community Charter, hardware-profile intake, and 90-second real demo pack ship with v0.1.0-alpha"
+    ]
+  },
+  "phases": [
+    {
+      "id": "first-contact",
+      "name": "Phase 1 — Shippable First Contact (Zero-Nix Install)",
+      "goal": "Deliver CI-built signed bootable ISO and hardware-agnostic host generator",
+      "order": 1
+    },
+    {
+      "id": "progressive-disclosure",
+      "name": "Phase 2 — Progressive Disclosure Onboarding (Starter <-> Operator)",
+      "goal": "Deliver First-Boot Welcome Wizard and Starter/Operator Dashboard toggle with glass-box reveals",
+      "order": 2
+    },
+    {
+      "id": "community-reciprocity",
+      "name": "Phase 3 — Community & Reciprocity Engine",
+      "goal": "Deliver beginner project starter packs, community hardware profile intake, and Contributor Charter",
+      "order": 3
+    },
+    {
+      "id": "public-release",
+      "name": "Phase 4 — Public v0.1.0-alpha Release & Discovery Loop",
+      "goal": "Ship front-door README, 90-second real demo capture, and sanitized ouros-doctor issue bundle",
+      "order": 4
+    }
+  ],
+  "items": [
+    {
+      "id": "l1-ci-signed-iso-release",
+      "name": "L1 — CI-Built Signed COSMIC ISO Release Workflow",
+      "phase": "first-contact",
+      "kind": "slice",
+      "goal": "Add GitHub Actions release workflow building the Ouros COSMIC ISO, generating SHA256SUMS, and running headless VM boot smoke.",
+      "validation_goal": "Workflow dry-run and VM boot test verify ISO artifact creation and checksum integrity.",
+      "deps": [],
+      "detection": {
+        "files_exist": [".github/workflows/release-iso.yml"]
+      }
+    },
+    {
+      "id": "l2-hw-agnostic-host-generator",
+      "name": "L2 — Hardware-Agnostic Host Generator (ouros-init + aq-hw-profile)",
+      "phase": "first-contact",
+      "kind": "slice",
+      "goal": "Decouple hyperd-specific hardware settings from generic host generation and auto-select safe GPU layers + RAM-matched model defaults.",
+      "validation_goal": "Unit and nix-eval tests verify generic AMD/Intel/NVIDIA/CPU-only profiles evaluate cleanly without hyperd assumptions.",
+      "deps": [],
+      "detection": {
+        "files_exist": ["scripts/testing/test-ouros-init-hw-agnostic.py"]
+      }
+    },
+    {
+      "id": "l3-first-boot-welcome-wizard",
+      "name": "L3 — First-Boot Welcome & 1-Click Local Model Wizard",
+      "phase": "progressive-disclosure",
+      "kind": "slice",
+      "goal": "Provide a clean first-login Welcome Wizard with 1-click RAM-matched local model download (pixel-art Ouroboros spinner) and Starter/Creator/Operator mode selection.",
+      "validation_goal": "Playwright/unit test verifies first-boot wizard renders hardware recommendation, mode picker, and health summary cleanly.",
+      "deps": ["l2-hw-agnostic-host-generator"],
+      "detection": {
+        "files_exist": ["scripts/testing/test-ouros-welcome-wizard.py"]
+      }
+    },
+    {
+      "id": "l4-dashboard-starter-operator-toggle",
+      "name": "L4 — Dashboard :8889 Starter vs. Operator Toggle + Glass-Box Reveal",
+      "phase": "progressive-disclosure",
+      "kind": "slice",
+      "goal": "Add instant Starter/Operator mode toggle on Dashboard :8889 with >_ Show Command/Nix reveals and zero regressions across all 11 Operator tabs.",
+      "validation_goal": "Browser sweep and unit tests verify both Starter and Operator views render cleanly with 0 console errors.",
+      "deps": ["l3-first-boot-welcome-wizard"],
+      "detection": {
+        "files_exist": ["scripts/testing/test-dashboard-starter-mode.py"]
+      }
+    },
+    {
+      "id": "l5-beginner-project-starters",
+      "name": "L5 — 1-Click Beginner Project Starters (Web, Game, Python/Rust, Embedded, AI Lab)",
+      "phase": "community-reciprocity",
+      "kind": "slice",
+      "goal": "Ship sandboxed 1-click project templates with automatic git/Nix rollback checkpoints and local AI pair-programming.",
+      "validation_goal": "Smoke test initializes and validates each starter template cleanly offline.",
+      "deps": ["l4-dashboard-starter-operator-toggle"],
+      "detection": {
+        "files_exist": ["scripts/testing/test-ouros-project-starters.py"]
+      }
+    },
+    {
+      "id": "l6-community-hw-profiles-and-charter",
+      "name": "L6 — Community Hardware Profiles, CONTRIBUTING.md, CREDITS.md & Reciprocity Charter",
+      "phase": "community-reciprocity",
+      "kind": "slice",
+      "goal": "Publish CONTRIBUTING.md skill-tiered ladder (starter/tinkerer/systems), AGPL-3.0 local-first Community Charter, CREDITS.md Upstream Gratitude & Sponsor Ledger, Upstream Reciprocity PR Template, and community hardware-profile intake.",
+      "validation_goal": "Governance checks and template lint pass on CONTRIBUTING.md, CREDITS.md, charter, reciprocity template, and hardware-profile intake.",
+      "deps": ["l2-hw-agnostic-host-generator"],
+      "detection": {
+        "files_exist": ["CONTRIBUTING.md", "CREDITS.md", "docs/COMMUNITY-CHARTER.md"]
+      }
+    },
+    {
+      "id": "l7-front-door-readme-and-demo",
+      "name": "L7 — Front-Door README.md, 90s Real Demo Capture & v0.1.0-alpha Release Pack",
+      "phase": "public-release",
+      "kind": "slice",
+      "goal": "Record real unedited boot->desktop->offline-AI->rollback demo and update README.md + release notes for v0.1.0-alpha.",
+      "validation_goal": "Doc links, metadata lint, and release checklist pass with zero broken links.",
+      "deps": ["l1-ci-signed-iso-release", "l4-dashboard-starter-operator-toggle", "l6-community-hw-profiles-and-charter"],
+      "detection": {
+        "files_exist": ["docs/releases/v0.1.0-alpha.md"]
+      }
+    },
+    {
+      "id": "l8-sanitized-doctor-bundle",
+      "name": "L8 — Zero-Telemetry ouros-doctor --report Issue Bundle Generator",
+      "phase": "public-release",
+      "kind": "slice",
+      "goal": "Add user-initiated ouros-doctor --report command producing a redacted hardware/health Markdown+JSON bundle for community bug reports.",
+      "validation_goal": "Unit test verifies secret/path redaction and schema validity with zero network calls.",
+      "deps": ["l6-community-hw-profiles-and-charter"],
+      "detection": {
+        "files_exist": ["scripts/testing/test-ouros-doctor-report.py"]
+      }
+    }
+  ]
+}
