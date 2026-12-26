@@ -154,13 +154,12 @@ def main() -> None:
         for sample_name in ("default.nix.sample", "facts.nix.sample", "home.nix.sample"):
             shutil.copy2(ROOT / "nix/hosts/_example" / sample_name, pkg / "share/ouros/host-init/_example" / sample_name)
         pkg_out = root / "pkg-node"
-        pkg_res = json.loads(
-            subprocess.check_output(
-                [sys.executable, str(pkg / "bin/ouros-host-init"), "--host", "pkgnode", "--user", "dev", "--facter", str(existing_fixture), "--output-dir", str(pkg_out), "--json"],
-                text=True,
-            )
+        pkg_text = subprocess.check_output(
+            [sys.executable, str(pkg / "bin/ouros-host-init"), "--host", "pkgnode", "--user", "dev", "--facter", str(existing_fixture), "--output-dir", str(pkg_out)],
+            text=True,
         )
-        assert pkg_res["tier"] == 0 and (pkg_out / "default.nix").is_file()
+        assert "path:.#pkgnode-ai-dev" in pkg_text and (pkg_out / "default.nix").is_file()
+        assert (pkg_out / "default.nix").stat().st_mode & 0o777 == 0o644
         print("PASS invalid names, overwrite protection, and packaged share layout")
 
 

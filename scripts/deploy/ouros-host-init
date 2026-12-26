@@ -290,6 +290,7 @@ def main() -> None:
                 try:
                     with os.fdopen(fd, "w", encoding="utf-8") as fh:
                         fh.write(content)
+                    os.chmod(tmp_name, 0o644)
                 except OSError:
                     Path(tmp_name).unlink(missing_ok=True)
                     raise
@@ -311,7 +312,11 @@ def main() -> None:
             if args.dry_run:
                 print(content)
         if not args.dry_run:
-            print(f"Next: run `nixos-generate-config --show-hardware-config > {target / 'hardware-configuration.nix'}` and `git add {target}` before rebuilding.")
+            print(
+                f"Next: run `nixos-generate-config --show-hardware-config > {target / 'hardware-configuration.nix'}` "
+                f"and deploy with `sudo nixos-rebuild switch --flake path:.#{args.host}-{args.profile}` "
+                "(path: includes local facts.nix without committing machine-specific facts to git)."
+            )
 
 
 if __name__ == "__main__":
