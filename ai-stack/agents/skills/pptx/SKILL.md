@@ -9,7 +9,7 @@ Ouros · Copyright 2026 MasterofNull
 # Slide production
 
 ```sh
-nix-shell -p python3Packages.python-pptx pandoc libreoffice-fresh poppler_utils
+nix-shell -p python3Packages.python-pptx pandoc libreoffice poppler-utils
 pandoc outline.md -t pptx --slide-level=2 -o deck.pptx
 ```
 

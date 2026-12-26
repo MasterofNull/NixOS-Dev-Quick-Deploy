@@ -9,7 +9,7 @@ Ouros · Copyright 2026 MasterofNull
 # Workbook production
 
 ```sh
-nix-shell -p python3Packages.{openpyxl,pandas} libreoffice-fresh
+nix-shell -p python3Packages.{openpyxl,pandas} libreoffice
 ```
 
 Read CSV with the standard csv module using newline="" and an explicit encoding. For joins use pandas.read_csv with string types for identifiers and validate the join cardinality. Compare row counts and totals before exporting. Store untrusted strings as literal text, especially values beginning with an equals sign.
