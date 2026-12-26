@@ -1,4 +1,4 @@
-NixOS-Dev-Quick-Deploy (AQ-OS)
+Ouros (formerly NixOS-Dev-Quick-Deploy / AQ-OS)
 Copyright (C) 2025-2026 MasterofNull
 
 This program is free software: you can redistribute it and/or modify it under
@@ -17,8 +17,8 @@ Why AGPL, and what it asks of you
 This project is the result of substantial individual effort, released openly in
 the spirit of reciprocity and respect. The AGPL is chosen deliberately:
 
-- Personal use, research and study are fully welcome, with no obligation beyond
-  keeping this notice and the license intact.
+- Personal use, research and study are fully welcome, subject to the license and
+  attribution terms below.
 - If you modify this software and let others interact with it over a network
   (for example as a hosted or paid service), AGPL section 13 requires you to
   offer those users the complete corresponding source of your modified version.
@@ -32,7 +32,27 @@ above are the terms, stated plainly. There is no telemetry, beacon, or
 of the license, observed openly.
 
 Commercial use that does not wish to meet the AGPL's source-disclosure terms is
-accommodated through a separate commercial license — see COMMERCIAL-LICENSE.
+accommodated through a separate commercial license — see docs/development/COMMERCIAL-LICENSE.md.
+
+AGPLv3 Section 7(b) Additional Terms — Attribution
+
+Organizations using Ouros under the free AGPLv3 license and anyone redistributing
+or serving covered works over a network must preserve this reasonable, visible
+author attribution in applicable user interfaces, CLI banners or version output,
+and package documentation, including in modified versions.
+
+Powered by Ouros — https://github.com/MasterofNull/ouros
+
+Removing attribution or white-labeling requires a paid Commercial License.
+See docs/development/TRADEMARKS.md for brand use and docs/development/CLA.md for contributor terms.
+
+Text & Data Mining (TDM) and Proprietary AI Training Reservation
+
+MasterofNull expressly reserves all rights against proprietary LLM or AI model
+training, scraping and dataset ingestion without a separate Commercial License,
+including under Article 4(3) of the EU DSM Directive (Directive (EU) 2019/790).
+This reservation applies to rights retained by the copyright holder, subject
+to existing license grants and mandatory statutory exceptions. See ai.txt.
 
 ================================================================================
 Prior MIT-licensed history
