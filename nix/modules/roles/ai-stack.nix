@@ -2673,6 +2673,7 @@ in {
           MemoryMax = "2048M";
           # Delegate cgroup v2 subtree to primaryUser so 0.10.44 execution-cell-adapter can attach instead of failing with cgroup-attach-failed.
           Delegate = true;
+          DelegateSubgroup = "monitor";
         };
       };
 
