@@ -49,7 +49,15 @@ def resolve_igpu_vendor(hw: dict[str, object], facter_path: str | None) -> str:
             for card in cards if isinstance(cards, list) else []:
                 if not isinstance(card, dict):
                     continue
+                if card.get("dedicated") is True or card.get("is_igpu") is False:
+                    continue
+                vram = card.get("vram_gib") or card.get("vram_mb") or card.get("vram_bytes") or 0
+                if isinstance(vram, (int, float)) and vram > 0 and card.get("is_igpu") is not True:
+                    continue
                 v = str(card.get("vendor", {}).get("name", "") if isinstance(card.get("vendor"), dict) else (card.get("vendor") or "")).lower()
+                m = str(card.get("device", {}).get("name", "") if isinstance(card.get("device"), dict) else (card.get("model") or card.get("name") or "")).lower()
+                if any(tok in m for tok in ("rx ", "radeon pro", "arc a", "arc b", "rtx ", "gtx ", "quadro")):
+                    continue
                 for cand in ("intel", "amd", "apple"):
                     if cand in v and cand != primary:
                         return cand

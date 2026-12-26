@@ -19,6 +19,7 @@ SCENARIOS = [
     ("tier1-intel-igpu", 1, 16, [{"model": "Intel Iris Xe Graphics", "vendor": "Intel"}], "ai-dev", "qwen3-4b", 0, "none"),
     ("tier1-arm-mali", 1, 16, [{"model": "ARM Mali-G610", "vendor": "ARM"}], "ai-dev", "qwen3-4b", 0, "none"),
     ("tier3-hybrid-nv-intel", 3, 64, [{"model": "RTX 4090", "vendor": "NVIDIA", "vram_gib": 24}, {"model": "Intel Iris Xe Graphics", "vendor": "Intel"}], "ai-dev", "qwen3-4b", 12, "intel"),
+    ("tier3-dual-dgpu-nv-amd", 3, 64, [{"model": "RTX 4090", "vendor": "NVIDIA", "vram_gib": 24}, {"model": "Radeon RX 7900 XTX", "vendor": "AMD", "vram_gib": 24, "dedicated": True}], "ai-dev", "qwen3-4b", 12, "none"),
     ("tier2-24g", 2, 24, [{"model": "AMD Radeon Graphics (Phoenix)", "vendor": "AMD"}], "ai-dev", "qwen3-4b", 0, "none"),
     ("tier3-nvidia-64g", 3, 64, [{"model": "RTX 4090", "vendor": "NVIDIA", "vram_gib": 24}], "ai-dev", "qwen3-4b", 12, "none"),
     ("minimal-profile", 2, 24, [], "minimal", None, 0, "none"),
