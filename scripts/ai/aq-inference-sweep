@@ -195,7 +195,7 @@ def build_sweep_plan(
 
             flags = _rewrite_flags(base_flags, forbidden_flags, mtp, kv, has_mtp_head)
             nix_list = " ".join(f'"{flag}"' for flag in flags)
-            nix_snippet = f"mySystem.aiStack.llamaCpp.extraFlags = [ {nix_list} ];"
+            nix_snippet = f"mySystem.aiStack.llamaCpp.extraArgs = [ {nix_list} ];"
 
             profiles.append(
                 {

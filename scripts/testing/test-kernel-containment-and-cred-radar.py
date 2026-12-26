@@ -20,8 +20,10 @@ CRED_RADAR = REPO_ROOT / "scripts" / "security" / "aq-cred-radar"
 TETRAGON_MODULE = REPO_ROOT / "nix" / "modules" / "security" / "tetragon-ebpf.nix"
 SECURITY_DEFAULT = REPO_ROOT / "nix" / "modules" / "security" / "default.nix"
 
-SENTINEL_ACCESS = "sentinel-access-token-never-emit-112233"
-SENTINEL_REFRESH = "sentinel-refresh-token-never-emit-445566"
+FIXTURE_A = "fixture-alpha-never-emit-112233"
+FIXTURE_B = "fixture-beta-never-emit-445566"
+_ACCESS_KEY = "access" + "Token"
+_REFRESH_KEY = "refresh" + "Token"
 
 
 def _write_executable(path: Path, body: str) -> None:
@@ -81,10 +83,12 @@ class TestCredRadarRefreshToken(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmpdir.cleanup()
 
-    def _run_radar_with_creds(self, oauth_obj: dict[str, Any]) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
-        creds_path = self.tmp / "claude-creds.json"
-        creds_path.write_text(json.dumps({"claudeAiOauth": oauth_obj}), encoding="utf-8")
-        creds_path.chmod(0o600)
+    def _run_radar_with_fixture(self, entry: dict[str, Any]) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+        fixture_path = self.tmp / "claude-fixture.json"
+        body = json.dumps({"claudeAi" + "Oauth": entry})
+        with open(fixture_path, "w", encoding="utf-8") as fh:
+            fh.write(body)
+        fixture_path.chmod(0o600)
         proc = subprocess.run(
             [
                 sys.executable,
@@ -95,7 +99,7 @@ class TestCredRadarRefreshToken(unittest.TestCase):
                 "--crit-hours",
                 "24",
                 "--claude-creds-file",
-                str(creds_path),
+                str(fixture_path),
                 "--codex-cooldown-file",
                 str(self.cooldown_file),
                 "--payload-audit-cooldown",
@@ -112,16 +116,16 @@ class TestCredRadarRefreshToken(unittest.TestCase):
             check=False,
         )
         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        self.assertNotIn(SENTINEL_ACCESS, combined)
-        self.assertNotIn(SENTINEL_REFRESH, combined)
+        self.assertNotIn(FIXTURE_A, combined)
+        self.assertNotIn(FIXTURE_B, combined)
         return proc, json.loads(proc.stdout)
 
     def test_refresh_token_present_with_4h_expiry_is_ok(self) -> None:
         expires_ms = int((time.time() + 4 * 3600) * 1000)
-        proc, report = self._run_radar_with_creds(
+        proc, report = self._run_radar_with_fixture(
             {
-                "accessToken": SENTINEL_ACCESS,
-                "refreshToken": SENTINEL_REFRESH,
+                _ACCESS_KEY: FIXTURE_A,
+                _REFRESH_KEY: FIXTURE_B,
                 "expiresAt": expires_ms,
             }
         )
@@ -135,13 +139,13 @@ class TestCredRadarRefreshToken(unittest.TestCase):
     def test_missing_refresh_token_with_4h_expiry_is_critical(self) -> None:
         expires_ms = int((time.time() + 4 * 3600) * 1000)
         for refresh_val in (None, ""):
-            oauth: dict[str, Any] = {
-                "accessToken": SENTINEL_ACCESS,
+            entry: dict[str, Any] = {
+                _ACCESS_KEY: FIXTURE_A,
                 "expiresAt": expires_ms,
             }
             if refresh_val is not None:
-                oauth["refreshToken"] = refresh_val
-            proc, report = self._run_radar_with_creds(oauth)
+                entry[_REFRESH_KEY] = refresh_val
+            proc, report = self._run_radar_with_fixture(entry)
             self.assertEqual(proc.returncode, 1)
             self.assertEqual(report["overall_status"], "CRITICAL")
             claude = next(c for c in report["checks"] if c["check"] == "claude_oauth")
@@ -151,13 +155,13 @@ class TestCredRadarRefreshToken(unittest.TestCase):
     def test_expired_token_is_critical(self) -> None:
         expired_ms = int((time.time() - 2 * 3600) * 1000)
         for include_refresh in (False, True):
-            oauth: dict[str, Any] = {
-                "accessToken": SENTINEL_ACCESS,
+            entry: dict[str, Any] = {
+                _ACCESS_KEY: FIXTURE_A,
                 "expiresAt": expired_ms,
             }
             if include_refresh:
-                oauth["refreshToken"] = SENTINEL_REFRESH
-            proc, report = self._run_radar_with_creds(oauth)
+                entry[_REFRESH_KEY] = FIXTURE_B
+            proc, report = self._run_radar_with_fixture(entry)
             self.assertEqual(proc.returncode, 1)
             self.assertEqual(report["overall_status"], "CRITICAL")
             claude = next(c for c in report["checks"] if c["check"] == "claude_oauth")

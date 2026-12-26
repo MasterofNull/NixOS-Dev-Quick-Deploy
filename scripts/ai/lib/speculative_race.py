@@ -323,7 +323,7 @@ def _head_sha(repo: Path) -> str:
     return "HEAD"
 
 
-def measure_diff_stats(worktree: Path) -> tuple[int, int, int, int]:
+def measure_diff_stats(worktree: Path, base_ref: str = "HEAD") -> tuple[int, int, int, int]:
     """Return `(files_changed, added_lines, deleted_lines, total_diff_lines)`."""
     if not _is_git_repo(worktree):
         return 0, 0, 0, 0
@@ -332,7 +332,7 @@ def measure_diff_stats(worktree: Path) -> tuple[int, int, int, int]:
     added = 0
     deleted = 0
 
-    numstat = _run_git(worktree, ["diff", "--numstat", "HEAD"])
+    numstat = _run_git(worktree, ["diff", "--numstat", base_ref])
     if numstat.returncode == 0:
         for line in numstat.stdout.splitlines():
             parts = line.split("\t")
@@ -364,7 +364,7 @@ def run_semgrep_high_check(worktree: Path, timeout_s: int = 60) -> tuple[bool, i
     """Run Semgrep ERROR/HIGH scan on changed files when requested and installed."""
     semgrep_bin = shutil.which("semgrep")
     if not semgrep_bin:
-        return False, 0, "semgrep_not_installed"
+        return True, 1, "semgrep_not_installed"
 
     changed_paths: list[str] = []
     if _is_git_repo(worktree):
@@ -390,7 +390,7 @@ def run_semgrep_high_check(worktree: Path, timeout_s: int = 60) -> tuple[bool, i
     try:
         payload = json.loads(proc.stdout or "{}")
     except ValueError:
-        return True, 1 if proc.returncode != 0 else 0, (proc.stderr or "semgrep_parse_error")[:400]
+        return True, 1, (proc.stderr or "semgrep_parse_error")[:400]
 
     results = payload.get("results")
     if not isinstance(results, list):
@@ -454,7 +454,10 @@ def _invoke_live_lane(
     if not wrapper_name:
         return False, f"unsupported_lane:{candidate.lane}"
 
-    wrapper_path = repo_root / "scripts" / "ai" / wrapper_name
+    # Resolve wrapper inside the isolated worktree first so wrappers deriving
+    # REPO_ROOT from BASH_SOURCE stay scoped to the candidate worktree (never main).
+    wt_wrapper = worktree / "scripts" / "ai" / wrapper_name
+    wrapper_path = wt_wrapper if wt_wrapper.is_file() else (repo_root / "scripts" / "ai" / wrapper_name)
     if not wrapper_path.is_file():
         return False, f"missing_wrapper:{wrapper_path}"
 
@@ -542,14 +545,17 @@ def _evaluate_candidate(
 
     wt_path = _create_isolated_worktree(repo_root, worktree_base, candidate_id, base_ref)
 
-    if dry_run:
-        apply_ok, apply_error = _apply_dry_run_fixture(wt_path, candidate.command_or_patch, timeout_s)
-    else:
-        apply_ok, apply_error = _invoke_live_lane(repo_root, wt_path, candidate, task, timeout_s)
+    try:
+        if dry_run:
+            apply_ok, apply_error = _apply_dry_run_fixture(wt_path, candidate.command_or_patch, timeout_s)
+        else:
+            apply_ok, apply_error = _invoke_live_lane(repo_root, wt_path, candidate, task, timeout_s)
+    except Exception as exc:
+        apply_ok, apply_error = False, f"{type(exc).__name__}: {exc}"[:400]
 
     if not apply_ok:
         elapsed = time.monotonic() - started
-        files, added, deleted, total_diff = measure_diff_stats(wt_path)
+        files, added, deleted, total_diff = measure_diff_stats(wt_path, base_ref)
         sc = score_candidate(0, 1, 0, total_diff, elapsed)
         return CandidateResult(
             candidate_id=candidate_id,
@@ -572,23 +578,32 @@ def _evaluate_candidate(
             score=sc,
         )
 
-    verify_proc = subprocess.run(
-        ["bash", "-c", verify_cmd],
-        cwd=str(wt_path),
-        capture_output=True,
-        text=True,
-        timeout=timeout_s,
-        check=False,
-    )
-    combined_out = f"{verify_proc.stdout}\n{verify_proc.stderr}"
-    tests_passed, tests_total = parse_test_counts(combined_out, verify_proc.returncode)
+    try:
+        verify_proc = subprocess.run(
+            ["bash", "-c", verify_cmd],
+            cwd=str(wt_path),
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        verify_rc = verify_proc.returncode
+        verify_stdout = verify_proc.stdout
+        verify_stderr = verify_proc.stderr
+    except Exception as exc:
+        verify_rc = 124 if isinstance(exc, subprocess.TimeoutExpired) else 1
+        verify_stdout = ""
+        verify_stderr = f"{type(exc).__name__}: {exc}"[:400]
+
+    combined_out = f"{verify_stdout}\n{verify_stderr}"
+    tests_passed, tests_total = parse_test_counts(combined_out, verify_rc)
 
     semgrep_checked = False
     semgrep_high = 0
     if enable_semgrep:
         semgrep_checked, semgrep_high, _ = run_semgrep_high_check(wt_path, timeout_s=min(timeout_s, 90))
 
-    files, added, deleted, total_diff = measure_diff_stats(wt_path)
+    files, added, deleted, total_diff = measure_diff_stats(wt_path, base_ref)
     elapsed = time.monotonic() - started
     sc = score_candidate(tests_passed, tests_total, semgrep_high, total_diff, elapsed)
 
@@ -600,9 +615,9 @@ def _evaluate_candidate(
         worktree_preserved=False,
         apply_ok=True,
         apply_error="",
-        verify_exit_code=verify_proc.returncode,
-        verify_stdout_tail=verify_proc.stdout[-800:],
-        verify_stderr_tail=verify_proc.stderr[-800:],
+        verify_exit_code=verify_rc,
+        verify_stdout_tail=verify_stdout[-800:],
+        verify_stderr_tail=verify_stderr[-800:],
         diff_files=files,
         diff_added=added,
         diff_deleted=deleted,

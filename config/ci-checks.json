@@ -1103,10 +1103,18 @@
         "scripts/testing/test-aq-topbar-tray.py",
         "scripts/ai/aq-race",
         "scripts/ai/lib/speculative_race.py",
-        "scripts/testing/test-aq-race.py",
         "scripts/testing/test-aq-replay-run.py",
         "scripts/ai/aq-replay-run",
-        "scripts/ai/lib/tape_recorder.py"
+        "scripts/ai/lib/tape_recorder.py",
+        "scripts/testing/test-golden-patterns.py",
+        "scripts/testing/test-kernel-containment-and-cred-radar.py",
+        "scripts/testing/test-lora-and-sweep.py",
+        "scripts/testing/test-mutate-gate.py",
+        "scripts/testing/test-property-invariants.py",
+        "ai-stack/mcp-servers/hybrid-coordinator/contextual_bandit.py",
+        "ai-stack/mcp-servers/hybrid-coordinator/knowledge/llm_router_handlers.py",
+        "ai-stack/mcp-servers/hybrid-coordinator/middleware/auth.py",
+        "scripts/testing/test-contextual-bandit-router.py"
       ],
       "needs": [
         "python3",
@@ -1228,7 +1236,13 @@
         "scripts/testing/test-s4-reboot-ready.py",
         "scripts/testing/test-skill-frontmatter-keys.py",
         "scripts/testing/test-work-ledger.py",
-        "scripts/testing/test-aq-replay-run.py"
+        "scripts/testing/test-aq-replay-run.py",
+        "scripts/testing/test-golden-patterns.py",
+        "scripts/testing/test-kernel-containment-and-cred-radar.py",
+        "scripts/testing/test-lora-and-sweep.py",
+        "scripts/testing/test-mutate-gate.py",
+        "scripts/testing/test-property-invariants.py",
+        "scripts/testing/test-contextual-bandit-router.py"
       ]
     },
     {
@@ -3194,20 +3208,6 @@
         "scripts/governance/check-ratchet-baseline.py",
         "tests/calibration/poisoned-prs.json",
         "config/.ratchet-baseline.json"
-      ],
-      "needs": [
-        "python3"
-      ],
-      "ci_workflow": ".github/workflows/test.yml#manifest-tests"
-    },
-    {
-      "id": "contextual-bandit-router-test",
-      "cmd": "scripts/testing/test-contextual-bandit-router.py",
-      "paths": [
-        "ai-stack/mcp-servers/hybrid-coordinator/contextual_bandit.py",
-        "ai-stack/mcp-servers/hybrid-coordinator/knowledge/llm_router_handlers.py",
-        "ai-stack/mcp-servers/hybrid-coordinator/middleware/auth.py",
-        "scripts/testing/test-contextual-bandit-router.py"
       ],
       "needs": [
         "python3"

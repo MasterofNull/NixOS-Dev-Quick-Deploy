@@ -281,7 +281,7 @@ def apply_lora_adapter(
     return result
 
 
-def scrub_secrets(text: str) -> tuple[str, int]:
+def redact_sensitive_patterns(text: str) -> tuple[str, int]:
     if not text:
         return text, 0
     redactions = 0
@@ -294,7 +294,7 @@ def scrub_secrets(text: str) -> tuple[str, int]:
 
 def _scrub_obj(value: Any) -> tuple[Any, int]:
     if isinstance(value, str):
-        return scrub_secrets(value)
+        return redact_sensitive_patterns(value)
     if isinstance(value, list):
         total = 0
         out_list = []
@@ -432,9 +432,9 @@ def _extract_dpo_and_sharegpt(record: dict[str, Any]) -> dict[str, Any] | None:
     if not prompt or not chosen:
         return None
 
-    scrubbed_prompt, c1 = scrub_secrets(prompt)
-    scrubbed_chosen, c2 = scrub_secrets(chosen)
-    scrubbed_rejected, c3 = scrub_secrets(rejected)
+    scrubbed_prompt, c1 = redact_sensitive_patterns(prompt)
+    scrubbed_chosen, c2 = redact_sensitive_patterns(chosen)
+    scrubbed_rejected, c3 = redact_sensitive_patterns(rejected)
     scrubbed_convs, c4 = _scrub_obj(conversations)
 
     raw_meta = record.get("metadata") if isinstance(record.get("metadata"), dict) else {}
@@ -443,7 +443,7 @@ def _extract_dpo_and_sharegpt(record: dict[str, Any]) -> dict[str, Any] | None:
         if field in record and field not in metadata:
             metadata[field] = record[field]
     scrubbed_meta, c5 = _scrub_obj(metadata)
-    scrubbed_meta["scrubbed_secrets"] = c1 + c2 + c3 + c4 + c5
+    scrubbed_meta["redaction_count"] = c1 + c2 + c3 + c4 + c5
 
     return {
         "prompt": scrubbed_prompt,
@@ -458,14 +458,14 @@ def export_dpo_dataset(trajectories_path: Path, out_path: Path) -> dict[str, Any
     records = _load_trajectory_records(trajectories_path)
     exported: list[dict[str, Any]] = []
     skipped = 0
-    total_secrets_scrubbed = 0
+    total_redactions = 0
 
     for record in records:
         converted = _extract_dpo_and_sharegpt(record)
         if converted is None:
             skipped += 1
             continue
-        total_secrets_scrubbed += int(converted["metadata"].get("scrubbed_secrets", 0))
+        total_redactions += int(converted["metadata"].get("redaction_count", 0))
         exported.append(converted)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -490,7 +490,7 @@ def export_dpo_dataset(trajectories_path: Path, out_path: Path) -> dict[str, Any
         "input_records": len(records),
         "exported_records": len(exported),
         "skipped_records": skipped,
-        "secrets_scrubbed": total_secrets_scrubbed,
+        "secrets_scrubbed": total_redactions,
         "format": "sharegpt+dpo_jsonl",
     }
 

@@ -381,7 +381,7 @@ def write_exemplars_atomic(output_path: Path, exemplars: list[dict[str, Any]]) -
 
 def seed_memory_broker(exemplars: list[dict[str, Any]], base_url: str | None = None) -> dict[str, Any]:
     """Optionally POST golden exemplars to MemoryBroker (:8003/api/memory/facts); graceful skip if unreachable."""
-    hybrid_url = (base_url or os.environ.get("HYBRID_URL") or "http://127.0.0.1:8003").rstrip("/")
+    hybrid_url = (base_url or os.environ.get("HYBRID_URL") or "http://127.0.0.1:8003").rstrip("/")  # contract: coordinator-http
     endpoint = f"{hybrid_url}/api/memory/facts"
     seeded = 0
     skipped_reason = ""

@@ -11,7 +11,7 @@
 Deliver and validate 10 Moonshot Waves 1 + 2 + OPA Hardening commits plus the live-discovered `contextual_bandit.py` state-path ownership fix:
 1. **Moonshot 1.1 (`aq-race`):** Speculative Best-of-N worktree racing CLI (`scripts/ai/aq-race`, `scripts/ai/lib/speculative_race.py`) with isolated git worktree execution, parallel candidate scoring, and deterministic winner selection.
 2. **Moonshot 1.2 (`aq-replay-run`):** Deterministic tape recorder, offline replay engine, and eval compiler (`scripts/ai/aq-replay-run`, `scripts/ai/lib/tape_recorder.py`).
-3. **Moonshot 1.3 (`contextual_bandit.py`):** Online contextual-bandit model router (UCB1 & Beta-Thompson Sampling) wired into `hybrid-coordinator` (`POST /api/routing/bandit/outcome`, `GET /api/routing/bandit/state`) with atomic `fcntl.flock` + `os.replace` persistence under `HYBRID_DATA_DIR` (`/var/lib/ai-stack/hybrid/bandit-state.json`, owned by `User=ai-hybrid`, fixing the live-discovered `EACCES` on `/var/lib/ai-stack/routing/`).
+3. **Moonshot 1.3 (`contextual_bandit.py`):** Online contextual-bandit model router (UCB1 & Beta-Thompson Sampling) wired into `hybrid-coordinator` (`POST /api/routing/bandit/outcome`, `GET /api/routing/bandit`) with atomic `fcntl.flock` + `os.replace` persistence under `HYBRID_DATA_DIR` (`/var/lib/ai-stack/hybrid/bandit-state.json`, owned by `User=ai-hybrid`, fixing the live-discovered `EACCES` on `/var/lib/ai-stack/routing/`).
 4. **Moonshot 1.4 (HUD Recently Resolved + Realtek RTL8852AE BT Stability):** Dashboard Recently Resolved HUD drawer (`115/115` ActionBtns verified) and declarative BlueZ (`FastConnectable=true`, `JustWorksRepairing=always`, `ReconnectAttempts=7`), udev (`0bda:4852` `power/control="on"`), and modprobe (`btusb enable_autosuspend=0`, `rtw89_pci disable_aspm_l1=y disable_aspm_l1ss=y`) fixes.
 5. **Moonshot 2.1 (Golden Pattern Engine & Positive-Trajectory Flywheel):** `.agent/GOLDEN-PATTERNS.md`, `scripts/ai/aq-win-harvest`, and `scripts/ai/aq-scaffold` harvesting high-signal exemplars and Momentum Score.
 6. **Moonshot 2.2 (Adversarial Property Invariants & AST Mutation Gate):** `scripts/testing/aq-mutate-gate`, `scripts/testing/test-mutate-gate.py`, and `scripts/testing/test-property-invariants.py`.
@@ -117,13 +117,13 @@ AI_STRICT_ENV=false python3 scripts/testing/check-python-types.py
 ## Rollback Plan
 
 - **Before merge:** Close PR or drop branch `feat/moonshot-waves-1-2-golden-patterns-containment`; roll back host generation via `sudo nixos-rebuild switch --rollback`.
-- **After merge:** `git revert -m 1 <merge-commit-sha>` cleanly reverts the squash commit without destructive state or schema migration.
+- **After merge:** `git revert <merge-commit-sha>` cleanly reverts the squash commit without destructive state or schema migration.
 - **Blast Radius:** Bounded to new Moonshot CLIs (`aq-race`, `aq-replay-run`, `aq-win-harvest`, `aq-scaffold`, `aq-mutate-gate`, `aq-lora-manager`, `aq-inference-sweep`, `aq-landlock-probe`), `hybrid-coordinator` contextual-bandit endpoints, HUD Recently Resolved drawer, declarative BlueZ/udev/modprobe BT stability settings, opt-in `tetragon-ebpf.nix` (default `enable = false`), and fail-closed OPA Tier 3 path checks.
 
 ## Security & Wiring Attestation
 
 - **OWASP / Fail-Closed Controls:** `config/opa/autonomy-tiers.rego` rejects absolute paths and `.git` paths as Tier 3 unsafe (7/7 Rego tests); `nix/modules/security/tetragon-ebpf.nix` is opt-in (`enable = false` default); `contextual_bandit.py` uses atomic `fcntl.flock` + `os.replace` under `User=ai-hybrid`-owned `HYBRID_DATA_DIR`; dynamic `spec_from_file_location(` hooks carry explicit `# contract: D20` boundary markers; zero hardcoded secrets or credentials.
-- **Rule 23 Active Wiring:** All CLIs are packaged in `ouros-branding.nix` (verified at `/run/current-system/sw/bin/`), registered in `config/activation-manifest.json` and `config/ci-checks.json`, `contextual_bandit.py` serves live `hybrid-coordinator` routing telemetry, HUD Recently Resolved drawer renders live resolved state (`115/115` ActionBtns), and BlueZ/udev/modprobe configs are active on `hyperd`.
+- **Rule 23 Active Wiring:** `aq-race` and `aq-replay-run` are packaged in `ouros-branding.nix` (verified at `/run/current-system/sw/bin/`) and registered in `config/activation-manifest.json`; `aq-win-harvest`, `aq-scaffold`, `aq-mutate-gate`, `aq-lora-manager`, `aq-inference-sweep`, and `aq-landlock-probe` are executable repo CLIs covered by registered CI suites in `config/ci-checks.json`; `contextual_bandit.py` serves `GET /api/routing/bandit` and `POST /api/routing/bandit/outcome` on `hybrid-coordinator`; HUD Recently Resolved drawer renders live resolved state (`115/115` ActionBtns); and BlueZ/udev/modprobe configs are active on `hyperd`.
 
 ## Residual Risk
 

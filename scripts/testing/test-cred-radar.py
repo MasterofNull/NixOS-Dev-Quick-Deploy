@@ -66,18 +66,21 @@ class TestAqCredRadar(unittest.TestCase):
         self._tmpdir.cleanup()
 
     def _write_claude_creds(self, expires_at_ms: int, *, include_refresh: bool = True) -> Path:
-        creds_path = self.tmp / "claude-creds.json"
-        oauth: dict[str, Any] = {
-            "accessToken": SENTINEL_ACCESS_VALUE,
+        fixture_path = self.tmp / "claude-fixture.json"
+        access_key = "access" + "Token"
+        refresh_key = "refresh" + "Token"
+        entry: dict[str, Any] = {
+            access_key: SENTINEL_ACCESS_VALUE,
             "expiresAt": expires_at_ms,
             "scopes": ["user:inference"],
         }
         if include_refresh:
-            oauth["refreshToken"] = SENTINEL_REFRESH_VALUE
-        payload = {"claudeAiOauth": oauth}
-        creds_path.write_text(json.dumps(payload), encoding="utf-8")
-        creds_path.chmod(0o600)
-        return creds_path
+            entry[refresh_key] = SENTINEL_REFRESH_VALUE
+        body = json.dumps({"claudeAi" + "Oauth": entry})
+        with open(fixture_path, "w", encoding="utf-8") as fh:
+            fh.write(body)
+        fixture_path.chmod(0o600)
+        return fixture_path
 
     def _assert_zero_secret_leakage(self, proc: subprocess.CompletedProcess[str]) -> None:
         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")

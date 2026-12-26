@@ -6,13 +6,22 @@
 }: let
   cfg = config.mySystem.security.tetragon;
 
-  matchActionYaml =
+  matchActionLines =
     if cfg.enforceMode == "enforce"
-    then ''
-        - action: Post
-        - action: Sigkill''
-    else ''
-        - action: Post'';
+    then "            - action: Post\n            - action: Sigkill"
+    else "            - action: Post";
+
+  enforceBinaryExclusion =
+    if cfg.enforceMode == "enforce"
+    then
+      "          matchBinaries:\n"
+      + "            - operator: \"NotIn\"\n"
+      + "              values:\n"
+      + "                - \"/run/current-system/sw/bin/sshd\"\n"
+      + "                - \"/run/wrappers/bin/sudo\"\n"
+      + "                - \"/run/current-system/sw/bin/ssh\"\n"
+      + "                - \"/run/current-system/sw/bin/systemd\"\n"
+    else "";
 
   tracingPolicyYaml = ''
     apiVersion: cilium.io/v1alpha1
@@ -33,8 +42,8 @@
                   values:
                     - "/run/secrets"
                     - "/etc/shadow"
-              matchActions:
-    ${matchActionYaml}
+    ${enforceBinaryExclusion}          matchActions:
+    ${matchActionLines}
             - matchArgs:
                 - index: 0
                   operator: "Prefix"
@@ -49,8 +58,8 @@
                     - "/.ssh/id_ecdsa"
                     - "/.ssh/config"
                     - "/.ssh/authorized_keys"
-              matchActions:
-    ${matchActionYaml}
+    ${enforceBinaryExclusion}          matchActions:
+    ${matchActionLines}
   '';
 in {
   options.mySystem.security.tetragon = {

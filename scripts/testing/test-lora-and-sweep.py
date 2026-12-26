@@ -268,7 +268,7 @@ class TestInferenceSweep(unittest.TestCase):
                 self.assertEqual(flags[idx_k + 1], kv)
                 idx_v = flags.index("--cache-type-v")
                 self.assertEqual(flags[idx_v + 1], kv)
-                self.assertIn("mySystem.aiStack.llamaCpp.extraFlags", prof["nix_extra_flags_snippet"])
+                self.assertIn("mySystem.aiStack.llamaCpp.extraArgs", prof["nix_extra_flags_snippet"])
 
             # Verify KV memory savings math: q4_0 < q8_0 < f16
             self.assertGreater(q8["kv_cache_mib_fp16_baseline"], q8["kv_cache_mib_estimated"])
