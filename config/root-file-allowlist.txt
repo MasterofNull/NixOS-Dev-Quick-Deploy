@@ -1,36 +1,36 @@
-
-AGENTS.md
+# Allowed tracked files at repository root.
+# This is an explicit root hygiene guardrail for migration stability.
 .aider.md
 .aiexclude
-# Allowed tracked files at repository root.
-Cargo.lock
-Cargo.toml
-deny.toml
-CLAUDE.md
-dashboard.html
-deploy
 .env.example
-flake.lock
-flake.nix
 .gitignore
 .gitleaks.toml
-LICENSE
-Makefile
-nixos-quick-deploy.sh
+.grype.yaml
+.mcp.json
 .pre-commit-config.yaml
-pyrightconfig.json
-pytest.ini
-README.md
+.python-version
 .sops.yaml
-# This is an explicit root hygiene guardrail for migration stability.
 .trivyignore
 .vscode.configs.import.cspell.config.json
-.mcp.json
-.grype.yaml
+AGENTS.md
 CITATION.cff
+CLAUDE.md
 COMMERCIAL-LICENSE
+Cargo.lock
+Cargo.toml
+LICENSE
 LICENSE-MIT-historical
+Makefile
 NOTICE
+README.md
+ai.txt
+dashboard.html
+deny.toml
+deploy
+flake.lock
+flake.nix
+nixos-quick-deploy.sh
+pyrightconfig.json
+pytest.ini
 ruff.toml
-.python-version
 rust-toolchain.toml

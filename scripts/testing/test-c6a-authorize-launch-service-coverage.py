@@ -27,6 +27,7 @@ import sys
 import tempfile
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -116,7 +117,7 @@ class _LaunchHarness:
     dir, on a background thread — mirrors `test-revocation-launch-socket-topology.py`'s
     `_MultiHarness`."""
 
-    def __init__(self, initial_epoch: str = "0", teg_uid: str = "") -> None:
+    def __init__(self, initial_epoch: str = "0", teg_uid: str = "", clock=None) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
         self.epoch_path = root / "epoch"
@@ -127,6 +128,7 @@ class _LaunchHarness:
         self.control_path = str(root / "control.sock")
         self.launch_path = str(root / "launch.sock")
         self.teg_uid = teg_uid
+        self.clock = clock
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
@@ -138,7 +140,7 @@ class _LaunchHarness:
         else:
             os.environ.pop("AQ_REVOCATION_LAUNCH_TEG_UID", None)
         control_handler = ret.build_env_handler()
-        launch_handler = ret.build_launch_handler()
+        launch_handler = ret.build_launch_handler(clock=self.clock)
         self._thread = threading.Thread(
             target=ret.serve_multi,
             args=(self.control_path, control_handler, self.launch_path, launch_handler),
@@ -184,7 +186,8 @@ def _check_fail_closed_empty_teg_uid() -> None:
 
 
 def _check_live_issue_consume_exactly_once() -> None:
-    harness = _LaunchHarness(initial_epoch="9", teg_uid=str(os.getuid()))
+    fixed = datetime(2026, 12, 26, 8, 0, 0, tzinfo=UTC)
+    harness = _LaunchHarness(initial_epoch="9", teg_uid=str(os.getuid()), clock=lambda: fixed)
     try:
         harness.start()
 
@@ -222,12 +225,13 @@ def _check_live_issue_consume_exactly_once() -> None:
 
 
 def _check_live_expired_denies() -> None:
-    harness = _LaunchHarness(initial_epoch="0", teg_uid=str(os.getuid()))
+    now_box = [datetime(2026, 12, 26, 8, 0, 0, tzinfo=UTC)]
+    harness = _LaunchHarness(initial_epoch="0", teg_uid=str(os.getuid()), clock=lambda: now_box[0])
     try:
         harness.start()
         issue_resp = harness.send_launch(dict(_BASE_LAUNCH_FIELDS, op="authorize_launch"))
         token = issue_resp["token"]
-        time.sleep((token["deadline_ms"] / 1000.0) + 0.15)
+        now_box[0] = now_box[0] + timedelta(milliseconds=token["deadline_ms"] + 1)
         consume_resp = harness.send_launch({"op": "consume_launch", "nonce": token["nonce"], "epoch": token["epoch"], **_BASE_LAUNCH_FIELDS})
         need(consume_resp.get("ok") is False and consume_resp.get("reason") == re_lib.DENY_LAUNCH_EXPIRED,
              "a consume attempted after the <=250ms deadline must deny DENY_LAUNCH_EXPIRED")
@@ -236,7 +240,8 @@ def _check_live_expired_denies() -> None:
 
 
 def _check_live_epoch_superseded_denies() -> None:
-    harness = _LaunchHarness(initial_epoch="4", teg_uid=str(os.getuid()))
+    fixed = datetime(2026, 12, 26, 8, 0, 0, tzinfo=UTC)
+    harness = _LaunchHarness(initial_epoch="4", teg_uid=str(os.getuid()), clock=lambda: fixed)
     try:
         harness.start()
         issue_resp = harness.send_launch(dict(_BASE_LAUNCH_FIELDS, op="authorize_launch"))
