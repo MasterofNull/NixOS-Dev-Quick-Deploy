@@ -266,13 +266,13 @@ def _build_golden_patterns(
             "id": "GP-02",
             "title": "PM mtime+HEAD Fingerprint Cache",
             "measured_win": f"{int(_CACHE_TTL_SECONDS)}s TTL mtime+HEAD cache (configured)",
-            "status": "active",
+            "status": "configured",
         },
         {
             "id": "GP-03",
             "title": "Hybrid RAG RRF + Int8 Qdrant",
             "measured_win": "RRF + int8 Qdrant (configured)",
-            "status": "active",
+            "status": "configured",
         },
         {
             "id": "GP-04",
@@ -294,7 +294,7 @@ def _build_golden_patterns(
             "id": "GP-06",
             "title": "Closed-Loop RSI & Tier-0 Gates",
             "measured_win": f"{recent_7d_wins} wins (7d)",
-            "status": "active",
+            "status": "active" if recent_7d_wins > 0 else "ready",
         },
     ]
 
@@ -318,7 +318,9 @@ def _compute_momentum_score(
     lsm_count = sum(1 for k in ("landlock", "apparmor", "bpf") if containment_tier.get(k))
     lsm_pts = (lsm_count / 3.0) * 20.0
     raw_swap = inference_wins.get("vmswap_gib")
-    if raw_swap is None:
+    if inference_wins.get("decode_tok_s") is None:
+        infer_pts = 0.0
+    elif raw_swap is None:
         infer_pts = 10.0
     else:
         swap_gib = float(raw_swap)
@@ -326,7 +328,7 @@ def _compute_momentum_score(
     bandit_pts = (
         min(5.0, (float(bandit_local_share_pct) / 100.0) * 5.0)
         if bandit_local_share_pct is not None
-        else 3.0
+        else 0.0
     )
     return round(max(0.0, min(100.0, velocity_pts + gp_pts + lsm_pts + infer_pts + bandit_pts)))
 

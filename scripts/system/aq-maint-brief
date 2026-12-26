@@ -448,7 +448,7 @@ def collect_security_layer(repo_root: Path, offline: bool) -> dict[str, Any]:
                     "present": True,
                     "path": str(drill_path),
                     "status": status,
-                    "passed": data.get("passed", status == "pass"),
+                    "passed": data.get("passed", True if status == "pass" else (False if status == "fail" else None)),
                     "timestamp": data.get("timestamp") or data.get("generated_at"),
                 }
         except (OSError, json.JSONDecodeError) as exc:

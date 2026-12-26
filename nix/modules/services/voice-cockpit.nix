@@ -142,7 +142,7 @@ in {
         }
         // lib.optionalAttrs cfg.gpuAcceleration {
           SupplementaryGroups = ["video" "render"];
-          DeviceAllow = ["/dev/dri rw"];
+          DeviceAllow = ["char-drm rw"];
         };
     };
 
