@@ -160,7 +160,7 @@ def _classify_gpu_line(desc: str) -> tuple[str, bool, bool]:
         return "none", False, False
     if "nvidia" in low or "geforce" in low or "quadro" in low or "tesla" in low:
         return "nvidia", True, False
-    if "amd" in low or "ati" in low or "radeon" in low:
+    if "amd" in low or bool(re.search(r"\bati\b", low)) or "radeon" in low:
         if any(pat in low for pat in _DISCRETE_INTEL_PATTERNS):
             return "intel-arc", True, False
         if any(pat in low for pat in _DEDICATED_AMD_PATTERNS):
@@ -294,6 +294,12 @@ def probe_live_hardware(
         gpu_entries.append((nv_name or "NVIDIA GPU", "nvidia", False, nv_vram_gib))
 
     has_gpu, gpu_vendor, gpu_name, gpu_is_igpu, vram_gib = _select_primary_gpu(gpu_entries)
+    secondary_igpu_vendor = "none"
+    if has_gpu and not gpu_is_igpu:
+        for _name, cand_vendor, cand_is_igpu, _vram in gpu_entries:
+            if cand_is_igpu and cand_vendor != gpu_vendor:
+                secondary_igpu_vendor = cand_vendor
+                break
     virt = (virt_output or "none").strip().lower()
     is_vm = virt not in ("", "none")
 
@@ -308,6 +314,7 @@ def probe_live_hardware(
         "gpu_vendor": gpu_vendor,
         "gpu_name": gpu_name,
         "gpu_is_igpu": gpu_is_igpu,
+        "secondary_igpu_vendor": secondary_igpu_vendor,
         "vram_gib": vram_gib,
         "virtualisation": virt if virt else "none",
         "is_vm": is_vm,

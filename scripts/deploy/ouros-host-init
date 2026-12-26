@@ -8,6 +8,7 @@ hyperd assumptions and safe RAM/GPU-matched local AI defaults.
 
 import argparse
 import json
+import platform
 import re
 import subprocess
 import sys
@@ -66,8 +67,22 @@ def resolve_igpu_vendor(hw: dict[str, object], facter_path: str | None) -> str:
     return "none"
 
 
-def resolve_system_arch(hw: dict[str, object]) -> str:
-    """Map detected CPU vendor/arch to NixOS system tuple."""
+def resolve_system_arch(hw: dict[str, object], facter_path: str | None) -> str:
+    """Map detected CPU vendor/arch or facter system field to NixOS system tuple."""
+    if facter_path:
+        try:
+            fdata = json.loads(Path(facter_path).read_text(encoding="utf-8"))
+            sys_val = str(fdata.get("system") or "").lower()
+            if sys_val in ("aarch64-linux", "x86_64-linux"):
+                return sys_val
+        except (OSError, ValueError):
+            pass
+    else:
+        machine = platform.machine().lower()
+        if machine in ("aarch64", "arm64"):
+            return "aarch64-linux"
+        if machine in ("x86_64", "amd64"):
+            return "x86_64-linux"
     cpu = str(hw.get("cpu_vendor") or "").lower()
     return "aarch64-linux" if cpu in ("arm", "apple", "aarch64") else "x86_64-linux"
 
@@ -99,8 +114,9 @@ def main() -> None:
     hw = report["hardware"]
     tier = report["tier"]
     ram = int(hw["ram_gb_int"])
-    # Reserve system memory and avoid shared GPU memory or large MoE weights.
-    model = "qwen3-4b" if tier and ram >= 16 and args.profile == "ai-dev" else None
+    ram_gib = float(hw.get("ram_gib") or ram)
+    # 16 GiB physical hosts report ~15.2-15.6 GiB MemTotal after firmware/iGPU carveout.
+    model = "qwen3-4b" if tier and ram_gib >= 14.5 and args.profile == "ai-dev" else None
     layers = 12 if model and tier == 3 else 0
     gpu = str(hw["gpu_vendor"])
     values = {
@@ -109,7 +125,7 @@ def main() -> None:
         "profile": args.profile,
         "gpuVendor": gpu,
         "igpuVendor": resolve_igpu_vendor(hw, args.facter),
-        "system": resolve_system_arch(hw),
+        "system": resolve_system_arch(hw, args.facter),
         "cpuVendor": hw["cpu_vendor"],
         "systemRamGb": ram,
     }
@@ -153,11 +169,14 @@ def main() -> None:
     if args.dry_run:
         summary["contents"] = files
     else:
-        target.mkdir(parents=True, exist_ok=args.force)
         if target.is_symlink() or any((target / name).is_symlink() for name in files):
             parser.error("symlink destination")
         if any((target / name).is_dir() for name in files):
             parser.error("directory destination")
+        existing = [name for name in files if (target / name).exists()]
+        if existing and not args.force:
+            raise FileExistsError(f"refusing to overwrite {', '.join(existing)} in {target} without --force")
+        target.mkdir(parents=True, exist_ok=True)
         staged = []
         try:
             for name, content in files.items():

@@ -2,10 +2,16 @@
 
 ## Pre-Fix Failure Evidence
 
-Running the new test against `origin/main` fails because `scripts/deploy/ouros-host-init` does not exist:
+Running `scripts/testing/test-ouros-init-hw-agnostic.py` against `origin/main` (where `ouros-host-init` and its Nix share bundle do not yet exist) fails on the first assertion:
 ```text
-$ python3 scripts/testing/test-ouros-init-hw-agnostic.py
-FileNotFoundError: [Errno 2] No such file or directory: '.../scripts/deploy/ouros-host-init'
+Traceback (most recent call last):
+  File "scripts/testing/test-ouros-init-hw-agnostic.py", line 158, in <module>
+    main()
+    ~~~~^^
+  File "scripts/testing/test-ouros-init-hw-agnostic.py", line 35, in main
+    assert "ouros-host-init" in branding and "share/ouros/host-init/aq-hw-profile" in branding, "ouros-host-init share bundle missing"
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: ouros-host-init share bundle missing
 ```
 
 ## Post-Fix Validation Evidence
@@ -13,6 +19,7 @@ FileNotFoundError: [Errno 2] No such file or directory: '.../scripts/deploy/ouro
 ```text
 $ python3 scripts/testing/test-ouros-init-hw-agnostic.py
 PASS tier0-8g (tier=0, nix_parse=True)
+PASS tier1-16g-nominal (tier=1, nix_parse=True)
 PASS tier1-amd-apu (tier=1, nix_parse=True)
 PASS tier1-intel-igpu (tier=1, nix_parse=True)
 PASS tier1-arm-mali (tier=1, nix_parse=True)

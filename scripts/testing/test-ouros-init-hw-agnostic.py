@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Verify ouros-host-init hardware-agnostic host generation across Tiers 0-3 and GPU vendors."""
 
+import importlib.machinery
+import importlib.util
 import json
 import re
 import shutil
@@ -14,16 +16,17 @@ CLI = str(ROOT / "scripts/deploy/ouros-host-init")
 PARSE = shutil.which("nix-instantiate")
 
 SCENARIOS = [
-    ("tier0-8g", 0, 8, [], "ai-dev", None, 0, "none"),
-    ("tier1-amd-apu", 1, 16, [{"model": "AMD Radeon Graphics (Phoenix)", "vendor": "AMD"}], "ai-dev", "qwen3-4b", 0, "none"),
-    ("tier1-intel-igpu", 1, 16, [{"model": "Intel Iris Xe Graphics", "vendor": "Intel"}], "ai-dev", "qwen3-4b", 0, "none"),
-    ("tier1-arm-mali", 1, 16, [{"model": "ARM Mali-G610", "vendor": "ARM"}], "ai-dev", "qwen3-4b", 0, "none"),
-    ("tier3-hybrid-nv-intel", 3, 64, [{"model": "RTX 4090", "vendor": "NVIDIA", "vram_gib": 24}, {"model": "Intel Iris Xe Graphics", "vendor": "Intel"}], "ai-dev", "qwen3-4b", 12, "intel"),
-    ("tier3-dual-dgpu-nv-amd", 3, 64, [{"model": "RTX 4090", "vendor": "NVIDIA", "vram_gib": 24}, {"model": "Radeon RX 7900 XTX", "vendor": "AMD", "vram_gib": 24, "dedicated": True}], "ai-dev", "qwen3-4b", 12, "none"),
-    ("tier2-24g", 2, 24, [{"model": "AMD Radeon Graphics (Phoenix)", "vendor": "AMD"}], "ai-dev", "qwen3-4b", 0, "none"),
-    ("tier3-nvidia-64g", 3, 64, [{"model": "RTX 4090", "vendor": "NVIDIA", "vram_gib": 24}], "ai-dev", "qwen3-4b", 12, "none"),
-    ("minimal-profile", 2, 24, [], "minimal", None, 0, "none"),
-    ("gaming-profile", 3, 32, [{"model": "RTX 4090", "vendor": "NVIDIA", "vram_gib": 24}], "gaming", None, 0, "none"),
+    ("tier0-8g", 0, 8.0, [], "ai-dev", None, 0, "none"),
+    ("tier1-16g-nominal", 1, 15.4, [{"model": "Intel Iris Xe Graphics", "vendor": "Intel"}], "ai-dev", "qwen3-4b", 0, "none"),
+    ("tier1-amd-apu", 1, 16.0, [{"model": "AMD Radeon Graphics (Phoenix)", "vendor": "AMD"}], "ai-dev", "qwen3-4b", 0, "none"),
+    ("tier1-intel-igpu", 1, 16.0, [{"model": "Intel Iris Xe Graphics", "vendor": "Intel"}], "ai-dev", "qwen3-4b", 0, "none"),
+    ("tier1-arm-mali", 1, 16.0, [{"model": "ARM Mali-G610", "vendor": "ARM"}], "ai-dev", "qwen3-4b", 0, "none"),
+    ("tier3-hybrid-nv-intel", 3, 64.0, [{"model": "RTX 4090", "vendor": "NVIDIA", "vram_gib": 24}, {"model": "Intel Iris Xe Graphics", "vendor": "Intel"}], "ai-dev", "qwen3-4b", 12, "intel"),
+    ("tier3-dual-dgpu-nv-amd", 3, 64.0, [{"model": "RTX 4090", "vendor": "NVIDIA", "vram_gib": 24}, {"model": "Radeon RX 7900 XTX", "vendor": "AMD", "vram_gib": 24, "dedicated": True}], "ai-dev", "qwen3-4b", 12, "none"),
+    ("tier2-24g", 2, 24.0, [{"model": "AMD Radeon Graphics (Phoenix)", "vendor": "AMD"}], "ai-dev", "qwen3-4b", 0, "none"),
+    ("tier3-nvidia-64g", 3, 64.0, [{"model": "RTX 4090", "vendor": "NVIDIA", "vram_gib": 24}], "ai-dev", "qwen3-4b", 12, "none"),
+    ("minimal-profile", 2, 24.0, [], "minimal", None, 0, "none"),
+    ("gaming-profile", 3, 32.0, [{"model": "RTX 4090", "vendor": "NVIDIA", "vram_gib": 24}], "gaming", None, 0, "none"),
 ]
 
 
@@ -39,7 +42,7 @@ def main() -> None:
             fixture.write_text(json.dumps({
                 "hardware": {
                     "cpu": [{"vendor_name": "ARM" if "arm" in label else "AMD", "model_name": "Neoverse" if "arm" in label else "Ryzen", "cores": 8}],
-                    "memory": [{"size": ram * 1024**3}],
+                    "memory": [{"size": int(ram * 1024**3)}],
                     "graphics_card": gpus,
                 }
             }))
@@ -88,8 +91,50 @@ def main() -> None:
             capture_output=True,
             text=True,
         )
-        assert res.returncode != 0 and "File exists" in res.stderr, res.stderr
+        assert res.returncode != 0 and "refusing to overwrite" in res.stderr, res.stderr
         assert (existing_target / "default.nix").read_text(encoding="utf-8") == before
+        # Existing directory with only hardware-configuration.nix succeeds without --force
+        hw_only = root / "hw-only-node"
+        hw_only.mkdir()
+        (hw_only / "hardware-configuration.nix").write_text("{ ... }: {}\n", encoding="utf-8")
+        hw_res = json.loads(
+            subprocess.check_output(
+                [sys.executable, CLI, "--host", "hwonly", "--user", "dev", "--facter", str(existing_fixture), "--output-dir", str(hw_only), "--json"],
+                text=True,
+            )
+        )
+        assert hw_res["tier"] == 0 and (hw_only / "hardware-configuration.nix").read_text(encoding="utf-8") == "{ ... }: {}\n"
+        # Facter system=aarch64-linux with unknown CPU vendor still maps to aarch64-linux
+        rpi_fixture = root / "rpi5.json"
+        rpi_fixture.write_text(json.dumps({
+            "system": "aarch64-linux",
+            "hardware": {"cpu": [{"cores": 4}], "memory": [{"size": 8 * 1024**3}], "graphics_card": []},
+        }))
+        rpi_res = json.loads(
+            subprocess.check_output(
+                [sys.executable, CLI, "--host", "rpi5", "--user", "dev", "--facter", str(rpi_fixture), "--dry-run", "--json"],
+                text=True,
+            )
+        )
+        assert rpi_res["system"] == "aarch64-linux", rpi_res
+        # Live probe: "Intel Corporation" must not match "ati" substring; hybrid laptop emits secondary_igpu_vendor
+        hw_loader = importlib.machinery.SourceFileLoader("aq_hw_profile", str(ROOT / "scripts/deploy/aq-hw-profile"))
+        hw_spec = importlib.util.spec_from_loader(hw_loader.name, hw_loader)
+        assert hw_spec is not None
+        hw_mod = importlib.util.module_from_spec(hw_spec)
+        hw_loader.exec_module(hw_mod)
+        assert hw_mod._classify_gpu_line("Intel Corporation UHD Graphics 620") == ("intel", True, True)
+        live = hw_mod.probe_live_hardware(
+            meminfo_text="MemTotal:       16384000 kB\n",
+            cpuinfo_text="vendor_id : GenuineIntel\nmodel name : Intel Core i7\nprocessor : 0\n",
+            lspci_output=(
+                "00:02.0 VGA compatible controller: Intel Corporation Alder Lake-P Integrated Graphics Controller\n"
+                "01:00.0 3D controller: NVIDIA Corporation AD107M [GeForce RTX 4060 Max-Q]\n"
+            ),
+            virt_output="none",
+            nvidia_smi_output="NVIDIA GeForce RTX 4060 Laptop GPU, 8192\n",
+        )
+        assert live["gpu_vendor"] == "nvidia" and live["secondary_igpu_vendor"] == "intel", live
         # Verify packaged Nix-store layout works outside repo checkout
         pkg = root / "pkg"
         (pkg / "bin").mkdir(parents=True)
