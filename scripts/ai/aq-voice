@@ -423,10 +423,10 @@ def cmd_route(transcript: str, dry_run: bool = False) -> tuple[dict[str, Any], i
                 timeout=30,
                 check=False,
             )
-            plan["status"] = "ok"
+            plan["status"] = "ok" if proc.returncode == 0 else "error"
             plan["exit_code"] = proc.returncode
             plan["output"] = (proc.stdout or proc.stderr).strip()[:4000]
-            return plan, 0
+            return plan, proc.returncode
         except (OSError, subprocess.TimeoutExpired) as exc:
             plan["status"] = "error"
             plan["error"] = str(exc)

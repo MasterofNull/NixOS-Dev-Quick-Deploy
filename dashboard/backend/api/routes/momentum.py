@@ -184,21 +184,7 @@ def _read_inference_wins_sync(repo_root: Path) -> dict[str, Any]:
     vmswap_gib: float | None = None
     source = "unavailable"
 
-    # 1. Registry baseline (config/model-registry.json)
-    reg_path = repo_root / "config" / "model-registry.json"
-    if reg_path.is_file():
-        try:
-            reg = json.loads(reg_path.read_text(encoding="utf-8"))
-            flagship = (reg.get("slots") or {}).get("local-flagship") or {}
-            gates = flagship.get("canary_gates") or {}
-            min_tokps = gates.get("min_predicted_tokps")
-            if isinstance(min_tokps, (int, float)) and min_tokps > 0:
-                decode_tok_s = round(float(min_tokps), 2)
-                source = "registry_baseline"
-        except Exception as exc:
-            logger.debug("momentum: registry baseline read failed: %s", exc)
-
-    # 2. Live benchmark receipt if present under /var/lib/ai-stack/benchmarks or hybrid perf window
+    # Live benchmark receipt if present under /var/lib/ai-stack/benchmarks or hybrid perf window
     for bench_candidate in (
         Path("/var/lib/ai-stack/hybrid/performance-window.json"),
         Path("/var/lib/ai-stack/benchmarks/latest.json"),
@@ -274,7 +260,7 @@ def _build_golden_patterns(
             "id": "GP-01",
             "title": "MoE + MTP Hybrid Offload",
             "measured_win": inf_summary,
-            "status": "active" if inf_parts else "ready",
+            "status": "active" if inference_wins.get("decode_tok_s") is not None else "ready",
         },
         {
             "id": "GP-02",
@@ -326,7 +312,7 @@ def _compute_momentum_score(
     # - 20 pts: kernel LSM containment tier (landlock + apparmor + bpf)
     # - 15 pts: local inference cleanliness (decode speed + low swap)
     # - 5 pts: local-first bandit share bonus
-    velocity_pts = min(30.0, (min(recent_7d_wins, 15) / 15.0) * 30.0) if recent_7d_wins > 0 else 10.0
+    velocity_pts = min(30.0, recent_7d_wins * 2.0)
     active_gp = sum(1 for gp in golden_patterns if gp.get("status") == "active")
     gp_pts = (active_gp / max(1, len(golden_patterns))) * 30.0
     lsm_count = sum(1 for k in ("landlock", "apparmor", "bpf") if containment_tier.get(k))

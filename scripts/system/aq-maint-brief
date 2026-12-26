@@ -431,17 +431,24 @@ def collect_kernel_flake_layer(
 
 
 def collect_security_layer(repo_root: Path, offline: bool) -> dict[str, Any]:
-    drill_path = repo_root / ".reports" / "redteam-drill-latest.json"
+    fallback = repo_root / ".reports" / "redteam-drill-latest.json"
+    candidates = (
+        Path(os.environ["AQ_REDTEAM_REPORT"]) if os.getenv("AQ_REDTEAM_REPORT") else None,
+        Path("/var/lib/ai-stack/redteam/latest.json"),
+        fallback,
+    )
+    drill_path = next((p for p in candidates if p and p.is_file()), fallback)
     drill_info: dict[str, Any] = {"present": False, "path": str(drill_path)}
     if drill_path.is_file():
         try:
             data = json.loads(drill_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
+                status = data.get("overall_status") or data.get("status") or ("pass" if data.get("passed") else "unknown")
                 drill_info = {
                     "present": True,
                     "path": str(drill_path),
-                    "status": data.get("status") or ("passed" if data.get("passed") else "unknown"),
-                    "passed": data.get("passed"),
+                    "status": status,
+                    "passed": data.get("passed", status == "pass"),
                     "timestamp": data.get("timestamp") or data.get("generated_at"),
                 }
         except (OSError, json.JSONDecodeError) as exc:
@@ -722,7 +729,7 @@ def compute_score_and_actions(layers: dict[str, Any], offline: bool) -> tuple[in
     drill = sec.get("redteam_drill", {})
     if drill.get("present") and drill.get("passed") is False:
         score -= 10
-        actions.append("Investigate failed latest redteam drill (.reports/redteam-drill-latest.json)")
+        actions.append(f"Investigate failed latest redteam drill ({drill.get('path', 'unknown')})")
 
     return (max(0, min(100, score)), actions)
 

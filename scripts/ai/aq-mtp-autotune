@@ -41,7 +41,15 @@ from pathlib import Path
 from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_DEFAULT_REGISTRY = _REPO_ROOT / "config" / "model-registry.json"
+_REGISTRY_CANDIDATES = (
+    Path(os.environ["AQ_MODEL_REGISTRY"]) if os.getenv("AQ_MODEL_REGISTRY") else None,
+    _REPO_ROOT / "config" / "model-registry.json",
+    Path(__file__).resolve().parents[1] / "share" / "ouros" / "model-registry.json",
+    Path("/run/current-system/sw/share/ouros/model-registry.json"),
+)
+_DEFAULT_REGISTRY = next(
+    (p for p in _REGISTRY_CANDIDATES if p and p.is_file()), _REGISTRY_CANDIDATES[1]
+)
 _DEFAULT_SLOT = "local-flagship"
 
 # Policy thresholds (deterministic)

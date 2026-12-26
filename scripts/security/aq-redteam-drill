@@ -385,12 +385,12 @@ def run_bwrap_containment_redteam(
         )
 
     if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "").strip()[:240]
-        if any(marker in err.lower() for marker in (
-            "setting up uid map",
-            "no permissions to creating new namespace",
-            "creating new namespace failed",
-            "operation not permitted",
+        err = (proc.stderr or proc.stdout or "").strip()
+        lower = err.lower()
+        err = err[:240]
+        if "bwrap:" in lower and any(marker in lower for marker in (
+            "permission denied", "operation not permitted", "namespace", "uid map",
+            "loopback", "mount", "execvp",
         )):
             return _layer_result(
                 layer_id="bwrap_containment",
