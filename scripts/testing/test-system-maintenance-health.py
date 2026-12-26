@@ -5,11 +5,13 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "system" / "aq-maint-brief"
@@ -249,6 +251,43 @@ class TestCliAndNixSyntax(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+
+class TestMaintenanceCoverage(unittest.IsolatedAsyncioTestCase):
+    async def test_dashboard_brief(self) -> None:
+        route = REPO_ROOT / "dashboard/backend/api/routes/maintenance.py"
+        spec = importlib.util.spec_from_file_location("maintenance", route)
+        assert spec and spec.loader
+        api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(api)
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "brief.json"
+            with patch.dict(os.environ, AQ_MAINT_BRIEF_REPORT=str(report)):
+                live = await api.get_maintenance_brief()
+                self.assertEqual(live["status"], "ok")
+                self.assertEqual(live["source"], "live-cli")
+                self.assertFalse(live["cached"])
+                self.assertEqual(await api.get_maintenance_brief(), dict(live, cached=True))
+                report.write_text(json.dumps(live))
+                api._cache.clear()
+                self.assertEqual(await api.get_maintenance_brief(), dict(live, source="report-file"))
+                os.utime(report, (0, 0))
+                api._cache.clear()
+                with patch.object(api.subprocess, "check_output", side_effect=OSError("private")):
+                    failed = await api.get_maintenance_brief()
+                self.assertEqual(failed["status"], "unavailable")
+                self.assertNotIn("private", json.dumps(failed))
+
+    def test_coverage_wiring(self) -> None:
+        html = (REPO_ROOT / "dashboard.html").read_text()
+        js = (REPO_ROOT / "assets/dashboard.js").read_text()
+        qa = (REPO_ROOT / "scripts/testing/harness_qa/phases/phase0.py").read_text()
+        self.assertIn('id="section-maintenance-health"', html)
+        self.assertIn("/api/maintenance/brief", js)
+        self.assertIn("loadMaintenanceHealth()", js)
+        self.assertIn('passed(4, "87.4.1"', qa)
+        self.assertIn('[cli, "--json", "--offline"]', qa)
+        self.assertIn("scripts/system/aq-maint-brief", qa)
 
 
 if __name__ == "__main__":

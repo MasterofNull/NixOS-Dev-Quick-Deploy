@@ -9779,6 +9779,7 @@ async function refreshAll() {
     updateNetworkResilience(),
     loadAgenticGoldenSignals(),
     loadPositiveMomentum(),
+    loadMaintenanceHealth(),
     loadDropZone(),
     loadAlerts(),
     loadApprovalInbox(),
@@ -9816,6 +9817,7 @@ document.addEventListener("DOMContentLoaded", () => {
     updateNetworkResilience(),
     loadAgenticGoldenSignals(),
     loadPositiveMomentum(),
+    loadMaintenanceHealth(),
     loadDropZone(),
     loadAlerts(),
     loadApprovalInbox(),
@@ -13350,6 +13352,29 @@ async function loadFactoryScorecard() {
   }
 }
 
+async function loadMaintenanceHealth() {
+  if (!document.getElementById("section-maintenance-health")) return;
+  const set = (id, value) => { document.getElementById(id).textContent = value; };
+  try {
+    const response = await fetch("/api/maintenance/brief", { cache: "no-store" });
+    const brief = await response.json();
+    if (!response.ok || brief.status !== "ok") throw new Error("Unavailable");
+    const storage = brief.layers.storage ?? {};
+    const free = storage.root_free_pct == null ? "--" : storage.root_free_pct + "%";
+    set("maintScoreBadge", brief.maintenance_score + "/100");
+    set("maintFirmwareVal", brief.layers.firmware?.status ?? "--");
+    set("maintStorageVal", `/ free ${free} · smartd ${storage.units?.["smartd.service"] ?? "--"}`);
+    const actions = brief.owner_actions;
+    set("maintActionsVal", actions.length ? `${actions.length} · ${actions[0]}` : "0");
+    set("maintMetaNote", brief.source + (brief.cached ? " · cached" : "") + " · " + brief.generated_at);
+  } catch {
+    for (const id of ["maintScoreBadge", "maintFirmwareVal", "maintStorageVal", "maintActionsVal"]) {
+      set(id, "--");
+    }
+    set("maintMetaNote", "Unavailable");
+  }
+}
+
 async function loadPositiveMomentum() {
   const section = document.getElementById("section-positive-momentum");
   if (!section) return;
@@ -13459,13 +13484,16 @@ async function loadPositiveMomentum() {
 
 // Initial cockpit sync and recurring ticker
 if (typeof window !== "undefined") {
+  window.loadMaintenanceHealth = loadMaintenanceHealth;
   window.loadPositiveMomentum = loadPositiveMomentum;
   setTimeout(updateMissionCockpitTelemetry, 1500);
   setTimeout(loadFactoryScorecard, 2000);
   setTimeout(loadPositiveMomentum, 2200);
+  setTimeout(loadMaintenanceHealth, 2200);
   setInterval(updateMissionCockpitTelemetry, 10000);
   setInterval(loadFactoryScorecard, 30000);
   setInterval(loadPositiveMomentum, 30000);
+  setInterval(loadMaintenanceHealth, 30000);
 }
 
 // Global hotkeys for operator cockpit

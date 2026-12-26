@@ -23,6 +23,12 @@ from fastapi import APIRouter
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["momentum"])
+try:
+    from .maintenance import router as _maintenance_router
+
+    router.include_router(_maintenance_router)
+except ImportError:
+    pass
 
 _CACHE_TTL_SECONDS = 30.0
 _GIT_TIMEOUT_SECONDS = 5.0
