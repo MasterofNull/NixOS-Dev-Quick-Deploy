@@ -132,9 +132,4 @@ in {
       '';
     };
   };
-
-  # Kernel parameters for mobile power management.
-  boot.kernelParams = lib.mkIf mobile (lib.mkAfter [
-    "splash"
-  ]);
 }

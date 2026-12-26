@@ -50,31 +50,7 @@
 
       fun log_line(line) {
         if (!line || count < 1 || width < 1) return;
-        red = 0.88;
-        green = 0.91;
-        blue = 0.95;
-        for (i = 0; line.CharAt(i); i++) {
-          word = "";
-          for (j = 0; j < 8 && line.CharAt(i+j) && line.CharAt(i+j) != " "; j++)
-            word = word + line.CharAt(i+j);
-          if (word == "starting" || word == "stopping" || word == "active") {
-            red = 0.96;
-            green = 0.79;
-            blue = 0.4;
-          }
-          if (word == "started" || word == "Started" || word == "OK" || word == "ok") {
-            red = 0.2;
-            green = 0.83;
-            blue = 0.6;
-          }
-          if (word == "failed" || word == "Failed" || word == "error" || word == "ERROR") {
-            red = 1;
-            green = 0.35;
-            blue = 0.35;
-            break;
-          }
-        }
-        image = Image.Text(line,red,green,blue,1,font);
+        image = Image.Text(line,0.88,0.91,0.95,1,font);
         if (image.GetWidth() > width)
           image = image.Crop(0,0,width,step);
         for (i = 0; i < count - 1; i++) {
@@ -226,8 +202,8 @@ in {
 
     plymouth = lib.mkOption {
       type = lib.types.bool;
-      default = true;
-      description = "Enable the Ouros Ouroboros Plymouth graphical boot splash (press Esc during boot for verbose logs).";
+      default = false;
+      description = "Enable Plymouth with the Ouros theme and verbose boot output.";
     };
   };
 
@@ -282,8 +258,8 @@ in {
       };
     };
 
-    boot = lib.mkIf cfg.plymouth {
-      plymouth = {
+    boot = {
+      plymouth = lib.mkIf cfg.plymouth {
         enable = lib.mkDefault true;
         theme = lib.mkDefault "ouros";
         themePackages = [ourosPlymouthTheme];
@@ -291,10 +267,10 @@ in {
       };
       consoleLogLevel = lib.mkDefault 5;
       kernelParams = [
-        "splash"
         "udev.log_level=3"
         "systemd.show_status=true"
         "rd.systemd.show_status=true"
+      ] ++ lib.optionals cfg.plymouth [
         "plymouth.use-simpledrm"
       ];
     };

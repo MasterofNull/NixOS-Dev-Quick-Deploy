@@ -8,6 +8,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import struct
+import zlib
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -32,12 +35,56 @@ FRAMES = [
 ]
 
 
+def pixel_frames(directory: Path) -> list[str]:
+    frames = []
+    for index in range(16):
+        data = (directory / f"frame-{index:02}.png").read_bytes()
+        size, tag = struct.unpack_from(">I4s", data, 33)
+        if tag != b"IDAT":
+            raise ValueError("Expected generated Ouros PNG")
+        raw = zlib.decompress(data[41:41 + size])
+        # Each logical pixel occupies a uniform 6x6 RGBA block.
+        def color(x, y):
+            offset = (6*y + 3)*385 + 1 + (6*x + 3)*4
+            r, g, b, alpha = raw[offset:offset+4]
+            return f"2;{r};{g};{b}" if alpha else "5;0"
+
+        rows = []
+        for y in range(0, 16, 2):
+            rows.append("".join(
+                f"\033[38;{color(x,y)};48;{color(x,y+1)}m▀" for x in range(16)
+            ) + Z)
+        frames.append("\n".join(rows) + "\033[7A\r")
+    return frames
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Ouros Ouroboros eating-its-own-tail CLI spinner")
     ap.add_argument("--title", default="Working...", help="Status label beside the spinner")
     ap.add_argument("--demo", type=float, default=0.0, help="Run spinner demo for N seconds")
     ap.add_argument("cmd", nargs=argparse.REMAINDER, help="Command after '--'")
+    ap.add_argument("--pixel", action="store_true", help="Use the 16-frame pixel animation")
     args = ap.parse_args()
+    frames = FRAMES
+    if args.pixel:
+        root = Path(__file__).resolve().parents[1]
+        paths = (Path("/run/current-system/sw/share/ouros/spinner"),
+                 root / "share/ouros/spinner", root.parent / "assets/branding/ouros/spinner")
+        directory = next((path for path in paths if path.is_dir()), None)
+        if directory is None:
+            ap.error("Ouros spinner assets unavailable")
+        frames = pixel_frames(directory)
+
+    def draw(index):
+        frame = frames[index % len(frames)]
+        if args.pixel:
+            sys.stdout.write(f"\r{frame}\033[16C  {G}{args.title}{Z}")
+        else:
+            sys.stdout.write(f"\r  {frame}  {G}{args.title}{Z}  ")
+
+    def clear():
+        if args.pixel:
+            sys.stdout.write("\r" + "\033[2K\n"*7 + "\033[2K\033[7A")
 
     cmd = args.cmd
     if cmd and cmd[0] == "--":
@@ -49,11 +96,11 @@ def main() -> int:
         sys.stdout.write("\033[?25l")
         try:
             while time.monotonic() - t0 < args.demo:
-                f = FRAMES[i % len(FRAMES)]
-                sys.stdout.write(f"\r  {f}  {G}{args.title}{Z}  ")
+                draw(i)
                 sys.stdout.flush()
                 time.sleep(0.11)
                 i += 1
+            clear()
             sys.stdout.write(f"\r  {E}✓{Z}  {args.title}          \n")
         finally:
             sys.stdout.write("\033[?25h")
@@ -69,14 +116,15 @@ def main() -> int:
     sys.stdout.write("\033[?25l")
     try:
         while proc.poll() is None:
-            f = FRAMES[i % len(FRAMES)]
-            sys.stdout.write(f"\r  {f}  {G}{args.title}{Z}  ")
+            draw(i)
             sys.stdout.flush()
             time.sleep(0.11)
             i += 1
         out = proc.stdout.read() if proc.stdout else ""
         rc = proc.returncode or 0
+        clear()
         if rc == 0:
+            clear()
             sys.stdout.write(f"\r  {E}✓{Z}  {args.title}          \n")
         else:
             sys.stdout.write(f"\r  {R}✗{Z}  {args.title} {M}(exit {rc}){Z}\n")

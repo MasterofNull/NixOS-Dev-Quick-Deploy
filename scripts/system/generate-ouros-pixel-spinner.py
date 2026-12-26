@@ -52,7 +52,7 @@ def pixel(x, y, frame):
     radius = math.hypot(x,y)
     if radius > 23.7:
         return "."
-    angle = math.atan2(x,-y) - frame*math.pi/8
+    angle = (math.atan2(x, -y) - frame * math.pi / 8) % (2 * math.pi)
     u = round(radius*math.sin(angle))
     v = round(17-radius*math.cos(angle))
     bite = int(frame%8 in (3,4,5))

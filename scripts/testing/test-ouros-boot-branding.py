@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import runpy
 import struct
 import unittest
 import zlib
@@ -15,7 +16,8 @@ class Branding(unittest.TestCase):
     def test_boot(self):
         theme = (ROOT / "nix/modules/core/ouros-branding.nix").read_text()
         mobile = (ROOT / "nix/modules/hardware/mobile.nix").read_text()
-        for flag in ('"quiet"', '"systemd.show_status=false"', '"rd.systemd.show_status=false"'):
+        self.assertIn("default = false;", theme.split("plymouth = lib.mkOption")[1].split("};")[0])
+        for flag in ('"splash"', '"quiet"', '"systemd.show_status=false"', '"rd.systemd.show_status=false"'):
             self.assertNotIn(flag, theme + mobile)
         for flag in ('"systemd.show_status=true"', '"rd.systemd.show_status=true"'):
             self.assertIn(flag, theme)
@@ -25,6 +27,13 @@ class Branding(unittest.TestCase):
                       "Window.GetWidth() - 124", "spinner.SetPosition(x,16,2)",
                       "Plymouth.SetRefreshFunction(refresh_callback)", "spinner.SetImage(frames["):
             self.assertIn(token, script)
+
+    def test_pixel_loader(self):
+        spinner = runpy.run_path(str(ROOT / "scripts/system/ouros-spinner"))
+        frames = spinner["pixel_frames"](ROOT / "assets/branding/ouros/spinner")
+        self.assertEqual(len(frames), 16)
+        for frame in frames:
+            self.assertEqual(frame.count("▀"), 128)
 
     def test_frames(self):
         frames = set()
