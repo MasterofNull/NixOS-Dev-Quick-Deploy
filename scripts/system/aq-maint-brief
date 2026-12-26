@@ -1,0 +1,865 @@
+#!/usr/bin/env python3
+"""aq-maint-brief — Unified 8-Layer System Maintenance Health Digest.
+
+Read-only by default (--summary / --json). Only writes files when
+--write-report <path> or --update-ledger is explicitly requested.
+Stdlib-only Python 3; never invokes sudo.
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aqs.path.insert(0, _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib"))
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import datetime as _dt
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+SCHEMA_VERSION = 1
+LEDGER_SCHEMA_VERSION = 1
+
+BOOT_OK_MIB = 200.0
+BOOT_WARN_MIB = 100.0
+BIOS_MIN_BATTERY_PCT = 30
+
+_BT_LINE_RE = re.compile(r"^Device\s+([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\s+(.+)$")
+_USB_LINE_RE = re.compile(
+    r"^Bus\s+\d+\s+Device\s+\d+:\s+ID\s+([0-9a-fA-F]{4}:[0-9a-fA-F]{4})\s*(.*)$"
+)
+# Linux Foundation root hubs are host controllers, not owned peripherals.
+_USB_ROOT_HUB_VID = "1d6b:"
+
+
+def utc_now_iso() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def default_ledger_path() -> Path:
+    xdg = os.environ.get("XDG_STATE_HOME", "").strip()
+    if xdg:
+        return Path(xdg) / "ouros" / "device-fleet.json"
+    return Path.home() / ".local" / "state" / "ouros" / "device-fleet.json"
+
+
+def default_repo_root() -> Path:
+    script_path = Path(__file__).resolve()
+    for parent in script_path.parents:
+        if (parent / "flake.lock").is_file():
+            return parent
+    cwd = Path.cwd()
+    if (cwd / "flake.lock").is_file():
+        return cwd
+    return script_path.parent
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
+def _run_cmd(args: list[str], timeout: float = 8.0) -> tuple[int, str, str]:
+    if not shutil.which(args[0]):
+        return (127, "", f"{args[0]} not found")
+    try:
+        proc = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return (proc.returncode, proc.stdout, proc.stderr)
+    except subprocess.TimeoutExpired:
+        return (124, "", f"{args[0]} timed out after {timeout}s")
+    except OSError as exc:
+        return (126, "", str(exc))
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+# ---------------------------------------------------------------------------
+# Layer 1: LVFS BIOS / NVMe / Peripheral Updates + Power Readiness
+# ---------------------------------------------------------------------------
+
+
+def read_power_readiness(power_supply_root: Path = Path("/sys/class/power_supply")) -> dict[str, Any]:
+    ac_online = False
+    ac_sources: list[str] = []
+    battery_pct: int | None = None
+    battery_name: str | None = None
+
+    if power_supply_root.is_dir():
+        entries = sorted(power_supply_root.iterdir(), key=lambda p: p.name)
+        for entry in entries:
+            name = entry.name
+            ptype = (_read_text(entry / "type") or "").lower()
+            if name.startswith("AC") or ptype == "mains":
+                online_raw = _read_text(entry / "online")
+                ac_sources.append(name)
+                if online_raw == "1":
+                    ac_online = True
+        # Prefer BAT0, fall back to first BAT* or type == Battery
+        bat_candidates = [p for p in entries if p.name == "BAT0"] + [
+            p
+            for p in entries
+            if p.name != "BAT0"
+            and (p.name.startswith("BAT") or (_read_text(p / "type") or "").lower() == "battery")
+        ]
+        for bat in bat_candidates:
+            cap_raw = _read_text(bat / "capacity")
+            if cap_raw is not None:
+                try:
+                    battery_pct = int(cap_raw)
+                    battery_name = bat.name
+                    break
+                except ValueError:
+                    continue
+
+    power_ready = bool(ac_online or (battery_pct is not None and battery_pct >= BIOS_MIN_BATTERY_PCT))
+    return {
+        "ac_online": ac_online,
+        "ac_sources": ac_sources,
+        "battery_name": battery_name,
+        "battery_pct": battery_pct,
+        "power_ready_for_bios_update": power_ready,
+    }
+
+
+def parse_fwupdmgr_updates(stdout: str, returncode: int, stderr: str = "") -> dict[str, Any]:
+    """Parse `fwupdmgr get-updates --json` output.
+
+    Exit code 2 means no updates available (up-to-date) in fwupd.
+    """
+    if returncode == 2:
+        return {
+            "status": "up_to_date",
+            "available_count": 0,
+            "updates": [],
+            "lvfs_devices": [],
+            "error": None,
+        }
+    if returncode != 0:
+        return {
+            "status": "unavailable",
+            "available_count": 0,
+            "updates": [],
+            "lvfs_devices": [],
+            "error": (stderr or stdout or f"fwupdmgr exited {returncode}").strip()[:300],
+        }
+
+    try:
+        raw = json.loads(stdout) if stdout.strip() else {}
+    except json.JSONDecodeError as exc:
+        return {
+            "status": "unavailable",
+            "available_count": 0,
+            "updates": [],
+            "lvfs_devices": [],
+            "error": f"invalid fwupdmgr JSON: {exc}",
+        }
+
+    updates: list[dict[str, Any]] = []
+    lvfs_devices: list[dict[str, Any]] = []
+    for dev in raw.get("Devices", []) if isinstance(raw, dict) else []:
+        if not isinstance(dev, dict):
+            continue
+        name = str(dev.get("Name") or "Unknown Device").strip()
+        dev_id = str(dev.get("DeviceId") or "").strip()
+        vendor = str(dev.get("Vendor") or "").strip()
+        current_ver = str(dev.get("Version") or "").strip()
+        if dev_id:
+            lvfs_devices.append(
+                {
+                    "id": f"lvfs:{dev_id}",
+                    "transport": "lvfs",
+                    "device_id": dev_id,
+                    "name": name,
+                    "vendor": vendor,
+                    "version": current_ver,
+                }
+            )
+        releases = dev.get("Releases") or []
+        if isinstance(releases, list) and releases:
+            top_rel = releases[0] if isinstance(releases[0], dict) else {}
+            target_ver = str(top_rel.get("Version") or "").strip()
+            updates.append(
+                {
+                    "device_id": dev_id,
+                    "name": name,
+                    "vendor": vendor,
+                    "current_version": current_ver,
+                    "target_version": target_ver,
+                    "needs_reboot": "needs-reboot" in (dev.get("Flags") or []),
+                }
+            )
+
+    return {
+        "status": "updates_available" if updates else "up_to_date",
+        "available_count": len(updates),
+        "updates": updates,
+        "lvfs_devices": lvfs_devices,
+        "error": None,
+    }
+
+
+def collect_firmware_layer(
+    offline: bool,
+    power_supply_root: Path = Path("/sys/class/power_supply"),
+) -> dict[str, Any]:
+    power = read_power_readiness(power_supply_root)
+    if offline:
+        fw = {
+            "status": "offline",
+            "available_count": 0,
+            "updates": [],
+            "lvfs_devices": [],
+            "error": None,
+        }
+    else:
+        rc, out, err = _run_cmd(["fwupdmgr", "get-updates", "--json"], timeout=10.0)
+        fw = parse_fwupdmgr_updates(out, rc, err)
+    return {**fw, **power}
+
+
+# ---------------------------------------------------------------------------
+# Layer 2: Storage & /boot EFI Guard
+# ---------------------------------------------------------------------------
+
+
+def classify_boot_free_mib(free_mib: float | None) -> str:
+    if free_mib is None:
+        return "UNAVAILABLE"
+    if free_mib >= BOOT_OK_MIB:
+        return "OK"
+    if free_mib >= BOOT_WARN_MIB:
+        return "WARN"
+    return "CRIT"
+
+
+def _statvfs_metrics(mount_path: str) -> dict[str, Any]:
+    try:
+        st = os.statvfs(mount_path)
+    except OSError as exc:
+        return {"available": False, "error": str(exc)}
+    total_bytes = st.f_blocks * st.f_frsize
+    avail_bytes = st.f_bavail * st.f_frsize
+    free_mib = round(avail_bytes / (1024 * 1024), 1)
+    total_mib = round(total_bytes / (1024 * 1024), 1)
+    free_pct = round((100.0 * avail_bytes / total_bytes), 1) if total_bytes > 0 else 0.0
+    return {
+        "available": True,
+        "free_mib": free_mib,
+        "total_mib": total_mib,
+        "free_pct": free_pct,
+    }
+
+
+def check_unit_active(unit: str, offline: bool) -> str:
+    if offline:
+        return "offline"
+    rc, out, _ = _run_cmd(["systemctl", "is-active", unit], timeout=4.0)
+    state = out.strip()
+    if state:
+        return state
+    return "unknown" if rc != 0 else "active"
+
+
+def list_nvme_devices(nvme_root: Path = Path("/sys/class/nvme")) -> list[dict[str, str]]:
+    devices: list[dict[str, str]] = []
+    if not nvme_root.is_dir():
+        return devices
+    for entry in sorted(nvme_root.iterdir(), key=lambda p: p.name):
+        if not entry.name.startswith("nvme"):
+            continue
+        model = _read_text(entry / "model") or ""
+        fw_rev = _read_text(entry / "firmware_rev") or ""
+        devices.append({"name": entry.name, "model": model, "firmware_rev": fw_rev})
+    return devices
+
+
+def collect_storage_layer(
+    offline: bool,
+    boot_path: str = "/boot",
+    root_path: str = "/",
+    nvme_root: Path = Path("/sys/class/nvme"),
+) -> dict[str, Any]:
+    boot_stats = _statvfs_metrics(boot_path)
+    root_stats = _statvfs_metrics(root_path)
+    boot_free_mib = boot_stats.get("free_mib") if boot_stats.get("available") else None
+    boot_status = classify_boot_free_mib(boot_free_mib)
+    return {
+        "boot_path": boot_path,
+        "boot_free_mib": boot_free_mib,
+        "boot_total_mib": boot_stats.get("total_mib"),
+        "boot_status": boot_status,
+        "root_path": root_path,
+        "root_free_pct": root_stats.get("free_pct"),
+        "root_free_gib": (
+            round(root_stats["free_mib"] / 1024.0, 1)
+            if root_stats.get("available") and root_stats.get("free_mib") is not None
+            else None
+        ),
+        "units": {
+            "fstrim.timer": check_unit_active("fstrim.timer", offline),
+            "nix-gc.timer": check_unit_active("nix-gc.timer", offline),
+            "smartd.service": check_unit_active("smartd.service", offline),
+        },
+        "nvme_devices": list_nvme_devices(nvme_root),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Layer 3: Kernel & Flake Freshness
+# ---------------------------------------------------------------------------
+
+
+def collect_kernel_flake_layer(
+    repo_root: Path,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    kernel_release = os.uname().release
+    flake_lock = repo_root / "flake.lock"
+    if not flake_lock.is_file():
+        return {
+            "kernel_release": kernel_release,
+            "flake_lock_path": str(flake_lock),
+            "flake_age_days": None,
+            "flake_max_last_modified": None,
+            "flake_status": "UNAVAILABLE",
+        }
+
+    try:
+        lock_data = json.loads(flake_lock.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {
+            "kernel_release": kernel_release,
+            "flake_lock_path": str(flake_lock),
+            "flake_age_days": None,
+            "flake_max_last_modified": None,
+            "flake_status": "UNAVAILABLE",
+        }
+
+    max_mod = 0
+    nodes = lock_data.get("nodes", {}) if isinstance(lock_data, dict) else {}
+    if isinstance(nodes, dict):
+        for node in nodes.values():
+            if not isinstance(node, dict):
+                continue
+            locked = node.get("locked")
+            if isinstance(locked, dict):
+                lm = locked.get("lastModified")
+                if isinstance(lm, (int, float)) and lm > max_mod:
+                    max_mod = int(lm)
+
+    if max_mod <= 0:
+        return {
+            "kernel_release": kernel_release,
+            "flake_lock_path": str(flake_lock),
+            "flake_age_days": None,
+            "flake_max_last_modified": None,
+            "flake_status": "UNAVAILABLE",
+        }
+
+    current_ts = now_ts if now_ts is not None else _dt.datetime.now(_dt.timezone.utc).timestamp()
+    age_days = round(max(0.0, (current_ts - max_mod) / 86400.0), 1)
+    max_iso = (
+        _dt.datetime.fromtimestamp(max_mod, _dt.timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+    if age_days <= 14.0:
+        flake_status = "OK"
+    elif age_days <= 30.0:
+        flake_status = "WARN"
+    else:
+        flake_status = "STALE"
+
+    return {
+        "kernel_release": kernel_release,
+        "flake_lock_path": str(flake_lock),
+        "flake_age_days": age_days,
+        "flake_max_last_modified": max_iso,
+        "flake_status": flake_status,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Layer 4: Security & Backups
+# ---------------------------------------------------------------------------
+
+
+def collect_security_layer(repo_root: Path, offline: bool) -> dict[str, Any]:
+    drill_path = repo_root / ".reports" / "redteam-drill-latest.json"
+    drill_info: dict[str, Any] = {"present": False, "path": str(drill_path)}
+    if drill_path.is_file():
+        try:
+            data = json.loads(drill_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                drill_info = {
+                    "present": True,
+                    "path": str(drill_path),
+                    "status": data.get("status") or ("passed" if data.get("passed") else "unknown"),
+                    "passed": data.get("passed"),
+                    "timestamp": data.get("timestamp") or data.get("generated_at"),
+                }
+        except (OSError, json.JSONDecodeError) as exc:
+            drill_info = {"present": True, "path": str(drill_path), "status": "parse_error", "error": str(exc)}
+
+    return {
+        "redteam_drill": drill_info,
+        "units": {
+            "fwupd.service": check_unit_active("fwupd.service", offline),
+            "ouros-boot-verify.service": check_unit_active("ouros-boot-verify.service", offline),
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Layer 5: Persistent Owned-Device Fleet Ledger
+# ---------------------------------------------------------------------------
+
+
+def parse_bluetoothctl_devices(stdout: str) -> list[dict[str, Any]]:
+    devices: list[dict[str, Any]] = []
+    for line in stdout.splitlines():
+        m = _BT_LINE_RE.match(line.strip())
+        if not m:
+            continue
+        mac = m.group(1).upper()
+        name = m.group(2).strip()
+        devices.append(
+            {
+                "id": f"bt:{mac}",
+                "transport": "bluetooth",
+                "address": mac,
+                "name": name,
+            }
+        )
+    return devices
+
+
+def parse_lsusb_devices(stdout: str) -> list[dict[str, Any]]:
+    devices: list[dict[str, Any]] = []
+    seen_usb: set[str] = set()
+    for line in stdout.splitlines():
+        m = _USB_LINE_RE.match(line.strip())
+        if not m:
+            continue
+        vid_pid = m.group(1).lower()
+        if vid_pid.startswith(_USB_ROOT_HUB_VID):
+            continue
+        if vid_pid in seen_usb:
+            continue
+        seen_usb.add(vid_pid)
+        desc = m.group(2).strip() or f"USB {vid_pid}"
+        devices.append(
+            {
+                "id": f"usb:{vid_pid}",
+                "transport": "usb",
+                "usb_id": vid_pid,
+                "name": desc,
+            }
+        )
+    return devices
+
+
+def load_device_ledger(ledger_path: Path) -> dict[str, Any]:
+    if not ledger_path.is_file():
+        return {"schema_version": LEDGER_SCHEMA_VERSION, "updated_at": None, "devices": {}}
+    try:
+        raw = json.loads(ledger_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("devices"), dict):
+            return raw
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {"schema_version": LEDGER_SCHEMA_VERSION, "updated_at": None, "devices": {}}
+
+
+def merge_device_fleet(
+    existing_ledger: dict[str, Any],
+    observed_devices: list[dict[str, Any]],
+    now_iso: str,
+) -> dict[str, Any]:
+    """Merge observed devices into existing ledger, preserving previously seen unplugged devices."""
+    merged: dict[str, dict[str, Any]] = {}
+    prev_devices = existing_ledger.get("devices", {}) if isinstance(existing_ledger, dict) else {}
+    if isinstance(prev_devices, dict):
+        for dev_id, rec in prev_devices.items():
+            if not isinstance(rec, dict):
+                continue
+            copy_rec = dict(rec)
+            copy_rec["id"] = str(copy_rec.get("id") or dev_id)
+            copy_rec["currently_connected"] = False
+            merged[copy_rec["id"]] = copy_rec
+
+    for obs in observed_devices:
+        dev_id = str(obs.get("id") or "").strip()
+        if not dev_id:
+            continue
+        prior = merged.get(dev_id, {})
+        first_seen = prior.get("first_seen") or now_iso
+        updated = dict(prior)
+        updated.update(obs)
+        updated["id"] = dev_id
+        updated["first_seen"] = first_seen
+        updated["last_seen"] = now_iso
+        updated["currently_connected"] = True
+        merged[dev_id] = updated
+
+    return {
+        "schema_version": LEDGER_SCHEMA_VERSION,
+        "updated_at": now_iso,
+        "devices": dict(sorted(merged.items())),
+    }
+
+
+def collect_device_fleet_layer(
+    ledger_path: Path,
+    lvfs_devices: list[dict[str, Any]],
+    offline: bool,
+    write_ledger: bool,
+    now_iso: str,
+) -> dict[str, Any]:
+    observed: list[dict[str, Any]] = []
+    if not offline:
+        bt_rc, bt_out, _ = _run_cmd(["bluetoothctl", "devices"], timeout=4.0)
+        if bt_rc == 0:
+            observed.extend(parse_bluetoothctl_devices(bt_out))
+        usb_rc, usb_out, _ = _run_cmd(["lsusb"], timeout=4.0)
+        if usb_rc == 0:
+            observed.extend(parse_lsusb_devices(usb_out))
+        observed.extend(lvfs_devices)
+
+    existing = load_device_ledger(ledger_path)
+    merged = merge_device_fleet(existing, observed, now_iso)
+    ledger_written = False
+    ledger_write_error: str | None = None
+    if write_ledger:
+        try:
+            _atomic_write_json(ledger_path, merged)
+            ledger_written = True
+        except OSError as exc:
+            ledger_write_error = str(exc)
+
+    devices_list = list(merged["devices"].values())
+    connected = sum(1 for d in devices_list if d.get("currently_connected"))
+    return {
+        "ledger_path": str(ledger_path),
+        "ledger_written": ledger_written,
+        "ledger_write_error": ledger_write_error,
+        "total_known_devices": len(devices_list),
+        "currently_connected_count": connected,
+        "previously_seen_offline_count": len(devices_list) - connected,
+        "devices": devices_list,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Layers 6-7: Nix Store Optimisation & Maintenance Timer Cadence
+# ---------------------------------------------------------------------------
+
+
+def collect_nix_store_layer(offline: bool) -> dict[str, Any]:
+    return {
+        "units": {
+            "nix-gc.timer": check_unit_active("nix-gc.timer", offline),
+            "nix-optimise.timer": check_unit_active("nix-optimise.timer", offline),
+        }
+    }
+
+
+def collect_cadence_layer(
+    offline: bool,
+    report_path: Path = Path("/var/lib/ai-stack/maintenance/latest-brief.json"),
+) -> dict[str, Any]:
+    report_exists = report_path.is_file()
+    report_mtime: str | None = None
+    if report_exists:
+        try:
+            mtime = report_path.stat().st_mtime
+            report_mtime = (
+                _dt.datetime.fromtimestamp(mtime, _dt.timezone.utc)
+                .replace(microsecond=0)
+                .isoformat()
+                .replace("+00:00", "Z")
+            )
+        except OSError:
+            pass
+    return {
+        "timer_unit": check_unit_active("ai-maintenance-brief.timer", offline),
+        "latest_report_path": str(report_path),
+        "latest_report_present": report_exists,
+        "latest_report_mtime": report_mtime,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Layer 8: Maintenance Score & Concrete Owner Actions
+# ---------------------------------------------------------------------------
+
+
+def compute_score_and_actions(layers: dict[str, Any], offline: bool) -> tuple[int, list[str]]:
+    score = 100
+    actions: list[str] = []
+
+    fw = layers["firmware"]
+    storage = layers["storage"]
+    kf = layers["kernel_flake"]
+    sec = layers["security_backups"]
+
+    # Firmware / LVFS
+    updates = fw.get("updates") or []
+    if updates:
+        score -= 10 if len(updates) <= 2 else 15
+        labels = [
+            f"{u.get('name', 'Device')} {u.get('target_version', '')}".strip()
+            for u in updates
+        ]
+        noun = "update" if len(updates) == 1 else "updates"
+        action = f"Run sudo fwupdmgr update ({len(updates)} {noun}: {', '.join(labels)})"
+        if not fw.get("power_ready_for_bios_update", True):
+            action += " — connect AC power or charge battery >= 30% first"
+        actions.append(action)
+
+    # /boot EFI guard
+    boot_status = storage.get("boot_status")
+    boot_free = storage.get("boot_free_mib")
+    if boot_status == "CRIT":
+        score -= 35
+        actions.append(
+            f"CRITICAL: /boot has only {boot_free} MiB free (< 100 MiB) — prune old NixOS generations with sudo nix-collect-garbage -d"
+        )
+    elif boot_status == "WARN":
+        score -= 15
+        actions.append(
+            f"WARN: /boot has {boot_free} MiB free (< 200 MiB) — consider pruning old NixOS generations"
+        )
+
+    # Root filesystem headroom
+    root_free_pct = storage.get("root_free_pct")
+    if isinstance(root_free_pct, (int, float)):
+        if root_free_pct < 10.0:
+            score -= 20
+            actions.append(f"Free root filesystem space ({root_free_pct}% free): run nix-collect-garbage")
+        elif root_free_pct < 20.0:
+            score -= 10
+            actions.append(f"Monitor root filesystem headroom ({root_free_pct}% free)")
+
+    # Storage & security systemd units (only penalize when online)
+    if not offline:
+        st_units = storage.get("units", {})
+        if st_units.get("smartd.service") != "active":
+            score -= 10
+            actions.append(
+                "Enable mySystem.hardware.maintenanceHealth.enable = true to activate smartd.service and daily maintenance briefs"
+            )
+        if st_units.get("fstrim.timer") != "active":
+            score -= 5
+            actions.append("Verify fstrim.timer is enabled for NVMe/SSD trim maintenance")
+        if st_units.get("nix-gc.timer") != "active":
+            score -= 5
+            actions.append("Verify nix-gc.timer is enabled for periodic Nix store garbage collection")
+        sec_units = sec.get("units", {})
+        if sec_units.get("fwupd.service") != "active":
+            score -= 5
+            actions.append("Check fwupd.service status (inactive)")
+
+    # Flake freshness
+    flake_age = kf.get("flake_age_days")
+    if isinstance(flake_age, (int, float)):
+        if flake_age > 30.0:
+            score -= 10
+            actions.append(f"Review and update flake.lock ({flake_age}d old) following the 48h age gate")
+        elif flake_age > 14.0:
+            score -= 5
+
+    # Redteam drill
+    drill = sec.get("redteam_drill", {})
+    if drill.get("present") and drill.get("passed") is False:
+        score -= 10
+        actions.append("Investigate failed latest redteam drill (.reports/redteam-drill-latest.json)")
+
+    return (max(0, min(100, score)), actions)
+
+
+def build_brief(
+    *,
+    offline: bool = False,
+    ledger_path: Path | None = None,
+    write_ledger: bool = False,
+    repo_root: Path | None = None,
+    power_supply_root: Path = Path("/sys/class/power_supply"),
+    nvme_root: Path = Path("/sys/class/nvme"),
+    boot_path: str = "/boot",
+    root_path: str = "/",
+) -> dict[str, Any]:
+    now_iso = utc_now_iso()
+    root = repo_root or default_repo_root()
+    ledger = ledger_path or default_ledger_path()
+
+    fw = collect_firmware_layer(offline=offline, power_supply_root=power_supply_root)
+    storage = collect_storage_layer(
+        offline=offline,
+        boot_path=boot_path,
+        root_path=root_path,
+        nvme_root=nvme_root,
+    )
+    kf = collect_kernel_flake_layer(repo_root=root)
+    sec = collect_security_layer(repo_root=root, offline=offline)
+    fleet = collect_device_fleet_layer(
+        ledger_path=ledger,
+        lvfs_devices=fw.get("lvfs_devices") or [],
+        offline=offline,
+        write_ledger=write_ledger,
+        now_iso=now_iso,
+    )
+    nix_store = collect_nix_store_layer(offline=offline)
+    cadence = collect_cadence_layer(offline=offline)
+
+    layers = {
+        "firmware": {k: v for k, v in fw.items() if k != "lvfs_devices"},
+        "storage": storage,
+        "kernel_flake": kf,
+        "security_backups": sec,
+        "device_fleet": fleet,
+        "nix_store": nix_store,
+        "maintenance_cadence": cadence,
+    }
+    score, owner_actions = compute_score_and_actions(layers, offline=offline)
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "generated_at": now_iso,
+        "host": os.uname().nodename,
+        "offline": offline,
+        "maintenance_score": score,
+        "owner_actions": owner_actions,
+        "layers": layers,
+    }
+
+
+def format_summary(brief: dict[str, Any]) -> str:
+    layers = brief["layers"]
+    fw = layers["firmware"]
+    st = layers["storage"]
+    kf = layers["kernel_flake"]
+    sec = layers["security_backups"]
+    fleet = layers["device_fleet"]
+    nx = layers["nix_store"]
+    cad = layers["maintenance_cadence"]
+
+    lines = [
+        f"=== System Maintenance Health Brief ({brief['host']}) ===",
+        f"Score: {brief['maintenance_score']}/100  |  Generated: {brief['generated_at']}  |  Mode: {'offline' if brief['offline'] else 'live'}",
+        "",
+        f"1. Firmware (LVFS):   {fw['status']} ({fw['available_count']} update(s)) | AC={'online' if fw['ac_online'] else 'offline'} BAT={fw['battery_pct']}% | BIOS-ready={fw['power_ready_for_bios_update']}",
+        f"2. Storage & /boot:   /boot {st['boot_free_mib']} MiB free [{st['boot_status']}] | / {st['root_free_pct']}% free ({st['root_free_gib']} GiB) | NVMe={[d['name'] for d in st['nvme_devices']]}",
+        f"   Storage units:     fstrim={st['units']['fstrim.timer']} nix-gc={st['units']['nix-gc.timer']} smartd={st['units']['smartd.service']}",
+        f"3. Kernel & Flake:    kernel {kf['kernel_release']} | flake.lock age={kf['flake_age_days']}d [{kf['flake_status']}]",
+        f"4. Security/Backups:  fwupd={sec['units']['fwupd.service']} boot-verify={sec['units']['ouros-boot-verify.service']} | redteam-drill={'present (' + str(sec['redteam_drill'].get('status')) + ')' if sec['redteam_drill'].get('present') else 'none'}",
+        f"5. Device Fleet:      {fleet['total_known_devices']} known ({fleet['currently_connected_count']} connected, {fleet['previously_seen_offline_count']} offline) | ledger_written={fleet['ledger_written']}",
+        f"6. Nix Store Timers:  nix-gc={nx['units']['nix-gc.timer']} nix-optimise={nx['units']['nix-optimise.timer']}",
+        f"7. Brief Cadence:     ai-maintenance-brief.timer={cad['timer_unit']} | latest_report={'present' if cad['latest_report_present'] else 'absent'}",
+        "8. Owner Actions:",
+    ]
+    if brief["owner_actions"]:
+        for idx, act in enumerate(brief["owner_actions"], 1):
+            lines.append(f"   {idx}. {act}")
+    else:
+        lines.append("   None — all checks healthy.")
+    return "\n".join(lines)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="aq-maint-brief",
+        description="Unified 8-layer system maintenance health digest (read-only by default).",
+    )
+    parser.add_argument("--summary", action="store_true", help="Print human-readable summary digest.")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Print full JSON digest.")
+    parser.add_argument(
+        "--write-report",
+        metavar="PATH",
+        help="Atomically write JSON digest to PATH and update the device fleet ledger.",
+    )
+    parser.add_argument(
+        "--ledger",
+        metavar="PATH",
+        help="Path to persistent owned-device fleet ledger (default: ~/.local/state/ouros/device-fleet.json).",
+    )
+    parser.add_argument(
+        "--update-ledger",
+        action="store_true",
+        help="Persist merged device fleet updates to --ledger.",
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Skip live daemon probes (fwupdmgr, bluetoothctl, lsusb, systemctl).",
+    )
+    parser.add_argument(
+        "--repo-root",
+        metavar="PATH",
+        help="Override repository root for flake.lock and .reports lookup.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    write_ledger = bool(args.update_ledger or args.write_report)
+    brief = build_brief(
+        offline=args.offline,
+        ledger_path=Path(args.ledger).expanduser() if args.ledger else None,
+        write_ledger=write_ledger,
+        repo_root=Path(args.repo_root).expanduser() if args.repo_root else None,
+    )
+
+    if args.write_report:
+        _atomic_write_json(Path(args.write_report).expanduser(), brief)
+
+    if args.as_json:
+        print(json.dumps(brief, indent=2))
+    elif args.summary or not args.write_report:
+        print(format_summary(brief))
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
