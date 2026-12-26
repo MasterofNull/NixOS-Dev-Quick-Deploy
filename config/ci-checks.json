@@ -2245,7 +2245,8 @@
         "docs/development/COMMERCIAL-LICENSE.md",
         "docs/development/TRADEMARKS.md",
         "docs/development/CLA.md",
-        "scripts/testing/test-licensing-option-a.py"
+        "scripts/testing/test-licensing-option-a.py",
+        "COMMERCIAL-LICENSE"
       ],
       "needs": [
         "python3",

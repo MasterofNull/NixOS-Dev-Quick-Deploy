@@ -24,6 +24,15 @@ def main() -> None:
             "docs/development/TRADEMARKS.md",
             "docs/development/CLA.md",
         ),
+        "COMMERCIAL-LICENSE": (
+            "Ouros",
+            "docs/development/COMMERCIAL-LICENSE.md",
+            "attribution removal",
+            "white-labeling",
+            "commercial AI training",
+            "solely at the copyright holder's discretion",
+            "GitHub Discussions",
+        ),
         "docs/development/COMMERCIAL-LICENSE.md": (
             "Commercial buyout",
             "paid Commercial License",
@@ -31,8 +40,17 @@ def main() -> None:
             "right to refuse a Commercial",
             "Anthropic (Claude)",
         ),
-        "docs/development/TRADEMARKS.md": ("Ouroboros",),
-        "docs/development/CLA.md": ("retain copyright ownership",),
+        "docs/development/TRADEMARKS.md": (
+            "Ouroboros",
+            "Powered by Ouros",
+            "Commercial white-labeling requires written permission",
+        ),
+        "docs/development/CLA.md": (
+            "retain copyright ownership",
+            "sublicense your contributions",
+            "paid commercial licenses",
+            "sublicensable patent license",
+        ),
         "ai.txt": ("ClaudeBot", "GPTBot", "CCBot", "Google-Extended", "Disallow: /"),
     }
     for name, phrases in required.items():
