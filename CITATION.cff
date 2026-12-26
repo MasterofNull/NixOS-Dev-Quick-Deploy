@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-message: "Please cite and credit Ouros whenever you use Ouros or any of its packages or components. See NOTICE and CREDITS for upstream attribution."
+message: "Please cite and credit Ouros whenever you use Ouros or any of its packages or components. See NOTICE and ouros-credits for upstream attribution."
 title: "Ouros (formerly NixOS-Dev-Quick-Deploy / AQ-OS): a sovereign, local-first NixOS operating environment and multi-agent development workstation"
 abstract: >-
   A production-grade NixOS-first deployment harness and AQ-OS AI-native operating

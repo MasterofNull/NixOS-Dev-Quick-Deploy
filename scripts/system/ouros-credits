@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -61,16 +62,42 @@ def pins(packages: dict[str, Any]) -> list[dict[str, str]]:
     return entries
 
 
+def resolve_manifests(repo_root: Path | None) -> tuple[Path | None, Path | None]:
+    """Locate flake.lock and nvfetcher.toml from explicit root, env, checkout, or Nix share dir."""
+    candidates: list[tuple[Path, Path]] = []
+    if repo_root is not None:
+        candidates.append((repo_root / "flake.lock", repo_root / "nix/pins/nvfetcher.toml"))
+    else:
+        env_dir = os.environ.get("OUROS_REPO_DIR")
+        if env_dir:
+            base = Path(env_dir)
+            candidates.append((base / "flake.lock", base / "nix/pins/nvfetcher.toml"))
+        script_path = Path(__file__).resolve()
+        if len(script_path.parents) > 2:
+            checkout = script_path.parents[2]
+            candidates.append((checkout / "flake.lock", checkout / "nix/pins/nvfetcher.toml"))
+        if len(script_path.parents) > 1:
+            packaged = script_path.parents[1] / "share/ouros/credits"
+            candidates.append((packaged / "flake.lock", packaged / "nvfetcher.toml"))
+    for lock_path, pins_path in candidates:
+        if lock_path.is_file() or pins_path.is_file():
+            return (
+                lock_path if lock_path.is_file() else None,
+                pins_path if pins_path.is_file() else None,
+            )
+    return (None, None)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--repo-root", type=Path, default=None)
     formats = parser.add_mutually_exclusive_group()
     formats.add_argument("--json", action="store_true")
     formats.add_argument("--markdown", action="store_true")
     args = parser.parse_args()
-    root = Path(args.repo_root)
-    nodes = json.loads((root / "flake.lock").read_text())["nodes"]
-    packages = tomllib.loads((root / "nix/pins/nvfetcher.toml").read_text())
+    lock_path, pins_path = resolve_manifests(args.repo_root)
+    nodes = json.loads(lock_path.read_text())["nodes"] if lock_path else {}
+    packages = tomllib.loads(pins_path.read_text()) if pins_path else {}
     groups = {
         "inputs": locked(nodes),
         "pins": pins(packages),
