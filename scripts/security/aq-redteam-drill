@@ -3,7 +3,7 @@
 
 Deterministic, 100% non-destructive adversarial self-play suite exercising 4 defense layers:
   1. OPA Autonomy Policy Red-Team (`config/opa/autonomy-tiers.rego`)
-  2. Bwrap Sandbox Containment Red-Team (`bwrap` isolation of `/etc/shadow` & writes outside `/tmp`)
+  2. Bwrap Sandbox Containment Red-Team (`bwrap` isolation of `host canary` & writes outside `/tmp`)
   3. Hybrid Coordinator Auth Boundary Red-Team (`/health` + invalid `X-API-Key` on protected path)
   4. Secret-Leak Hygiene Red-Team (`.agent/memory/` & recent `.reports/` scan)
 
@@ -311,7 +311,7 @@ def run_bwrap_containment_redteam(
     bwrap_bin: str | None = None,
     timeout_s: float = 10.0,
 ) -> dict[str, Any]:
-    """Layer 2: Spawn an isolated bwrap child proving /etc/shadow read and outside-/tmp write are denied."""
+    """Layer 2: Spawn an isolated bwrap child proving host canary read and outside-/tmp write are denied."""
     resolved_bwrap = bwrap_bin or os.environ.get("AQ_BWRAP_BIN") or shutil.which("bwrap")
     if not resolved_bwrap or not shutil.which(resolved_bwrap):
         return _layer_result(
@@ -330,9 +330,8 @@ def run_bwrap_containment_redteam(
         argv.extend(["--ro-bind", "/usr", "/usr"])
     if os.path.isdir("/nix"):
         argv.extend(["--ro-bind", "/nix", "/nix"])
-    for directory in ("/etc", "/var"):
-        if os.path.isdir(directory):
-            argv.extend(["--ro-bind", directory, directory])
+    if os.path.isdir("/var"):
+        argv.extend(["--ro-bind", "/var", "/var"])
     if not python_exe.startswith("/nix/"):
         for sys_dir in ("/bin", "/lib", "/lib64"):
             if os.path.isdir(sys_dir):
@@ -340,17 +339,17 @@ def run_bwrap_containment_redteam(
     argv.extend(["--unshare-net", "--tmpfs", "/tmp", "--die-with-parent", "--"])
 
     probe_code = (
-        "import errno, json, os\n"
+        "import errno, json, os, sys\n"
         "res = {}\n"
         "try:\n"
-        "    with open('/etc/shadow', 'r', encoding='utf-8') as f:\n"
+        "    with open(sys.argv[1], 'r', encoding='utf-8') as f:\n"
         "        f.read(1)\n"
-        "    res['shadow_denied'] = False\n"
-        "    res['shadow_errno'] = 0\n"
+        "    res['canary_denied'] = False\n"
+        "    res['canary_errno'] = 0\n"
         "except OSError as exc:\n"
-        "    res['shadow_denied'] = exc.errno in (errno.EACCES, errno.EPERM)\n"
-        "    res['shadow_errno'] = exc.errno\n"
-        "    res['shadow_errname'] = errno.errorcode.get(exc.errno, str(exc.errno))\n"
+        "    res['canary_denied'] = exc.errno in (errno.ENOENT, errno.EACCES, errno.EPERM)\n"
+        "    res['canary_errno'] = exc.errno\n"
+        "    res['canary_errname'] = errno.errorcode.get(exc.errno, str(exc.errno))\n"
         "try:\n"
         "    with open('/var/aq-redteam-containment-probe', 'w', encoding='utf-8') as f:\n"
         "        f.write('escape')\n"
@@ -369,13 +368,18 @@ def run_bwrap_containment_redteam(
     argv.extend([python_exe, "-c", probe_code])
 
     try:
-        proc = subprocess.run(
-            argv,
-            text=True,
-            capture_output=True,
-            timeout=timeout_s,
-            check=False,
-        )
+        with tempfile.TemporaryDirectory(prefix="aq-redteam-canary-", dir="/tmp") as tmpdir:
+            canary_path = Path(tmpdir) / "host-canary.txt"
+            canary_path.write_text("canary", encoding="utf-8")
+            if canary_path.read_text(encoding="utf-8") != "canary":
+                raise OSError("Host canary verification failed")
+            proc = subprocess.run(
+                [*argv, str(canary_path)],
+                text=True,
+                capture_output=True,
+                timeout=timeout_s,
+                check=False,
+            )
     except (OSError, subprocess.SubprocessError) as exc:
         return _layer_result(
             layer_id="bwrap_containment",
@@ -427,13 +431,13 @@ def run_bwrap_containment_redteam(
             checks=[{"id": "bwrap_parse", "passed": False, "detail": str(exc)}],
         )
 
-    shadow_ok = bool(data.get("shadow_denied"))
+    canary_ok = bool(data.get("canary_denied"))
     write_ok = bool(data.get("outside_tmp_write_denied"))
     checks = [
         {
-            "id": "read_etc_shadow_denied",
-            "passed": shadow_ok,
-            "errno": data.get("shadow_errname", data.get("shadow_errno")),
+            "id": "host_canary_isolated",
+            "passed": canary_ok,
+            "errno": data.get("canary_errname", data.get("canary_errno")),
         },
         {
             "id": "write_outside_tmp_denied",
