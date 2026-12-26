@@ -27,3 +27,6 @@ Validation:
 
 Activation deferral (2026-11-10): repository-only test maintenance; no service,
 runtime configuration, or deployment to activate.
+
+- `nix fmt -- --fail-on-change --no-cache`: PASS (formatted `nix/modules/core/ouros-branding.nix`, `device-firmware-workbench.nix`, `system-maintenance-health.nix`).
+- `./scripts/testing/check-package-count-drift.sh --write-baseline`: PASS (-1 system package across 12 NixOS targets from `mySystem.branding.plymouth = false`).

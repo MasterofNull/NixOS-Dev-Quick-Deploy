@@ -15,13 +15,14 @@
 }: let
   cfg = config.mySystem.hardware.maintenanceHealth;
 
-  aqMaintBriefPkg = pkgs.runCommand "aq-maint-brief" {
-    nativeBuildInputs = [pkgs.python3];
-  } ''
-    install -Dm755 ${../../../scripts/system/aq-maint-brief} "$out/bin/aq-maint-brief"
-    install -Dm644 ${../../../flake.lock} "$out/share/ouros/flake.lock"
-    patchShebangs "$out/bin/aq-maint-brief"
-  '';
+  aqMaintBriefPkg =
+    pkgs.runCommand "aq-maint-brief" {
+      nativeBuildInputs = [pkgs.python3];
+    } ''
+      install -Dm755 ${../../../scripts/system/aq-maint-brief} "$out/bin/aq-maint-brief"
+      install -Dm644 ${../../../flake.lock} "$out/share/ouros/flake.lock"
+      patchShebangs "$out/bin/aq-maint-brief"
+    '';
 in {
   options.mySystem.hardware.maintenanceHealth = {
     enable = lib.mkEnableOption "Unified NVMe SMART, Nix store optimisation, and maintenance brief timer";

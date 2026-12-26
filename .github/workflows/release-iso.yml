@@ -1,0 +1,79 @@
+name: Release Ouros COSMIC ISO
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        type: boolean
+        default: true
+      release_tag:
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.dry_run == true || (inputs.dry_run == false && inputs.release_tag != '')))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.release_tag || github.ref_name }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - name: Validate tag
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push || -n "$RELEASE_TAG" ]]; then
+            [[ "$TAG" == v* ]]
+            git check-ref-format "refs/tags/$TAG"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/share/swift /usr/local/share/boost
+          docker system prune --all --volumes -f || true # NON-GATING: disk cleanup
+          df -h /
+      - uses: cachix/install-nix-action@08dcb3a5e62fa31e2da3d490afc4176ef55ecd72
+      - name: Build ISO
+        run: nix build .#packages.x86_64-linux.aqos-cosmic-iso --out-link result-iso --no-warn-dirty
+      - name: Generate metadata
+        shell: bash
+        run: |
+          commit=$(git rev-parse HEAD)
+          cd result-iso/iso
+          files=(*.iso)
+          [[ ${#files[@]} == 1 && -f "${files[0]}" ]]
+          iso=${files[0]}
+          sha256sum -- "$iso" > "$GITHUB_WORKSPACE/SHA256SUMS"
+          jq -n --arg tag "$TAG" --arg commit "$commit" --arg filename "$iso" \
+            --argjson size_bytes "$(stat -c %s -- "$iso")" \
+            --arg sha256 "$(cut -c1-64 "$GITHUB_WORKSPACE/SHA256SUMS")" \
+            --arg built_at_utc "$(date -u +%FT%TZ)" \
+            '$ARGS.named' > "$GITHUB_WORKSPACE/ouros-iso-manifest.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ouros-iso-metadata
+          path: |
+            SHA256SUMS
+            ouros-iso-manifest.json
+          if-no-files-found: error
+      - name: Publish release
+        if: github.event_name == 'push' || (inputs.dry_run == false && inputs.release_tag != '')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          assets=(result-iso/iso/*.iso SHA256SUMS ouros-iso-manifest.json)
+          if gh release view "$TAG" >/dev/null; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$TAG" "${assets[@]}" --verify-tag --generate-notes
+          fi

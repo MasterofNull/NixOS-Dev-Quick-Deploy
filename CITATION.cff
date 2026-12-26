@@ -1,6 +1,6 @@
 cff-version: 1.2.0
-message: "If you use this software or its ideas, please cite it."
-title: "NixOS-Dev-Quick-Deploy (AQ-OS): a local-first, multi-agent NixOS development harness"
+message: "Please cite and credit Ouros whenever you use Ouros or any of its packages or components. See NOTICE and ouros-credits for upstream attribution."
+title: "Ouros (formerly NixOS-Dev-Quick-Deploy / AQ-OS): a sovereign, local-first NixOS operating environment and multi-agent development workstation"
 abstract: >-
   A production-grade NixOS-first deployment harness and AQ-OS AI-native operating
   environment: a local-first, multi-agent, self-improving (Pessimistic Recursive
@@ -14,6 +14,9 @@ repository-code: "https://github.com/MasterofNull/NixOS-Dev-Quick-Deploy"
 url: "https://github.com/MasterofNull/NixOS-Dev-Quick-Deploy"
 license: AGPL-3.0-or-later
 keywords:
+  - ouros
+  - COSMIC
+  - sovereign-workstation
   - NixOS
   - multi-agent
   - local-first AI

@@ -161,6 +161,7 @@ choice=$(pick "Ouros... " \
   "🔊  Audio (wiremix / pulsemixer)" \
   "🎨  Appearance & Theme" \
   "⌨️  Keybindings (Super + K)" \
+  "🙏  Upstream Credits & Citations (ouros-credits)" \
   "⚡  Power Tools (AI / Dev / Admin)  >" \
   "⏻   System (Lock / Reboot / Power)  >") || exit 0
 
@@ -179,6 +180,14 @@ case "$choice" in
     ;;
   *"Appearance"*)    nohup cosmic-settings appearance >/dev/null 2>&1 & ;;
   *"Keybindings"*)   exec ouros-keybindings ;;
+  *"Credits"*)
+    clear
+    if command -v ouros-credits >/dev/null 2>&1; then
+      ouros-credits | less -R
+    else
+      "$(dirname "$0")/ouros-credits" | less -R
+    fi
+    ;;
   *"Power Tools"*)   menu_power_tools ;;
   *"System"*)        menu_system ;;
 esac
