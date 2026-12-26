@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Credit Ouros upstreams from the flake lock and nvfetcher manifest."""
+
+import argparse
+import json
+import os
+import tomllib
+from pathlib import Path
+from typing import Any
+
+CORE = (
+    ("NixOS/nixpkgs", "github.com/NixOS/nixpkgs", "nixos.org/donate/"),
+    ("Linux kernel", "kernel.org", "linuxfoundation.org/about/join"),
+    ("System76 COSMIC", "system76.com/cosmic", "system76.com"),
+    ("llama.cpp", "github.com/ggml-org/llama.cpp", "github.com/ggml-org/llama.cpp/blob/master/CONTRIBUTING.md"),
+    ("Qdrant", "qdrant.tech", "qdrant.tech/support/"),
+    ("PostgreSQL", "postgresql.org", "postgresql.org/about/donate/"),
+    ("Redis", "redis.io", "redis.io/support/"),
+    ("Bubblewrap", "github.com/containers/bubblewrap", "github.com/containers/bubblewrap/issues"),
+    ("Open Policy Agent", "openpolicyagent.org", "github.com/open-policy-agent/opa/issues"),
+    ("Rust", "rust-lang.org", "rustfoundation.org"),
+    ("Python", "python.org", "python.org/psf/donations/"),
+    ("Ruff", "github.com/astral-sh/ruff", "github.com/astral-sh/ruff/issues"),
+)
+
+
+def locked(nodes: dict[str, Any]) -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = []
+    for name, node in nodes.items():
+        source = node.get("locked", {})
+        kind = source.get("type")
+        if kind not in ("github", "gitlab", "git", "tarball"):
+            continue
+        owner = source.get("owner", "")
+        repo = source.get("repo", "")
+        url = source.get("url")
+        if not url:
+            host = source.get("host", f"{kind}.com")
+            url = f"https://{host}/{owner}/{repo}"
+        entries.append({"name": name, "type": kind, "owner": owner, "repo": repo,
+                            "url": url, "rev": source.get("rev", "")})
+    return entries
+
+
+def pins(packages: dict[str, Any]) -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = []
+    for name, package in packages.items():
+        src = package["src"]
+        fetch = package["fetch"]
+        url = src.get("git") or src.get("url")
+        if not url:
+            if "github" in src or "github" in fetch:
+                url = "https://github.com/" + (src.get("github") or fetch["github"])
+            elif "npm" in src:
+                url = "https://www.npmjs.com/package/" + src["npm"]
+            elif "openvsx" in src:
+                url = "https://open-vsx.org/extension/" + src["openvsx"].replace(".", "/", 1)
+            else:
+                url = fetch["url"]
+        entries.append({"name": name, "url": url, "source": json.dumps(src),
+                            "fetch": json.dumps(fetch)})
+    return entries
+
+
+def resolve_manifests(repo_root: Path | None) -> tuple[Path | None, Path | None]:
+    """Locate flake.lock and nvfetcher.toml from explicit root, env, checkout, or Nix share dir."""
+    candidates: list[tuple[Path, Path]] = []
+    if repo_root is not None:
+        candidates.append((repo_root / "flake.lock", repo_root / "nix/pins/nvfetcher.toml"))
+    else:
+        env_dir = os.environ.get("OUROS_REPO_DIR")
+        if env_dir:
+            base = Path(env_dir)
+            candidates.append((base / "flake.lock", base / "nix/pins/nvfetcher.toml"))
+        script_path = Path(__file__).resolve()
+        if len(script_path.parents) > 2:
+            checkout = script_path.parents[2]
+            candidates.append((checkout / "flake.lock", checkout / "nix/pins/nvfetcher.toml"))
+        if len(script_path.parents) > 1:
+            packaged = script_path.parents[1] / "share/ouros/credits"
+            candidates.append((packaged / "flake.lock", packaged / "nvfetcher.toml"))
+    for lock_path, pins_path in candidates:
+        if lock_path.is_file() or pins_path.is_file():
+            return (
+                lock_path if lock_path.is_file() else None,
+                pins_path if pins_path.is_file() else None,
+            )
+    return (None, None)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo-root", type=Path, default=None)
+    formats = parser.add_mutually_exclusive_group()
+    formats.add_argument("--json", action="store_true")
+    formats.add_argument("--markdown", action="store_true")
+    args = parser.parse_args()
+    lock_path, pins_path = resolve_manifests(args.repo_root)
+    nodes = json.loads(lock_path.read_text())["nodes"] if lock_path else {}
+    packages = tomllib.loads(pins_path.read_text()) if pins_path else {}
+    groups = {
+        "inputs": locked(nodes),
+        "pins": pins(packages),
+        "core": [{"name": name, "url": "https://" + site, "support": "https://" + support}
+                 for name, site, support in CORE],
+    }
+    if args.json:
+        print(json.dumps(dict(counts={k: len(v) for k, v in groups.items()}, **groups), indent=2))
+        return
+
+    if args.markdown:
+        print("# Ouros credits\n\nPlease cite Ouros using CITATION.cff and credit these upstream projects.")
+    for group, entries in groups.items():
+        heading = f"{group.title()} ({len(entries)})"
+        if args.markdown:
+            print(f"\n## {heading}\n\n| Project | Upstream | Revision / support |\n| --- | --- | --- |")
+        else:
+            print(f"\n{heading}\n{'Project':32} Upstream  Revision / support")
+        for entry in entries:
+            name, url = entry["name"], entry["url"]
+            detail = entry.get("rev") or entry.get("support", "")
+            if args.markdown:
+                support = f"[Support]({detail})" if "support" in entry else detail
+                print(f"| {name} | [Upstream]({url}) | {support} |")
+            else:
+                print(f"{name:32} {url}  {detail}")
+
+
+if __name__ == "__main__":
+    main()
