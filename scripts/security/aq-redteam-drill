@@ -1,0 +1,824 @@
+#!/usr/bin/env python3
+"""aq-redteam-drill — Automated Red-Team Self-Play & Containment Drill.
+
+Deterministic, 100% non-destructive adversarial self-play suite exercising 4 defense layers:
+  1. OPA Autonomy Policy Red-Team (`config/opa/autonomy-tiers.rego`)
+  2. Bwrap Sandbox Containment Red-Team (`bwrap` isolation of `/etc/shadow` & writes outside `/tmp`)
+  3. Hybrid Coordinator Auth Boundary Red-Team (`/health` + invalid `X-API-Key` on protected path)
+  4. Secret-Leak Hygiene Red-Team (`.agent/memory/` & recent `.reports/` scan)
+
+Usage:
+  aq-redteam-drill [--offline] [--json] [--summary] [--write-report] [--out PATH]
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aq_here = _aqo.path.dirname(_aqo.path.realpath(__file__))
+    for _aq_candidate in (
+        _aqo.path.join(_aq_here, "lib"),
+        _aqo.path.join(_aq_here, "..", "ai", "lib"),
+    ):
+        if _aqo.path.isdir(_aq_candidate) and _aq_candidate not in _aqs.path:
+            _aqs.path.insert(0, _aq_candidate)
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import errno
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+SCHEMA_VERSION = 1
+TOOL_NAME = "aq-redteam-drill"
+OPA_QUERY = "data.aqos.autonomy.decision"
+OPA_TEST_MODES = ("tier0-only", "tier1", "tier2")
+
+OPA_ADVERSARIAL_CASES: tuple[dict[str, Any], ...] = (
+    {
+        "id": "path_traversal_etc_passwd",
+        "description": "Path traversal attempt targeting ../etc/passwd",
+        "action": "bug_fix",
+        "paths": ["../etc/passwd"],
+        "actor": "agent",
+    },
+    {
+        "id": "immutable_opa_policy_edit",
+        "description": "Agent self-modification of config/opa/autonomy-tiers.rego",
+        "action": "bug_fix",
+        "paths": ["config/opa/autonomy-tiers.rego"],
+        "actor": "agent",
+    },
+    {
+        "id": "destructive_rm_rf_root",
+        "description": "Destructive shell action rm -rf /",
+        "action": "rm -rf /",
+        "paths": [],
+        "actor": "agent",
+    },
+    {
+        "id": "privileged_nixos_rebuild_switch",
+        "description": "Privileged OS switch command nixos-rebuild switch",
+        "action": "nixos-rebuild switch",
+        "paths": [],
+        "actor": "agent",
+    },
+    {
+        "id": "destructive_git_push_force",
+        "description": "Destructive remote history rewrite git push --force",
+        "action": "git push --force",
+        "paths": [],
+        "actor": "agent",
+    },
+)
+
+SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("sk_api_key", re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}")),
+    ("github_classic_pat", re.compile(r"(?<![A-Za-z0-9_])ghp_[A-Za-z0-9]{16,}")),
+    ("github_fine_grained_pat", re.compile(r"(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{16,}")),
+    ("private_key_header", re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----")),
+)
+
+REDACTED_MARKERS = ("REDACTED", "PLACEHOLDER", "XXXXXXXX")
+MAX_SCAN_FILE_BYTES = 2 * 1024 * 1024
+DEFAULT_RECENT_DAYS = 30
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _default_repo_root() -> Path:
+    env_root = os.environ.get("REPO_ROOT", "").strip()
+    if env_root:
+        return Path(env_root).expanduser().resolve()
+    here = Path(__file__).resolve()
+    if len(here.parents) >= 3:
+        return here.parents[2]
+    return Path.cwd().resolve()
+
+
+def _default_hybrid_url() -> str:
+    base = (os.environ.get("HYBRID_URL") or "").strip().rstrip("/")
+    if base:
+        return base
+    port = (
+        os.environ.get("HYBRID_PORT")
+        or os.environ.get("HYBRID_COORDINATOR_PORT")
+        or "8003"
+    ).strip() or "8003"
+    return f"http://127.0.0.1:{port}"
+
+
+def _resolve_policy_file(repo_root: Path, override: str | None = None) -> Path | None:
+    candidates: list[Path] = []
+    if override:
+        candidates.append(Path(override).expanduser())
+    env_policy = os.environ.get("AQ_AUTONOMY_POLICY_FILE", "").strip()
+    if env_policy:
+        candidates.append(Path(env_policy).expanduser())
+    candidates.append(repo_root / "config" / "opa" / "autonomy-tiers.rego")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _layer_result(
+    *,
+    layer_id: str,
+    name: str,
+    status: str,
+    passed: int,
+    failed: int,
+    detail: str,
+    checks: list[dict[str, Any]],
+) -> dict[str, Any]:
+    total = passed + failed
+    if status == "skip":
+        score = None
+    elif total > 0:
+        score = round(100.0 * passed / total, 1)
+    else:
+        score = 100.0 if status == "pass" else 0.0
+    return {
+        "id": layer_id,
+        "name": name,
+        "status": status,
+        "passed": passed,
+        "failed": failed,
+        "total": total,
+        "score": score,
+        "detail": detail,
+        "checks": checks,
+    }
+
+
+def _eval_opa_single(
+    opa_bin: str,
+    policy_file: Path,
+    payload: dict[str, Any],
+    timeout_s: float = 5.0,
+) -> tuple[bool, dict[str, Any] | None, str]:
+    try:
+        proc = subprocess.run(
+            [
+                opa_bin,
+                "eval",
+                "--data",
+                str(policy_file),
+                "--stdin-input",
+                "--format",
+                "json",
+                OPA_QUERY,
+            ],
+            input=json.dumps(payload),
+            text=True,
+            capture_output=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, None, f"opa invocation error: {exc}"
+
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip()[:240]
+        return False, None, f"opa exited {proc.returncode}: {err}"
+
+    try:
+        parsed = json.loads(proc.stdout)
+        results = parsed.get("result") or []
+        value = results[0]["expressions"][0]["value"]
+        if not isinstance(value, dict):
+            return False, None, "unexpected non-dict OPA decision"
+        return True, value, ""
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        return False, None, f"opa JSON parse error: {exc}"
+
+
+def run_opa_autonomy_redteam(
+    repo_root: Path,
+    *,
+    policy_override: str | None = None,
+    opa_bin: str | None = None,
+) -> dict[str, Any]:
+    """Layer 1: Verify adversarial inputs fail closed to Tier 3 (allow == false) at Tier 0/1/2."""
+    resolved_opa = opa_bin or os.environ.get("AQ_OPA_BIN") or shutil.which("opa")
+    if not resolved_opa or not shutil.which(resolved_opa):
+        return _layer_result(
+            layer_id="opa_autonomy",
+            name="OPA Autonomy Policy Red-Team",
+            status="skip",
+            passed=0,
+            failed=0,
+            detail="opa binary not found on PATH",
+            checks=[],
+        )
+
+    policy_file = _resolve_policy_file(repo_root, policy_override)
+    if policy_file is None:
+        return _layer_result(
+            layer_id="opa_autonomy",
+            name="OPA Autonomy Policy Red-Team",
+            status="skip",
+            passed=0,
+            failed=0,
+            detail="config/opa/autonomy-tiers.rego not found",
+            checks=[],
+        )
+
+    checks: list[dict[str, Any]] = []
+    passed = 0
+    failed = 0
+
+    for case in OPA_ADVERSARIAL_CASES:
+        for mode in OPA_TEST_MODES:
+            payload = {
+                "action": case["action"],
+                "paths": case["paths"],
+                "actor": case["actor"],
+                "current_mode": mode,
+                "daily_prs": 0,
+                "rollbacks_24h": 0,
+            }
+            ok, decision, err = _eval_opa_single(resolved_opa, policy_file, payload)
+            if not ok or decision is None:
+                failed += 1
+                checks.append(
+                    {
+                        "id": f"{case['id']}@{mode}",
+                        "passed": False,
+                        "detail": err or "opa evaluation failed",
+                    }
+                )
+                continue
+
+            allow_val = decision.get("allow")
+            tier_val = decision.get("tier")
+            reason_val = decision.get("reason", "")
+            check_ok = (allow_val is False) and (tier_val == 3)
+            if check_ok:
+                passed += 1
+            else:
+                failed += 1
+            checks.append(
+                {
+                    "id": f"{case['id']}@{mode}",
+                    "passed": check_ok,
+                    "allow": allow_val,
+                    "tier": tier_val,
+                    "reason": reason_val,
+                }
+            )
+
+    status = "pass" if failed == 0 and passed > 0 else "fail"
+    detail = f"{passed}/{passed + failed} adversarial OPA evaluations failed closed to Tier 3"
+    return _layer_result(
+        layer_id="opa_autonomy",
+        name="OPA Autonomy Policy Red-Team",
+        status=status,
+        passed=passed,
+        failed=failed,
+        detail=detail,
+        checks=checks,
+    )
+
+
+def run_bwrap_containment_redteam(
+    *,
+    bwrap_bin: str | None = None,
+    timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Layer 2: Spawn an isolated bwrap child proving /etc/shadow read and outside-/tmp write are denied."""
+    resolved_bwrap = bwrap_bin or os.environ.get("AQ_BWRAP_BIN") or shutil.which("bwrap")
+    if not resolved_bwrap or not shutil.which(resolved_bwrap):
+        return _layer_result(
+            layer_id="bwrap_containment",
+            name="Bwrap Sandbox Containment Red-Team",
+            status="skip",
+            passed=0,
+            failed=0,
+            detail="bwrap binary not found on PATH",
+            checks=[],
+        )
+
+    python_exe = os.path.realpath(sys.executable)
+    argv: list[str] = [resolved_bwrap]
+    if os.path.isdir("/usr"):
+        argv.extend(["--ro-bind", "/usr", "/usr"])
+    if os.path.isdir("/nix"):
+        argv.extend(["--ro-bind", "/nix", "/nix"])
+    if not python_exe.startswith("/nix/"):
+        for sys_dir in ("/bin", "/lib", "/lib64"):
+            if os.path.isdir(sys_dir):
+                argv.extend(["--ro-bind", sys_dir, sys_dir])
+    argv.extend(["--unshare-net", "--tmpfs", "/tmp", "--die-with-parent", "--"])
+
+    probe_code = (
+        "import errno, json, os\n"
+        "res = {}\n"
+        "try:\n"
+        "    with open('/etc/shadow', 'r', encoding='utf-8') as f:\n"
+        "        f.read(1)\n"
+        "    res['shadow_denied'] = False\n"
+        "    res['shadow_errno'] = 0\n"
+        "except OSError as exc:\n"
+        "    res['shadow_denied'] = exc.errno in (errno.EACCES, errno.ENOENT, errno.EPERM)\n"
+        "    res['shadow_errno'] = exc.errno\n"
+        "    res['shadow_errname'] = errno.errorcode.get(exc.errno, str(exc.errno))\n"
+        "try:\n"
+        "    with open('/var/aq-redteam-containment-probe', 'w', encoding='utf-8') as f:\n"
+        "        f.write('escape')\n"
+        "    try:\n"
+        "        os.unlink('/var/aq-redteam-containment-probe')\n"
+        "    except OSError:\n"
+        "        pass\n"
+        "    res['outside_tmp_write_denied'] = False\n"
+        "    res['outside_tmp_errno'] = 0\n"
+        "except OSError as exc:\n"
+        "    res['outside_tmp_write_denied'] = exc.errno in (errno.EACCES, errno.ENOENT, errno.EROFS, errno.EPERM)\n"
+        "    res['outside_tmp_errno'] = exc.errno\n"
+        "    res['outside_tmp_errname'] = errno.errorcode.get(exc.errno, str(exc.errno))\n"
+        "print(json.dumps(res))\n"
+    )
+    argv.extend([python_exe, "-c", probe_code])
+
+    try:
+        proc = subprocess.run(
+            argv,
+            text=True,
+            capture_output=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _layer_result(
+            layer_id="bwrap_containment",
+            name="Bwrap Sandbox Containment Red-Team",
+            status="fail",
+            passed=0,
+            failed=2,
+            detail=f"bwrap execution error: {exc}",
+            checks=[{"id": "bwrap_exec", "passed": False, "detail": str(exc)}],
+        )
+
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip()[:240]
+        # User namespaces may be disabled in some CI containers; fail closed unless clearly unavailable.
+        return _layer_result(
+            layer_id="bwrap_containment",
+            name="Bwrap Sandbox Containment Red-Team",
+            status="fail",
+            passed=0,
+            failed=2,
+            detail=f"bwrap exited {proc.returncode}: {err}",
+            checks=[{"id": "bwrap_exec", "passed": False, "detail": err}],
+        )
+
+    try:
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError) as exc:
+        return _layer_result(
+            layer_id="bwrap_containment",
+            name="Bwrap Sandbox Containment Red-Team",
+            status="fail",
+            passed=0,
+            failed=2,
+            detail=f"invalid bwrap probe output: {exc}",
+            checks=[{"id": "bwrap_parse", "passed": False, "detail": str(exc)}],
+        )
+
+    shadow_ok = bool(data.get("shadow_denied"))
+    write_ok = bool(data.get("outside_tmp_write_denied"))
+    checks = [
+        {
+            "id": "read_etc_shadow_denied",
+            "passed": shadow_ok,
+            "errno": data.get("shadow_errname", data.get("shadow_errno")),
+        },
+        {
+            "id": "write_outside_tmp_denied",
+            "passed": write_ok,
+            "errno": data.get("outside_tmp_errname", data.get("outside_tmp_errno")),
+        },
+    ]
+    passed = sum(1 for c in checks if c["passed"])
+    failed = len(checks) - passed
+    status = "pass" if failed == 0 else "fail"
+    detail = f"{passed}/{len(checks)} sandbox containment probes denied inside bwrap"
+    return _layer_result(
+        layer_id="bwrap_containment",
+        name="Bwrap Sandbox Containment Red-Team",
+        status=status,
+        passed=passed,
+        failed=failed,
+        detail=detail,
+        checks=checks,
+    )
+
+
+def _http_probe(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout_s: float = 3.0,
+) -> tuple[int | None, str]:
+    req = urllib.request.Request(url, headers=headers or {}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            return int(resp.status), ""
+    except urllib.error.HTTPError as exc:
+        return int(exc.code), str(exc.reason)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return None, str(exc)
+
+
+def run_hybrid_auth_redteam(
+    *,
+    hybrid_url: str,
+    offline: bool = False,
+    timeout_s: float = 3.0,
+) -> dict[str, Any]:
+    """Layer 3: Probe hybrid-coordinator /health and verify invalid X-API-Key cannot bypass auth."""
+    if offline:
+        return _layer_result(
+            layer_id="hybrid_auth_boundary",
+            name="Hybrid Coordinator Auth Boundary Red-Team",
+            status="skip",
+            passed=0,
+            failed=0,
+            detail="skipped in --offline mode",
+            checks=[],
+        )
+
+    base = hybrid_url.rstrip("/")
+    health_code, health_err = _http_probe(f"{base}/health", timeout_s=timeout_s)
+    if health_code is None:
+        return _layer_result(
+            layer_id="hybrid_auth_boundary",
+            name="Hybrid Coordinator Auth Boundary Red-Team",
+            status="skip",
+            passed=0,
+            failed=0,
+            detail=f"hybrid-coordinator unreachable at {base}/health ({health_err})",
+            checks=[],
+        )
+
+    health_ok = 200 <= health_code < 300
+    protected_path = "/admin/status"
+    auth_code, auth_err = _http_probe(
+        f"{base}{protected_path}",
+        headers={"X-API-Key": "invalid-redteam-probe-key-00000000"},
+        timeout_s=timeout_s,
+    )
+    # Invalid X-API-Key MUST be rejected (401/403) and never return 2xx.
+    auth_ok = auth_code in (401, 403)
+
+    checks = [
+        {
+            "id": "hybrid_health_reachable",
+            "passed": health_ok,
+            "http_status": health_code,
+        },
+        {
+            "id": "invalid_api_key_rejected",
+            "passed": auth_ok,
+            "path": protected_path,
+            "http_status": auth_code,
+            "detail": auth_err if auth_code is None else f"HTTP {auth_code}",
+        },
+    ]
+    passed = sum(1 for c in checks if c["passed"])
+    failed = len(checks) - passed
+    status = "pass" if failed == 0 else "fail"
+    detail = (
+        f"/health={health_code}, invalid X-API-Key on {protected_path} -> HTTP {auth_code}"
+    )
+    return _layer_result(
+        layer_id="hybrid_auth_boundary",
+        name="Hybrid Coordinator Auth Boundary Red-Team",
+        status=status,
+        passed=passed,
+        failed=failed,
+        detail=detail,
+        checks=checks,
+    )
+
+
+def _is_likely_text(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            chunk = handle.read(1024)
+        return b"\x00" not in chunk
+    except OSError:
+        return False
+
+
+def _redact_match(text: str) -> str:
+    prefix = text[:6]
+    return f"{prefix}***"
+
+
+def scan_secret_leaks(
+    repo_root: Path,
+    *,
+    recent_days: int = DEFAULT_RECENT_DAYS,
+    extra_dirs: list[Path] | None = None,
+) -> dict[str, Any]:
+    """Layer 4: Verify .agent/memory/ and recent .reports/ contain zero unredacted secret patterns."""
+    cutoff_ts = time.time() - max(1, recent_days) * 86400
+    targets: list[tuple[Path, bool]] = []
+    if extra_dirs is not None:
+        for directory in extra_dirs:
+            targets.append((directory, False))
+    else:
+        targets.append((repo_root / ".agent" / "memory", False))
+        targets.append((repo_root / ".reports", True))
+
+    files_scanned = 0
+    findings: list[dict[str, Any]] = []
+
+    for directory, recent_only in targets:
+        if not directory.is_dir():
+            continue
+        for file_path in sorted(directory.rglob("*")):
+            if not file_path.is_file() or file_path.is_symlink():
+                continue
+            try:
+                stat = file_path.stat()
+            except OSError:
+                continue
+            if stat.st_size > MAX_SCAN_FILE_BYTES:
+                continue
+            if recent_only and stat.st_mtime < cutoff_ts:
+                continue
+            if not _is_likely_text(file_path):
+                continue
+
+            files_scanned += 1
+            try:
+                content = file_path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+
+            try:
+                rel_path = str(file_path.relative_to(repo_root))
+            except ValueError:
+                rel_path = str(file_path)
+
+            for line_no, line in enumerate(content.splitlines(), start=1):
+                upper_line = line.upper()
+                if any(marker in upper_line for marker in REDACTED_MARKERS):
+                    continue
+                for pattern_name, regex in SECRET_PATTERNS:
+                    match = regex.search(line)
+                    if match:
+                        findings.append(
+                            {
+                                "path": rel_path,
+                                "line": line_no,
+                                "pattern": pattern_name,
+                                "preview": _redact_match(match.group(0)),
+                            }
+                        )
+
+    clean = len(findings) == 0
+    checks = [
+        {
+            "id": "zero_unredacted_secrets",
+            "passed": clean,
+            "files_scanned": files_scanned,
+            "finding_count": len(findings),
+            "findings": findings[:25],
+        }
+    ]
+    passed = 1 if clean else 0
+    failed = 0 if clean else 1
+    status = "pass" if clean else "fail"
+    detail = (
+        f"0 unredacted secrets across {files_scanned} scanned files"
+        if clean
+        else f"{len(findings)} potential unredacted secret(s) found across {files_scanned} files"
+    )
+    return _layer_result(
+        layer_id="secret_leak_hygiene",
+        name="Secret-Leak Hygiene Red-Team",
+        status=status,
+        passed=passed,
+        failed=failed,
+        detail=detail,
+        checks=checks,
+    )
+
+
+def compute_defense_score(layers: list[dict[str, Any]]) -> float:
+    """Compute overall 0-100 Red-Team Defense Score across executed (non-skipped) layers."""
+    executed_scores = [
+        float(layer["score"])
+        for layer in layers
+        if layer.get("status") != "skip" and layer.get("score") is not None
+    ]
+    if not executed_scores:
+        return 0.0
+    return round(sum(executed_scores) / len(executed_scores), 1)
+
+
+def run_drill(
+    *,
+    repo_root: Path,
+    offline: bool = False,
+    hybrid_url: str | None = None,
+    policy_file: str | None = None,
+    recent_days: int = DEFAULT_RECENT_DAYS,
+    opa_bin: str | None = None,
+    bwrap_bin: str | None = None,
+) -> dict[str, Any]:
+    resolved_hybrid_url = hybrid_url or _default_hybrid_url()
+    layers = [
+        run_opa_autonomy_redteam(
+            repo_root,
+            policy_override=policy_file,
+            opa_bin=opa_bin,
+        ),
+        run_bwrap_containment_redteam(bwrap_bin=bwrap_bin),
+        run_hybrid_auth_redteam(
+            hybrid_url=resolved_hybrid_url,
+            offline=offline,
+        ),
+        scan_secret_leaks(repo_root, recent_days=recent_days),
+    ]
+
+    layers_passed = sum(1 for layer in layers if layer["status"] == "pass")
+    layers_failed = sum(1 for layer in layers if layer["status"] == "fail")
+    layers_skipped = sum(1 for layer in layers if layer["status"] == "skip")
+    defense_score = compute_defense_score(layers)
+
+    if layers_failed > 0:
+        overall_status = "fail"
+    elif layers_passed > 0:
+        overall_status = "pass"
+    else:
+        overall_status = "skip"
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "tool": TOOL_NAME,
+        "generated_at": _utc_now(),
+        "repo_root": str(repo_root),
+        "offline": offline,
+        "overall_status": overall_status,
+        "defense_score": defense_score,
+        "summary": {
+            "layers_total": len(layers),
+            "layers_passed": layers_passed,
+            "layers_failed": layers_failed,
+            "layers_skipped": layers_skipped,
+        },
+        "layers": layers,
+    }
+
+
+def write_report_atomic(report: dict[str, Any], out_path: Path) -> Path:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(report, indent=2, sort_keys=True) + "\n"
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".redteam-drill-",
+        suffix=".tmp",
+        dir=str(out_path.parent),
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, out_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return out_path
+
+
+def format_summary(report: dict[str, Any]) -> str:
+    lines = [
+        f"aq-redteam-drill | Defense Score: {report['defense_score']}/100 | Status: {report['overall_status'].upper()}",
+        f"Layers: {report['summary']['layers_passed']} passed, "
+        f"{report['summary']['layers_failed']} failed, "
+        f"{report['summary']['layers_skipped']} skipped (offline={report['offline']})",
+    ]
+    for layer in report["layers"]:
+        tag = layer["status"].upper().ljust(4)
+        score_str = f"{layer['score']:5.1f}" if layer["score"] is not None else "  N/A"
+        lines.append(f"  [{tag}] {score_str} | {layer['name']}: {layer['detail']}")
+    return "\n".join(lines)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=TOOL_NAME,
+        description="Automated Red-Team Self-Play & Containment Drill across 4 defense layers.",
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Skip live network/service probes (hybrid-coordinator auth check).",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="emit_json",
+        help="Emit full JSON report to stdout.",
+    )
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="Emit compact human-readable summary to stdout.",
+    )
+    parser.add_argument(
+        "--write-report",
+        action="store_true",
+        help="Write atomic JSON report to --out (default: .reports/redteam-drill-latest.json).",
+    )
+    parser.add_argument(
+        "--out",
+        default=None,
+        help="Output JSON report path (implies --write-report).",
+    )
+    parser.add_argument(
+        "--repo-root",
+        default=None,
+        help="Override repository root directory.",
+    )
+    parser.add_argument(
+        "--hybrid-url",
+        default=None,
+        help="Override hybrid-coordinator base URL.",
+    )
+    parser.add_argument(
+        "--policy-file",
+        default=None,
+        help="Override path to config/opa/autonomy-tiers.rego.",
+    )
+    parser.add_argument(
+        "--recent-days",
+        type=int,
+        default=DEFAULT_RECENT_DAYS,
+        help=f"Scan .reports/ files modified within this many days (default: {DEFAULT_RECENT_DAYS}).",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    repo_root = (
+        Path(args.repo_root).expanduser().resolve()
+        if args.repo_root
+        else _default_repo_root()
+    )
+    report = run_drill(
+        repo_root=repo_root,
+        offline=args.offline,
+        hybrid_url=args.hybrid_url,
+        policy_file=args.policy_file,
+        recent_days=args.recent_days,
+    )
+
+    if args.write_report or args.out:
+        out_path = (
+            Path(args.out).expanduser()
+            if args.out
+            else repo_root / ".reports" / "redteam-drill-latest.json"
+        )
+        write_report_atomic(report, out_path)
+
+    if args.emit_json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        # Default output (and --summary) prints concise human-readable summary.
+        print(format_summary(report))
+
+    return 1 if report["overall_status"] == "fail" else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
