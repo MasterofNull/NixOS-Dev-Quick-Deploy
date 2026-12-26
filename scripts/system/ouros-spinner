@@ -12,6 +12,8 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
+import unicodedata
 import zlib
 from pathlib import Path
 import time
@@ -78,10 +80,21 @@ def main() -> int:
 
     def fit_title(text: str, prefix_cols: int) -> str:
         line = text.splitlines()[0] if text else ""
-        cols = shutil.get_terminal_size((80, 24)).columns
-        return line[: max(0, cols - prefix_cols)]
+        budget = max(0, shutil.get_terminal_size((80, 24)).columns - prefix_cols)
+        out_chars: list[str] = []
+        used = 0
+        for ch in line:
+            width = 0 if unicodedata.combining(ch) else (2 if unicodedata.east_asian_width(ch) in ("F", "W") else 1)
+            if used + width > budget:
+                break
+            out_chars.append(ch)
+            used += width
+        return "".join(out_chars)
+
+    drew = False
 
     def draw(index):
+        nonlocal drew
         frame = frames[index % len(frames)]
         if args.pixel:
             label = fit_title(args.title, 19)
@@ -89,10 +102,11 @@ def main() -> int:
         else:
             label = fit_title(args.title, 8)
             sys.stdout.write(f"\r  {frame}  {G}{label}{Z}\033[K")
+        drew = True
 
     def clear():
-        if args.pixel:
-            sys.stdout.write("\r" + "\033[2K\n"*7 + "\033[2K\033[7A")
+        if args.pixel and drew:
+            sys.stdout.write("\r" + "\033[2K\n" * 7 + "\033[2K\033[7A")
 
     cmd = args.cmd
     if cmd and cmd[0] == "--":
@@ -120,6 +134,14 @@ def main() -> int:
         return 2
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    chunks: list[str] = []
+
+    def _drain() -> None:
+        if proc.stdout is not None:
+            chunks.append(proc.stdout.read())
+
+    reader = threading.Thread(target=_drain, daemon=True)
+    reader.start()
     i = 0
     sys.stdout.write("\033[?25l")
     try:
@@ -128,14 +150,14 @@ def main() -> int:
             sys.stdout.flush()
             time.sleep(0.11)
             i += 1
-        out = proc.stdout.read() if proc.stdout else ""
+        reader.join(timeout=5)
+        out = "".join(chunks)
         rc = proc.returncode or 0
         clear()
         if rc == 0:
-            clear()
             sys.stdout.write(f"\r  {E}✓{Z}  {fit_title(args.title, 8)}\033[K\n")
         else:
-            sys.stdout.write(f"\r  {R}✗{Z}  {args.title} {M}(exit {rc}){Z}\n")
+            sys.stdout.write(f"\r  {R}✗{Z}  {fit_title(args.title, 18)} {M}(exit {rc}){Z}\033[K\n")
             if out.strip():
                 sys.stderr.write(out)
         return rc
