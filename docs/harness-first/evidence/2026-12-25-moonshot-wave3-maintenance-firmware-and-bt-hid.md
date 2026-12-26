@@ -4,21 +4,21 @@
 - **Task ID:** HF-20261225-MOONSHOT-WAVE3-MAINT
 - **Branch:** `feat/moonshot-wave3-and-maintenance`
 - **Base:** `origin/main` (`e8f7d2750`)
-- **Rule 23 Scope:** Real production callers, live-verified CLIs, dashboard route & UI strip, declarative NixOS hardware/service modules, and 57/57 passing unit tests (zero decorative code).
+- **Rule 23 Scope:** Real production callers, live-verified CLIs, dashboard route & UI strip, declarative NixOS hardware/service modules, and passing unit/guard suites (zero decorative code).
 
 ## Objective
 
 Deliver Moonshot Wave 3 capabilities, unified hardware/firmware/maintenance health tooling, and live-discovered dashboard/Bluetooth reliability fixes onto `main`:
-1. **Moonshot 3.1 (Positive Momentum & Golden Patterns):** Add `GET /api/momentum/golden` (`dashboard/backend/api/routes/momentum.py`, wired in `main.py`) and the Command Center Positive Momentum strip (`dashboard.html`, `assets/dashboard.js`) surfacing 7-day shipped wins, local inference/MTP metrics, bandit local share, and kernel LSM containment tier.
-2. **Moonshot 3.2 (Ambient Local Voice Cockpit):** Add opt-in `nix/modules/services/voice-cockpit.nix` (`mySystem.voiceCockpit`) and `scripts/ai/aq-voice` CLI for local whisper.cpp transcription and safe read-only voice intent routing.
-3. **Moonshot 3.3 (Automated Red-Team Self-Play & Containment Drill):** Add `scripts/security/aq-redteam-drill` exercising Tier-3 autonomy policy gates, OPA/Landlock/AppArmor containment invariants, and defense scoring.
+1. **Moonshot 3.1 (Positive Momentum & Golden Patterns):** Add `GET /api/momentum/golden` (`dashboard/backend/api/routes/momentum.py`, wired in `main.py`) and the Command Center Positive Momentum strip (`dashboard.html`, `assets/dashboard.js`) surfacing 7-day shipped wins, local inference/MTP metrics (with honest `null` fallback and `source` labeling), bandit local share, and kernel LSM containment tier.
+2. **Moonshot 3.2 (Ambient Local Voice Cockpit):** Add opt-in `nix/modules/services/voice-cockpit.nix` (`mySystem.aiStack.voiceCockpit`, default off) and `scripts/ai/aq-voice` CLI for local whisper.cpp transcription and safe read-only voice intent routing.
+3. **Moonshot 3.3 (Automated Red-Team Self-Play & Containment Drill):** Add `scripts/security/aq-redteam-drill` exercising OPA autonomy-tier policy gates, bubblewrap (`bwrap`) containment, hybrid-coordinator auth boundaries, and secret-leak hygiene scoring.
 4. **Moonshot 3.4 (Empirical MTP Draft-Depth & KV-Cache Autotuner):** Add `scripts/ai/aq-mtp-autotune` reading `config/model-registry.json`, live `llama-server` metrics, and `/proc` RSS/swap to recommend deterministic `specDraftNMax` / `kvCacheType` settings.
-5. **Moonshot 3.5 (Open Firmware & Device-Longevity Workbench):** Add `nix/modules/hardware/device-firmware-workbench.nix` (`mySystem.hardware.deviceFirmwareWorkbench`) and `scripts/system/aq-firmware` CLI for LVFS/fwupd inventory, urgency auditing, and safe firmware workflow guidance.
-6. **Unified System Maintenance Health:** Add `nix/modules/hardware/system-maintenance-health.nix` (`mySystem.hardware.systemMaintenanceHealth`) and `scripts/system/aq-maint-brief` CLI delivering a scored maintenance digest.
+5. **Moonshot 3.5 (Open Firmware & Device-Longevity Workbench):** Add `nix/modules/hardware/device-firmware-workbench.nix` (`mySystem.hardware.firmwareWorkbench`, enabled on `hyperd`) and `scripts/system/aq-firmware` CLI for LVFS/fwupd inventory, urgency auditing, and safe firmware workflow guidance.
+6. **Unified System Maintenance Health:** Add `nix/modules/hardware/system-maintenance-health.nix` (`mySystem.hardware.maintenanceHealth`, enabled on `hyperd`) and `scripts/system/aq-maint-brief` CLI delivering an 8-layer scored maintenance digest.
 7. **Live-Discovered Hotfixes:**
    - Fix `InvalidPasswordError` in `dashboard/backend/api/routes/aistack.py` by injecting the PostgreSQL password from `POSTGRES_PASSWORD_FILE` / secret file into the PRSI DSN.
    - Fix `ragas-faithfulness` semantic probe in `scripts/ai/aq-health-spider`.
-   - Harden Realtek RTL8852AE Bluetooth HID & BLE coexistence in `nix/modules/hardware/bluetooth-hid-stability.nix` (`input.conf` `UserspaceHID=true`/`ClassicBondedOnly=false`, BLE `[LE]` connection intervals, and `rtw89_core disable_ps_mode=y`).
+   - Harden Realtek RTL8852AE Bluetooth HID & BLE coexistence in `nix/modules/hardware/bluetooth-hid-stability.nix` (`input.conf` `IdleTimeout=0`/`UserspaceHID=true`, BLE `[LE]` connection intervals, and `rtw89_core disable_ps_mode=y`).
 
 ## Scope
 
@@ -79,13 +79,13 @@ bash scripts/testing/check-harness-first-pr-evidence-gate.sh
 
 ## Validation Evidence
 
-- **Unit Test Suite (57/57 PASS):**
+- **Unit & Guard Test Suites (PASS):**
   - `test-momentum-api.py`: 4/4 OK
   - `test-voice-cockpit.py`: 5/5 OK
-  - `test-redteam-drill.py`: 4/4 OK
+  - `test-redteam-drill.py`: 5/5 OK (includes installed store-layout & zero-file skip test)
   - `test-mtp-autotune.py`: 6/6 OK
   - `test-device-firmware-workbench.py`: 4/4 OK
-  - `test-system-maintenance-health.py`: 8/8 OK
+  - `test-system-maintenance-health.py`: 9/9 OK (includes unavailable `flake.lock` action test)
   - `test-dashboard-pg-dsn-and-ragas.py`: 9/9 OK
   - `test-dashboard-no-false-values.py` & `test-dashboard-onclick-exports.py`: PASS
   - `test-module-catalog.py` (11/11) & `test-aqos-install-execution.py` (9/9): PASS
@@ -108,7 +108,7 @@ bash scripts/testing/check-harness-first-pr-evidence-gate.sh
 
 - **Before merge:** Reset or abandon `feat/moonshot-wave3-and-maintenance`; no host state was mutated.
 - **After merge:** `git revert -m 1 <merge-commit-sha>` reverts all Wave 3, maintenance, firmware, dashboard, and Bluetooth changes cleanly; host rollback via `sudo nixos-rebuild switch --rollback`.
-- **Blast Radius:** Scoped to opt-in voice/firmware/maintenance NixOS modules, read-only diagnostic CLIs, `/api/momentum/golden`, PRSI PG DSN secret-file resolution, `ragas-faithfulness` probe, and declarative Realtek BT/Wi-Fi modprobe/BlueZ parameters.
+- **Blast Radius:** Scoped to opt-in `mySystem.aiStack.voiceCockpit`, `hyperd`-enabled `mySystem.hardware.firmwareWorkbench` & `mySystem.hardware.maintenanceHealth`, read-only diagnostic CLIs, `/api/momentum/golden`, PRSI PG DSN secret-file resolution, `ragas-faithfulness` probe, and declarative Realtek BT/Wi-Fi modprobe/BlueZ parameters.
 
 ## Security & Wiring Attestation
 
@@ -118,7 +118,7 @@ bash scripts/testing/check-harness-first-pr-evidence-gate.sh
 
 ## Residual Risk
 
-Low: `mySystem.voiceCockpit` is opt-in (disabled by default); `aq-firmware` and `aq-maint-brief` are read-only observers; Bluetooth HID/BLE coexistence tuning only takes effect after owner-approved `sudo nixos-rebuild boot` and reboot.
+Low: `mySystem.aiStack.voiceCockpit` is opt-in (disabled by default); `mySystem.hardware.firmwareWorkbench` and `mySystem.hardware.maintenanceHealth` run read-only observers (`aq-firmware`, `aq-maint-brief`); Bluetooth HID/BLE coexistence tuning only takes effect after owner-approved `sudo nixos-rebuild boot` and reboot.
 
 ## Follow-ups
 

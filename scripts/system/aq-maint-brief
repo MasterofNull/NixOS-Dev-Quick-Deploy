@@ -352,7 +352,14 @@ def collect_kernel_flake_layer(
     now_ts: float | None = None,
 ) -> dict[str, Any]:
     kernel_release = os.uname().release
-    flake_lock = repo_root / "flake.lock"
+    candidates: list[Path] = [repo_root / "flake.lock"]
+    env_lock = os.environ.get("AQ_FLAKE_LOCK", "").strip()
+    if env_lock:
+        candidates.append(Path(env_lock).expanduser())
+    here = Path(__file__).resolve()
+    if len(here.parents) >= 2:
+        candidates.append(here.parents[1] / "share" / "ouros" / "flake.lock")
+    flake_lock = next((p for p in candidates if p.is_file()), candidates[0])
     if not flake_lock.is_file():
         return {
             "kernel_release": kernel_release,
@@ -707,6 +714,9 @@ def compute_score_and_actions(layers: dict[str, Any], offline: bool) -> tuple[in
             actions.append(f"Review and update flake.lock ({flake_age}d old) following the 48h age gate")
         elif flake_age > 14.0:
             score -= 5
+    elif kf.get("flake_status") == "UNAVAILABLE":
+        score -= 5
+        actions.append("Flake freshness unavailable (pass --repo-root or set AQ_FLAKE_LOCK to verify flake.lock age)")
 
     # Redteam drill
     drill = sec.get("redteam_drill", {})

@@ -199,6 +199,17 @@ class TestCliAndNixSyntax(unittest.TestCase):
             self.assertFalse(payload["layers"]["device_fleet"]["ledger_written"])
             self.assertFalse(ledger.exists(), "Pure --json must not write ledger file")
 
+    def test_unavailable_flake_lock_reports_action_and_penalizes_score(self) -> None:
+        layers = {
+            "firmware": {"updates": [], "power_ready_for_bios_update": True},
+            "storage": {"boot_status": "OK", "boot_free_mib": 500.0, "root_free_pct": 40.0, "units": {}},
+            "kernel_flake": {"flake_age_days": None, "flake_status": "UNAVAILABLE"},
+            "security_backups": {"redteam_drill": {"present": False}, "units": {}},
+        }
+        score, actions = maint.compute_score_and_actions(layers, offline=True)
+        self.assertLess(score, 100)
+        self.assertTrue(any("flake" in a.lower() for a in actions))
+
     def test_cli_write_report_writes_report_and_ledger(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ledger = Path(tmp) / "device-fleet.json"

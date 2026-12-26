@@ -19,6 +19,7 @@
     nativeBuildInputs = [pkgs.python3];
   } ''
     install -Dm755 ${../../../scripts/system/aq-maint-brief} "$out/bin/aq-maint-brief"
+    install -Dm644 ${../../../flake.lock} "$out/share/ouros/flake.lock"
     patchShebangs "$out/bin/aq-maint-brief"
   '';
 in {
@@ -56,6 +57,7 @@ in {
         Environment = [
           "HOME=/var/lib/ai-stack/maintenance"
           "XDG_STATE_HOME=/var/lib/ai-stack/maintenance"
+          "AQ_FLAKE_LOCK=${aqMaintBriefPkg}/share/ouros/flake.lock"
         ];
         NoNewPrivileges = true;
         PrivateTmp = true;

@@ -13374,10 +13374,11 @@ async function loadPositiveMomentum() {
     setTxt("momentumWinsVal", wins != null ? `${wins} feat/perf/fix` : "--");
 
     const inf = d.inference_wins && typeof d.inference_wins === "object" ? d.inference_wins : {};
-    const decodeTps = Number.isFinite(Number(inf.decode_tok_s)) ? `${Number(inf.decode_tok_s).toFixed(1)} tok/s` : "--";
-    const mtpPct = Number.isFinite(Number(inf.mtp_acceptance_pct)) ? `MTP ${Number(inf.mtp_acceptance_pct).toFixed(0)}%` : "MTP --";
-    const swapGib = Number.isFinite(Number(inf.vmswap_gib)) ? `${Number(inf.vmswap_gib).toFixed(2)} GiB swap` : "swap --";
-    setTxt("momentumDecodeVal", `${decodeTps} · ${mtpPct} · ${swapGib}`);
+    const decodeTps = inf.decode_tok_s != null && Number.isFinite(Number(inf.decode_tok_s)) ? `${Number(inf.decode_tok_s).toFixed(1)} tok/s` : "--";
+    const mtpPct = inf.mtp_acceptance_pct != null && Number.isFinite(Number(inf.mtp_acceptance_pct)) ? `MTP ${Number(inf.mtp_acceptance_pct).toFixed(0)}%` : "MTP --";
+    const swapGib = inf.vmswap_gib != null && Number.isFinite(Number(inf.vmswap_gib)) ? `${Number(inf.vmswap_gib).toFixed(2)} GiB swap` : "swap --";
+    const infSrc = inf.source ? ` · ${String(inf.source)}` : "";
+    setTxt("momentumDecodeVal", `${decodeTps} · ${mtpPct} · ${swapGib}${infSrc}`);
 
     const bandit = d.bandit_local_share_pct;
     setTxt(

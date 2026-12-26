@@ -19,7 +19,7 @@ BACKEND = str(REPO / "dashboard" / "backend")
 if BACKEND not in sys.path:
     sys.path.insert(0, BACKEND)
 
-from api.routes import momentum as momentum_mod  # noqa: E402
+from api.routes import momentum as momentum_mod
 
 
 def _make_client() -> TestClient:
@@ -70,7 +70,10 @@ class TestMomentumApi(unittest.TestCase):
         inf = body["inference_wins"]
         for key in ("decode_tok_s", "prefill_tok_s", "mtp_acceptance_pct", "vmswap_gib"):
             self.assertIn(key, inf)
-            self.assertIsInstance(inf[key], (int, float))
+            if inf[key] is not None:
+                self.assertIsInstance(inf[key], (int, float))
+        self.assertIn("source", inf)
+        self.assertIn(inf["source"], ("live_benchmark", "registry_baseline", "unavailable"))
 
         lsm = body["containment_tier"]
         for key in ("tier", "landlock", "apparmor", "bpf", "active_lsms"):
@@ -144,7 +147,7 @@ class TestMomentumApi(unittest.TestCase):
 
         # Ensure loadPositiveMomentum uses safe DOM construction (no .innerHTML)
         m = re.search(r"async function loadPositiveMomentum\(\)\s*\{[\s\S]*?\n\}", js)
-        self.assertIsNotNone(m, "loadPositiveMomentum function not found in assets/dashboard.js")
+        assert m is not None, "loadPositiveMomentum function not found in assets/dashboard.js"
         self.assertNotIn(".innerHTML", m.group(0))
 
 

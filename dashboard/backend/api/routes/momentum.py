@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -77,9 +78,12 @@ def _compute_fingerprint(repo_root: Path, bandit_path: Path, lsm_path: Path) -> 
 
 def _count_recent_7d_wins_sync(repo_root: Path) -> int:
     """Count feat/perf/fix commits in the last 7 days; safe 0 fallback if git unavailable."""
+    git_bin = shutil.which("git", path=_AUGMENTED_PATH)
+    if not git_bin:
+        return 0
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(repo_root), "log", "--since=7 days ago", "--format=%s"],
+        proc = subprocess.run(  # noqa: S603
+            [git_bin, "-C", str(repo_root), "log", "--since=7 days ago", "--format=%s"],
             capture_output=True,
             text=True,
             timeout=_GIT_TIMEOUT_SECONDS,
@@ -173,12 +177,12 @@ def _read_bandit_local_share_sync(bandit_path: Path) -> float | None:
 
 
 def _read_inference_wins_sync(repo_root: Path) -> dict[str, Any]:
-    """Read live local inference perf or fall back cleanly to registry baseline."""
-    decode_tok_s = 4.6
-    prefill_tok_s = 28.5
-    mtp_acceptance_pct = 68.0
-    vmswap_gib = 0.0
-    source = "registry_baseline"
+    """Read live local inference perf or registry baseline; return None for unmeasured metrics."""
+    decode_tok_s: float | None = None
+    prefill_tok_s: float | None = None
+    mtp_acceptance_pct: float | None = None
+    vmswap_gib: float | None = None
+    source = "unavailable"
 
     # 1. Registry baseline (config/model-registry.json)
     reg_path = repo_root / "config" / "model-registry.json"
@@ -189,7 +193,8 @@ def _read_inference_wins_sync(repo_root: Path) -> dict[str, Any]:
             gates = flagship.get("canary_gates") or {}
             min_tokps = gates.get("min_predicted_tokps")
             if isinstance(min_tokps, (int, float)) and min_tokps > 0:
-                decode_tok_s = round(max(decode_tok_s, float(min_tokps)), 2)
+                decode_tok_s = round(float(min_tokps), 2)
+                source = "registry_baseline"
         except Exception as exc:
             logger.debug("momentum: registry baseline read failed: %s", exc)
 
@@ -208,20 +213,23 @@ def _read_inference_wins_sync(repo_root: Path) -> dict[str, Any]:
             d_tps = summary.get("decode_tok_s") or summary.get("predicted_per_second") or summary.get("tokens_per_sec")
             p_tps = summary.get("prefill_tok_s") or summary.get("prompt_per_second")
             mtp = summary.get("mtp_acceptance_rate")
+            got_live = False
             if isinstance(d_tps, (int, float)) and d_tps > 0:
                 decode_tok_s = round(float(d_tps), 2)
-                source = "live_benchmark"
+                got_live = True
             if isinstance(p_tps, (int, float)) and p_tps > 0:
                 prefill_tok_s = round(float(p_tps), 2)
+                got_live = True
             if isinstance(mtp, (int, float)) and mtp >= 0:
                 mtp_acceptance_pct = round(float(mtp) * 100.0 if float(mtp) <= 1.0 else float(mtp), 1)
+                got_live = True
+            if got_live:
                 source = "live_benchmark"
-            if source == "live_benchmark":
                 break
         except Exception as exc:
             logger.debug("momentum: benchmark read failed for %s: %s", bench_candidate, exc)
 
-    # 3. Live llama-cpp cgroup VmSwap reading
+    # 3. Live llama-cpp cgroup VmSwap reading (None when cgroup file is unreadable)
     swap_file = Path("/sys/fs/cgroup/system.slice/llama-cpp.service/memory.swap.current")
     try:
         if swap_file.is_file():
@@ -248,27 +256,36 @@ def _build_golden_patterns(
 ) -> list[dict[str, str]]:
     lsm_active = containment_tier.get("tier") == "full"
     lsm_list = [k for k in ("landlock", "apparmor", "bpf") if containment_tier.get(k)]
+    inf_parts: list[str] = []
+    if inference_wins.get("decode_tok_s") is not None:
+        inf_parts.append(f"{inference_wins['decode_tok_s']} tok/s")
+    if inference_wins.get("mtp_acceptance_pct") is not None:
+        inf_parts.append(f"MTP {inference_wins['mtp_acceptance_pct']}%")
+    if inference_wins.get("vmswap_gib") is not None:
+        inf_parts.append(f"{inference_wins['vmswap_gib']} GiB swap")
+    inf_source = inference_wins.get("source") or "unavailable"
+    inf_summary = (
+        f"{' · '.join(inf_parts)} ({inf_source})"
+        if inf_parts
+        else f"unmeasured ({inf_source})"
+    )
     return [
         {
             "id": "GP-01",
             "title": "MoE + MTP Hybrid Offload",
-            "measured_win": (
-                f"{inference_wins['decode_tok_s']} tok/s · "
-                f"MTP {inference_wins['mtp_acceptance_pct']}% · "
-                f"{inference_wins['vmswap_gib']} GiB swap"
-            ),
-            "status": "active",
+            "measured_win": inf_summary,
+            "status": "active" if inf_parts else "ready",
         },
         {
             "id": "GP-02",
             "title": "PM mtime+HEAD Fingerprint Cache",
-            "measured_win": "<2ms invalidation · 300s TTL",
+            "measured_win": f"{int(_CACHE_TTL_SECONDS)}s TTL mtime+HEAD cache (configured)",
             "status": "active",
         },
         {
             "id": "GP-03",
             "title": "Hybrid RAG RRF + Int8 Qdrant",
-            "measured_win": "2x fusion recall · 4x RAM savings",
+            "measured_win": "RRF + int8 Qdrant (configured)",
             "status": "active",
         },
         {
@@ -290,7 +307,7 @@ def _build_golden_patterns(
         {
             "id": "GP-06",
             "title": "Closed-Loop RSI & Tier-0 Gates",
-            "measured_win": f"{recent_7d_wins} wins (7d) · 0 unvetted",
+            "measured_win": f"{recent_7d_wins} wins (7d)",
             "status": "active",
         },
     ]
@@ -314,14 +331,18 @@ def _compute_momentum_score(
     gp_pts = (active_gp / max(1, len(golden_patterns))) * 30.0
     lsm_count = sum(1 for k in ("landlock", "apparmor", "bpf") if containment_tier.get(k))
     lsm_pts = (lsm_count / 3.0) * 20.0
-    swap_gib = float(inference_wins.get("vmswap_gib") or 0.0)
-    infer_pts = 15.0 if swap_gib <= 0.5 else (10.0 if swap_gib <= 2.0 else 5.0)
+    raw_swap = inference_wins.get("vmswap_gib")
+    if raw_swap is None:
+        infer_pts = 10.0
+    else:
+        swap_gib = float(raw_swap)
+        infer_pts = 15.0 if swap_gib <= 0.5 else (10.0 if swap_gib <= 2.0 else 5.0)
     bandit_pts = (
         min(5.0, (float(bandit_local_share_pct) / 100.0) * 5.0)
         if bandit_local_share_pct is not None
         else 3.0
     )
-    return int(round(max(0.0, min(100.0, velocity_pts + gp_pts + lsm_pts + infer_pts + bandit_pts))))
+    return round(max(0.0, min(100.0, velocity_pts + gp_pts + lsm_pts + infer_pts + bandit_pts)))
 
 
 def _collect_momentum_sync(repo_root: Path, bandit_path: Path, lsm_path: Path) -> dict[str, Any]:

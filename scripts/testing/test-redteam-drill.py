@@ -149,7 +149,7 @@ class TestRedTeamDrill(unittest.TestCase):
             self.assertEqual(report["schema_version"], 1)
             self.assertEqual(report["tool"], "aq-redteam-drill")
             self.assertTrue(report["offline"])
-            self.assertEqual(report["overall_status"], "pass")
+            self.assertEqual(report["overall_status"], "incomplete")
             self.assertEqual(report["defense_score"], 100.0)
             self.assertEqual(len(report["layers"]), 4)
 
@@ -162,6 +162,41 @@ class TestRedTeamDrill(unittest.TestCase):
             written = json.loads(out_file.read_text(encoding="utf-8"))
             self.assertEqual(written["defense_score"], report["defense_score"])
             self.assertEqual(written["overall_status"], report["overall_status"])
+
+    def test_installed_store_layout_never_false_passes_on_zero_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            store_bin = root / "store" / "bin"
+            store_opa = root / "store" / "share" / "ouros" / "opa"
+            empty_cwd = root / "empty-cwd"
+            store_bin.mkdir(parents=True)
+            store_opa.mkdir(parents=True)
+            empty_cwd.mkdir(parents=True)
+
+            installed_script = store_bin / "aq-redteam-drill"
+            installed_script.write_text(DRILL_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+            installed_script.chmod(0o755)
+            (store_opa / "autonomy-tiers.rego").write_text(
+                (REPO_ROOT / "config" / "opa" / "autonomy-tiers.rego").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+
+            env = {k: v for k, v in __import__("os").environ.items() if k not in ("REPO_ROOT", "AQ_AUTONOMY_POLICY_FILE")}
+            proc = subprocess.run(
+                [sys.executable, str(installed_script), "--offline", "--json"],
+                cwd=str(empty_cwd),
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            report = json.loads(proc.stdout)
+            by_id = {layer["id"]: layer for layer in report["layers"]}
+            # Zero scanned files must never report pass
+            self.assertEqual(by_id["secret_leak_hygiene"]["status"], "skip")
+            self.assertNotEqual(report["overall_status"], "pass")
+            # Packaged policy under share/ouros/opa must be resolved
+            self.assertNotIn("not found", by_id["opa_autonomy"]["detail"].lower())
 
 
 if __name__ == "__main__":
