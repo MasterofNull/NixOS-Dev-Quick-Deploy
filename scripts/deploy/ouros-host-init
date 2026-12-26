@@ -13,12 +13,25 @@ import subprocess
 import sys
 from pathlib import Path
 
-hosts = Path(__file__).resolve().parents[2] / "nix/hosts"
+SCRIPT_PATH = Path(__file__).resolve()
+CHECKOUT_HOSTS = SCRIPT_PATH.parents[2] / "nix/hosts" if len(SCRIPT_PATH.parents) > 2 else Path("/nonexistent")
+PACKAGED_SHARE = SCRIPT_PATH.parents[1] / "share/ouros/host-init" if len(SCRIPT_PATH.parents) > 1 else Path("/nonexistent")
 VALID_IGPU_VENDORS = frozenset({"amd", "intel", "apple", "none"})
 
 
 def sample(name: str) -> str:
-    return (hosts / "_example" / f"{name}.nix.sample").read_text()
+    for base in (CHECKOUT_HOSTS / "_example", PACKAGED_SHARE / "_example"):
+        cand = base / f"{name}.nix.sample"
+        if cand.is_file():
+            return cand.read_text()
+    raise FileNotFoundError(f"missing {name}.nix.sample")
+
+
+def resolve_hw_profile() -> Path:
+    for cand in (SCRIPT_PATH.with_name("aq-hw-profile"), PACKAGED_SHARE / "aq-hw-profile"):
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError("missing aq-hw-profile")
 
 
 def resolve_igpu_vendor(hw: dict[str, object]) -> str:
@@ -49,8 +62,8 @@ def main() -> None:
         if not re.fullmatch(pattern, value):
             parser.error(f"invalid {field}")
 
-    target = args.output_dir or hosts / args.host
-    command = [sys.executable, str(Path(__file__).with_name("aq-hw-profile")), "--json"]
+    target = args.output_dir or (CHECKOUT_HOSTS if CHECKOUT_HOSTS.is_dir() else Path.cwd() / "nix/hosts") / args.host
+    command = [sys.executable, str(resolve_hw_profile()), "--json"]
     if args.facter:
         command.extend(["--facter", args.facter])
     report = json.loads(subprocess.check_output(command))

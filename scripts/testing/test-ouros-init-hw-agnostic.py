@@ -27,7 +27,7 @@ SCENARIOS = [
 
 def main() -> None:
     branding = (ROOT / "nix/modules/core/ouros-branding.nix").read_text(encoding="utf-8")
-    assert "ouros-host-init" in branding, "ouros-host-init not packaged in ouros-branding.nix"
+    assert "ouros-host-init" in branding and "share/ouros/host-init/aq-hw-profile" in branding, "ouros-host-init share bundle missing"
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -68,17 +68,41 @@ def main() -> None:
                 assert 'mySystem.aiStack.llamaCpp.specType = lib.mkForce "none";' in default_nix
             print(f"PASS {label} (tier={tier}, nix_parse={bool(PARSE)})")
 
-        for bad in (["--host", "../bad", "--user", "dev"], ["--host", "node", "--user", "Bad"]):
-            assert subprocess.run([sys.executable, CLI, *bad], check=False, capture_output=True).returncode != 0
-        # Overwrite protection without --force
         existing_fixture = root / "tier0-8g.json"
+        for bad, expected_msg in (
+            (["--host", "../bad", "--user", "dev", "--facter", str(existing_fixture), "--dry-run"], "invalid host"),
+            (["--host", "node", "--user", "Bad", "--facter", str(existing_fixture), "--dry-run"], "invalid user"),
+        ):
+            res = subprocess.run([sys.executable, CLI, *bad], check=False, capture_output=True, text=True)
+            assert res.returncode != 0 and expected_msg in res.stderr, res.stderr
+        # Overwrite protection without --force preserves existing contents
         existing_target = root / "tier0-8g"
-        assert subprocess.run(
+        before = (existing_target / "default.nix").read_text(encoding="utf-8")
+        res = subprocess.run(
             [sys.executable, CLI, "--host", "node", "--user", "_dev", "--facter", str(existing_fixture), "--output-dir", str(existing_target)],
             check=False,
             capture_output=True,
-        ).returncode != 0
-        print("PASS invalid names and overwrite protection")
+            text=True,
+        )
+        assert res.returncode != 0 and "File exists" in res.stderr, res.stderr
+        assert (existing_target / "default.nix").read_text(encoding="utf-8") == before
+        # Verify packaged Nix-store layout works outside repo checkout
+        pkg = root / "pkg"
+        (pkg / "bin").mkdir(parents=True)
+        (pkg / "share/ouros/host-init/_example").mkdir(parents=True)
+        shutil.copy2(ROOT / "scripts/deploy/ouros-host-init", pkg / "bin/ouros-host-init")
+        shutil.copy2(ROOT / "scripts/deploy/aq-hw-profile", pkg / "share/ouros/host-init/aq-hw-profile")
+        for sample_name in ("default.nix.sample", "facts.nix.sample", "home.nix.sample"):
+            shutil.copy2(ROOT / "nix/hosts/_example" / sample_name, pkg / "share/ouros/host-init/_example" / sample_name)
+        pkg_out = root / "pkg-node"
+        pkg_res = json.loads(
+            subprocess.check_output(
+                [sys.executable, str(pkg / "bin/ouros-host-init"), "--host", "pkgnode", "--user", "dev", "--facter", str(existing_fixture), "--output-dir", str(pkg_out), "--json"],
+                text=True,
+            )
+        )
+        assert pkg_res["tier"] == 0 and (pkg_out / "default.nix").is_file()
+        print("PASS invalid names, overwrite protection, and packaged share layout")
 
 
 if __name__ == "__main__":
