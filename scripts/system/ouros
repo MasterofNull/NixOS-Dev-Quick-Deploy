@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+groups=(
+  "Start & Learn: setup init doctor vet"
+  "Build & AI: workspace bench hints research tracker brief"
+  "System & Hardware: update maint firmware power dns menu spinner"
+  "Security & Ops: qa redteam sandbox guard autonomy"
+)
+
+case "${1-}" in
+  ""|--help|-h|help)
+    echo "Usage: ouros <command> [arguments...]"
+    printf '%s\n' "${groups[@]}"
+    echo "Use ouros <command> --help for details or --list for command names."
+    exit 0 ;;
+  --list)
+    for group in "${groups[@]}"; do
+      read -ra names <<< "${group#*: }"
+      printf '%s\n' "${names[@]}"
+    done
+    exit 0 ;;
+  version|--version) echo "ouros 1.0.0"; exit 0 ;;
+esac
+
+cmd=$1
+shift
+case "$cmd" in
+  maint) name=maint-brief ;;
+  bench) name=model-bench ;;
+  redteam) name=redteam-drill ;;
+  brief) name=owner-brief ;;
+  tracker) name=dev-tracker ;;
+  sandbox) name=bwrap-sandbox ;;
+  guard) name=guard-fast ;;
+  *) name=$cmd ;;
+esac
+
+if [[ $name =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]]; then
+  for target in "ouros-$name" "aq-$name"; do
+    if command -v "$target" >/dev/null; then
+      exec "$target" "$@"
+    fi
+  done
+fi
+printf 'ouros: unknown command: %s\n' "$cmd" >&2
+exit 2

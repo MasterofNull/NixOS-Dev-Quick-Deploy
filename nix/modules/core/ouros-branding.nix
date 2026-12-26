@@ -118,6 +118,7 @@
       cp -r ${../../../assets/branding/ouros/spinner} "$out/share/ouros/spinner"
       cp ${bannerTxt} "$out/share/ouros/banner.txt"
       cp ${sprite56} "$out/share/ouros/sprite-56.rgb"
+      install -m 0755 ${../../../scripts/system/ouros} "$out/bin/ouros"
       install -m 0755 ${../../../scripts/system/ouros-update} "$out/bin/ouros-update"
       install -m 0755 ${../../../scripts/system/ouros-boot-verify} "$out/bin/ouros-boot-verify"
       install -m 0755 ${../../../scripts/system/ouros-update-available} "$out/bin/ouros-update-available"
@@ -200,6 +201,14 @@
       install -m 0755 ${../../../scripts/ai/aq-inference-sweep} "$out/bin/aq-inference-sweep"
       install -m 0755 ${../../../scripts/security/aq-landlock-probe} "$out/bin/aq-landlock-probe"
       install -m 0755 ${../../../scripts/testing/aq-mutate-gate} "$out/bin/aq-mutate-gate"
+
+      for bin in "$out"/bin/aq-*; do
+        base=''${bin##*/}
+        alias="$out/bin/ouros-''${base#aq-}"
+        if [ ! -e "$alias" ] && [ ! -L "$alias" ]; then
+          ln -s "$(basename "$bin")" "$alias"
+        fi
+      done
     '';
   };
 in {
