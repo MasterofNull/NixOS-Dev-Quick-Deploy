@@ -20,7 +20,10 @@
   };
 in {
   imports =
-    lib.optionals (builtins.pathExists ./facts.nix) [./facts.nix]
+    [
+      ../../modules/hardware/bluetooth-hid-stability.nix
+    ]
+    ++ lib.optionals (builtins.pathExists ./facts.nix) [./facts.nix]
     ++ lib.optionals (builtins.pathExists ./hardware-configuration.nix) [./hardware-configuration.nix];
 
   # ── Host-Specific Configuration ───────────────────────────────────────────────

@@ -52,6 +52,8 @@ _QDRANT_RECENCY_CACHE: Dict[str, Any] = {"ts": 0.0, "collections": tuple(), "pay
 # cached probe result is still valid when the metrics cache next expires).
 _POSTGRES_PROBE_CACHE: Dict[str, Any] = {"ts": 0.0, "result": None}
 _POSTGRES_PROBE_CACHE_TTL_S: float = 25.0
+_PRSI_STATS_CACHE: Dict[str, Any] = {"ts": 0.0, "result": None}
+_PRSI_STATS_CACHE_TTL_S: float = 15.0
 # Redis probe result cache — same rationale as PG cache above.
 _REDIS_PROBE_CACHE: Dict[str, Any] = {"ts": 0.0, "result": None}
 _REDIS_PROBE_CACHE_TTL_S: float = 30.0
@@ -4796,6 +4798,13 @@ async def _fetch_prsi_stats() -> Dict[str, Any]:
     - learning_feedback table: negative_feedback_count, total_feedback_count
     - /var/log/nixos-ai-stack/query-gaps.jsonl: synced_gaps (line count)
     """
+    now = time.monotonic()
+    if (
+        _PRSI_STATS_CACHE["result"] is not None
+        and (now - _PRSI_STATS_CACHE["ts"]) < _PRSI_STATS_CACHE_TTL_S
+    ):
+        return _PRSI_STATS_CACHE["result"]
+
     if not _ASYNCPG_AVAILABLE:
         return {
             "available": False,
@@ -4808,20 +4817,7 @@ async def _fetch_prsi_stats() -> Dict[str, Any]:
             "sync_loop_active": False,
         }
 
-    pg_user = os.getenv("AIDB_DB_USER", "aidb")
-    pg_name = os.getenv("AIDB_DB_NAME", "aidb")
-    dsn = os.getenv(
-        "AIDB_DB_URL",
-        f"postgresql://{pg_user}@{service_endpoints.SERVICE_HOST}:{service_endpoints.POSTGRES_PORT}/{pg_name}",
-    )
-    # Augment DSN with password from file if available and DSN has no password.
-    pg_pw_file = os.getenv("POSTGRES_PASSWORD_FILE")
-    if pg_pw_file and "://" in dsn and "@" in dsn and ":" not in dsn.split("@")[0]:
-        try:
-            pw = open(pg_pw_file).read().strip()  # noqa: WPS515
-            dsn = dsn.replace(f"://{pg_user}@", f"://{pg_user}:{pw}@", 1)
-        except OSError:
-            pass
+    dsn = _build_aidb_dsn()
 
     conn = None
     try:
@@ -4861,7 +4857,7 @@ async def _fetch_prsi_stats() -> Dict[str, Any]:
         except OSError:
             synced_gaps = 0
 
-        return {
+        result = {
             "available": True,
             "gap_count": int(gap_count),
             "unique_gaps": int(unique_gaps),
@@ -4871,9 +4867,12 @@ async def _fetch_prsi_stats() -> Dict[str, Any]:
             "last_gap_at": last_gap_at,
             "sync_loop_active": True,
         }
-    except Exception:  # noqa: BLE001
-        logger.exception("prsi stats query failed")
-        return {
+        _PRSI_STATS_CACHE["ts"] = time.monotonic()
+        _PRSI_STATS_CACHE["result"] = result
+        return result
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("prsi stats query failed: %s: %s", type(exc).__name__, exc)
+        result = {
             "available": False,
             "gap_count": 0,
             "unique_gaps": 0,
@@ -4884,6 +4883,9 @@ async def _fetch_prsi_stats() -> Dict[str, Any]:
             "sync_loop_active": False,
             "error": "prsi stats unavailable",
         }
+        _PRSI_STATS_CACHE["ts"] = time.monotonic()
+        _PRSI_STATS_CACHE["result"] = result
+        return result
     finally:
         if conn is not None:
             try:
