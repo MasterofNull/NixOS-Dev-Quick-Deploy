@@ -104,10 +104,13 @@ def main() -> None:
             )
         )
         assert hw_res["tier"] == 0 and (hw_only / "hardware-configuration.nix").read_text(encoding="utf-8") == "{ ... }: {}\n"
-        # Facter system=aarch64-linux with unknown CPU vendor still maps to aarch64-linux
+        # Facter system=aarch64-linux + BIOS/HDD/laptop traits are detected and emitted into facts.nix
         rpi_fixture = root / "rpi5.json"
         rpi_fixture.write_text(json.dumps({
             "system": "aarch64-linux",
+            "firmware_type": "bios",
+            "is_mobile": True,
+            "storage_type": "hdd",
             "hardware": {"cpu": [{"cores": 4}], "memory": [{"size": 8 * 1024**3}], "graphics_card": []},
         }))
         rpi_res = json.loads(
@@ -117,6 +120,13 @@ def main() -> None:
             )
         )
         assert rpi_res["system"] == "aarch64-linux", rpi_res
+        assert rpi_res["storage_type"] == "hdd" and rpi_res["is_mobile"] is True and rpi_res["firmware_type"] == "bios", rpi_res
+        assert re.search(r'storageType\s*=\s*"hdd";', rpi_res["contents"]["facts.nix"])
+        assert re.search(r"isMobile\s*=\s*true;", rpi_res["contents"]["facts.nix"])
+        assert re.search(r'firmwareType\s*=\s*"bios";', rpi_res["contents"]["facts.nix"])
+        assert rpi_res["warnings"] == [], rpi_res
+        # Missing traits in facter report emit explicit warnings rather than silently guessing
+        assert len(hw_res["warnings"]) == 3, hw_res["warnings"]
         # Live probe: "Intel Corporation" must not match "ati" substring; hybrid laptop emits secondary_igpu_vendor
         hw_loader = importlib.machinery.SourceFileLoader("aq_hw_profile", str(ROOT / "scripts/deploy/aq-hw-profile"))
         hw_spec = importlib.util.spec_from_loader(hw_loader.name, hw_loader)

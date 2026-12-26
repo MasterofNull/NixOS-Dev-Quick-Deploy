@@ -7,11 +7,14 @@ hyperd assumptions and safe RAM/GPU-matched local AI defaults.
 """
 
 import argparse
+import contextlib
 import json
+import os
 import platform
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SCRIPT_PATH = Path(__file__).resolve()
@@ -67,6 +70,101 @@ def resolve_igpu_vendor(hw: dict[str, object], facter_path: str | None) -> str:
     return "none"
 
 
+def resolve_host_traits(facter_path: str | None) -> tuple[str, bool, str, list[str]]:
+    """Detect (storageType, isMobile, firmwareType, warnings) from facter JSON or live sysfs."""
+    warnings: list[str] = []
+    if facter_path:
+        try:
+            fdata = json.loads(Path(facter_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            fdata = {}
+        hw_block = fdata.get("hardware", {}) if isinstance(fdata, dict) else {}
+        if not isinstance(hw_block, dict):
+            hw_block = {}
+
+        # firmwareType
+        fw_raw = str(
+            fdata.get("firmware_type")
+            or (hw_block.get("firmware", {}).get("type") if isinstance(hw_block.get("firmware"), dict) else "")
+            or ""
+        ).lower()
+        if fw_raw in ("efi", "uefi"):
+            firmware_type = "efi"
+        elif fw_raw in ("bios", "legacy"):
+            firmware_type = "bios"
+        else:
+            firmware_type = "efi"
+            warnings.append("firmwareType not present in facter report; defaulted to efi")
+
+        # isMobile
+        if isinstance(fdata.get("is_mobile"), bool):
+            is_mobile = bool(fdata["is_mobile"])
+        else:
+            chassis = hw_block.get("chassis", {})
+            chassis_raw = chassis.get("type") if isinstance(chassis, dict) else chassis
+            chassis_type = str(chassis_raw or "").lower()
+            batteries = hw_block.get("battery")
+            if chassis_type:
+                is_mobile = chassis_type in ("laptop", "notebook", "portable", "convertible", "detachable", "tablet", "handset")
+            elif isinstance(batteries, list):
+                is_mobile = len(batteries) > 0
+            else:
+                is_mobile = False
+                warnings.append("isMobile not present in facter report; defaulted to false")
+
+        # storageType
+        st_raw = str(fdata.get("storage_type") or "").lower()
+        if st_raw in ("nvme", "ssd", "hdd"):
+            storage_type = st_raw
+        else:
+            disks = hw_block.get("disk", [])
+            if isinstance(disks, list) and disks:
+                names = " ".join(str(d).lower() for d in disks)
+                if "nvme" in names:
+                    storage_type = "nvme"
+                elif any(isinstance(d, dict) and d.get("rotational") is False for d in disks) or "ssd" in names:
+                    storage_type = "ssd"
+                else:
+                    storage_type = "hdd"
+            else:
+                storage_type = "nvme"
+                warnings.append("storageType not present in facter report; defaulted to nvme")
+        return storage_type, is_mobile, firmware_type, warnings
+
+    # Live sysfs probe
+    firmware_type = "efi" if Path("/sys/firmware/efi").is_dir() else "bios"
+    has_bat = any(Path("/sys/class/power_supply").glob("BAT*")) if Path("/sys/class/power_supply").is_dir() else False
+    chassis_code = ""
+    with contextlib.suppress(OSError):
+        chassis_code = Path("/sys/class/dmi/id/chassis_type").read_text(encoding="utf-8").strip()
+    is_mobile = has_bat or chassis_code in {"8", "9", "10", "11", "14", "30", "31", "32"}
+
+    storage_type = "hdd"
+    block_dir = Path("/sys/block")
+    if block_dir.is_dir():
+        devs = [p for p in sorted(block_dir.iterdir()) if not p.name.startswith(("loop", "ram", "zram", "dm-", "sr"))]
+        if any(p.name.startswith("nvme") for p in devs):
+            storage_type = "nvme"
+        else:
+            rot_vals: list[str] = []
+            for p in devs:
+                try:
+                    rot_vals.append((p / "queue/rotational").read_text(encoding="utf-8").strip())
+                except OSError:
+                    continue
+            if "0" in rot_vals:
+                storage_type = "ssd"
+            elif "1" in rot_vals:
+                storage_type = "hdd"
+            else:
+                storage_type = "nvme"
+                warnings.append("storageType could not be determined from /sys/block; defaulted to nvme")
+    else:
+        storage_type = "nvme"
+        warnings.append("storageType could not be determined (/sys/block unavailable); defaulted to nvme")
+    return storage_type, is_mobile, firmware_type, warnings
+
+
 def resolve_system_arch(hw: dict[str, object], facter_path: str | None) -> str:
     """Map detected CPU vendor/arch or facter system field to NixOS system tuple."""
     if facter_path:
@@ -118,8 +216,9 @@ def main() -> None:
     # 16 GiB physical hosts report ~15.2-15.6 GiB MemTotal after firmware/iGPU carveout.
     model = "qwen3-4b" if tier and ram_gib >= 14.5 and args.profile == "ai-dev" else None
     layers = 12 if model and tier == 3 else 0
+    storage_type, is_mobile, firmware_type, trait_warnings = resolve_host_traits(args.facter)
     gpu = str(hw["gpu_vendor"])
-    values = {
+    values: dict[str, object] = {
         "hostName": args.host,
         "primaryUser": args.user,
         "profile": args.profile,
@@ -128,6 +227,9 @@ def main() -> None:
         "system": resolve_system_arch(hw, args.facter),
         "cpuVendor": hw["cpu_vendor"],
         "systemRamGb": ram,
+        "storageType": storage_type,
+        "isMobile": is_mobile,
+        "firmwareType": firmware_type,
     }
     facts = sample("facts")
     for key, value in values.items():
@@ -164,6 +266,10 @@ def main() -> None:
         "gpu_layers": layers,
         "igpu_vendor": values["igpuVendor"],
         "system": values["system"],
+        "storage_type": storage_type,
+        "is_mobile": is_mobile,
+        "firmware_type": firmware_type,
+        "warnings": trait_warnings,
         "files": [str(target / name) for name in files],
     }
     if args.dry_run:
@@ -177,27 +283,35 @@ def main() -> None:
         if existing and not args.force:
             raise FileExistsError(f"refusing to overwrite {', '.join(existing)} in {target} without --force")
         target.mkdir(parents=True, exist_ok=True)
-        staged = []
+        staged: list[tuple[Path, Path]] = []
         try:
             for name, content in files.items():
-                tmp = target / f".{name}.tmp"
-                tmp.write_text(content)
-                staged.append((tmp, target / name))
+                fd, tmp_name = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=str(target))
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write(content)
+                except OSError:
+                    Path(tmp_name).unlink(missing_ok=True)
+                    raise
+                staged.append((Path(tmp_name), target / name))
             for tmp, dest in staged:
                 tmp.replace(dest)
         except OSError:
             for tmp, _ in staged:
-                if tmp.exists():
-                    tmp.unlink()
+                tmp.unlink(missing_ok=True)
             raise
     if args.json:
         print(json.dumps(summary))
     else:
-        print(f"Tier {tier}, model {model}, GPU layers {layers}")
+        print(f"Tier {tier}, model {model}, GPU layers {layers} ({storage_type}, mobile={is_mobile}, {firmware_type})")
+        for warn in trait_warnings:
+            print(f"WARN: {warn}", file=sys.stderr)
         for name, content in files.items():
             print(target / name)
             if args.dry_run:
                 print(content)
+        if not args.dry_run:
+            print(f"Next: run `nixos-generate-config --show-hardware-config > {target / 'hardware-configuration.nix'}` and `git add {target}` before rebuilding.")
 
 
 if __name__ == "__main__":
