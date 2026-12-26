@@ -2250,7 +2250,15 @@
         "scripts/ai/aq-model-adopt",
         "dashboard/backend/api/routes/models.py",
         "nix/modules/core/ouros-branding.nix",
-        "scripts/testing/test-model-bench-and-adopt.py"
+        "scripts/testing/test-model-bench-and-adopt.py",
+        "LICENSE",
+        "NOTICE",
+        "ai.txt",
+        "docs/development/COMMERCIAL-LICENSE.md",
+        "docs/development/TRADEMARKS.md",
+        "docs/development/CLA.md",
+        "scripts/testing/test-licensing-option-a.py",
+        "COMMERCIAL-LICENSE"
       ],
       "needs": [
         "python3",
@@ -2319,7 +2327,8 @@
         "scripts/testing/test-multi-modal-retrieval-ranking.py",
         "scripts/testing/test-multidomain-sweeper.py",
         "scripts/testing/test-small-resident-embedder-consumers.py",
-        "scripts/testing/test-model-bench-and-adopt.py"
+        "scripts/testing/test-model-bench-and-adopt.py",
+        "scripts/testing/test-licensing-option-a.py"
       ]
     },
     {
