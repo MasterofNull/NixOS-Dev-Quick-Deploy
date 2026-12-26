@@ -1,17 +1,17 @@
 {
   "nixosTargets": {
-    "aqos-install-vm-ai-dev": 514,
-    "aqos-install-vm-gaming": 294,
-    "aqos-install-vm-luks": 347,
-    "aqos-install-vm-minimal": 176,
-    "aqos-install-vm-plain": 346,
-    "aqos-vm": 344,
-    "aqos-vm-ai-dev": 512,
-    "aqos-vm-gaming": 292,
-    "aqos-vm-minimal": 174,
-    "hyperd-ai-dev": 541,
-    "hyperd-gaming": 333,
-    "hyperd-minimal": 217
+    "aqos-install-vm-ai-dev": 513,
+    "aqos-install-vm-gaming": 293,
+    "aqos-install-vm-luks": 346,
+    "aqos-install-vm-minimal": 175,
+    "aqos-install-vm-plain": 345,
+    "aqos-vm": 343,
+    "aqos-vm-ai-dev": 511,
+    "aqos-vm-gaming": 291,
+    "aqos-vm-minimal": 173,
+    "hyperd-ai-dev": 540,
+    "hyperd-gaming": 332,
+    "hyperd-minimal": 216
   },
   "homeTargets": {
     "aqosvm": 80,
@@ -21,26 +21,26 @@
     "hyperd-hyperd": 81
   },
   "combinedTargets": {
-    "aqos-install-vm-ai-dev": 594,
-    "aqos-install-vm-gaming": 374,
-    "aqos-install-vm-luks": 427,
-    "aqos-install-vm-minimal": 256,
-    "aqos-install-vm-plain": 426,
-    "aqos-vm": 424,
-    "aqos-vm-ai-dev": 592,
-    "aqos-vm-gaming": 372,
-    "aqos-vm-minimal": 254,
-    "hyperd-ai-dev": 622,
-    "hyperd-gaming": 414,
-    "hyperd-minimal": 298
+    "aqos-install-vm-ai-dev": 593,
+    "aqos-install-vm-gaming": 373,
+    "aqos-install-vm-luks": 426,
+    "aqos-install-vm-minimal": 255,
+    "aqos-install-vm-plain": 425,
+    "aqos-vm": 423,
+    "aqos-vm-ai-dev": 591,
+    "aqos-vm-gaming": 371,
+    "aqos-vm-minimal": 253,
+    "hyperd-ai-dev": 621,
+    "hyperd-gaming": 413,
+    "hyperd-minimal": 297
   },
   "summary": {
     "nixosTargetCount": 12,
     "homeTargetCount": 5,
     "systemPackages": {
-      "min": 174,
-      "max": 541,
-      "avg": 340.83
+      "min": 173,
+      "max": 540,
+      "avg": 339.83
     },
     "homePackages": {
       "min": 80,
@@ -48,9 +48,9 @@
       "avg": 80.40
     },
     "combinedPackages": {
-      "min": 254,
-      "max": 622,
-      "avg": 421.08
+      "min": 253,
+      "max": 621,
+      "avg": 420.08
     }
   }
 }
