@@ -106,6 +106,7 @@
       install -m 0755 ${../../../scripts/system/ouros-power} "$out/bin/ouros-power"
       install -m 0755 ${../../../scripts/system/aq-battery-mode} "$out/bin/aq-battery-mode"
       install -m 0755 ${../../../scripts/system/ouros-init} "$out/bin/ouros-init"
+      install -m 0755 ${../../../scripts/deploy/ouros-host-init} "$out/bin/ouros-host-init"
       install -m 0755 ${../../../scripts/system/ouros-doctor} "$out/bin/ouros-doctor"
       install -m 0755 ${../../../scripts/system/ouros-setup} "$out/bin/ouros-setup"
       install -m 0755 ${../../../scripts/system/ouros-waybar-weather} "$out/bin/ouros-waybar-weather"

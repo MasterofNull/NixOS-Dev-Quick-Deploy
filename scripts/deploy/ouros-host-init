@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""ouros-host-init — Hardware-agnostic Ouros host configuration generator.
+
+Purpose: Generate nix/hosts/<host>/{default.nix,facts.nix,home.nix} from
+scripts/deploy/aq-hw-profile and nix/hosts/_example/*.sample with zero
+hyperd assumptions and safe RAM/GPU-matched local AI defaults.
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+hosts = Path(__file__).resolve().parents[2] / "nix/hosts"
+VALID_IGPU_VENDORS = frozenset({"amd", "intel", "apple", "none"})
+
+
+def sample(name: str) -> str:
+    return (hosts / "_example" / f"{name}.nix.sample").read_text()
+
+
+def resolve_igpu_vendor(hw: dict[str, object]) -> str:
+    """Return secondary iGPU vendor (none for single-GPU systems or unsupported SoCs)."""
+    secondary = str(hw.get("secondary_igpu_vendor") or "none").lower()
+    primary = str(hw.get("gpu_vendor") or "none").lower()
+    if secondary == primary or secondary not in VALID_IGPU_VENDORS:
+        return "none"
+    return secondary
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate hardware-agnostic Ouros host Nix files.")
+    parser.add_argument("--host", required=True)
+    parser.add_argument("--user", required=True)
+    parser.add_argument(
+        "--profile", choices=["ai-dev", "minimal", "gaming"], default="ai-dev"
+    )
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--facter")
+    for flag in ("dry-run", "json", "force"):
+        parser.add_argument("--" + flag, action="store_true")
+    args = parser.parse_args()
+    for field, value, pattern in [
+        ("host", args.host, "[a-z][a-z0-9-]{0,31}"),
+        ("user", args.user, "[a-z_][a-z0-9_-]{0,31}"),
+    ]:
+        if not re.fullmatch(pattern, value):
+            parser.error(f"invalid {field}")
+
+    target = args.output_dir or hosts / args.host
+    command = [sys.executable, str(Path(__file__).with_name("aq-hw-profile")), "--json"]
+    if args.facter:
+        command.extend(["--facter", args.facter])
+    report = json.loads(subprocess.check_output(command))
+    hw = report["hardware"]
+    tier = report["tier"]
+    ram = int(hw["ram_gb_int"])
+    # Reserve system memory and avoid shared GPU memory or large MoE weights.
+    model = "qwen3-4b" if tier and ram >= 16 and args.profile == "ai-dev" else None
+    layers = 12 if model and tier == 3 else 0
+    gpu = str(hw["gpu_vendor"])
+    values = {
+        "hostName": args.host,
+        "primaryUser": args.user,
+        "profile": args.profile,
+        "gpuVendor": gpu,
+        "igpuVendor": resolve_igpu_vendor(hw),
+        "cpuVendor": hw["cpu_vendor"],
+        "systemRamGb": ram,
+    }
+    facts = sample("facts")
+    for key, value in values.items():
+        facts, count = re.subn(
+            rf"(?m)^( +{key} += )[^;]+", rf"\g<1>{json.dumps(value)}", facts
+        )
+        if count != 1:
+            parser.error(f"invalid sample field {key}")
+    default = sample("default").replace('"myhostname"', json.dumps(args.host))
+    options = ""
+    if ram < 12 and args.profile == "ai-dev":
+        options += (
+            "  mySystem.roles.aiStack.enable = lib.mkForce false;\n"
+            "  mySystem.mcpServers.enable = lib.mkForce false;\n"
+        )
+    options += f"  mySystem.aiStack.llamaCpp.enable = lib.mkForce {str(bool(model)).lower()};\n"
+    if model:
+        options += (
+            f'  mySystem.aiStack.llamaCpp.activeModel = lib.mkForce "{model}";\n'
+            '  mySystem.aiStack.llamaCpp.modelArchitecture = lib.mkForce "dense";\n'
+            '  mySystem.aiStack.llamaCpp.specType = lib.mkForce "none";\n'
+            f"  mySystem.aiStack.llamaCpp.gpuLayers = lib.mkForce {layers};\n"
+        )
+    files = {
+        "default.nix": default.rstrip()[:-1] + options + "}\n",
+        "facts.nix": facts,
+        "home.nix": sample("home")
+        .replace("NixOS User", args.user)
+        .replace("user@localhost", args.user + "@localhost"),
+    }
+    summary = {
+        "tier": tier,
+        "model": model,
+        "gpu_layers": layers,
+        "igpu_vendor": values["igpuVendor"],
+        "files": [str(target / name) for name in files],
+    }
+    if args.dry_run:
+        summary["contents"] = files
+    else:
+        target.mkdir(parents=True, exist_ok=args.force)
+        if target.is_symlink() or any((target / name).is_symlink() for name in files):
+            parser.error("symlink destination")
+        for name, content in files.items():
+            (target / name).write_text(content)
+    if args.json:
+        print(json.dumps(summary))
+    else:
+        print(f"Tier {tier}, model {model}, GPU layers {layers}")
+        for name, content in files.items():
+            print(target / name)
+            if args.dry_run:
+                print(content)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+        sys.exit(f"ouros-host-init: {error}")

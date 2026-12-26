@@ -2451,7 +2451,12 @@
         "scripts/testing/test-runtime-state-out-of-tracked-config.py",
         "scripts/testing/test-runtime-writers-leave-checkout-clean.py",
         "scripts/testing/test-oncall-rebuild-guard.py",
-        "scripts/testing/test-rsi-guard-synthesis.py"
+        "scripts/testing/test-rsi-guard-synthesis.py",
+        "scripts/deploy/ouros-host-init",
+        "scripts/deploy/aq-hw-profile",
+        "nix/hosts/_example/*.nix.sample",
+        "nix/modules/core/ouros-branding.nix",
+        "scripts/testing/test-ouros-init-hw-agnostic.py"
       ],
       "needs": [
         "python3",
@@ -2589,7 +2594,8 @@
         "scripts/testing/test-run-test-group-state-isolation.py",
         "scripts/testing/test-runtime-state-out-of-tracked-config.py",
         "scripts/testing/test-runtime-writers-leave-checkout-clean.py",
-        "scripts/testing/test-training-loop-pulse-label.py"
+        "scripts/testing/test-training-loop-pulse-label.py",
+        "scripts/testing/test-ouros-init-hw-agnostic.py"
       ]
     },
     {
