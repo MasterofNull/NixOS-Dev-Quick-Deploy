@@ -34,13 +34,34 @@ def resolve_hw_profile() -> Path:
     raise FileNotFoundError("missing aq-hw-profile")
 
 
-def resolve_igpu_vendor(hw: dict[str, object]) -> str:
-    """Return secondary iGPU vendor (none for single-GPU systems or unsupported SoCs)."""
-    secondary = str(hw.get("secondary_igpu_vendor") or "none").lower()
+def resolve_igpu_vendor(hw: dict[str, object], facter_path: str | None) -> str:
+    """Return secondary iGPU vendor on hybrid systems, or none for single-GPU / unsupported SoCs."""
     primary = str(hw.get("gpu_vendor") or "none").lower()
-    if secondary == primary or secondary not in VALID_IGPU_VENDORS:
+    if hw.get("gpu_is_igpu"):
         return "none"
-    return secondary
+    secondary = str(hw.get("secondary_igpu_vendor") or "none").lower()
+    if secondary in VALID_IGPU_VENDORS and secondary not in ("none", primary):
+        return secondary
+    if facter_path:
+        try:
+            fdata = json.loads(Path(facter_path).read_text(encoding="utf-8"))
+            cards = fdata.get("hardware", {}).get("graphics_card", [])
+            for card in cards if isinstance(cards, list) else []:
+                if not isinstance(card, dict):
+                    continue
+                v = str(card.get("vendor", {}).get("name", "") if isinstance(card.get("vendor"), dict) else (card.get("vendor") or "")).lower()
+                for cand in ("intel", "amd", "apple"):
+                    if cand in v and cand != primary:
+                        return cand
+        except (OSError, ValueError):
+            pass
+    return "none"
+
+
+def resolve_system_arch(hw: dict[str, object]) -> str:
+    """Map detected CPU vendor/arch to NixOS system tuple."""
+    cpu = str(hw.get("cpu_vendor") or "").lower()
+    return "aarch64-linux" if cpu in ("arm", "apple", "aarch64") else "x86_64-linux"
 
 
 def main() -> None:
@@ -79,7 +100,8 @@ def main() -> None:
         "primaryUser": args.user,
         "profile": args.profile,
         "gpuVendor": gpu,
-        "igpuVendor": resolve_igpu_vendor(hw),
+        "igpuVendor": resolve_igpu_vendor(hw, args.facter),
+        "system": resolve_system_arch(hw),
         "cpuVendor": hw["cpu_vendor"],
         "systemRamGb": ram,
     }
@@ -117,6 +139,7 @@ def main() -> None:
         "model": model,
         "gpu_layers": layers,
         "igpu_vendor": values["igpuVendor"],
+        "system": values["system"],
         "files": [str(target / name) for name in files],
     }
     if args.dry_run:
