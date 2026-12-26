@@ -35,6 +35,22 @@ class Branding(unittest.TestCase):
         for frame in frames:
             self.assertEqual(frame.count("▀"), 128)
 
+    def test_pixel_title_clamps_to_single_line(self):
+        import os
+        import subprocess
+        import sys
+
+        long_title = "X" * 200
+        env = {**os.environ, "COLUMNS": "60", "LINES": "24"}
+        out = subprocess.check_output(
+            [sys.executable, str(ROOT / "scripts/system/ouros-spinner"), "--pixel", "--title", long_title, "--demo", "0.05"],
+            env=env,
+            text=True,
+        )
+        self.assertIn("\033[K", out)
+        self.assertIn("X" * 41 + "\033[0m\033[K", out)
+        self.assertNotIn("X" * 55, out)
+
     def test_frames(self):
         frames = set()
         for i in range(16):

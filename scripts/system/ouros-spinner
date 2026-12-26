@@ -8,11 +8,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import shutil
 import struct
-import zlib
-from pathlib import Path
 import subprocess
 import sys
+import zlib
+from pathlib import Path
 import time
 
 G = "\033[38;2;246;201;103m"   # Gold serpent body
@@ -75,12 +76,19 @@ def main() -> int:
             ap.error("Ouros spinner assets unavailable")
         frames = pixel_frames(directory)
 
+    def fit_title(text: str, prefix_cols: int) -> str:
+        line = text.splitlines()[0] if text else ""
+        cols = shutil.get_terminal_size((80, 24)).columns
+        return line[: max(0, cols - prefix_cols)]
+
     def draw(index):
         frame = frames[index % len(frames)]
         if args.pixel:
-            sys.stdout.write(f"\r{frame}\033[16C  {G}{args.title}{Z}")
+            label = fit_title(args.title, 19)
+            sys.stdout.write(f"\r{frame}\033[16C  {G}{label}{Z}\033[K")
         else:
-            sys.stdout.write(f"\r  {frame}  {G}{args.title}{Z}  ")
+            label = fit_title(args.title, 8)
+            sys.stdout.write(f"\r  {frame}  {G}{label}{Z}\033[K")
 
     def clear():
         if args.pixel:
@@ -101,7 +109,7 @@ def main() -> int:
                 time.sleep(0.11)
                 i += 1
             clear()
-            sys.stdout.write(f"\r  {E}✓{Z}  {args.title}          \n")
+            sys.stdout.write(f"\r  {E}✓{Z}  {fit_title(args.title, 8)}\033[K\n")
         finally:
             sys.stdout.write("\033[?25h")
             sys.stdout.flush()
@@ -125,7 +133,7 @@ def main() -> int:
         clear()
         if rc == 0:
             clear()
-            sys.stdout.write(f"\r  {E}✓{Z}  {args.title}          \n")
+            sys.stdout.write(f"\r  {E}✓{Z}  {fit_title(args.title, 8)}\033[K\n")
         else:
             sys.stdout.write(f"\r  {R}✗{Z}  {args.title} {M}(exit {rc}){Z}\n")
             if out.strip():
