@@ -490,6 +490,7 @@ def export_dpo_dataset(trajectories_path: Path, out_path: Path) -> dict[str, Any
         "input_records": len(records),
         "exported_records": len(exported),
         "skipped_records": skipped,
+        "redaction_count": total_redactions,
         "secrets_scrubbed": total_redactions,
         "format": "sharegpt+dpo_jsonl",
     }
@@ -599,9 +600,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             print(json.dumps(result, indent=2))
         else:
+            redactions = int(result.get("redaction_count", 0))
             print(
                 f"Exported {result['exported_records']}/{result['input_records']} records "
-                f"(skipped={result['skipped_records']}, secrets_scrubbed={result['secrets_scrubbed']}) "
+                f"(skipped={result['skipped_records']}, redactions={redactions}) "
                 f"-> {result['out_path']}"
             )
         return 0

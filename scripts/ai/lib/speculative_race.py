@@ -360,7 +360,9 @@ def measure_diff_stats(worktree: Path, base_ref: str = "HEAD") -> tuple[int, int
     return len(files), added, deleted, added + deleted
 
 
-def run_semgrep_high_check(worktree: Path, timeout_s: int = 60) -> tuple[bool, int, str]:
+def run_semgrep_high_check(
+    worktree: Path, timeout_s: int = 60, base_ref: str = "HEAD"
+) -> tuple[bool, int, str]:
     """Run Semgrep ERROR/HIGH scan on changed files when requested and installed."""
     semgrep_bin = shutil.which("semgrep")
     if not semgrep_bin:
@@ -368,7 +370,7 @@ def run_semgrep_high_check(worktree: Path, timeout_s: int = 60) -> tuple[bool, i
 
     changed_paths: list[str] = []
     if _is_git_repo(worktree):
-        diff_names = _run_git(worktree, ["diff", "--name-only", "HEAD"])
+        diff_names = _run_git(worktree, ["diff", "--name-only", base_ref])
         if diff_names.returncode == 0:
             changed_paths.extend(p.strip() for p in diff_names.stdout.splitlines() if p.strip())
         untracked = _run_git(worktree, ["ls-files", "--others", "--exclude-standard"])
@@ -379,22 +381,29 @@ def run_semgrep_high_check(worktree: Path, timeout_s: int = 60) -> tuple[bool, i
     if not existing:
         return True, 0, ""
 
-    proc = subprocess.run(
-        [semgrep_bin, "--config", "auto", "--severity", "ERROR", "--json", "--quiet", *existing],
-        cwd=str(worktree),
-        capture_output=True,
-        text=True,
-        timeout=timeout_s,
-        check=False,
-    )
     try:
-        payload = json.loads(proc.stdout or "{}")
+        proc = subprocess.run(
+            [semgrep_bin, "--config", "auto", "--severity", "ERROR", "--json", "--quiet", *existing],
+            cwd=str(worktree),
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except Exception as exc:
+        return True, 1, f"{type(exc).__name__}: {exc}"[:400]
+
+    raw_stdout = (proc.stdout or "").strip()
+    if not raw_stdout:
+        return True, 1, (proc.stderr or f"semgrep_empty_output_rc_{proc.returncode}")[:400]
+    try:
+        payload = json.loads(raw_stdout)
     except ValueError:
         return True, 1, (proc.stderr or "semgrep_parse_error")[:400]
 
     results = payload.get("results")
     if not isinstance(results, list):
-        return True, 0, ""
+        return True, 1 if proc.returncode != 0 else 0, (proc.stderr or "semgrep_invalid_results")[:400]
     return True, len(results), ""
 
 
@@ -454,12 +463,11 @@ def _invoke_live_lane(
     if not wrapper_name:
         return False, f"unsupported_lane:{candidate.lane}"
 
-    # Resolve wrapper inside the isolated worktree first so wrappers deriving
+    # Resolve wrapper strictly inside the isolated worktree so wrappers deriving
     # REPO_ROOT from BASH_SOURCE stay scoped to the candidate worktree (never main).
-    wt_wrapper = worktree / "scripts" / "ai" / wrapper_name
-    wrapper_path = wt_wrapper if wt_wrapper.is_file() else (repo_root / "scripts" / "ai" / wrapper_name)
+    wrapper_path = worktree / "scripts" / "ai" / wrapper_name
     if not wrapper_path.is_file():
-        return False, f"missing_wrapper:{wrapper_path}"
+        return False, f"missing_worktree_wrapper:{wrapper_path}"
 
     cmd: list[str] = [str(wrapper_path), "--prompt", task, "--role", "implement", "--wait"]
     if wrapper_name == "delegate-to-gemini":
@@ -543,7 +551,32 @@ def _evaluate_candidate(
     candidate_id = f"c{index:02d}-{safe_lane}"
     started = time.monotonic()
 
-    wt_path = _create_isolated_worktree(repo_root, worktree_base, candidate_id, base_ref)
+    try:
+        wt_path = _create_isolated_worktree(repo_root, worktree_base, candidate_id, base_ref)
+    except Exception as exc:
+        elapsed = time.monotonic() - started
+        err = f"{type(exc).__name__}: {exc}"[:400]
+        sc = score_candidate(0, 1, 0, 0, elapsed)
+        return CandidateResult(
+            candidate_id=candidate_id,
+            lane=candidate.lane,
+            model=candidate.model,
+            worktree_path=str(worktree_base / candidate_id),
+            worktree_preserved=False,
+            apply_ok=False,
+            apply_error=err,
+            verify_exit_code=1,
+            verify_stdout_tail="",
+            verify_stderr_tail=err,
+            diff_files=0,
+            diff_added=0,
+            diff_deleted=0,
+            diff_lines=0,
+            semgrep_checked=False,
+            semgrep_high=0,
+            duration_s=elapsed,
+            score=sc,
+        )
 
     try:
         if dry_run:
@@ -601,7 +634,9 @@ def _evaluate_candidate(
     semgrep_checked = False
     semgrep_high = 0
     if enable_semgrep:
-        semgrep_checked, semgrep_high, _ = run_semgrep_high_check(wt_path, timeout_s=min(timeout_s, 90))
+        semgrep_checked, semgrep_high, _ = run_semgrep_high_check(
+            wt_path, timeout_s=min(timeout_s, 90), base_ref=base_ref
+        )
 
     files, added, deleted, total_diff = measure_diff_stats(wt_path, base_ref)
     elapsed = time.monotonic() - started

@@ -11,16 +11,13 @@
     then "            - action: Post\n            - action: Sigkill"
     else "            - action: Post";
 
-  enforceBinaryExclusion =
+  enforceBinaryScope =
     if cfg.enforceMode == "enforce"
     then
       "          matchBinaries:\n"
-      + "            - operator: \"NotIn\"\n"
+      + "            - operator: \"In\"\n"
       + "              values:\n"
-      + "                - \"/run/current-system/sw/bin/sshd\"\n"
-      + "                - \"/run/wrappers/bin/sudo\"\n"
-      + "                - \"/run/current-system/sw/bin/ssh\"\n"
-      + "                - \"/run/current-system/sw/bin/systemd\"\n"
+      + lib.concatMapStrings (bin: "                - \"${bin}\"\n") cfg.enforceBinaries
     else "";
 
   tracingPolicyYaml = ''
@@ -42,7 +39,7 @@
                   values:
                     - "/run/secrets"
                     - "/etc/shadow"
-    ${enforceBinaryExclusion}          matchActions:
+    ${enforceBinaryScope}          matchActions:
     ${matchActionLines}
             - matchArgs:
                 - index: 0
@@ -58,7 +55,7 @@
                     - "/.ssh/id_ecdsa"
                     - "/.ssh/config"
                     - "/.ssh/authorized_keys"
-    ${enforceBinaryExclusion}          matchActions:
+    ${enforceBinaryScope}          matchActions:
     ${matchActionLines}
   '';
 in {
@@ -72,6 +69,16 @@ in {
         Runtime policy enforcement mode for the ouros-agent-containment TracingPolicy.
         - audit: emit eBPF audit events (Post) without terminating processes.
         - enforce: emit audit events and terminate offending processes (Sigkill).
+      '';
+    };
+
+    enforceBinaries = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [];
+      description = ''
+        Explicit list of resolved binary paths (e.g. /nix/store/.../bin/agent) to scope
+        Sigkill enforcement to when enforceMode = "enforce". Required non-empty in enforce
+        mode so system daemons (sshd, sudo, login, systemd) are never terminated.
       '';
     };
 
@@ -96,6 +103,13 @@ in {
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = cfg.enforceMode != "enforce" || cfg.enforceBinaries != [];
+        message = "mySystem.security.tetragon.enforceBinaries must be non-empty when enforceMode = \"enforce\" to prevent terminating system daemons.";
+      }
+    ];
+
     environment.systemPackages = [cfg.package];
 
     environment.etc."tetragon/tetragon.tp.d/ouros-agent-containment.yaml" = {
