@@ -249,6 +249,35 @@ class SpeculativeRaceEndToEndTests(unittest.TestCase):
             self.assertEqual(list_out["races"][0]["race_id"], report["race_id"])
             self.assertEqual(list_out["races"][0]["winner_lane"], "gemini")
 
+    def test_semgrep_nonzero_exit_with_empty_results_fails_closed(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="aq-race-semgrep-") as tmp:
+            repo = Path(tmp) / "repo"
+            _init_sample_repo(repo)
+            (repo / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+            fake_proc = subprocess.CompletedProcess(
+                args=["semgrep"],
+                returncode=7,
+                stdout='{"results": [], "errors": [{"message": "config missing"}]}',
+                stderr="invalid config",
+            )
+            real_run = subprocess.run
+
+            def _side_effect(cmd, *args, **kwargs):
+                if cmd and cmd[0] == "/usr/bin/semgrep":
+                    return fake_proc
+                return real_run(cmd, *args, **kwargs)
+
+            with (
+                mock.patch("speculative_race.shutil.which", return_value="/usr/bin/semgrep"),
+                mock.patch("speculative_race.subprocess.run", side_effect=_side_effect),
+            ):
+                checked, high, err = speculative_race.run_semgrep_high_check(repo)
+            self.assertTrue(checked)
+            self.assertEqual(high, 1)
+            self.assertIn("invalid config", err)
+
 
 if __name__ == "__main__":
     unittest.main()

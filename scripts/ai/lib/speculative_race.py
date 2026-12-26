@@ -393,9 +393,11 @@ def run_semgrep_high_check(
     except Exception as exc:
         return True, 1, f"{type(exc).__name__}: {exc}"[:400]
 
+    if proc.returncode != 0:
+        return True, 1, (proc.stderr or f"semgrep_exit_{proc.returncode}")[:400]
     raw_stdout = (proc.stdout or "").strip()
     if not raw_stdout:
-        return True, 1, (proc.stderr or f"semgrep_empty_output_rc_{proc.returncode}")[:400]
+        return True, 1, (proc.stderr or "semgrep_empty_output")[:400]
     try:
         payload = json.loads(raw_stdout)
     except ValueError:
@@ -403,7 +405,7 @@ def run_semgrep_high_check(
 
     results = payload.get("results")
     if not isinstance(results, list):
-        return True, 1 if proc.returncode != 0 else 0, (proc.stderr or "semgrep_invalid_results")[:400]
+        return True, 1, (proc.stderr or "semgrep_invalid_results")[:400]
     return True, len(results), ""
 
 
@@ -634,11 +636,17 @@ def _evaluate_candidate(
     semgrep_checked = False
     semgrep_high = 0
     if enable_semgrep:
-        semgrep_checked, semgrep_high, _ = run_semgrep_high_check(
-            wt_path, timeout_s=min(timeout_s, 90), base_ref=base_ref
-        )
+        try:
+            semgrep_checked, semgrep_high, _ = run_semgrep_high_check(
+                wt_path, timeout_s=min(timeout_s, 90), base_ref=base_ref
+            )
+        except Exception:
+            semgrep_checked, semgrep_high = True, 1
 
-    files, added, deleted, total_diff = measure_diff_stats(wt_path, base_ref)
+    try:
+        files, added, deleted, total_diff = measure_diff_stats(wt_path, base_ref)
+    except Exception:
+        files, added, deleted, total_diff = 0, 0, 0, 0
     elapsed = time.monotonic() - started
     sc = score_candidate(tests_passed, tests_total, semgrep_high, total_diff, elapsed)
 
