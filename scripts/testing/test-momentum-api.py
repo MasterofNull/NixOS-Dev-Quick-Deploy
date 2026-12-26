@@ -92,9 +92,13 @@ class TestMomentumApi(unittest.TestCase):
             bandit.write_text(
                 json.dumps(
                     {
-                        "arms": {
-                            "local-qwen": {"pulls": 82},
-                            "remote-claude": {"pulls": 18},
+                        "version": 1,
+                        "updated_at": "2026-12-25T00:00:00Z",
+                        "task_classes": {
+                            "code": {
+                                "local-qwen": {"pulls": 8, "is_local": True},
+                                "remote-claude": {"pulls": 2, "is_local": False},
+                            },
                         }
                     }
                 ),
@@ -110,7 +114,7 @@ class TestMomentumApi(unittest.TestCase):
             res = _make_client().get("/api/momentum/golden")
             self.assertEqual(res.status_code, 200)
             body = res.json()
-            self.assertEqual(body["bandit_local_share_pct"], 82.0)
+            self.assertEqual(body["bandit_local_share_pct"], 80.0)
             self.assertEqual(body["containment_tier"]["tier"], "full")
             self.assertTrue(body["containment_tier"]["landlock"])
             self.assertTrue(body["containment_tier"]["apparmor"])

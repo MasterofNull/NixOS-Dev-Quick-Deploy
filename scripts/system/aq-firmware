@@ -361,6 +361,15 @@ def check_lvfs_updates() -> dict[str, Any]:
         result["error"] = res["stderr"]
         return result
 
+    if res["returncode"] not in (0, 2):
+        try:
+            detail = json.loads(res["stdout"])["Error"]["Message"]
+        except (ValueError, KeyError, TypeError):
+            detail = None
+        result["status"] = "error"
+        result["error"] = detail or res["stderr"].strip() or res["stdout"].strip() or f"fwupdmgr exited {res['returncode']}"
+        return result
+
     if res["returncode"] == 2:
         result["status"] = "up_to_date"
         return result
@@ -394,11 +403,7 @@ def check_lvfs_updates() -> dict[str, Any]:
             result["error"] = f"failed to parse fwupdmgr JSON: {exc}"
             return result
 
-    if res["returncode"] == 0:
-        result["status"] = "up_to_date"
-    else:
-        result["status"] = "error"
-        result["error"] = res["stderr"].strip() or f"fwupdmgr exited {res['returncode']}"
+    result["status"] = "up_to_date"
     return result
 
 

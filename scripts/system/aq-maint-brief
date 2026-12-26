@@ -657,6 +657,9 @@ def compute_score_and_actions(layers: dict[str, Any], offline: bool) -> tuple[in
     sec = layers["security_backups"]
 
     # Firmware / LVFS
+    if fw.get("status") in ("unavailable", "error"):
+        score -= 5
+        actions.append(f"Firmware check {fw['status']} — inspect fwupdmgr and retry")
     updates = fw.get("updates") or []
     if updates:
         score -= 10 if len(updates) <= 2 else 15

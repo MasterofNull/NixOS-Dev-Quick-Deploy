@@ -210,6 +210,13 @@ class TestCliAndNixSyntax(unittest.TestCase):
         self.assertLess(score, 100)
         self.assertTrue(any("flake" in a.lower() for a in actions))
 
+        for status in ("unavailable", "error"):
+            with self.subTest(status=status):
+                layers["firmware"]["status"] = status
+                failed_score, failed_actions = maint.compute_score_and_actions(layers, offline=True)
+                self.assertEqual(failed_score, score - 5)
+                self.assertTrue(any("Firmware" in a and status in a for a in failed_actions))
+
     def test_cli_write_report_writes_report_and_ledger(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ledger = Path(tmp) / "device-fleet.json"

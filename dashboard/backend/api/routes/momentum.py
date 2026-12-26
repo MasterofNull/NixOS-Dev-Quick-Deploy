@@ -146,6 +146,21 @@ def _read_bandit_local_share_sync(bandit_path: Path) -> float | None:
     if not isinstance(data, dict):
         return None
 
+    classes = data.get("task_classes")
+    if isinstance(classes, dict):
+        local_pulls = total_pulls = 0
+        for models in classes.values():
+            if not isinstance(models, dict):
+                continue
+            for model_id, arm in models.items():
+                pulls = arm.get("pulls") if isinstance(arm, dict) else None
+                if isinstance(pulls, (int, float)) and pulls > 0:
+                    total_pulls += pulls
+                    if arm.get("is_local") is True or "local" in model_id.lower():
+                        local_pulls += pulls
+        if total_pulls > 0:
+            return round(100.0 * local_pulls / total_pulls, 1)
+
     for key in ("local_share_pct", "bandit_local_share_pct"):
         val = data.get(key)
         if isinstance(val, (int, float)):
