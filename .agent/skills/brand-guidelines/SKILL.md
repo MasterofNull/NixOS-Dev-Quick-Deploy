@@ -1,77 +1,17 @@
 ---
 name: brand-guidelines
-description: Applies Anthropic's official brand colors and typography to any sort of artifact that may benefit from having Anthropic's look-and-feel. Use it when brand colors or style guidelines, visual formatting, or company design standards apply.
-license: Complete terms in LICENSE.txt
+description: Apply the Ouros visual identity to interfaces and documents.
+license: AGPL-3.0-or-later
 ---
 
-# Anthropic Brand Styling
+Ouros · Copyright 2026 MasterofNull
 
-## Overview
+# Ouros Design & Brand Guidelines
 
-To access Anthropic's official brand identity and style resources, use this skill.
+Use Obsidian (#0a0c0a) for the canvas, Emerald (#10b981) for active controls and Molten Gold (#f5c542) for decisions requiring attention. Pair filled accents with Obsidian text. Use light neutral text for long passages and label states in words.
 
-**Keywords**: branding, corporate identity, visual identity, post-processing, styling, brand colors, typography, Anthropic brand, visual formatting, visual design
+Draw the Pixel-Art Ouroboros as a closed ring with the head meeting the tail. Keep the pixel grid sharp at integer scales. For a spinner, advance a highlight around the ring while keeping the silhouette fixed. Provide a static emblem and a visible progress label for reduced motion.
 
-## Brand Guidelines
+Use sans-serif type for navigation and explanations. Reserve monospace for commands, identifiers and aligned measurements. Keep units beside values.
 
-### Colors
-
-**Main Colors:**
-
-- Dark: `#141413` - Primary text and dark backgrounds
-- Light: `#faf9f5` - Light backgrounds and text on dark
-- Mid Gray: `#b0aea5` - Secondary elements
-- Light Gray: `#e8e6dc` - Subtle backgrounds
-
-**Accent Colors:**
-
-- Orange: `#d97757` - Primary accent
-- Blue: `#6a9bcc` - Secondary accent
-- Green: `#788c5d` - Tertiary accent
-
-### Typography
-
-- **Headings**: Poppins (with Arial fallback)
-- **Body Text**: Lora (with Georgia fallback)
-- **Note**: Fonts should be pre-installed in your environment for best results
-
-## Features
-
-### Smart Font Application
-
-- Applies Poppins font to headings (24pt and larger)
-- Applies Lora font to body text
-- Automatically falls back to Arial/Georgia if custom fonts unavailable
-- Preserves readability across all systems
-
-### Text Styling
-
-- Headings (24pt+): Poppins font
-- Body text: Lora font
-- Smart color selection based on background
-- Preserves text hierarchy and formatting
-
-### Shape and Accent Colors
-
-- Non-text shapes use accent colors
-- Cycles through orange, blue, and green accents
-- Maintains visual interest while staying on-brand
-
-## Technical Details
-
-### Font Management
-
-- Uses system-installed Poppins and Lora fonts when available
-- Provides automatic fallback to Arial (headings) and Georgia (body)
-- No font installation required - works with existing system fonts
-- For best results, pre-install Poppins and Lora fonts in your environment
-
-### Color Application
-
-- Uses RGB color values for precise brand matching
-- Applied via python-pptx's RGBColor class
-- Maintains color fidelity across different systems
-
-## Maintenance
-- Version: 1.0.0
-- Keep this skill aligned with current repository workflows.
+Glass-box clarity means showing the evidence behind a status. Place the observation time and source beside the result. When a check fails, identify the affected operation and give the reader a direct route to its details.
