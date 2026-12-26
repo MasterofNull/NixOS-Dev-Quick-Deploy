@@ -8,6 +8,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import struct
 import subprocess
@@ -46,11 +47,22 @@ def pixel_frames(directory: Path) -> list[str]:
         if tag != b"IDAT":
             raise ValueError("Expected generated Ouros PNG")
         raw = zlib.decompress(data[41:41 + size])
-        # Each logical pixel occupies a uniform 6x6 RGBA block.
+        # Downsample each 6x6 block by averaging opaque pixels (preserving thin accents).
         def color(x, y):
-            offset = (6*y + 3)*385 + 1 + (6*x + 3)*4
-            r, g, b, alpha = raw[offset:offset+4]
-            return f"2;{r};{g};{b}" if alpha else "5;0"
+            r_sum = g_sum = b_sum = count = 0
+            for dy in range(6):
+                row_off = (6 * y + dy) * 385 + 1
+                for dx in range(6):
+                    off = row_off + (6 * x + dx) * 4
+                    r, g, b, alpha = raw[off:off + 4]
+                    if alpha:
+                        r_sum += r
+                        g_sum += g
+                        b_sum += b
+                        count += 1
+            if not count:
+                return "5;0"
+            return f"2;{r_sum // count};{g_sum // count};{b_sum // count}"
 
         rows = []
         for y in range(0, 16, 2):
@@ -134,13 +146,17 @@ def main() -> int:
         ap.print_help()
         return 2
 
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     chunks: list[str] = []
 
     def _drain() -> None:
         if proc.stdout is not None:
-            for line in proc.stdout:
-                chunks.append(line)
+            fd = proc.stdout.fileno()
+            while True:
+                data = os.read(fd, 4096)
+                if not data:
+                    break
+                chunks.append(data.decode("utf-8", errors="replace"))
 
     reader = threading.Thread(target=_drain, daemon=True)
     reader.start()
