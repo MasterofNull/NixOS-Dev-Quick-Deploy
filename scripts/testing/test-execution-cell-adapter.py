@@ -138,14 +138,40 @@ def _build_bare_mirror(source_repo: str) -> str:
     return mirror
 
 
-def _detect_delegated_cgroup_parent() -> "str | None":
+def _cgroup_candidates(membership: str) -> list[str]:
     uid = os.getuid()
     candidates = [
         f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/background.slice",
         f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice",
         "/sys/fs/cgroup/aq-r5-test.slice",
     ]
-    for base in candidates:
+    root = "/sys/fs/cgroup"
+    for line in membership.splitlines():
+        if line.startswith("0::/"):
+            current = os.path.normpath(root + line[3:])
+            if current.startswith(root + "/"):
+                parent = os.path.dirname(current)
+                preferred = [parent, current] if parent != root else [current]
+                candidates = preferred + candidates
+            break
+    return candidates
+
+
+def test_monitor_cgroup_candidates() -> None:
+    service = "/system.slice/ai-stack-health-monitor.service"
+    candidates = _cgroup_candidates(f"0::{service}/monitor\n")
+    base = "/sys/fs/cgroup" + service
+    check("monitor subtree precedes user.slice",
+          candidates[:2] == [base, base + "/monitor"]
+          and candidates[2].startswith("/sys/fs/cgroup/user.slice/"))
+
+
+def _detect_delegated_cgroup_parent() -> "str | None":
+    try:
+        membership = Path("/proc/self/cgroup").read_text()
+    except OSError:
+        membership = ""
+    for base in _cgroup_candidates(membership):
         if not os.path.isdir(base):
             continue
         probe = os.path.join(base, f"aq-r5-probe-{os.getpid()}")
@@ -584,6 +610,7 @@ def test_receipt_projection_schema_conformant() -> None:
 
 
 def main() -> int:
+    test_monitor_cgroup_candidates()
     test_flag_off_adapter_inert()
     test_flag_off_switchboard_never_imports_adapter()
     test_mint_sign_verify_round_trip()
