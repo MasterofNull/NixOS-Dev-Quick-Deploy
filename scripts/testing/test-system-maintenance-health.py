@@ -11,6 +11,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -28,6 +30,28 @@ def _load_maint_brief():
 
 
 maint = _load_maint_brief()
+
+
+class TestMaintenanceProbe(unittest.TestCase):
+    def test_local_script_runs_with_python(self) -> None:
+        from harness_qa.phases import phase0
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / SCRIPT_PATH.relative_to(REPO_ROOT)
+            script.parent.mkdir(parents=True)
+            script.write_text(
+                'print(\'{"schema_version":1,"maintenance_score":100,"layers":{},"owner_actions":[]}\')\n'
+            )
+            module = root / NIX_MODULE_PATH.relative_to(REPO_ROOT)
+            module.parent.mkdir(parents=True)
+            module.write_text(NIX_MODULE_PATH.read_text())
+            label = "ai-maintenance-brief offline JSON and systemd declarations"
+            with patch.object(subprocess, "check_output", wraps=subprocess.check_output) as run:
+                ctx = cast(phase0.RunContext, SimpleNamespace(repo_root=root))
+                results = phase0._check_maintenance_brief(ctx)
+            self.assertEqual(run.call_args.args[0], [sys.executable, str(script), "--json", "--offline"])
+            self.assertEqual(results, [phase0.passed(4, "87.4.1", label)])
 
 
 class TestBootGuardClassification(unittest.TestCase):
@@ -286,7 +310,7 @@ class TestMaintenanceCoverage(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/api/maintenance/brief", js)
         self.assertIn("loadMaintenanceHealth()", js)
         self.assertIn('passed(4, "87.4.1"', qa)
-        self.assertIn('[cli, "--json", "--offline"]', qa)
+        self.assertIn('[*command, "--json", "--offline"]', qa)
         self.assertIn("scripts/system/aq-maint-brief", qa)
         route_src = (REPO_ROOT / "dashboard/backend/api/routes/maintenance.py").read_text()
         nix_src = (REPO_ROOT / "nix/modules/hardware/system-maintenance-health.nix").read_text()

@@ -2810,11 +2810,15 @@ def _check_maintenance_brief(ctx: RunContext) -> list[CheckResult]:
     label = "ai-maintenance-brief offline JSON and systemd declarations"
     try:
         local = ctx.repo_root / "scripts/system/aq-maint-brief"
-        cli = str(local) if os.access(local, os.X_OK) else shutil.which("aq-maint-brief")
-        if not cli:
-            raise ValueError("aq-maint-brief missing")
+        if local.is_file():
+            command = [sys.executable, str(local)]
+        else:
+            cli = shutil.which("ouros-maint-brief") or shutil.which("aq-maint-brief")
+            if not cli:
+                raise ValueError("aq-maint-brief missing")
+            command = [cli]
         output = _subprocess.check_output(
-            [cli, "--json", "--offline"], timeout=15, text=True, stderr=_subprocess.DEVNULL
+            [*command, "--json", "--offline"], timeout=15, text=True, stderr=_subprocess.DEVNULL
         )
         brief = json.loads(output)
         if (not isinstance(brief, dict) or not brief.get("schema_version")
