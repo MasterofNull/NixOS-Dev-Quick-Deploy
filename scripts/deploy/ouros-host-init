@@ -20,7 +20,7 @@ VALID_IGPU_VENDORS = frozenset({"amd", "intel", "apple", "none"})
 
 
 def sample(name: str) -> str:
-    for base in (CHECKOUT_HOSTS / "_example", PACKAGED_SHARE / "_example"):
+    for base in (PACKAGED_SHARE / "_example", CHECKOUT_HOSTS / "_example"):
         cand = base / f"{name}.nix.sample"
         if cand.is_file():
             return cand.read_text()
@@ -28,7 +28,7 @@ def sample(name: str) -> str:
 
 
 def resolve_hw_profile() -> Path:
-    for cand in (SCRIPT_PATH.with_name("aq-hw-profile"), PACKAGED_SHARE / "aq-hw-profile"):
+    for cand in (PACKAGED_SHARE / "aq-hw-profile", SCRIPT_PATH.with_name("aq-hw-profile")):
         if cand.is_file():
             return cand
     raise FileNotFoundError("missing aq-hw-profile")
@@ -156,8 +156,21 @@ def main() -> None:
         target.mkdir(parents=True, exist_ok=args.force)
         if target.is_symlink() or any((target / name).is_symlink() for name in files):
             parser.error("symlink destination")
-        for name, content in files.items():
-            (target / name).write_text(content)
+        if any((target / name).is_dir() for name in files):
+            parser.error("directory destination")
+        staged = []
+        try:
+            for name, content in files.items():
+                tmp = target / f".{name}.tmp"
+                tmp.write_text(content)
+                staged.append((tmp, target / name))
+            for tmp, dest in staged:
+                tmp.replace(dest)
+        except OSError:
+            for tmp, _ in staged:
+                if tmp.exists():
+                    tmp.unlink()
+            raise
     if args.json:
         print(json.dumps(summary))
     else:
