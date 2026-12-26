@@ -39,3 +39,5 @@ Low: if a future host runs without cgroup v2 delegation on `ai-stack-health-moni
 
 ## Hint Feedback
 - `aq-hints` query `"next sota wave self-healing upgrade"` confirmed lean-first bounded slice discipline.
+
+- `nix fmt -- --fail-on-change --no-cache`: PASS (formatted `nix/modules/hardware/device-firmware-workbench.nix` and `nix/modules/hardware/system-maintenance-health.nix` to clear `checks.x86_64-linux.treefmt` drift).
