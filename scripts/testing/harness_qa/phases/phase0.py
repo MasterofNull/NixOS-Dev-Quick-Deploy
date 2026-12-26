@@ -9,6 +9,7 @@ import json
 import importlib.util
 import os
 import re
+import shutil
 import subprocess as _subprocess
 import sys
 import threading
@@ -2753,6 +2754,7 @@ def _plan(ctx: RunContext) -> list:
     plan.append(_check_network_dns_policy)
     if ctx.dashboard_safe:
         plan.append(_host_only_skips_check)
+    plan.append(_check_maintenance_brief)
     return plan
 
 
@@ -2801,6 +2803,35 @@ def _check_factory_ci_runner(ctx: RunContext) -> list[CheckResult]:
         else:
             out.append(failed(1, rid, rdesc, reason))
     return out
+
+
+def _check_maintenance_brief(ctx: RunContext) -> list[CheckResult]:
+    results: list[CheckResult] = []
+    label = "ai-maintenance-brief offline JSON and systemd declarations"
+    try:
+        local = ctx.repo_root / "scripts/system/aq-maint-brief"
+        cli = str(local) if os.access(local, os.X_OK) else shutil.which("aq-maint-brief")
+        if not cli:
+            raise ValueError("aq-maint-brief missing")
+        output = _subprocess.check_output(
+            [cli, "--json", "--offline"], timeout=15, text=True, stderr=_subprocess.DEVNULL
+        )
+        brief = json.loads(output)
+        if (not isinstance(brief, dict) or not brief.get("schema_version")
+                or type(brief.get("maintenance_score")) not in (int, float)
+                or not 0 <= brief["maintenance_score"] <= 100
+                or not isinstance(brief.get("layers"), dict)
+                or not isinstance(brief.get("owner_actions"), list)):
+            raise ValueError("Invalid maintenance brief")
+        module = (ctx.repo_root / "nix/modules/hardware/system-maintenance-health.nix").read_text()
+        for unit in ("systemd.services.ai-maintenance-brief", "systemd.timers.ai-maintenance-brief"):
+            if not re.search(rf"^\s*{re.escape(unit)}\s*=", module, re.MULTILINE):
+                raise ValueError(f"Missing {unit}")
+        results.append(passed(4, "87.4.1", label))
+    except (OSError, ValueError, _subprocess.SubprocessError) as exc:
+        results.append(failed(4, "87.4.1", label, str(exc)))
+
+    return results
 
 
 def run(ctx: RunContext) -> list[CheckResult]:

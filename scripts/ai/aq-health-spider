@@ -405,7 +405,12 @@ def _json_probe(
         status = str(data.get("overall_status") or data.get("status") or "").lower()
         if status in {"degraded", "down", "fail", "failed", "error", "unhealthy"}:
             return False, round(ms, 1), f"status={status}"
-        if data.get("available") is False:
+        has_live_ragas_metrics = (
+            "ragas_faithfulness" in (semantic_checks or [])
+            and isinstance(data.get("ragas_metrics"), dict)
+            and bool(data.get("ragas_metrics"))
+        )
+        if data.get("available") is False and not has_live_ragas_metrics:
             return False, round(ms, 1), "available=false"
         missing = [key for key in (required_keys or []) if key not in data]
         if missing:
@@ -1625,7 +1630,7 @@ class HealthSpider:
         elif atype == "dashboard_degraded":
             probe = anomaly.get("probe", "unknown")
             reason = anomaly.get("reason", "unknown")
-            if probe in ("osi-layered", "aggregate"):
+            if probe in ("osi-layered", "aggregate", "ragas-faithfulness"):
                 in_grace, sys_age = _in_rebuild_grace_window()
                 if in_grace:
                     logger.info(

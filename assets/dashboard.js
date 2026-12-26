@@ -9778,6 +9778,8 @@ async function refreshAll() {
     loadAgentCollabState(),
     updateNetworkResilience(),
     loadAgenticGoldenSignals(),
+    loadPositiveMomentum(),
+    loadMaintenanceHealth(),
     loadDropZone(),
     loadAlerts(),
     loadApprovalInbox(),
@@ -9814,6 +9816,8 @@ document.addEventListener("DOMContentLoaded", () => {
     loadAuditLog(),
     updateNetworkResilience(),
     loadAgenticGoldenSignals(),
+    loadPositiveMomentum(),
+    loadMaintenanceHealth(),
     loadDropZone(),
     loadAlerts(),
     loadApprovalInbox(),
@@ -13348,12 +13352,148 @@ async function loadFactoryScorecard() {
   }
 }
 
+async function loadMaintenanceHealth() {
+  if (!document.getElementById("section-maintenance-health")) return;
+  const set = (id, value) => { document.getElementById(id).textContent = value; };
+  try {
+    const response = await fetch("/api/maintenance/brief", { cache: "no-store" });
+    const brief = await response.json();
+    if (!response.ok || brief.status !== "ok") throw new Error("Unavailable");
+    const storage = brief.layers.storage ?? {};
+    const free = storage.root_free_pct == null ? "--" : storage.root_free_pct + "%";
+    set("maintScoreBadge", brief.maintenance_score + "/100");
+    set("maintFirmwareVal", brief.layers.firmware?.status ?? "--");
+    set("maintStorageVal", `/ free ${free} · smartd ${storage.units?.["smartd.service"] ?? "--"}`);
+    const actions = Array.isArray(brief.owner_actions) ? brief.owner_actions : [];
+    set("maintActionsVal", actions.length > 0 ? `${actions.length} · ${actions[0]}` : "none");
+    set("maintMetaNote", brief.source + (brief.cached ? " · cached" : "") + " · " + brief.generated_at);
+  } catch {
+    for (const id of ["maintScoreBadge", "maintFirmwareVal", "maintStorageVal", "maintActionsVal"]) {
+      set(id, "--");
+    }
+    set("maintMetaNote", "Unavailable");
+  }
+}
+
+async function loadPositiveMomentum() {
+  const section = document.getElementById("section-positive-momentum");
+  if (!section) return;
+  const setTxt = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  try {
+    const res = await fetch("/api/momentum/golden", { cache: "no-store" });
+    if (!res.ok) return;
+    const d = await res.json();
+    if (!d || typeof d !== "object") return;
+
+    const score = Number.isFinite(Number(d.momentum_score)) ? Math.round(Number(d.momentum_score)) : null;
+    const badge = document.getElementById("momentumScoreBadge");
+    if (badge) {
+      badge.textContent = score != null ? `SCORE ${score}/100` : "--";
+      badge.className = `card-badge ${score != null && score >= 75 ? "badge-ok" : "badge-info"}`;
+    }
+
+    const wins = Number.isFinite(Number(d.recent_7d_wins)) ? Number(d.recent_7d_wins) : null;
+    setTxt("momentumWinsVal", wins != null ? `${wins} feat/perf/fix` : "--");
+
+    const inf = d.inference_wins && typeof d.inference_wins === "object" ? d.inference_wins : {};
+    const decodeTps = inf.decode_tok_s != null && Number.isFinite(Number(inf.decode_tok_s)) ? `${Number(inf.decode_tok_s).toFixed(1)} tok/s` : "--";
+    const mtpPct = inf.mtp_acceptance_pct != null && Number.isFinite(Number(inf.mtp_acceptance_pct)) ? `MTP ${Number(inf.mtp_acceptance_pct).toFixed(0)}%` : "MTP --";
+    const swapGib = inf.vmswap_gib != null && Number.isFinite(Number(inf.vmswap_gib)) ? `${Number(inf.vmswap_gib).toFixed(2)} GiB swap` : "swap --";
+    const infSrc = inf.source ? ` · ${String(inf.source)}` : "";
+    setTxt("momentumDecodeVal", `${decodeTps} · ${mtpPct} · ${swapGib}${infSrc}`);
+
+    const bandit = d.bandit_local_share_pct;
+    setTxt(
+      "momentumBanditVal",
+      bandit != null && Number.isFinite(Number(bandit)) ? `${Number(bandit).toFixed(1)}% local` : "Ready (no state)"
+    );
+
+    const lsm = d.containment_tier && typeof d.containment_tier === "object" ? d.containment_tier : {};
+    const tierLabel = String(lsm.tier || "unknown").toUpperCase();
+    const lsmFlags = [
+      lsm.landlock ? "landlock" : null,
+      lsm.apparmor ? "apparmor" : null,
+      lsm.bpf ? "bpf" : null,
+    ].filter(Boolean);
+    setTxt(
+      "momentumContainmentVal",
+      lsmFlags.length > 0 ? `${tierLabel} (${lsmFlags.join("+")})` : tierLabel
+    );
+
+    const latencyNote = Number.isFinite(Number(d.latency_ms)) ? `${Number(d.latency_ms).toFixed(1)}ms` : "--";
+    setTxt("momentumMetaNote", `${d.cached ? "cached" : "live"} · ${latencyNote}`);
+
+    const grid = document.getElementById("momentumGoldenGrid");
+    const patterns = Array.isArray(d.golden_patterns) ? d.golden_patterns : [];
+    if (grid && patterns.length > 0) {
+      const nodes = patterns.map((gp) => {
+        const card = document.createElement("div");
+        card.style.cssText =
+          "background:rgba(0,0,0,0.26);border:1px solid rgba(56,239,125,0.16);border-radius:4px;padding:0.42rem 0.6rem;display:flex;flex-direction:column;gap:0.18rem;";
+
+        const top = document.createElement("div");
+        top.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:0.4rem;";
+
+        const titleWrap = document.createElement("div");
+        titleWrap.style.cssText = "display:flex;align-items:center;gap:0.35rem;min-width:0;";
+
+        const idTag = document.createElement("span");
+        idTag.style.cssText =
+          "font-family:var(--hud);font-size:0.54rem;font-weight:700;color:var(--cyan);flex-shrink:0;";
+        idTag.textContent = String((gp && gp.id) || "GP");
+
+        const title = document.createElement("span");
+        title.style.cssText =
+          "font-size:0.62rem;color:var(--fg);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+        title.textContent = String((gp && gp.title) || "Golden Pattern");
+
+        titleWrap.appendChild(idTag);
+        titleWrap.appendChild(title);
+
+        const status = document.createElement("span");
+        const stVal = String((gp && gp.status) || "ready").toLowerCase();
+        status.style.cssText =
+          "font-size:0.5rem;text-transform:uppercase;padding:0.06rem 0.28rem;border-radius:2px;flex-shrink:0;" +
+          (stVal === "active"
+            ? "color:var(--grn);border:1px solid rgba(56,239,125,0.45);"
+            : stVal === "degraded"
+              ? "color:var(--yel);border:1px solid rgba(255,200,87,0.45);"
+              : "color:var(--fg3);border:1px solid rgba(255,255,255,0.2);");
+        status.textContent = stVal;
+
+        top.appendChild(titleWrap);
+        top.appendChild(status);
+
+        const win = document.createElement("div");
+        win.style.cssText = "font-family:var(--font);font-size:0.58rem;color:var(--fg2);";
+        win.textContent = String((gp && gp.measured_win) || "--");
+
+        card.appendChild(top);
+        card.appendChild(win);
+        return card;
+      });
+      grid.replaceChildren(...nodes);
+    }
+  } catch (_) {
+    // Non-fatal momentum fetch
+  }
+}
+
 // Initial cockpit sync and recurring ticker
 if (typeof window !== "undefined") {
+  window.loadMaintenanceHealth = loadMaintenanceHealth;
+  window.loadPositiveMomentum = loadPositiveMomentum;
   setTimeout(updateMissionCockpitTelemetry, 1500);
   setTimeout(loadFactoryScorecard, 2000);
+  setTimeout(loadPositiveMomentum, 2200);
+  setTimeout(loadMaintenanceHealth, 2200);
   setInterval(updateMissionCockpitTelemetry, 10000);
   setInterval(loadFactoryScorecard, 30000);
+  setInterval(loadPositiveMomentum, 30000);
+  setInterval(loadMaintenanceHealth, 30000);
 }
 
 // Global hotkeys for operator cockpit

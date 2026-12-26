@@ -2748,6 +2748,49 @@
         </div>
       </div>
     </div>
+
+    <!-- ── TIER 1B: POSITIVE MOMENTUM & GOLDEN PATTERNS STRIP ── -->
+    <div class="card full" id="section-positive-momentum" style="margin-bottom:1rem;padding:0.75rem 1rem;background:linear-gradient(135deg, rgba(10,22,28,0.92), rgba(8,12,20,0.96));border:1px solid rgba(56,239,125,0.22);border-radius:6px;">
+      <div class="card-hd" style="margin-bottom:0.55rem;">
+        <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+          <span class="card-title" style="color:var(--grn);">POSITIVE MOMENTUM &amp; GOLDEN PATTERNS</span>
+          <span style="font-size:0.54rem;color:var(--cyan);border:1px solid var(--cyan);padding:0.1rem 0.3rem;border-radius:2px;">WAVE 3.1</span>
+          <span class="card-badge badge-ok" id="momentumScoreBadge">--</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+          <span style="font-size:0.56rem;color:var(--fg3);" id="momentumMetaNote">--</span>
+          <button class="mini-btn" onclick="loadPositiveMomentum(); loadMaintenanceHealth()" style="font-size:0.54rem;padding:0.15rem 0.45rem;">Refresh</button>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:0.5rem;margin-bottom:0.6rem;">
+        <div style="background:rgba(0,0,0,0.28);border:1px solid rgba(255,255,255,0.06);border-radius:4px;padding:0.42rem 0.6rem;">
+          <div style="font-size:0.54rem;color:var(--fg3);text-transform:uppercase;letter-spacing:0.06em;">7-Day Shipped Wins</div>
+          <div id="momentumWinsVal" style="font-size:0.78rem;color:var(--grn);font-weight:700;margin-top:0.15rem;">--</div>
+        </div>
+        <div style="background:rgba(0,0,0,0.28);border:1px solid rgba(255,255,255,0.06);border-radius:4px;padding:0.42rem 0.6rem;">
+          <div style="font-size:0.54rem;color:var(--fg3);text-transform:uppercase;letter-spacing:0.06em;">Local Inference &amp; MTP</div>
+          <div id="momentumDecodeVal" style="font-size:0.78rem;color:var(--cyan);font-weight:700;margin-top:0.15rem;">--</div>
+        </div>
+        <div style="background:rgba(0,0,0,0.28);border:1px solid rgba(255,255,255,0.06);border-radius:4px;padding:0.42rem 0.6rem;">
+          <div style="font-size:0.54rem;color:var(--fg3);text-transform:uppercase;letter-spacing:0.06em;">Bandit Local Share</div>
+          <div id="momentumBanditVal" style="font-size:0.78rem;color:var(--fg);font-weight:700;margin-top:0.15rem;">--</div>
+        </div>
+        <div style="background:rgba(0,0,0,0.28);border:1px solid rgba(255,255,255,0.06);border-radius:4px;padding:0.42rem 0.6rem;">
+          <div style="font-size:0.54rem;color:var(--fg3);text-transform:uppercase;letter-spacing:0.06em;">Kernel LSM Containment</div>
+          <div id="momentumContainmentVal" style="font-size:0.78rem;color:var(--grn);font-weight:700;margin-top:0.15rem;">--</div>
+        </div>
+      </div>
+      <div id="momentumGoldenGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0.45rem;">
+        <div style="font-size:0.6rem;color:var(--fg3);padding:0.25rem 0;">Loading golden patterns...</div>
+      </div>
+    </div>
+    <div class="card full" id="section-maintenance-health" style="display:flex;flex-wrap:wrap;gap:1rem;padding:.75rem 1rem;margin-bottom:1rem;font-size:.75rem">
+      <strong>Maintenance <span class="card-badge" id="maintScoreBadge">--</span></strong>
+      <span>Firmware <span id="maintFirmwareVal">--</span></span>
+      <span>Storage <span id="maintStorageVal">--</span></span>
+      <span>Owner actions <span id="maintActionsVal">--</span></span>
+      <small id="maintMetaNote">--</small>
+    </div>
     <!-- ── Master Distilled System Vitals & Radial Gauges (Top of Page) ── -->
     <div style="margin:.2rem 0 .5rem;display:flex;align-items:center;justify-content:space-between">
       <div style="display:flex;align-items:center;gap:.6rem">
