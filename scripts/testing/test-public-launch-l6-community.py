@@ -2,6 +2,7 @@
 """Check the public community contribution contract."""
 
 import re
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -57,11 +58,15 @@ class CommunityTests(unittest.TestCase):
                         self.assertIn(url.fragment, anchors)
 
     def test_template_parses(self):
-        subprocess.run(
-            ["nix-instantiate", "--parse", str(TEMPLATE)],
-            stdout=subprocess.DEVNULL,
-            check=True,
-        )
+        text = TEMPLATE.read_text(encoding="utf-8")
+        self.assertIn("mySystem", text)
+        nix_inst = shutil.which("nix-instantiate")
+        if nix_inst:
+            subprocess.run(
+                [nix_inst, "--parse", str(TEMPLATE)],
+                stdout=subprocess.DEVNULL,
+                check=True,
+            )
 
 
 if __name__ == "__main__":
