@@ -57,7 +57,7 @@ in {
         pkgs.solaar
         pkgs.libratbag
       ];
-      # Note: Android udev access is handled by built-in systemd uaccess rules in nixpkgs.
+    # Note: Android udev access is handled by built-in systemd uaccess rules in nixpkgs.
 
     environment.systemPackages =
       lib.optionals cfg.enableGameControllers [
