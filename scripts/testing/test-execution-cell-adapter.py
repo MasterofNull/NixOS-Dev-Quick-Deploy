@@ -150,10 +150,9 @@ def _cgroup_candidates(membership: str) -> list[str]:
         if line.startswith("0::/"):
             current = os.path.normpath(root + line[3:])
             if current.startswith(root + "/"):
-                candidates.insert(0, current)
                 parent = os.path.dirname(current)
-                if parent != root:
-                    candidates.insert(1, parent)
+                preferred = [parent, current] if parent != root else [current]
+                candidates = preferred + candidates
             break
     return candidates
 
@@ -163,7 +162,7 @@ def test_monitor_cgroup_candidates() -> None:
     candidates = _cgroup_candidates(f"0::{service}/monitor\n")
     base = "/sys/fs/cgroup" + service
     check("monitor subtree precedes user.slice",
-          candidates[:2] == [base + "/monitor", base]
+          candidates[:2] == [base, base + "/monitor"]
           and candidates[2].startswith("/sys/fs/cgroup/user.slice/"))
 
 
