@@ -2314,6 +2314,9 @@
       "id": "tests-misc-n-r",
       "cmd": "scripts/testing/run-test-group.py tests-misc-n-r",
       "paths": [
+        "CITATION.cff",
+        "scripts/system/ouros-credits",
+        "scripts/testing/test-ouros-credits.py",
         "scripts/testing/run-test-group.py",
         "scripts/ai/lib/rsi_auto_emit.py",
         "scripts/ai/aq-help-center",
@@ -2459,6 +2462,7 @@
       ],
       "ci_workflow": ".github/workflows/test.yml#syntax",
       "tests": [
+        "scripts/testing/test-ouros-credits.py",
         "scripts/testing/test-aq-land-outcome.py",
         "scripts/testing/test-aq-prompt-eval-defer.py",
         "scripts/testing/test-collect-trajectories.py",

@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Credit Ouros upstreams from the flake lock and nvfetcher manifest."""
+
+import argparse
+import json
+import tomllib
+from pathlib import Path
+from typing import Any
+
+CORE = (
+    ("NixOS/nixpkgs", "github.com/NixOS/nixpkgs", "nixos.org/donate/"),
+    ("Linux kernel", "kernel.org", "linuxfoundation.org/about/join"),
+    ("System76 COSMIC", "system76.com/cosmic", "system76.com"),
+    ("llama.cpp", "github.com/ggml-org/llama.cpp", "github.com/ggml-org/llama.cpp/blob/master/CONTRIBUTING.md"),
+    ("Qdrant", "qdrant.tech", "qdrant.tech/support/"),
+    ("PostgreSQL", "postgresql.org", "postgresql.org/about/donate/"),
+    ("Redis", "redis.io", "redis.io/support/"),
+    ("Bubblewrap", "github.com/containers/bubblewrap", "github.com/containers/bubblewrap/issues"),
+    ("Open Policy Agent", "openpolicyagent.org", "github.com/open-policy-agent/opa/issues"),
+    ("Rust", "rust-lang.org", "rustfoundation.org"),
+    ("Python", "python.org", "python.org/psf/donations/"),
+    ("Ruff", "github.com/astral-sh/ruff", "github.com/astral-sh/ruff/issues"),
+)
+
+
+def locked(nodes: dict[str, Any]) -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = []
+    for name, node in nodes.items():
+        source = node.get("locked", {})
+        kind = source.get("type")
+        if kind not in ("github", "gitlab", "git", "tarball"):
+            continue
+        owner = source.get("owner", "")
+        repo = source.get("repo", "")
+        url = source.get("url")
+        if not url:
+            host = source.get("host", f"{kind}.com")
+            url = f"https://{host}/{owner}/{repo}"
+        entries.append({"name": name, "type": kind, "owner": owner, "repo": repo,
+                            "url": url, "rev": source.get("rev", "")})
+    return entries
+
+
+def pins(packages: dict[str, Any]) -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = []
+    for name, package in packages.items():
+        src = package["src"]
+        fetch = package["fetch"]
+        url = src.get("git") or src.get("url")
+        if not url:
+            if "github" in src or "github" in fetch:
+                url = "https://github.com/" + (src.get("github") or fetch["github"])
+            elif "npm" in src:
+                url = "https://www.npmjs.com/package/" + src["npm"]
+            elif "openvsx" in src:
+                url = "https://open-vsx.org/extension/" + src["openvsx"].replace(".", "/", 1)
+            else:
+                url = fetch["url"]
+        entries.append({"name": name, "url": url, "source": json.dumps(src),
+                            "fetch": json.dumps(fetch)})
+    return entries
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
+    formats = parser.add_mutually_exclusive_group()
+    formats.add_argument("--json", action="store_true")
+    formats.add_argument("--markdown", action="store_true")
+    args = parser.parse_args()
+    root = Path(args.repo_root)
+    nodes = json.loads((root / "flake.lock").read_text())["nodes"]
+    packages = tomllib.loads((root / "nix/pins/nvfetcher.toml").read_text())
+    groups = {
+        "inputs": locked(nodes),
+        "pins": pins(packages),
+        "core": [{"name": name, "url": "https://" + site, "support": "https://" + support}
+                 for name, site, support in CORE],
+    }
+    if args.json:
+        print(json.dumps(dict(counts={k: len(v) for k, v in groups.items()}, **groups), indent=2))
+        return
+
+    if args.markdown:
+        print("# Ouros credits\n\nPlease cite Ouros using CITATION.cff and credit these upstream projects.")
+    for group, entries in groups.items():
+        heading = f"{group.title()} ({len(entries)})"
+        if args.markdown:
+            print(f"\n## {heading}\n\n| Project | Upstream | Revision / support |\n| --- | --- | --- |")
+        else:
+            print(f"\n{heading}\n{'Project':32} Upstream  Revision / support")
+        for entry in entries:
+            name, url = entry["name"], entry["url"]
+            detail = entry.get("rev") or entry.get("support", "")
+            if args.markdown:
+                support = f"[Support]({detail})" if "support" in entry else detail
+                print(f"| {name} | [Upstream]({url}) | {support} |")
+            else:
+                print(f"{name:32} {url}  {detail}")
+
+
+if __name__ == "__main__":
+    main()
