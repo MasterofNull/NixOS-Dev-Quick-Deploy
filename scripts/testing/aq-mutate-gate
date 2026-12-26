@@ -70,7 +70,7 @@ if _ORIG_RAW and _MUTATED_RAW:
                 if spec is not None and spec.origin:
                     try:
                         if Path(spec.origin).resolve() == _ORIG:
-                            return importlib.util.spec_from_file_location(fullname, _MUTATED)
+                            return importlib.util.spec_from_file_location(fullname, _MUTATED)  # contract: D20
                     except OSError:
                         pass
                 return None

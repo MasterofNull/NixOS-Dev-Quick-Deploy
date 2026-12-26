@@ -42,7 +42,7 @@ except ImportError:
 
 
 def _load_module(name: str, path: Path) -> Any:
-    spec = importlib.util.spec_from_file_location(name, str(path))
+    spec = importlib.util.spec_from_file_location(name, str(path))  # contract: D20
     if spec is None or spec.loader is None:
         raise ImportError(f"Unable to load module {name} from {path}")
     module = importlib.util.module_from_spec(spec)

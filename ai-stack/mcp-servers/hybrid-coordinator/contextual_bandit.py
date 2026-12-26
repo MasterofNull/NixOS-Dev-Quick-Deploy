@@ -2,7 +2,7 @@
 
 Learns continuously from real evaluation and review outcomes keyed by
 ``(task_class, model_id)``, persists atomically with ``fcntl.flock`` +
-``os.replace`` to ``/var/lib/ai-stack/routing/bandit-state.json``, and
+``os.replace`` to ``/var/lib/ai-stack/hybrid/bandit-state.json``, and
 exposes live routing telemetry endpoints on ``hybrid-coordinator``.
 
 Pure Python standard library core — aiohttp is imported lazily inside
@@ -29,7 +29,9 @@ from typing import Any
 
 logger = logging.getLogger("hybrid-coordinator.contextual_bandit")
 
-DEFAULT_STATE_PATH = Path("/var/lib/ai-stack/routing/bandit-state.json")
+DEFAULT_STATE_PATH = Path(
+    os.path.join(os.environ.get("HYBRID_DATA_DIR", "/var/lib/ai-stack/hybrid"), "bandit-state.json")
+)
 STATE_SCHEMA_VERSION = 1
 
 # Reward shaping constants (bounded in [0.0, 1.0])
