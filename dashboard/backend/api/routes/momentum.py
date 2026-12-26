@@ -140,6 +140,40 @@ def _read_containment_tier_sync(lsm_path: Path) -> dict[str, Any]:
     }
 
 
+_REMOTE_MODEL_MARKERS = (
+    "claude",
+    "anthropic",
+    "gpt-",
+    "openai",
+    "o1",
+    "o3",
+    "o4",
+    "gemini",
+    "google",
+    "codex",
+    "remote",
+)
+_LOCAL_MODEL_MARKERS = (
+    "local",
+    "qwen",
+    "llama",
+    "ollama",
+    "vllm",
+    "gguf",
+    "mistral",
+    "deepseek-r1-distill",
+    "phi",
+    "gemma",
+)
+
+
+def _is_local_model_id(model_id: str) -> bool:
+    lower = model_id.strip().lower()
+    if not lower or any(marker in lower for marker in _REMOTE_MODEL_MARKERS):
+        return False
+    return any(marker in lower for marker in _LOCAL_MODEL_MARKERS)
+
+
 def _read_bandit_local_share_sync(bandit_path: Path) -> float | None:
     """Read local-routing share percentage from bandit-state.json with graceful None fallback."""
     if not bandit_path.is_file():
@@ -162,7 +196,7 @@ def _read_bandit_local_share_sync(bandit_path: Path) -> float | None:
                 pulls = arm.get("pulls") if isinstance(arm, dict) else None
                 if isinstance(pulls, (int, float)) and pulls > 0:
                     total_pulls += pulls
-                    if arm.get("is_local") is True or "local" in model_id.lower():
+                    if arm.get("is_local") is True or _is_local_model_id(str(model_id)):
                         local_pulls += pulls
         if total_pulls > 0:
             return round(100.0 * local_pulls / total_pulls, 1)

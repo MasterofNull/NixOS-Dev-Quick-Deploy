@@ -96,8 +96,8 @@ class TestMomentumApi(unittest.TestCase):
                         "updated_at": "2026-12-25T00:00:00Z",
                         "task_classes": {
                             "code": {
-                                "local-qwen": {"pulls": 8, "is_local": True},
-                                "remote-claude": {"pulls": 2, "is_local": False},
+                                "qwen3.6-35b-a3b": {"pulls": 8},
+                                "claude-sonnet": {"pulls": 2},
                             },
                         }
                     }
