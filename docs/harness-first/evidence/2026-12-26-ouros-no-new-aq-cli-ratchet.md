@@ -22,7 +22,7 @@ basedpyright scripts/testing/test-no-new-aq-cli-ratchet.py
 
 ## Validation Evidence
 
-All commands exited 0. The test ran ShellCheck and seven isolated Git scenarios.
+All commands exited 0. The test ran ShellCheck and ten isolated Git scenarios (including `TIER0_CI=1 --pre-commit`, `--pre-deploy`, and missing `origin/main` fail-closed, with `clean_git_env` stripping hook `GIT_*` variables). Before fixing the `TIER0_CI=1` branch check, `tier0_ci committed`, `pre-deploy committed`, and `missing origin/main` failed because committed branch additions were skipped when `$1=--pre-commit` with `TIER0_CI=1`.
 
 ```text
 bash -n: PASS
@@ -34,8 +34,11 @@ delete: exit 0 [tier0.d/check-no-new-aq-cli] PASS: no new aq-* CLI paths
 rename: exit 0 [tier0.d/check-no-new-aq-cli] PASS: no new aq-* CLI paths
 ci committed: exit 1 [tier0.d/check-no-new-aq-cli] FAIL: scripts/system/aq-foo added. Name new CLIs ouros-* instead of aq-*.
 ci staged: exit 1 [tier0.d/check-no-new-aq-cli] FAIL: scripts/system/aq-foo added. Name new CLIs ouros-* instead of aq-*.
+tier0_ci committed: exit 1 [tier0.d/check-no-new-aq-cli] FAIL: scripts/system/aq-foo added. Name new CLIs ouros-* instead of aq-*.
+pre-deploy committed: exit 1 [tier0.d/check-no-new-aq-cli] FAIL: scripts/system/aq-foo added. Name new CLIs ouros-* instead of aq-*.
+missing origin/main: exit 1 [tier0.d/check-no-new-aq-cli] FAIL: origin/main ref missing in --pre-commit (TIER0_CI=1) mode; failing closed.
 All checks passed!
-0 errors, 0 warnings, 0 notes
+gate-mutation: 58/58 passed, 0 skipped, 0 failed; 18 gates mutated here, 27 covered elsewhere
 ```
 
 ## Rollback Plan
@@ -44,7 +47,7 @@ Revert the integrated slice together with its CI registration.
 
 ## Residual Risk
 
-CI checks staged additions only when origin/main is absent. Full Tier-0 execution is delegated.
+Non-`--pre-commit` modes and `TIER0_CI=1` require `origin/main` to exist and fail closed when absent.
 
 ## Hint Feedback
 

@@ -13,7 +13,11 @@ case "$mode" in
 esac
 
 additions() {
-  if [[ $mode == --ci ]] && git rev-parse --verify --quiet origin/main >/dev/null; then
+  if [[ $mode != --pre-commit || "${TIER0_CI:-0}" == "1" ]]; then
+    if ! git rev-parse --verify --quiet origin/main >/dev/null; then
+      echo "$tag FAIL: origin/main ref missing in ${mode} (TIER0_CI=${TIER0_CI:-0}) mode; failing closed." >&2
+      return 1
+    fi
     git diff --no-renames --diff-filter=A --name-only -z origin/main...HEAD || return 1
   fi
   git diff --cached --no-renames --diff-filter=A --name-only -z
