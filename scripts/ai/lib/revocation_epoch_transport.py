@@ -221,6 +221,7 @@ def _resolve_teg_uid(raw: str) -> Optional[int]:
 
 def build_launch_handler(
     teg_uid_env: str = "AQ_REVOCATION_LAUNCH_TEG_UID",
+    clock: Callable[[], Any] | None = None,
 ) -> Callable[[dict[str, Any], Optional[tuple[int, int, int]]], dict[str, Any]]:
     """C6a — REPLACES C6-S's deny-all launch stub
     (`build_launch_deny_all_handler`, retired). Dispatches exactly two ops
@@ -263,10 +264,11 @@ def build_launch_handler(
             return _deny(re_lib.DENY_NOT_TEG_PEER)
 
         fields = {k: v for k, v in request.items() if k != "op"}
+        now = clock() if clock is not None else None
         if op == "authorize_launch":
-            return re_lib.authorize_launch(fields, epoch_path)
+            return re_lib.authorize_launch(fields, epoch_path, now=now)
         if op == "consume_launch":
-            return re_lib.consume_launch(fields, epoch_path)
+            return re_lib.consume_launch(fields, epoch_path, now=now)
         return _deny(DENY_LAUNCH_OP_UNKNOWN)
 
     return handler

@@ -1773,6 +1773,7 @@
         "scripts/testing/test-candidate-lifecycle.py",
         "scripts/testing/test-cargo-deny-ignore-expiry.py",
         "scripts/testing/test-cascade.py",
+        "scripts/testing/test-clean-room-doc-skills.py",
         "scripts/testing/test-check-checkout-fresh.sh",
         "scripts/testing/test-check-flake-age.sh",
         "scripts/testing/test-check-frontier-fold.py",
@@ -1818,7 +1819,15 @@
         "scripts/testing/test-athena-patterns.py",
         "scripts/testing/test-bitemporal-memory.py",
         "nix/modules/hardware/cachyos-perf.nix",
-        "scripts/testing/test-control-plane-consolidation.py"
+        "scripts/testing/test-control-plane-consolidation.py",
+        ".agent/skills/pdf/**",
+        ".agent/skills/pptx/**",
+        ".agent/skills/xlsx/**",
+        ".agent/skills/brand-guidelines/**",
+        "ai-stack/agents/skills/pdf/**",
+        "ai-stack/agents/skills/pptx/**",
+        "ai-stack/agents/skills/xlsx/**",
+        "ai-stack/agents/skills/brand-guidelines/**"
       ],
       "needs": [
         "python3",
@@ -1909,6 +1918,7 @@
         "scripts/testing/test-candidate-lifecycle.py",
         "scripts/testing/test-cargo-deny-ignore-expiry.py",
         "scripts/testing/test-cascade.py",
+        "scripts/testing/test-clean-room-doc-skills.py",
         "scripts/testing/test-check-checkout-fresh.sh",
         "scripts/testing/test-check-flake-age.sh",
         "scripts/testing/test-check-frontier-fold.py",
@@ -2040,6 +2050,7 @@
         "scripts/testing/test-human-intervention.py",
         "scripts/testing/test-hw-probe.py",
         "scripts/testing/test-hw-profile.py",
+        "scripts/testing/test-ouros-boot-branding.py",
         "scripts/testing/test-hybrid-auth-profile-policy.py",
         "scripts/testing/test-hybrid-rag-rrf.py",
         "scripts/testing/test-hybrid-routing-config.py",
@@ -2149,6 +2160,7 @@
         "scripts/testing/test-human-intervention.py",
         "scripts/testing/test-hw-probe.py",
         "scripts/testing/test-hw-profile.py",
+        "scripts/testing/test-ouros-boot-branding.py",
         "scripts/testing/test-hybrid-auth-profile-policy.py",
         "scripts/testing/test-hybrid-rag-rrf.py",
         "scripts/testing/test-hybrid-routing-config.py",
@@ -2238,7 +2250,15 @@
         "scripts/ai/aq-model-adopt",
         "dashboard/backend/api/routes/models.py",
         "nix/modules/core/ouros-branding.nix",
-        "scripts/testing/test-model-bench-and-adopt.py"
+        "scripts/testing/test-model-bench-and-adopt.py",
+        "LICENSE",
+        "NOTICE",
+        "ai.txt",
+        "docs/development/COMMERCIAL-LICENSE.md",
+        "docs/development/TRADEMARKS.md",
+        "docs/development/CLA.md",
+        "scripts/testing/test-licensing-option-a.py",
+        "COMMERCIAL-LICENSE"
       ],
       "needs": [
         "python3",
@@ -2307,7 +2327,8 @@
         "scripts/testing/test-multi-modal-retrieval-ranking.py",
         "scripts/testing/test-multidomain-sweeper.py",
         "scripts/testing/test-small-resident-embedder-consumers.py",
-        "scripts/testing/test-model-bench-and-adopt.py"
+        "scripts/testing/test-model-bench-and-adopt.py",
+        "scripts/testing/test-licensing-option-a.py"
       ]
     },
     {
@@ -2410,6 +2431,8 @@
         "scripts/testing/test-refactor-status.py",
         "scripts/testing/test-remote-lane-egress.py",
         "scripts/testing/test-remote-profile-utilization.py",
+        ".github/workflows/release-iso.yml",
+        "scripts/testing/test-release-iso-workflow.py",
         "scripts/testing/test-remote-task-contract.py",
         "scripts/testing/test-requirements-floor-policy.py",
         "scripts/testing/test-reread-intervention.py",
@@ -2452,7 +2475,13 @@
         "scripts/testing/test-runtime-state-out-of-tracked-config.py",
         "scripts/testing/test-runtime-writers-leave-checkout-clean.py",
         "scripts/testing/test-oncall-rebuild-guard.py",
-        "scripts/testing/test-rsi-guard-synthesis.py"
+        "scripts/testing/test-rsi-guard-synthesis.py",
+        ".github/CONTRIBUTING.md",
+        "docs/development/CREDITS.md",
+        "docs/development/COMMUNITY-CHARTER.md",
+        "nix/hosts/community/**",
+        ".github/PULL_REQUEST_TEMPLATE/upstream-reciprocity.md",
+        "scripts/testing/test-public-launch-l6-community.py"
       ],
       "needs": [
         "python3",
@@ -2549,6 +2578,7 @@
         "scripts/testing/test-refactor-status.py",
         "scripts/testing/test-remote-lane-egress.py",
         "scripts/testing/test-remote-profile-utilization.py",
+        "scripts/testing/test-release-iso-workflow.py",
         "scripts/testing/test-remote-task-contract.py",
         "scripts/testing/test-requirements-floor-policy.py",
         "scripts/testing/test-reread-intervention.py",
@@ -2591,7 +2621,8 @@
         "scripts/testing/test-run-test-group-state-isolation.py",
         "scripts/testing/test-runtime-state-out-of-tracked-config.py",
         "scripts/testing/test-runtime-writers-leave-checkout-clean.py",
-        "scripts/testing/test-training-loop-pulse-label.py"
+        "scripts/testing/test-training-loop-pulse-label.py",
+        "scripts/testing/test-public-launch-l6-community.py"
       ]
     },
     {
@@ -2678,6 +2709,7 @@
         "scripts/testing/test-tier0-repo-structure-gate-exit-status.sh",
         "scripts/testing/test-ktest-boot-fatal-marker.sh",
         "scripts/testing/test-tier0d-gate-mutation.py",
+        "scripts/testing/test-no-new-aq-cli-ratchet.py",
         "scripts/testing/test-local-ci-contract-preflight.py",
         "scripts/governance/tier0.d/**",
         "scripts/testing/test-timeout-guard-behavior.py",
@@ -2807,6 +2839,7 @@
         "scripts/testing/test-tier0-qa-failed-detail.sh",
         "scripts/testing/test-tier0-repo-structure-gate-exit-status.sh",
         "scripts/testing/test-tier0d-gate-mutation.py",
+        "scripts/testing/test-no-new-aq-cli-ratchet.py",
         "scripts/testing/test-timeout-guard-behavior.py",
         "scripts/testing/test-token-usage-coverage.py",
         "scripts/testing/test-tool-call-grammar.py",
