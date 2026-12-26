@@ -61,10 +61,12 @@ def _load(report: Path) -> dict:
     raise FileNotFoundError
 
 
+DEFAULT_REPORT_PATH = "/var/lib/ai-stack/maintenance/latest-brief.json"
+
+
 @router.get("/maintenance/brief")
 async def get_maintenance_brief() -> dict:
-    report = Path(os.getenv("AQ_MAINT_BRIEF_REPORT") or
-                  "/var/lib/ai-stack/maintenance-brief-latest.json")
+    report = Path(os.getenv("AQ_MAINT_BRIEF_REPORT") or DEFAULT_REPORT_PATH)
     async with _lock:
         if _cache.get("report") == report and time.monotonic() < _cache["expires"]:
             return {**_cache["result"], "cached": True}

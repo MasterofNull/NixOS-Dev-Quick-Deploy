@@ -288,6 +288,10 @@ class TestMaintenanceCoverage(unittest.IsolatedAsyncioTestCase):
         self.assertIn('passed(4, "87.4.1"', qa)
         self.assertIn('[cli, "--json", "--offline"]', qa)
         self.assertIn("scripts/system/aq-maint-brief", qa)
+        route_src = (REPO_ROOT / "dashboard/backend/api/routes/maintenance.py").read_text()
+        nix_src = (REPO_ROOT / "nix/modules/hardware/system-maintenance-health.nix").read_text()
+        self.assertIn("/var/lib/ai-stack/maintenance/latest-brief.json", route_src)
+        self.assertIn("/var/lib/ai-stack/maintenance/latest-brief.json", nix_src)
 
 
 if __name__ == "__main__":
