@@ -1,0 +1,5 @@
+{
+  "classification": "durable_plan",
+  "tracking_route": "tracker.json",
+  "evidence": "tracker.json declares plan.id=ouros-public-launch-v01, an owned goal, prd_ref=.agent/PROJECT-OUROS-PUBLIC-LAUNCH-V01-PRD.md (exists) and 8 slices across 4 phases; durable goals, slices and tasks are authored there."
+}
