@@ -68,8 +68,9 @@ def main() -> int:
     ap.add_argument("cmd", nargs=argparse.REMAINDER, help="Command after '--'")
     ap.add_argument("--pixel", action="store_true", help="Use the 16-frame pixel animation")
     args = ap.parse_args()
+    use_pixel = args.pixel and shutil.get_terminal_size((80, 24)).columns >= 20
     frames = FRAMES
-    if args.pixel:
+    if use_pixel:
         root = Path(__file__).resolve().parents[1]
         paths = (Path("/run/current-system/sw/share/ouros/spinner"),
                  root / "share/ouros/spinner", root.parent / "assets/branding/ouros/spinner")
@@ -96,7 +97,7 @@ def main() -> int:
     def draw(index):
         nonlocal drew
         frame = frames[index % len(frames)]
-        if args.pixel:
+        if use_pixel:
             label = fit_title(args.title, 19)
             sys.stdout.write(f"\r{frame}\033[16C  {G}{label}{Z}\033[K")
         else:
@@ -105,7 +106,7 @@ def main() -> int:
         drew = True
 
     def clear():
-        if args.pixel and drew:
+        if use_pixel and drew:
             sys.stdout.write("\r" + "\033[2K\n" * 7 + "\033[2K\033[7A")
 
     cmd = args.cmd
@@ -138,7 +139,8 @@ def main() -> int:
 
     def _drain() -> None:
         if proc.stdout is not None:
-            chunks.append(proc.stdout.read())
+            for line in proc.stdout:
+                chunks.append(line)
 
     reader = threading.Thread(target=_drain, daemon=True)
     reader.start()
