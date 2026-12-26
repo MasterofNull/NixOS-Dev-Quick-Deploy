@@ -2430,6 +2430,8 @@
         "scripts/testing/test-refactor-status.py",
         "scripts/testing/test-remote-lane-egress.py",
         "scripts/testing/test-remote-profile-utilization.py",
+        ".github/workflows/release-iso.yml",
+        "scripts/testing/test-release-iso-workflow.py",
         "scripts/testing/test-remote-task-contract.py",
         "scripts/testing/test-requirements-floor-policy.py",
         "scripts/testing/test-reread-intervention.py",
@@ -2472,7 +2474,13 @@
         "scripts/testing/test-runtime-state-out-of-tracked-config.py",
         "scripts/testing/test-runtime-writers-leave-checkout-clean.py",
         "scripts/testing/test-oncall-rebuild-guard.py",
-        "scripts/testing/test-rsi-guard-synthesis.py"
+        "scripts/testing/test-rsi-guard-synthesis.py",
+        ".github/CONTRIBUTING.md",
+        "docs/development/CREDITS.md",
+        "docs/development/COMMUNITY-CHARTER.md",
+        "nix/hosts/community/**",
+        ".github/PULL_REQUEST_TEMPLATE/upstream-reciprocity.md",
+        "scripts/testing/test-public-launch-l6-community.py"
       ],
       "needs": [
         "python3",
@@ -2568,6 +2576,7 @@
         "scripts/testing/test-refactor-status.py",
         "scripts/testing/test-remote-lane-egress.py",
         "scripts/testing/test-remote-profile-utilization.py",
+        "scripts/testing/test-release-iso-workflow.py",
         "scripts/testing/test-remote-task-contract.py",
         "scripts/testing/test-requirements-floor-policy.py",
         "scripts/testing/test-reread-intervention.py",
@@ -2610,7 +2619,8 @@
         "scripts/testing/test-run-test-group-state-isolation.py",
         "scripts/testing/test-runtime-state-out-of-tracked-config.py",
         "scripts/testing/test-runtime-writers-leave-checkout-clean.py",
-        "scripts/testing/test-training-loop-pulse-label.py"
+        "scripts/testing/test-training-loop-pulse-label.py",
+        "scripts/testing/test-public-launch-l6-community.py"
       ]
     },
     {
