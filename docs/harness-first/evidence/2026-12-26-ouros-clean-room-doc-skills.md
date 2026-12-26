@@ -4,8 +4,9 @@ Replaced the 3 proprietary Anthropic-licensed skills (`pdf`, `pptx`, `xlsx`) and
 
 ## Validation Evidence
 
-Pre-archival scan failed closed on the 6 proprietary `LICENSE.txt` files:
+Pre-archival scan (`$ python3 scripts/testing/test-clean-room-doc-skills.py`, exit 1) failed closed on the 6 proprietary `LICENSE.txt` files (and against `origin/main` also fails on the 8 pre-replacement `SKILL.md` headers):
 ```text
+$ python3 scripts/testing/test-clean-room-doc-skills.py
 .agent/skills/pdf/LICENSE.txt: prohibited notice
 .agent/skills/pptx/LICENSE.txt: prohibited notice
 .agent/skills/xlsx/LICENSE.txt: prohibited notice

@@ -11,9 +11,7 @@ Ouros · Copyright 2026 MasterofNull
 Start a disposable shell with the tools needed for the job.
 
 ```sh
-nix-shell -p qpdf poppler-utils python3Packages.{pypdf,pdfplumber,reportlab,weasyprint}
-qpdf --check input.pdf
-pdftotext -layout input.pdf text.txt
+nix-shell -p qpdf poppler-utils 'python3Packages.pypdf' 'python3Packages.pdfplumber' 'python3Packages.reportlab' 'python3Packages.weasyprint' --run 'qpdf --check input.pdf && pdftotext -layout input.pdf text.txt'
 ```
 
 For a quick text check use `nix shell nixpkgs#poppler-utils -c pdftotext input.pdf -`.

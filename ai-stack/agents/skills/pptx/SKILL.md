@@ -9,8 +9,7 @@ Ouros · Copyright 2026 MasterofNull
 # Slide production
 
 ```sh
-nix-shell -p python3Packages.python-pptx pandoc libreoffice poppler-utils
-pandoc outline.md -t pptx --slide-level=2 -o deck.pptx
+nix-shell -p python3Packages.python-pptx pandoc libreoffice poppler-utils --run 'pandoc outline.md -t pptx --slide-level=2 -o deck.pptx'
 ```
 
 Use level-two headings for slide titles and keep each slide focused on one claim. For precise placement, load the deck with python-pptx's Presentation, inspect slide dimensions and use Inches for shape geometry. Match placeholders by type and preserve the template's layouts. Save a separate revision.
