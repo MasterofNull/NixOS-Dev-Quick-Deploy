@@ -20,6 +20,7 @@ additions() {
     fi
     git diff --no-renames --diff-filter=A --name-only -z origin/main...HEAD || return 1
   fi
+  # Always also inspect staged index additions (applies to --pre-commit and CI/pre-deploy/maintenance).
   git diff --cached --no-renames --diff-filter=A --name-only -z
 }
 
