@@ -190,6 +190,16 @@
       install -m 0644 ${../../../config/opa/autonomy-tiers.rego} "$out/share/ouros/opa/autonomy-tiers.rego"
       install -m 0755 ${../../../scripts/ai/aq-race} "$out/bin/aq-race"
       install -m 0644 ${../../../scripts/ai/lib/speculative_race.py} "$out/bin/lib/speculative_race.py"
+      install -m 0755 ${../../../scripts/system/aq-firmware} "$out/bin/aq-firmware"
+      install -m 0755 ${../../../scripts/ai/aq-voice} "$out/bin/aq-voice"
+      install -m 0755 ${../../../scripts/security/aq-redteam-drill} "$out/bin/aq-redteam-drill"
+      install -m 0755 ${../../../scripts/ai/aq-mtp-autotune} "$out/bin/aq-mtp-autotune"
+      install -m 0755 ${../../../scripts/ai/aq-win-harvest} "$out/bin/aq-win-harvest"
+      install -m 0755 ${../../../scripts/ai/aq-scaffold} "$out/bin/aq-scaffold"
+      install -m 0755 ${../../../scripts/ai/aq-lora-manager} "$out/bin/aq-lora-manager"
+      install -m 0755 ${../../../scripts/ai/aq-inference-sweep} "$out/bin/aq-inference-sweep"
+      install -m 0755 ${../../../scripts/security/aq-landlock-probe} "$out/bin/aq-landlock-probe"
+      install -m 0755 ${../../../scripts/testing/aq-mutate-gate} "$out/bin/aq-mutate-gate"
     '';
   };
 in {

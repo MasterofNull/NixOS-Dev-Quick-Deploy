@@ -1,0 +1,725 @@
+#!/usr/bin/env python3
+"""aq-firmware — Open Firmware & Device-Longevity Workbench CLI (read-only).
+
+Non-destructive inventory, LVFS update checks, and backup-first right-to-repair
+planning for host firmware, USB/HID peripherals, Bluetooth devices, game
+controllers, phones, tablets, Chromecast/smart-TV streaming devices, SBCs,
+and embedded boards (Arduino, ESP, RP2040).
+
+Safety invariant:
+  This CLI is strictly read-only. It NEVER executes firmware write/flash
+  commands. Every `backup-plan` emits an explicit OPA Tier 3 owner-gate notice.
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import os as _aqo
+    import sys as _aqs
+
+    _aq_here = _aqo.path.dirname(_aqo.path.realpath(__file__))
+    for _aq_candidate in (
+        _aqo.path.join(_aq_here, "lib"),
+        _aqo.path.join(_aq_here, "..", "ai", "lib"),
+    ):
+        if _aqo.path.isdir(_aq_candidate) and _aq_candidate not in _aqs.path:
+            _aqs.path.insert(0, _aq_candidate)
+    import aq_usage as _aqm  # type: ignore[import-not-found]
+
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import datetime as dt
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+CONTROLLER_PATTERNS = re.compile(
+    r"(controller|gamepad|joystick|dualsense|dualshock|xbox|8bitdo|pro controller|switch pro|steam deck|logitech f[0-9]{3})",
+    re.IGNORECASE,
+)
+
+CATEGORY_TOOLCHAINS: dict[str, list[str]] = {
+    "lvfs": ["fwupd/LVFS"],
+    "usb": ["QMK/Vial/dfu-util", "Solaar", "libratbag", "usbutils"],
+    "bluetooth": ["bluez", "fwupd/LVFS", "Solaar"],
+    "game_controllers": ["game-devices-udev-rules", "evtest", "linuxConsoleTools", "fwupd/LVFS"],
+    "tablets_and_streaming": ["ADB/fastboot/Heimdall/LineageOS/scrcpy", "libimobiledevice"],
+    "serial_embedded": ["flashrom", "openocd", "esptool", "avrdude", "arduino-cli", "picotool", "tio"],
+}
+
+WORKBENCH_BINARIES: tuple[str, ...] = (
+    "fwupdmgr",
+    "lsusb",
+    "bluetoothctl",
+    "evtest",
+    "dfu-util",
+    "solaar",
+    "ratbagctl",
+    "adb",
+    "fastboot",
+    "heimdall",
+    "scrcpy",
+    "idevice_id",
+    "flashrom",
+    "openocd",
+    "esptool.py",
+    "avrdude",
+    "arduino-cli",
+    "picotool",
+    "tio",
+)
+
+BACKUP_DEVICE_CHOICES: tuple[str, ...] = (
+    "bios",
+    "android",
+    "tablet",
+    "phone",
+    "streaming",
+    "chromecast",
+    "smart-tv",
+    "controller",
+    "esp",
+    "arduino",
+    "sbc",
+    "usb",
+)
+
+OPA_TIER3_NOTICE = (
+    "OPA Tier 3 Owner Gate Required: Firmware flashing is an irreversible, "
+    "hardware-impacting operation. Verify read-only backup checksums, confirm "
+    "stable power/UPS, and obtain explicit owner approval before executing any "
+    "write/flash command. aq-firmware never flashes devices automatically."
+)
+
+
+def _run_readonly(cmd: list[str], timeout: int = 8) -> dict[str, Any]:
+    """Run a read-only probe command with bounded timeout and safe error capture."""
+    binary = cmd[0]
+    if shutil.which(binary) is None:
+        return {
+            "available": False,
+            "returncode": None,
+            "stdout": "",
+            "stderr": f"{binary} not found on PATH",
+        }
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return {
+            "available": True,
+            "returncode": proc.returncode,
+            "stdout": proc.stdout,
+            "stderr": proc.stderr,
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            "available": True,
+            "returncode": 124,
+            "stdout": "",
+            "stderr": f"{binary} timed out after {timeout}s",
+        }
+    except OSError as exc:
+        return {
+            "available": False,
+            "returncode": None,
+            "stdout": "",
+            "stderr": str(exc),
+        }
+
+
+def _scan_lvfs() -> dict[str, Any]:
+    res = _run_readonly(["fwupdmgr", "get-devices", "--json"], timeout=10)
+    devices: list[dict[str, Any]] = []
+    error = None
+    if not res["available"]:
+        error = res["stderr"]
+    elif res["stdout"].strip():
+        try:
+            payload = json.loads(res["stdout"])
+            for dev in payload.get("Devices", []):
+                devices.append(
+                    {
+                        "name": dev.get("Name", "unknown"),
+                        "vendor": dev.get("Vendor", ""),
+                        "version": dev.get("Version", ""),
+                        "plugin": dev.get("Plugin", ""),
+                        "updatable": "updatable" in (dev.get("Flags") or []),
+                    }
+                )
+        except json.JSONDecodeError as exc:
+            error = f"failed to parse fwupdmgr JSON: {exc}"
+    elif res["returncode"] not in (0, 2):
+        error = res["stderr"].strip() or f"fwupdmgr exited {res['returncode']}"
+    return {
+        "available": res["available"],
+        "count": len(devices),
+        "devices": devices,
+        "toolchain": CATEGORY_TOOLCHAINS["lvfs"],
+        "error": error,
+    }
+
+
+def _scan_usb() -> dict[str, Any]:
+    res = _run_readonly(["lsusb"], timeout=6)
+    devices: list[dict[str, str]] = []
+    error = None
+    if not res["available"]:
+        error = res["stderr"]
+    elif res["returncode"] == 0:
+        for line in res["stdout"].splitlines():
+            m = re.match(
+                r"^Bus\s+(\d+)\s+Device\s+(\d+):\s+ID\s+([0-9a-fA-F]{4}:[0-9a-fA-F]{4})\s*(.*)$",
+                line.strip(),
+            )
+            if m:
+                devices.append(
+                    {
+                        "bus": m.group(1),
+                        "device": m.group(2),
+                        "vid_pid": m.group(3).lower(),
+                        "description": m.group(4).strip(),
+                    }
+                )
+    else:
+        error = res["stderr"].strip() or f"lsusb exited {res['returncode']}"
+    return {
+        "available": res["available"],
+        "count": len(devices),
+        "devices": devices,
+        "toolchain": CATEGORY_TOOLCHAINS["usb"],
+        "error": error,
+    }
+
+
+def _scan_bluetooth() -> dict[str, Any]:
+    res = _run_readonly(["bluetoothctl", "devices"], timeout=6)
+    devices: list[dict[str, str]] = []
+    error = None
+    if not res["available"]:
+        error = res["stderr"]
+    elif res["returncode"] == 0:
+        for line in res["stdout"].splitlines():
+            m = re.match(r"^Device\s+([0-9A-Fa-f:]{17})\s+(.*)$", line.strip())
+            if m:
+                devices.append({"mac": m.group(1), "name": m.group(2).strip()})
+    else:
+        error = res["stderr"].strip() or f"bluetoothctl exited {res['returncode']}"
+    return {
+        "available": res["available"],
+        "count": len(devices),
+        "devices": devices,
+        "toolchain": CATEGORY_TOOLCHAINS["bluetooth"],
+        "error": error,
+    }
+
+
+def _scan_game_controllers() -> dict[str, Any]:
+    controllers: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    for js_path in sorted(glob.glob("/dev/input/js*")):
+        name = Path(js_path).name
+        sys_name_file = Path(f"/sys/class/input/{name}/device/name")
+        label = name
+        if sys_name_file.is_file():
+            try:
+                label = sys_name_file.read_text(encoding="utf-8", errors="replace").strip() or name
+            except OSError:
+                pass
+        key = f"{js_path}:{label}"
+        if key not in seen:
+            seen.add(key)
+            controllers.append({"path": js_path, "name": label, "source": "js"})
+
+    for name_path in sorted(glob.glob("/sys/class/input/event*/device/name")):
+        try:
+            label = Path(name_path).read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            continue
+        if label and CONTROLLER_PATTERNS.search(label):
+            event_name = Path(name_path).parts[-3]
+            dev_path = f"/dev/input/{event_name}"
+            key = f"{dev_path}:{label}"
+            if key not in seen:
+                seen.add(key)
+                controllers.append({"path": dev_path, "name": label, "source": "event"})
+
+    return {
+        "available": True,
+        "count": len(controllers),
+        "devices": controllers,
+        "toolchain": CATEGORY_TOOLCHAINS["game_controllers"],
+        "error": None,
+    }
+
+
+def _scan_adb() -> dict[str, Any]:
+    res = _run_readonly(["adb", "devices", "-l"], timeout=6)
+    devices: list[dict[str, str]] = []
+    error = None
+    if not res["available"]:
+        error = res["stderr"]
+    elif res["returncode"] == 0:
+        for line in res["stdout"].splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("List of devices") or stripped.startswith("*"):
+                continue
+            parts = stripped.split()
+            if len(parts) >= 2:
+                devices.append(
+                    {
+                        "serial": parts[0],
+                        "state": parts[1],
+                        "details": " ".join(parts[2:]),
+                    }
+                )
+    else:
+        error = res["stderr"].strip() or f"adb exited {res['returncode']}"
+    return {
+        "available": res["available"],
+        "count": len(devices),
+        "devices": devices,
+        "toolchain": CATEGORY_TOOLCHAINS["tablets_and_streaming"],
+        "error": error,
+    }
+
+
+def _scan_serial_embedded() -> dict[str, Any]:
+    ports: list[dict[str, str]] = []
+    for pattern in ("/dev/ttyUSB*", "/dev/ttyACM*"):
+        for dev in sorted(glob.glob(pattern)):
+            tty_name = Path(dev).name
+            modalias_path = Path(f"/sys/class/tty/{tty_name}/device/uevent")
+            driver = ""
+            if modalias_path.is_file():
+                try:
+                    for line in modalias_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                        if line.startswith("DRIVER="):
+                            driver = line.split("=", 1)[1].strip()
+                            break
+                except OSError:
+                    pass
+            ports.append({"path": dev, "driver": driver})
+    return {
+        "available": True,
+        "count": len(ports),
+        "devices": ports,
+        "toolchain": CATEGORY_TOOLCHAINS["serial_embedded"],
+        "error": None,
+    }
+
+
+def collect_inventory() -> dict[str, Any]:
+    categories = {
+        "lvfs": _scan_lvfs(),
+        "usb": _scan_usb(),
+        "bluetooth": _scan_bluetooth(),
+        "game_controllers": _scan_game_controllers(),
+        "tablets_and_streaming": _scan_adb(),
+        "serial_embedded": _scan_serial_embedded(),
+    }
+    tools_present = {
+        binary: (shutil.which(binary) is not None) for binary in WORKBENCH_BINARIES
+    }
+    return {
+        "schema_version": "1.0",
+        "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "read_only": True,
+        "categories": categories,
+        "toolchains": CATEGORY_TOOLCHAINS,
+        "workbench_tools": tools_present,
+    }
+
+
+def check_lvfs_updates() -> dict[str, Any]:
+    res = _run_readonly(["fwupdmgr", "get-updates", "--json"], timeout=15)
+    result: dict[str, Any] = {
+        "schema_version": "1.0",
+        "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "read_only": True,
+        "fwupdmgr_available": res["available"],
+        "returncode": res["returncode"],
+        "status": "unknown",
+        "updates": [],
+        "error": None,
+    }
+    if not res["available"]:
+        result["status"] = "unavailable"
+        result["error"] = res["stderr"]
+        return result
+
+    if res["returncode"] not in (0, 2):
+        try:
+            detail = json.loads(res["stdout"])["Error"]["Message"]
+        except (ValueError, KeyError, TypeError):
+            detail = None
+        result["status"] = "error"
+        result["error"] = detail or res["stderr"].strip() or res["stdout"].strip() or f"fwupdmgr exited {res['returncode']}"
+        return result
+
+    if res["returncode"] == 2:
+        result["status"] = "up_to_date"
+        return result
+
+    if res["stdout"].strip():
+        try:
+            payload = json.loads(res["stdout"])
+            updates: list[dict[str, Any]] = []
+            for dev in payload.get("Devices", []):
+                releases = dev.get("Releases") or []
+                if releases:
+                    updates.append(
+                        {
+                            "device": dev.get("Name", "unknown"),
+                            "current_version": dev.get("Version", ""),
+                            "available_releases": [
+                                {
+                                    "version": rel.get("Version", ""),
+                                    "urgency": rel.get("Urgency", ""),
+                                    "summary": rel.get("Summary", ""),
+                                }
+                                for rel in releases
+                            ],
+                        }
+                    )
+            result["updates"] = updates
+            result["status"] = "updates_available" if updates else "up_to_date"
+            return result
+        except json.JSONDecodeError as exc:
+            result["status"] = "error"
+            result["error"] = f"failed to parse fwupdmgr JSON: {exc}"
+            return result
+
+    result["status"] = "up_to_date"
+    return result
+
+
+def build_backup_plan(device: str) -> dict[str, Any]:
+    plans: dict[str, dict[str, Any]] = {
+        "bios": {
+            "summary": "Host BIOS/UEFI/EC firmware read-only dump and LVFS check before any update.",
+            "toolchain": ["fwupd/LVFS", "flashrom"],
+            "read_only_probe_commands": [
+                "fwupdmgr get-devices",
+                "fwupdmgr get-updates",
+                "flashrom -p internal --flash-name",
+            ],
+            "backup_commands": [
+                "mkdir -p ~/firmware-backups/bios-$(date +%Y%m%d)",
+                "flashrom -p internal -r ~/firmware-backups/bios-$(date +%Y%m%d)/bios-dump-1.bin",
+                "flashrom -p internal -r ~/firmware-backups/bios-$(date +%Y%m%d)/bios-dump-2.bin",
+                "sha256sum ~/firmware-backups/bios-$(date +%Y%m%d)/bios-dump-*.bin  # both hashes MUST match",
+            ],
+            "rollback_notes": "Keep a verified external SPI programmer (CH341A/Tigard) + SOIC clip dump off-host before modifying UEFI/coreboot.",
+        },
+        "android": {
+            "summary": "Android device bootloader/partition verification and user-data backup before LineageOS/GrapheneOS/custom ROM work.",
+            "toolchain": ["ADB/fastboot/Heimdall/LineageOS/scrcpy"],
+            "read_only_probe_commands": [
+                "adb devices -l",
+                "adb shell getprop ro.product.device",
+                "adb shell getprop ro.build.fingerprint",
+                "fastboot getvar all",
+            ],
+            "backup_commands": [
+                "mkdir -p ~/firmware-backups/android-$(date +%Y%m%d)",
+                "adb pull /sdcard/DCIM ~/firmware-backups/android-$(date +%Y%m%d)/DCIM",
+                "adb backup -apk -shared -all -f ~/firmware-backups/android-$(date +%Y%m%d)/backup.ab",
+                "sha256sum ~/firmware-backups/android-$(date +%Y%m%d)/backup.ab",
+            ],
+            "rollback_notes": "Download and verify SHA-256 of the stock factory image (or Heimdall PIT for Samsung) before unlocking the bootloader.",
+        },
+        "tablet": {
+            "summary": "Tablet (Android/Samsung/iPadOS) read-only inventory, partition table capture, and data backup.",
+            "toolchain": ["ADB/fastboot/Heimdall/LineageOS/scrcpy", "libimobiledevice"],
+            "read_only_probe_commands": [
+                "adb devices -l",
+                "adb shell getprop ro.product.model",
+                "heimdall detect  # Samsung Download Mode only",
+                "idevice_id -l  # iPadOS/iOS devices",
+            ],
+            "backup_commands": [
+                "mkdir -p ~/firmware-backups/tablet-$(date +%Y%m%d)",
+                "adb backup -apk -shared -all -f ~/firmware-backups/tablet-$(date +%Y%m%d)/tablet.ab",
+                "heimdall print-pit --output ~/firmware-backups/tablet-$(date +%Y%m%d)/partition.pit  # Samsung Download Mode",
+                "sha256sum ~/firmware-backups/tablet-$(date +%Y%m%d)/*",
+            ],
+            "rollback_notes": "Archive exact stock firmware + PIT/factory image off-device before unlocking or flashing LineageOS/postmarketOS.",
+        },
+        "phone": {
+            "summary": "Smartphone (Android/Pixel/Samsung/iPhone) read-only state capture and backup before OS/firmware changes.",
+            "toolchain": ["ADB/fastboot/Heimdall/LineageOS/scrcpy", "libimobiledevice"],
+            "read_only_probe_commands": [
+                "adb devices -l",
+                "adb shell getprop ro.product.device",
+                "fastboot getvar current-slot",
+                "idevice_id -l",
+            ],
+            "backup_commands": [
+                "mkdir -p ~/firmware-backups/phone-$(date +%Y%m%d)",
+                "adb backup -apk -shared -all -f ~/firmware-backups/phone-$(date +%Y%m%d)/phone.ab",
+                "fastboot getvar all 2>&1 | tee ~/firmware-backups/phone-$(date +%Y%m%d)/fastboot-vars.txt",
+                "sha256sum ~/firmware-backups/phone-$(date +%Y%m%d)/*",
+            ],
+            "rollback_notes": "Confirm A/B slot status and keep verified stock boot/vbmeta/vendor images before any flash or root operation.",
+        },
+        "streaming": {
+            "summary": "Streaming stick/box (Android TV, Shield, Chromecast) LAN discovery and read-only ADB state capture.",
+            "toolchain": ["ADB/fastboot/Heimdall/LineageOS/scrcpy"],
+            "read_only_probe_commands": [
+                "avahi-browse -rt _googlecast._tcp  # discover LAN streaming devices via mDNS",
+                "avahi-browse -rt _androidtvremote2._tcp",
+                "adb connect <DEVICE_IP>:5555",
+                "adb devices -l",
+            ],
+            "backup_commands": [
+                "mkdir -p ~/firmware-backups/streaming-$(date +%Y%m%d)",
+                "adb -s <DEVICE_IP>:5555 shell pm list packages -f > ~/firmware-backups/streaming-$(date +%Y%m%d)/packages.txt",
+                "adb -s <DEVICE_IP>:5555 shell getprop > ~/firmware-backups/streaming-$(date +%Y%m%d)/props.txt",
+                "sha256sum ~/firmware-backups/streaming-$(date +%Y%m%d)/*",
+            ],
+            "rollback_notes": "Disable network ADB after maintenance; record stock launcher package names before debloating.",
+        },
+        "chromecast": {
+            "summary": "Chromecast with Google TV / Cast device mDNS discovery and LAN ADB read-only capture.",
+            "toolchain": ["ADB/fastboot/Heimdall/LineageOS/scrcpy"],
+            "read_only_probe_commands": [
+                "avahi-browse -rt _googlecast._tcp",
+                "adb connect <CHROMECAST_IP>:5555",
+                "adb -s <CHROMECAST_IP>:5555 shell getprop ro.build.fingerprint",
+            ],
+            "backup_commands": [
+                "mkdir -p ~/firmware-backups/chromecast-$(date +%Y%m%d)",
+                "adb -s <CHROMECAST_IP>:5555 shell pm list packages -f > ~/firmware-backups/chromecast-$(date +%Y%m%d)/packages.txt",
+                "adb -s <CHROMECAST_IP>:5555 shell settings list global > ~/firmware-backups/chromecast-$(date +%Y%m%d)/settings-global.txt",
+                "sha256sum ~/firmware-backups/chromecast-$(date +%Y%m%d)/*",
+            ],
+            "rollback_notes": "Factory reset via physical button restores stock image if launcher/package settings misbehave; disable USB/network debugging after work.",
+        },
+        "smart-tv": {
+            "summary": "Smart TV (Android TV/Google TV/Fire TV) mDNS discovery and LAN ADB read-only snapshot.",
+            "toolchain": ["ADB/fastboot/Heimdall/LineageOS/scrcpy"],
+            "read_only_probe_commands": [
+                "avahi-browse -rt _androidtvremote2._tcp",
+                "avahi-browse -rt _googlecast._tcp",
+                "adb connect <TV_IP>:5555",
+                "adb -s <TV_IP>:5555 shell getprop ro.product.model",
+            ],
+            "backup_commands": [
+                "mkdir -p ~/firmware-backups/smart-tv-$(date +%Y%m%d)",
+                "adb -s <TV_IP>:5555 shell pm list packages -u -f > ~/firmware-backups/smart-tv-$(date +%Y%m%d)/packages.txt",
+                "adb -s <TV_IP>:5555 shell getprop > ~/firmware-backups/smart-tv-$(date +%Y%m%d)/props.txt",
+                "sha256sum ~/firmware-backups/smart-tv-$(date +%Y%m%d)/*",
+            ],
+            "rollback_notes": "Prefer `pm disable-user` over uninstalling system packages so any package can be re-enabled cleanly; turn off ADB over LAN when done.",
+        },
+        "controller": {
+            "summary": "Game controller (DualSense, Xbox, 8BitDo, Switch Pro) input verification and LVFS firmware check.",
+            "toolchain": ["game-devices-udev-rules", "evtest", "linuxConsoleTools", "fwupd/LVFS"],
+            "read_only_probe_commands": [
+                "ls -la /dev/input/js*",
+                "fwupdmgr get-devices",
+                "evtest  # interactive read-only input event probe",
+            ],
+            "backup_commands": [
+                "mkdir -p ~/firmware-backups/controller-$(date +%Y%m%d)",
+                "fwupdmgr get-devices --json > ~/firmware-backups/controller-$(date +%Y%m%d)/lvfs-devices.json",
+                "lsusb -v > ~/firmware-backups/controller-$(date +%Y%m%d)/lsusb-verbose.txt 2>/dev/null || true",
+                "sha256sum ~/firmware-backups/controller-$(date +%Y%m%d)/*",
+            ],
+            "rollback_notes": "Connect via wired USB (never Bluetooth) during vendor/LVFS firmware updates and keep battery >50%.",
+        },
+        "esp": {
+            "summary": "ESP32/ESP8266 serial flash read-only dump and chip identification before flashing.",
+            "toolchain": ["esptool", "tio", "openocd"],
+            "read_only_probe_commands": [
+                "ls -la /dev/ttyUSB* /dev/ttyACM*",
+                "esptool.py --port /dev/ttyUSB0 chip_id",
+                "esptool.py --port /dev/ttyUSB0 flash_id",
+            ],
+            "backup_commands": [
+                "mkdir -p ~/firmware-backups/esp-$(date +%Y%m%d)",
+                "esptool.py --port /dev/ttyUSB0 --baud 460800 read_flash 0x0 0x400000 ~/firmware-backups/esp-$(date +%Y%m%d)/esp-flash-4mb.bin",
+                "sha256sum ~/firmware-backups/esp-$(date +%Y%m%d)/esp-flash-4mb.bin",
+            ],
+            "rollback_notes": "Adjust size (0x400000 = 4MB) to match `esptool.py flash_id` output; restore backup via `write_flash 0x0` only after owner approval.",
+        },
+        "arduino": {
+            "summary": "Arduino (AVR/SAMD/RP2040) board detection and flash/EEPROM/fuses read-only backup before upload.",
+            "toolchain": ["avrdude", "arduino-cli", "picotool", "tio"],
+            "read_only_probe_commands": [
+                "arduino-cli board list",
+                "ls -la /dev/ttyACM* /dev/ttyUSB*",
+                "avrdude -p atmega328p -c arduino -P /dev/ttyACM0 -b 115200 -v  # read-only signature & fuse check",
+            ],
+            "backup_commands": [
+                "mkdir -p ~/firmware-backups/arduino-$(date +%Y%m%d)",
+                "avrdude -p atmega328p -c arduino -P /dev/ttyACM0 -b 115200 -U flash:r:$HOME/firmware-backups/arduino-$(date +%Y%m%d)/flash.hex:i",
+                "avrdude -p atmega328p -c arduino -P /dev/ttyACM0 -b 115200 -U eeprom:r:$HOME/firmware-backups/arduino-$(date +%Y%m%d)/eeprom.hex:i",
+                "sha256sum ~/firmware-backups/arduino-$(date +%Y%m%d)/*.hex",
+            ],
+            "rollback_notes": "Ensure user is in `dialout`/`plugdev` groups (declared via device-firmware-workbench.nix); verify board MCU (`-p`) and programmer (`-c`) before any write.",
+        },
+        "sbc": {
+            "summary": "Single-Board Computer (Raspberry Pi, Orange Pi, Rockchip, ARM) SD/eMMC full image backup and bootloader notes.",
+            "toolchain": ["tio", "openocd", "flashrom", "picotool"],
+            "read_only_probe_commands": [
+                "lsblk -o NAME,SIZE,MODEL,TRAN,MOUNTPOINTS",
+                "tio --list-devices",
+                "ls -la /dev/ttyUSB* /dev/ttyACM*",
+            ],
+            "backup_commands": [
+                "mkdir -p ~/firmware-backups/sbc-$(date +%Y%m%d)",
+                "# Replace /dev/sdX with the verified unmounted SD/eMMC block device from lsblk:",
+                "sudo dd if=/dev/sdX bs=4M status=progress | zstd -T0 -o ~/firmware-backups/sbc-$(date +%Y%m%d)/sbc-image.img.zst",
+                "sha256sum ~/firmware-backups/sbc-$(date +%Y%m%d)/sbc-image.img.zst",
+            ],
+            "rollback_notes": "Keep a known-good u-boot/Armbian/NixOS-on-ARM SD image on hand; never write to a mounted block device.",
+        },
+        "usb": {
+            "summary": "USB peripherals (QMK/Vial keyboards, Logitech Solaar receivers, libratbag mice, DFU devices) read-only inspection and backup.",
+            "toolchain": ["QMK/Vial/dfu-util", "Solaar", "libratbag", "usbutils"],
+            "read_only_probe_commands": [
+                "lsusb",
+                "dfu-util -l",
+                "solaar show",
+                "ratbagctl list",
+            ],
+            "backup_commands": [
+                "mkdir -p ~/firmware-backups/usb-$(date +%Y%m%d)",
+                "dfu-util -l > ~/firmware-backups/usb-$(date +%Y%m%d)/dfu-devices.txt",
+                "dfu-util -a 0 -U ~/firmware-backups/usb-$(date +%Y%m%d)/dfu-dump.bin  # when device is in DFU mode and supports upload",
+                "sha256sum ~/firmware-backups/usb-$(date +%Y%m%d)/*",
+            ],
+            "rollback_notes": "Export QMK/Vial JSON keymap and libratbag/Solaar profiles before updating peripheral firmware.",
+        },
+    }
+
+    plan = plans[device]
+    return {
+        "schema_version": "1.0",
+        "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "device": device,
+        "tier3_owner_gate_required": True,
+        "flash_executed": False,
+        "opa_gate_notice": OPA_TIER3_NOTICE,
+        **plan,
+    }
+
+
+def _print_inventory_human(inv: dict[str, Any]) -> None:
+    print(f"aq-firmware inventory ({inv['timestamp_utc']}) [read-only]")
+    print("-" * 68)
+    for cat, data in inv["categories"].items():
+        status = f"{data['count']} detected"
+        if data["error"]:
+            status += f" (note: {data['error']})"
+        print(f"  {cat:22s}: {status}")
+        print(f"    toolchain: {', '.join(data['toolchain'])}")
+        for item in data["devices"][:8]:
+            summary = item.get("name") or item.get("description") or item.get("serial") or item.get("path") or str(item)
+            print(f"      - {summary}")
+        if data["count"] > 8:
+            print(f"      ... and {data['count'] - 8} more")
+    present = [k for k, v in inv["workbench_tools"].items() if v]
+    missing = [k for k, v in inv["workbench_tools"].items() if not v]
+    print("-" * 68)
+    print(f"  tools present ({len(present)}): {', '.join(present) or 'none'}")
+    print(f"  tools missing ({len(missing)}): {', '.join(missing) or 'none'}")
+
+
+def _print_updates_human(res: dict[str, Any]) -> None:
+    print(f"aq-firmware check-updates ({res['timestamp_utc']}) — status: {res['status']}")
+    if res["error"]:
+        print(f"  note: {res['error']}")
+    for upd in res["updates"]:
+        rels = ", ".join(r["version"] for r in upd["available_releases"])
+        print(f"  - {upd['device']} ({upd['current_version']} -> {rels})")
+    if not res["updates"] and res["status"] == "up_to_date":
+        print("  No LVFS firmware updates available.")
+
+
+def _print_backup_plan_human(plan: dict[str, Any]) -> None:
+    print(f"aq-firmware backup-plan — device: {plan['device']}")
+    print("=" * 68)
+    print(f"NOTICE: {plan['opa_gate_notice']}")
+    print(f"\nSummary:   {plan['summary']}")
+    print(f"Toolchain: {', '.join(plan['toolchain'])}")
+    print("\n1. Read-only probe commands:")
+    for cmd in plan["read_only_probe_commands"]:
+        print(f"   $ {cmd}")
+    print("\n2. Backup-first commands (run and verify SHA-256 before any flash):")
+    for cmd in plan["backup_commands"]:
+        print(f"   $ {cmd}")
+    print(f"\n3. Rollback notes:\n   {plan['rollback_notes']}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="aq-firmware",
+        description="Open Firmware & Device-Longevity Workbench CLI (strictly read-only).",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_inv = sub.add_parser("inventory", help="Non-destructive hardware & firmware inventory.")
+    p_inv.add_argument("--json", action="store_true", help="Emit structured JSON output.")
+
+    p_upd = sub.add_parser("check-updates", help="Read-only LVFS firmware update check.")
+    p_upd.add_argument("--json", action="store_true", help="Emit structured JSON output.")
+
+    p_plan = sub.add_parser(
+        "backup-plan",
+        help="Print backup-first commands and OPA Tier 3 owner-gate notice (never flashes).",
+    )
+    p_plan.add_argument(
+        "--device",
+        required=True,
+        choices=BACKUP_DEVICE_CHOICES,
+        help="Target device category.",
+    )
+    p_plan.add_argument("--json", action="store_true", help="Emit structured JSON output.")
+
+    args = parser.parse_args(argv)
+
+    if args.command == "inventory":
+        inv = collect_inventory()
+        if args.json:
+            print(json.dumps(inv, indent=2))
+        else:
+            _print_inventory_human(inv)
+        return 0
+
+    if args.command == "check-updates":
+        res = check_lvfs_updates()
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            _print_updates_human(res)
+        return 0
+
+    if args.command == "backup-plan":
+        plan = build_backup_plan(args.device)
+        if args.json:
+            print(json.dumps(plan, indent=2))
+        else:
+            _print_backup_plan_human(plan)
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

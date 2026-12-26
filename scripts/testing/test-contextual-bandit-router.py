@@ -5,12 +5,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import random
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+
+os.environ.setdefault("AI_STRICT_ENV", "false")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HYBRID_DIR = REPO_ROOT / "ai-stack" / "mcp-servers" / "hybrid-coordinator"

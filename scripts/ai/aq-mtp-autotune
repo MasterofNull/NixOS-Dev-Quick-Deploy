@@ -1,0 +1,700 @@
+#!/usr/bin/env python3
+"""Empirical MTP draft-depth and KV-cache autotuner (`aq-mtp-autotune`).
+
+Reads `config/model-registry.json`, live `llama-server` endpoints
+(`/health`, `/props`, `/metrics`), `/proc/<pid>/status` (`VmRSS`/`VmSwap`),
+and `/proc/meminfo` (`MemAvailable`) to recommend deterministic NixOS
+configuration updates for `specDraftNMax` and `kvCacheType`.
+
+Usage:
+  aq-mtp-autotune --summary
+  aq-mtp-autotune --json
+  aq-mtp-autotune --probe-live --summary
+  aq-mtp-autotune --dry-run --json
+"""
+from __future__ import annotations
+
+try:  # aq-usage-hook
+    import importlib.util as _aqu
+    import os as _aqo
+
+    _aqs = _aqu.spec_from_file_location(  # contract: D20
+        "aq_usage",
+        _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"),
+    )
+    if _aqs is not None and _aqs.loader is not None:
+        _aqm = _aqu.module_from_spec(_aqs)
+        _aqs.loader.exec_module(_aqm)
+        _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_REGISTRY_CANDIDATES = (
+    Path(os.environ["AQ_MODEL_REGISTRY"]) if os.getenv("AQ_MODEL_REGISTRY") else None,
+    _REPO_ROOT / "config" / "model-registry.json",
+    Path(__file__).resolve().parents[1] / "share" / "ouros" / "model-registry.json",
+    Path("/run/current-system/sw/share/ouros/model-registry.json"),
+)
+_DEFAULT_REGISTRY = next(
+    (p for p in _REGISTRY_CANDIDATES if p and p.is_file()), _REGISTRY_CANDIDATES[1]
+)
+_DEFAULT_SLOT = "local-flagship"
+
+# Policy thresholds (deterministic)
+MTP_STEP_UP_THRESHOLD = 0.90
+MTP_STEP_DOWN_THRESHOLD = 0.65
+MTP_DRAFT_MIN = 1
+MTP_DRAFT_MAX = 4
+KV_CONTEXT_THRESHOLD = 8192
+KV_MEM_AVAILABLE_GIB_THRESHOLD = 6.0
+
+_PROM_LINE_RE = re.compile(
+    r"^(?P<name>[a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(?P<labels>[^}]*)\})?\s+(?P<value>[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|NaN|[+-]Inf)\s*$"
+)
+_LABEL_RE = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="([^"]*)"')
+
+
+def _default_llama_url() -> str:
+    env_url = os.environ.get("LLAMA_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    port = os.environ.get("LLAMA_PORT", "8080").strip() or "8080"
+    return f"http://127.0.0.1:{port}"
+
+
+def _extract_flag_value(flags: list[str], flag_names: tuple[str, ...]) -> str | None:
+    for idx, token in enumerate(flags):
+        if token in flag_names and idx + 1 < len(flags):
+            return flags[idx + 1]
+        for name in flag_names:
+            prefix = f"{name}="
+            if token.startswith(prefix):
+                return token[len(prefix) :]
+    return None
+
+
+def load_registry_slot(registry_path: Path, slot: str = _DEFAULT_SLOT) -> dict[str, Any]:
+    if not registry_path.is_file():
+        return {}
+    try:
+        data = json.loads(registry_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    slots = data.get("slots")
+    if not isinstance(slots, dict):
+        return {}
+    entry = slots.get(slot)
+    return entry if isinstance(entry, dict) else {}
+
+
+def parse_prometheus_metrics(text: str) -> dict[str, Any]:
+    """Parse Prometheus text exposition into raw series and normalized MTP/throughput stats."""
+    scalars: dict[str, float] = {}
+    per_pos_accepted: dict[int, float] = {}
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = _PROM_LINE_RE.match(line)
+        if not match:
+            continue
+        name = match.group("name")
+        labels_raw = match.group("labels") or ""
+        try:
+            value = float(match.group("value"))
+        except ValueError:
+            continue
+
+        if labels_raw:
+            labels = dict(_LABEL_RE.findall(labels_raw))
+            if name in (
+                "llamacpp:spec_decode_num_accepted_tokens_per_pos_total",
+                "spec_decode_num_accepted_tokens_per_pos_total",
+            ) and "position" in labels:
+                try:
+                    per_pos_accepted[int(labels["position"])] = value
+                except ValueError:
+                    pass
+        else:
+            scalars[name] = value
+
+    def _first(*keys: str) -> float | None:
+        for k in keys:
+            if k in scalars:
+                return scalars[k]
+        return None
+
+    draft_accepted = _first(
+        "llamacpp:spec_decode_num_accepted_tokens_total",
+        "spec_decode_num_accepted_tokens_total",
+        "llamacpp:n_draft_accepted",
+        "n_draft_accepted",
+        "draft_accepted",
+    )
+    draft_total = _first(
+        "llamacpp:spec_decode_num_draft_tokens_total",
+        "spec_decode_num_draft_tokens_total",
+        "llamacpp:n_draft_total",
+        "n_draft_total",
+        "draft_total",
+    )
+    drafts_count = _first(
+        "llamacpp:spec_decode_num_drafts_total",
+        "spec_decode_num_drafts_total",
+    )
+
+    mtp_acceptance: float | None = None
+    if draft_accepted is not None and draft_total is not None and draft_total > 0:
+        mtp_acceptance = max(0.0, min(1.0, draft_accepted / draft_total))
+
+    tokens_predicted = _first("llamacpp:tokens_predicted_total", "tokens_predicted_total")
+    tokens_predicted_s = _first(
+        "llamacpp:tokens_predicted_seconds_total", "tokens_predicted_seconds_total"
+    )
+    predicted_gauge = _first(
+        "llamacpp:predicted_tokens_seconds", "predicted_tokens_seconds", "decode_tok_s"
+    )
+    decode_tok_s: float | None = None
+    if tokens_predicted is not None and tokens_predicted_s is not None and tokens_predicted_s > 0:
+        decode_tok_s = tokens_predicted / tokens_predicted_s
+    elif predicted_gauge is not None and predicted_gauge > 0:
+        decode_tok_s = predicted_gauge
+
+    prompt_tokens = _first("llamacpp:prompt_tokens_total", "prompt_tokens_total")
+    prompt_s = _first("llamacpp:prompt_seconds_total", "prompt_seconds_total")
+    prompt_gauge = _first(
+        "llamacpp:prompt_tokens_seconds", "prompt_tokens_seconds", "prompt_tok_s"
+    )
+    prompt_tok_s: float | None = None
+    if prompt_tokens is not None and prompt_s is not None and prompt_s > 0:
+        prompt_tok_s = prompt_tokens / prompt_s
+    elif prompt_gauge is not None and prompt_gauge > 0:
+        prompt_tok_s = prompt_gauge
+
+    return {
+        "draft_accepted": draft_accepted,
+        "draft_total": draft_total,
+        "drafts_count": drafts_count,
+        "mtp_acceptance": round(mtp_acceptance, 4) if mtp_acceptance is not None else None,
+        "per_position_accepted": {str(k): per_pos_accepted[k] for k in sorted(per_pos_accepted)},
+        "decode_tok_s": round(decode_tok_s, 3) if decode_tok_s is not None else None,
+        "prompt_tok_s": round(prompt_tok_s, 3) if prompt_tok_s is not None else None,
+        "tokens_predicted_total": tokens_predicted,
+        "prompt_tokens_total": prompt_tokens,
+    }
+
+
+def read_meminfo(meminfo_path: Path = Path("/proc/meminfo")) -> dict[str, float | None]:
+    """Read MemTotal and MemAvailable from /proc/meminfo in GiB."""
+    result: dict[str, float | None] = {
+        "mem_total_gib": None,
+        "mem_available_gib": None,
+    }
+    if not meminfo_path.is_file():
+        return result
+    try:
+        for line in meminfo_path.read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemTotal:"):
+                kb = int(line.split()[1])
+                result["mem_total_gib"] = round(kb / (1024.0 * 1024.0), 2)
+            elif line.startswith("MemAvailable:"):
+                kb = int(line.split()[1])
+                result["mem_available_gib"] = round(kb / (1024.0 * 1024.0), 2)
+    except (OSError, ValueError, IndexError):
+        pass
+    return result
+
+
+def read_llama_proc_stats(
+    target_port: int | None = None, proc_root: Path = Path("/proc")
+) -> dict[str, Any]:
+    """Inspect /proc for llama-server VmRSS, VmSwap, and runtime CLI flags."""
+    fallback_match: tuple[int, list[str]] | None = None
+    exact_match: tuple[int, list[str]] | None = None
+
+    if proc_root.is_dir():
+        for entry in proc_root.iterdir():
+            if not entry.name.isdigit():
+                continue
+            cmdline_file = entry / "cmdline"
+            try:
+                raw = cmdline_file.read_bytes()
+            except OSError:
+                continue
+            if not raw:
+                continue
+            parts = [p for p in raw.decode("utf-8", errors="replace").split("\x00") if p]
+            if not parts:
+                continue
+            exe = os.path.basename(parts[0])
+            if exe != "llama-server":
+                continue
+            pid = int(entry.name)
+            port_str = _extract_flag_value(parts, ("--port", "-p"))
+            if target_port is not None and port_str == str(target_port):
+                exact_match = (pid, parts)
+                break
+            if fallback_match is None:
+                fallback_match = (pid, parts)
+
+    chosen = exact_match or fallback_match
+    if chosen is None:
+        return {
+            "pid": None,
+            "vm_rss_mib": None,
+            "vm_swap_mib": None,
+            "runtime_flags": {},
+        }
+
+    pid, parts = chosen
+    vm_rss_mib: float | None = None
+    vm_swap_mib: float | None = None
+    status_file = proc_root / str(pid) / "status"
+    try:
+        for line in status_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("VmRSS:"):
+                vm_rss_mib = round(int(line.split()[1]) / 1024.0, 1)
+            elif line.startswith("VmSwap:"):
+                vm_swap_mib = round(int(line.split()[1]) / 1024.0, 1)
+    except (OSError, ValueError, IndexError):
+        pass
+
+    runtime_flags: dict[str, Any] = {}
+    draft_n_max = _extract_flag_value(parts, ("--spec-draft-n-max",))
+    if draft_n_max is not None and draft_n_max.isdigit():
+        runtime_flags["draft_n_max"] = int(draft_n_max)
+    cache_k = _extract_flag_value(parts, ("--cache-type-k", "-ctk"))
+    if cache_k:
+        runtime_flags["cache_type_k"] = cache_k
+    cache_v = _extract_flag_value(parts, ("--cache-type-v", "-ctv"))
+    if cache_v:
+        runtime_flags["cache_type_v"] = cache_v
+    ctx_size = _extract_flag_value(parts, ("--ctx-size", "-c"))
+    if ctx_size is not None and ctx_size.isdigit():
+        runtime_flags["ctx_size"] = int(ctx_size)
+
+    return {
+        "pid": pid,
+        "vm_rss_mib": vm_rss_mib,
+        "vm_swap_mib": vm_swap_mib,
+        "runtime_flags": runtime_flags,
+    }
+
+
+def _http_request(
+    url: str,
+    *,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    timeout: float = 5.0,
+) -> tuple[int | None, str, str | None]:
+    data: bytes | None = None
+    headers: dict[str, str] = {}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            return resp.status, body, None
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+        return exc.code, body, f"HTTP {exc.code}: {exc.reason}"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return None, "", str(exc)
+
+
+def run_live_probe(base_url: str, timeout: float = 30.0) -> dict[str, Any]:
+    """Run a fast 48-token deterministic completion to refresh /metrics."""
+    payload = {
+        "model": "local-flagship",
+        "messages": [
+            {
+                "role": "system",
+                "content": "Respond concisely with a short numbered technical checklist.",
+            },
+            {
+                "role": "user",
+                "content": "List four checks for verifying llama.cpp speculative decoding health.",
+            },
+        ],
+        "max_tokens": 48,
+        "temperature": 0.0,
+        "seed": 42,
+        "stream": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    status, body, err = _http_request(
+        f"{base_url}/v1/chat/completions", method="POST", payload=payload, timeout=timeout
+    )
+    if err or status != 200:
+        return {"ok": False, "status": status, "error": err or f"HTTP {status}"}
+    try:
+        parsed = json.loads(body)
+        usage = parsed.get("usage", {})
+        timings = parsed.get("timings", {})
+        return {
+            "ok": True,
+            "status": status,
+            "completion_tokens": usage.get("completion_tokens"),
+            "predicted_per_second": timings.get("predicted_per_second"),
+        }
+    except json.JSONDecodeError as exc:
+        return {"ok": False, "status": status, "error": f"invalid JSON: {exc}"}
+
+
+def evaluate_policy(
+    *,
+    mtp_acceptance: float | None,
+    current_draft_n_max: int,
+    current_kv_cache_type: str,
+    context_size: int,
+    mem_available_gib: float | None,
+    decode_tok_s: float | None = None,
+) -> dict[str, Any]:
+    """Deterministic autotuning policy for MTP draft depth and KV-cache quantization."""
+    # 1. MTP draft-depth decision
+    expected_decode_gain_pct: float | None = None
+    if mtp_acceptance is None:
+        mtp_action = "observe"
+        rec_draft_n_max = current_draft_n_max
+        mtp_reason = (
+            "No speculative draft metrics observed yet; run with --probe-live or gather traffic first."
+        )
+    elif mtp_acceptance >= MTP_STEP_UP_THRESHOLD and current_draft_n_max < MTP_DRAFT_MAX:
+        mtp_action = "step_up"
+        rec_draft_n_max = min(MTP_DRAFT_MAX, current_draft_n_max + 1)
+        # Conservative geometric decay estimate for one additional draft token
+        current_tokens_per_step = 1.0 + current_draft_n_max * mtp_acceptance
+        next_tokens_per_step = current_tokens_per_step + (mtp_acceptance ** (current_draft_n_max + 1)) * 0.90
+        expected_decode_gain_pct = round(
+            ((next_tokens_per_step / current_tokens_per_step) - 1.0) * 100.0, 1
+        )
+        mtp_reason = (
+            f"High MTP acceptance ({mtp_acceptance:.1%} >= {MTP_STEP_UP_THRESHOLD:.0%}) "
+            f"at draft_n_max={current_draft_n_max}; stepping up to {rec_draft_n_max} "
+            f"(est. +{expected_decode_gain_pct:.1f}% decode throughput)."
+        )
+    elif mtp_acceptance < MTP_STEP_DOWN_THRESHOLD and current_draft_n_max > MTP_DRAFT_MIN:
+        mtp_action = "step_down"
+        rec_draft_n_max = max(MTP_DRAFT_MIN, current_draft_n_max - 1)
+        mtp_reason = (
+            f"Low MTP acceptance ({mtp_acceptance:.1%} < {MTP_STEP_DOWN_THRESHOLD:.0%}) "
+            f"at draft_n_max={current_draft_n_max}; stepping down to {rec_draft_n_max} "
+            f"to avoid wasted draft verification compute."
+        )
+    else:
+        mtp_action = "keep"
+        rec_draft_n_max = current_draft_n_max
+        if mtp_acceptance >= MTP_STEP_UP_THRESHOLD and current_draft_n_max >= MTP_DRAFT_MAX:
+            mtp_reason = (
+                f"High MTP acceptance ({mtp_acceptance:.1%}) already at cap "
+                f"draft_n_max={current_draft_n_max}; keeping current setting."
+            )
+        else:
+            mtp_reason = (
+                f"MTP acceptance ({mtp_acceptance:.1%}) is within target band "
+                f"[{MTP_STEP_DOWN_THRESHOLD:.0%}, {MTP_STEP_UP_THRESHOLD:.0%}); "
+                f"keeping draft_n_max={current_draft_n_max}."
+            )
+
+    # 2. KV-cache quantization decision
+    kv_pressure_reasons: list[str] = []
+    if context_size > KV_CONTEXT_THRESHOLD:
+        kv_pressure_reasons.append(f"context_size={context_size} > {KV_CONTEXT_THRESHOLD}")
+    if mem_available_gib is not None and mem_available_gib < KV_MEM_AVAILABLE_GIB_THRESHOLD:
+        kv_pressure_reasons.append(
+            f"MemAvailable={mem_available_gib:.2f} GiB < {KV_MEM_AVAILABLE_GIB_THRESHOLD:.1f} GiB"
+        )
+
+    if kv_pressure_reasons:
+        rec_kv_type = "q4_0"
+        kv_action = "keep" if current_kv_cache_type == "q4_0" else "downshift"
+        kv_reason = (
+            f"KV memory pressure detected ({'; '.join(kv_pressure_reasons)}); "
+            f"recommend kvCacheType = \"q4_0\"."
+        )
+    else:
+        rec_kv_type = "q8_0"
+        kv_action = "keep" if current_kv_cache_type == "q8_0" else "upshift"
+        mem_desc = f"{mem_available_gib:.2f} GiB" if mem_available_gib is not None else "unknown"
+        kv_reason = (
+            f"Context ({context_size}) and MemAvailable ({mem_desc}) within headroom; "
+            f"keep/use higher-precision kvCacheType = \"q8_0\"."
+        )
+
+    nix_snippets: list[str] = [
+        f"mySystem.aiStack.llamaCpp.specDraftNMax = {rec_draft_n_max};",
+        f'mySystem.aiStack.llamaCpp.kvCacheType = "{rec_kv_type}";',
+    ]
+
+    projected_decode_tok_s: float | None = None
+    if decode_tok_s is not None and expected_decode_gain_pct is not None:
+        projected_decode_tok_s = round(decode_tok_s * (1.0 + expected_decode_gain_pct / 100.0), 3)
+
+    return {
+        "mtp": {
+            "action": mtp_action,
+            "current_draft_n_max": current_draft_n_max,
+            "recommended_draft_n_max": rec_draft_n_max,
+            "expected_decode_gain_pct": expected_decode_gain_pct,
+            "projected_decode_tok_s": projected_decode_tok_s,
+            "reason": mtp_reason,
+            "nix_option": nix_snippets[0],
+        },
+        "kv_cache": {
+            "action": kv_action,
+            "current_kv_cache_type": current_kv_cache_type,
+            "recommended_kv_cache_type": rec_kv_type,
+            "context_size": context_size,
+            "mem_available_gib": mem_available_gib,
+            "reason": kv_reason,
+            "nix_option": nix_snippets[1],
+        },
+        "nix_snippets": nix_snippets,
+        "changes_recommended": (
+            rec_draft_n_max != current_draft_n_max or rec_kv_type != current_kv_cache_type
+        ),
+    }
+
+
+def collect_report(
+    *,
+    base_url: str,
+    registry_path: Path,
+    slot: str,
+    probe_live: bool,
+    dry_run: bool,
+    timeout: float,
+) -> dict[str, Any]:
+    slot_cfg = load_registry_slot(registry_path, slot)
+    rec_flags = slot_cfg.get("recommended_flags", [])
+    if not isinstance(rec_flags, list):
+        rec_flags = []
+
+    reg_draft_raw = _extract_flag_value(rec_flags, ("--spec-draft-n-max",))
+    current_draft_n_max = int(reg_draft_raw) if (reg_draft_raw and reg_draft_raw.isdigit()) else 2
+    current_kv_type = _extract_flag_value(rec_flags, ("--cache-type-k", "-ctk")) or "q8_0"
+    context_size = int(slot_cfg.get("served_ctx_size") or 8192)
+
+    parsed_url = urllib.parse.urlparse(base_url)
+    target_port = parsed_url.port or (443 if parsed_url.scheme == "https" else 80)
+
+    meminfo = read_meminfo()
+    proc_stats = (
+        {"pid": None, "vm_rss_mib": None, "vm_swap_mib": None, "runtime_flags": {}}
+        if dry_run
+        else read_llama_proc_stats(target_port=target_port)
+    )
+
+    rt_flags = proc_stats.get("runtime_flags", {})
+    if isinstance(rt_flags.get("draft_n_max"), int):
+        current_draft_n_max = rt_flags["draft_n_max"]
+    if isinstance(rt_flags.get("cache_type_k"), str):
+        current_kv_type = rt_flags["cache_type_k"]
+    if isinstance(rt_flags.get("ctx_size"), int):
+        context_size = rt_flags["ctx_size"]
+
+    health: dict[str, Any] = {"ok": False, "skipped": dry_run}
+    props_summary: dict[str, Any] = {}
+    probe_result: dict[str, Any] | None = None
+    metrics: dict[str, Any] = parse_prometheus_metrics("")
+    errors: list[str] = []
+
+    if not dry_run:
+        h_status, h_body, h_err = _http_request(f"{base_url}/health", timeout=timeout)
+        if h_err:
+            errors.append(f"/health: {h_err}")
+        else:
+            try:
+                h_json = json.loads(h_body)
+                health = {"ok": h_status == 200 and h_json.get("status") == "ok", "raw": h_json}
+            except json.JSONDecodeError:
+                health = {"ok": h_status == 200, "raw": h_body.strip()}
+
+        if probe_live and health.get("ok"):
+            probe_result = run_live_probe(base_url, timeout=max(timeout, 30.0))
+            if not probe_result.get("ok"):
+                errors.append(f"/v1/chat/completions probe: {probe_result.get('error')}")
+
+        p_status, p_body, p_err = _http_request(f"{base_url}/props", timeout=timeout)
+        if p_err:
+            errors.append(f"/props: {p_err}")
+        elif p_status == 200:
+            try:
+                p_json = json.loads(p_body)
+                dgs = p_json.get("default_generation_settings", {})
+                n_ctx = dgs.get("n_ctx")
+                if isinstance(n_ctx, int) and n_ctx > 0:
+                    context_size = n_ctx
+                props_summary = {
+                    "model_alias": p_json.get("model_alias"),
+                    "model_ftype": p_json.get("model_ftype"),
+                    "n_ctx": n_ctx,
+                    "total_slots": p_json.get("total_slots"),
+                }
+            except json.JSONDecodeError as exc:
+                errors.append(f"/props JSON error: {exc}")
+
+        m_status, m_body, m_err = _http_request(f"{base_url}/metrics", timeout=timeout)
+        if m_err:
+            errors.append(f"/metrics: {m_err}")
+        elif m_status == 200:
+            metrics = parse_prometheus_metrics(m_body)
+
+    recommendation = evaluate_policy(
+        mtp_acceptance=metrics.get("mtp_acceptance"),
+        current_draft_n_max=current_draft_n_max,
+        current_kv_cache_type=current_kv_type,
+        context_size=context_size,
+        mem_available_gib=meminfo.get("mem_available_gib"),
+        decode_tok_s=metrics.get("decode_tok_s"),
+    )
+
+    return {
+        "dry_run": dry_run,
+        "base_url": base_url,
+        "slot": slot,
+        "model_id": slot_cfg.get("model_id"),
+        "display_name": slot_cfg.get("display_name"),
+        "health": health,
+        "props": props_summary,
+        "probe": probe_result,
+        "metrics": metrics,
+        "process": {
+            "pid": proc_stats.get("pid"),
+            "vm_rss_mib": proc_stats.get("vm_rss_mib"),
+            "vm_swap_mib": proc_stats.get("vm_swap_mib"),
+        },
+        "memory": meminfo,
+        "recommendation": recommendation,
+        "errors": errors,
+    }
+
+
+def format_summary(report: dict[str, Any]) -> str:
+    rec = report["recommendation"]
+    mtp = rec["mtp"]
+    kv = rec["kv_cache"]
+    metrics = report["metrics"]
+    proc = report["process"]
+    mem = report["memory"]
+
+    acc = metrics.get("mtp_acceptance")
+    acc_str = f"{acc:.1%}" if isinstance(acc, (int, float)) else "n/a"
+    dec_str = (
+        f"{metrics['decode_tok_s']:.2f} tok/s"
+        if isinstance(metrics.get("decode_tok_s"), (int, float))
+        else "n/a"
+    )
+    prm_str = (
+        f"{metrics['prompt_tok_s']:.2f} tok/s"
+        if isinstance(metrics.get("prompt_tok_s"), (int, float))
+        else "n/a"
+    )
+    rss_str = f"{proc['vm_rss_mib']:.1f} MiB" if proc.get("vm_rss_mib") is not None else "n/a"
+    swap_str = f"{proc['vm_swap_mib']:.1f} MiB" if proc.get("vm_swap_mib") is not None else "n/a"
+    avail_str = (
+        f"{mem['mem_available_gib']:.2f} GiB" if mem.get("mem_available_gib") is not None else "n/a"
+    )
+
+    lines = [
+        f"aq-mtp-autotune ({report.get('model_id') or report['slot']}) — {report['base_url']}"
+        + (" [dry-run]" if report["dry_run"] else ""),
+        f"  MTP acceptance : {acc_str} (accepted={metrics.get('draft_accepted')}, total={metrics.get('draft_total')})",
+        f"  Throughput     : decode={dec_str} | prompt={prm_str}",
+        f"  Memory         : llama-server VmRSS={rss_str}, VmSwap={swap_str} | host MemAvailable={avail_str}",
+        f"  Draft depth    : [{mtp['action']}] {mtp['current_draft_n_max']} -> {mtp['recommended_draft_n_max']} — {mtp['reason']}",
+        f"  KV cache       : [{kv['action']}] {kv['current_kv_cache_type']} -> {kv['recommended_kv_cache_type']} (ctx={kv['context_size']}) — {kv['reason']}",
+        "  NixOS snippet  :",
+    ]
+    for snippet in rec["nix_snippets"]:
+        lines.append(f"    {snippet}")
+    if report.get("errors"):
+        lines.append("  Warnings       : " + "; ".join(report["errors"]))
+    return "\n".join(lines)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aq-mtp-autotune",
+        description="Empirical MTP draft-depth and KV-cache autotuner for llama-server.",
+    )
+    parser.add_argument(
+        "--url",
+        default=_default_llama_url(),
+        help="llama-server base URL (default: LLAMA_URL or http://127.0.0.1:${LLAMA_PORT:-8080})",
+    )
+    parser.add_argument(
+        "--registry",
+        type=Path,
+        default=_DEFAULT_REGISTRY,
+        help="Path to config/model-registry.json",
+    )
+    parser.add_argument(
+        "--slot",
+        default=_DEFAULT_SLOT,
+        help="Model registry slot name (default: local-flagship)",
+    )
+    parser.add_argument(
+        "--probe-live",
+        action="store_true",
+        help="Run a fast 48-token deterministic completion to refresh /metrics before reading",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Skip live HTTP and /proc process queries; evaluate registry defaults + host meminfo",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON output",
+    )
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="Emit concise human-readable summary output",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=5.0,
+        help="HTTP request timeout in seconds (default: 5.0)",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    report = collect_report(
+        base_url=args.url.rstrip("/"),
+        registry_path=args.registry,
+        slot=args.slot,
+        probe_live=args.probe_live,
+        dry_run=args.dry_run,
+        timeout=args.timeout,
+    )
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(format_summary(report))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,520 @@
+#!/usr/bin/env python3
+"""
+aq-voice — Ambient Local Voice Cockpit CLI (Moonshot Wave 3.2).
+
+Local-first voice interface for status inspection, audio transcription via
+whisper.cpp, and safe read-only voice intent routing.
+
+Usage:
+  aq-voice --status [--json]
+  aq-voice --transcribe <audio-path> [--dry-run] [--json]
+  aq-voice --route "<transcript>" [--dry-run] [--json]
+"""
+from __future__ import annotations
+try:  # aq-usage-hook
+    import importlib.util as _aqu, os as _aqo
+    _aqs = _aqu.spec_from_file_location(  # contract: D20
+        "aq_usage",
+        _aqo.path.join(_aqo.path.dirname(_aqo.path.realpath(__file__)), "lib", "aq_usage.py"),
+    )
+    _aqm = _aqu.module_from_spec(_aqs)
+    _aqs.loader.exec_module(_aqm)
+    _aqm.record(__file__, __name__)
+except Exception:
+    pass
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+SUPPORTED_AUDIO_EXTENSIONS = {".wav", ".flac", ".mp3", ".ogg", ".m4a", ".opus"}
+
+# Voice commands are strictly read-only; refuse any destructive, privileged,
+# mutating, or shell-injection transcript before routing.
+DESTRUCTIVE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("shell_metachar", re.compile(r"(\$\(|`|\|\||&&|[;|><])")),
+    (
+        "destructive_fs",
+        re.compile(
+            r"\b(rm\s+-|rm\s+/|rmdir|delete|destroy|wipe|shred|truncate|format\s+disk|mkfs|dd\s+if=)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "privileged_or_system_ctrl",
+        re.compile(
+            r"\b(sudo|su\s+-|nixos-rebuild|reboot|shutdown|poweroff|halt|killall|pkill|kill\s+-9|chmod|chown|passwd)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "service_mutation",
+        re.compile(
+            r"\b(systemctl\s+(stop|restart|disable|mask|kill|reload))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "vcs_or_db_mutation",
+        re.compile(
+            r"\b(git\s+(push|reset|clean|rebase|checkout\s+--)|force\s+push|drop\s+(table|database))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "arbitrary_exec",
+        re.compile(r"\b(eval|exec|bash\s+-c|sh\s+-c)\b", re.IGNORECASE),
+    ),
+]
+
+STATUS_INTENT_RE = re.compile(
+    r"\b(status|health|brief|summary|vet|system\s+check|how\s+is\s+the\s+system)\b",
+    re.IGNORECASE,
+)
+ALERTS_INTENT_RE = re.compile(
+    r"\b(alert|alerts|warning|warnings|attention|incident|incidents)\b",
+    re.IGNORECASE,
+)
+
+
+def _endpoints() -> dict[str, str]:
+    stt_host = os.environ.get("AQ_VOICE_STT_HOST", "127.0.0.1")
+    stt_port = os.environ.get("AQ_VOICE_STT_PORT", "8091")
+    tts_host = os.environ.get("AQ_VOICE_TTS_HOST", "127.0.0.1")
+    tts_port = os.environ.get("AQ_VOICE_TTS_PORT", "8092")
+    hybrid_url = os.environ.get("HYBRID_URL", "http://127.0.0.1:8003").rstrip("/")  # contract: D01
+    return {
+        "stt": f"http://{stt_host}:{stt_port}",
+        "tts": f"http://{tts_host}:{tts_port}",
+        "hybrid": hybrid_url,
+    }
+
+
+def _probe_http(url: str, timeout: float = 1.5) -> dict[str, Any]:
+    for path in ("/health", "/"):
+        target = f"{url.rstrip('/')}{path}"
+        req = urllib.request.Request(target, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return {
+                    "url": url,
+                    "probe": target,
+                    "reachable": True,
+                    "http_status": resp.status,
+                }
+        except urllib.error.HTTPError as exc:
+            # Server responded even if /health returned 404/405
+            if path == "/" or exc.code < 500:
+                return {
+                    "url": url,
+                    "probe": target,
+                    "reachable": True,
+                    "http_status": exc.code,
+                }
+        except Exception as exc:
+            last_err = str(exc)
+    return {
+        "url": url,
+        "reachable": False,
+        "error": last_err if "last_err" in locals() else "unreachable",
+    }
+
+
+def _probe_audio() -> dict[str, Any]:
+    wpctl = shutil.which("wpctl")
+    if wpctl:
+        try:
+            proc = subprocess.run(
+                [wpctl, "status"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            if proc.returncode == 0:
+                output = proc.stdout
+                has_sink = "Sinks:" in output
+                has_source = "Sources:" in output
+                return {
+                    "backend": "pipewire",
+                    "tool": wpctl,
+                    "ready": has_sink or has_source,
+                    "sinks_detected": has_sink,
+                    "sources_detected": has_source,
+                }
+            return {
+                "backend": "pipewire",
+                "tool": wpctl,
+                "ready": False,
+                "error": (proc.stderr or proc.stdout).strip()[:200] or f"exit {proc.returncode}",
+            }
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"backend": "pipewire", "tool": wpctl, "ready": False, "error": str(exc)}
+
+    pactl = shutil.which("pactl")
+    if pactl:
+        try:
+            proc = subprocess.run(
+                [pactl, "info"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            if proc.returncode == 0:
+                out = proc.stdout
+                return {
+                    "backend": "pulseaudio",
+                    "tool": pactl,
+                    "ready": True,
+                    "sinks_detected": "Default Sink:" in out,
+                    "sources_detected": "Default Source:" in out,
+                }
+            return {
+                "backend": "pulseaudio",
+                "tool": pactl,
+                "ready": False,
+                "error": (proc.stderr or proc.stdout).strip()[:200] or f"exit {proc.returncode}",
+            }
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"backend": "pulseaudio", "tool": pactl, "ready": False, "error": str(exc)}
+
+    return {
+        "backend": "none",
+        "ready": False,
+        "error": "Neither wpctl (PipeWire) nor pactl (PulseAudio) found on PATH",
+    }
+
+
+def cmd_status() -> dict[str, Any]:
+    eps = _endpoints()
+    stt = _probe_http(eps["stt"])
+    tts = _probe_http(eps["tts"])
+    hybrid = _probe_http(eps["hybrid"])
+    audio = _probe_audio()
+    binaries = {
+        "whisper-cli": shutil.which("whisper-cli"),
+        "whisper-cpp": shutil.which("whisper-cpp"),
+        "whisper-server": shutil.which("whisper-server"),
+        "espeak-ng": shutil.which("espeak-ng"),
+    }
+    stt_ready = bool(stt["reachable"] or binaries["whisper-cli"] or binaries["whisper-cpp"])
+    return {
+        "status": "ready" if (stt_ready and audio["ready"]) else "degraded",
+        "stt": stt,
+        "tts": tts,
+        "hybrid_coordinator": hybrid,
+        "audio": audio,
+        "binaries": binaries,
+    }
+
+
+def validate_audio_path(raw_path: str) -> tuple[Path | None, str | None]:
+    if not raw_path or "\x00" in raw_path:
+        return None, "invalid_audio_path"
+    parts = Path(raw_path).parts
+    if ".." in parts:
+        return None, "path_traversal_rejected"
+    resolved = Path(raw_path).expanduser().resolve()
+    if not resolved.exists():
+        return None, f"file_not_found: {resolved}"
+    if not resolved.is_file():
+        return None, f"not_a_regular_file: {resolved}"
+    if resolved.suffix.lower() not in SUPPORTED_AUDIO_EXTENSIONS:
+        return None, f"unsupported_audio_extension: {resolved.suffix or '<none>'}"
+    return resolved, None
+
+
+def cmd_transcribe(audio_path: str, dry_run: bool = False) -> tuple[dict[str, Any], int]:
+    resolved, err = validate_audio_path(audio_path)
+    if err or resolved is None:
+        return {"status": "error", "error": err, "audio_path": audio_path}, 2
+
+    eps = _endpoints()
+    whisper_bin = shutil.which("whisper-cli") or shutil.which("whisper-cpp")
+    model_path = os.environ.get("AQ_VOICE_MODEL", "").strip()
+
+    if whisper_bin:
+        cmd = [whisper_bin, "--no-timestamps"]
+        if model_path:
+            cmd.extend(["-m", model_path])
+        cmd.extend(["-f", str(resolved)])
+        if dry_run:
+            return {
+                "status": "dry_run",
+                "backend": "whisper_cli",
+                "audio_path": str(resolved),
+                "command": cmd,
+            }, 0
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            if proc.returncode != 0:
+                return {
+                    "status": "error",
+                    "backend": "whisper_cli",
+                    "audio_path": str(resolved),
+                    "exit_code": proc.returncode,
+                    "error": (proc.stderr or proc.stdout).strip()[:500],
+                }, 1
+            return {
+                "status": "ok",
+                "backend": "whisper_cli",
+                "audio_path": str(resolved),
+                "transcript": proc.stdout.strip(),
+            }, 0
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {
+                "status": "error",
+                "backend": "whisper_cli",
+                "audio_path": str(resolved),
+                "error": str(exc),
+            }, 1
+
+    # Fallback to STT HTTP endpoint
+    stt_url = f"{eps['stt'].rstrip('/')}/inference"
+    if dry_run:
+        return {
+            "status": "dry_run",
+            "backend": "stt_http",
+            "audio_path": str(resolved),
+            "endpoint": stt_url,
+        }, 0
+
+    stt_health = _probe_http(eps["stt"])
+    if not stt_health["reachable"]:
+        return {
+            "status": "error",
+            "backend": "stt_http",
+            "audio_path": str(resolved),
+            "error": f"No whisper-cli/whisper-cpp binary on PATH and STT endpoint {eps['stt']} unreachable",
+        }, 1
+
+    boundary = "----aqVoiceBoundary7MA4YWxkTrZu0gW"
+    audio_bytes = resolved.read_bytes()
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{resolved.name}"\r\n'
+        f"Content-Type: application/octet-stream\r\n\r\n"
+    ).encode("utf-8") + audio_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+    req = urllib.request.Request(
+        stt_url,
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(raw)
+                transcript = parsed.get("text", raw).strip()
+            except json.JSONDecodeError:
+                transcript = raw.strip()
+            return {
+                "status": "ok",
+                "backend": "stt_http",
+                "audio_path": str(resolved),
+                "transcript": transcript,
+            }, 0
+    except Exception as exc:
+        return {
+            "status": "error",
+            "backend": "stt_http",
+            "audio_path": str(resolved),
+            "error": str(exc),
+        }, 1
+
+
+def classify_route(transcript: str) -> dict[str, Any]:
+    cleaned = transcript.strip()
+    if not cleaned:
+        return {
+            "status": "refused",
+            "allowed": False,
+            "reason": "empty_transcript",
+            "transcript": transcript,
+        }
+
+    for rule_name, pattern in DESTRUCTIVE_PATTERNS:
+        if pattern.search(cleaned):
+            return {
+                "status": "refused",
+                "allowed": False,
+                "reason": "destructive_or_unsafe_voice_command",
+                "matched_rule": rule_name,
+                "transcript": cleaned,
+            }
+
+    eps = _endpoints()
+    if ALERTS_INTENT_RE.search(cleaned):
+        return {
+            "status": "classified",
+            "allowed": True,
+            "read_only": True,
+            "intent": "alerts",
+            "action": "local_command",
+            "command": ["aq-alerts", "--json"],
+            "transcript": cleaned,
+        }
+
+    if STATUS_INTENT_RE.search(cleaned):
+        status_cmd = ["ouros-vet"] if shutil.which("ouros-vet") else ["aq-owner-brief"]
+        return {
+            "status": "classified",
+            "allowed": True,
+            "read_only": True,
+            "intent": "status",
+            "action": "local_command",
+            "command": status_cmd,
+            "transcript": cleaned,
+        }
+
+    return {
+        "status": "classified",
+        "allowed": True,
+        "read_only": True,
+        "intent": "query",
+        "action": "hybrid_query",
+        "endpoint": f"{eps['hybrid']}/query",
+        "payload": {
+            "query": cleaned,
+            "mode": "read_only",
+            "source": "aq-voice",
+        },
+        "transcript": cleaned,
+    }
+
+
+def cmd_route(transcript: str, dry_run: bool = False) -> tuple[dict[str, Any], int]:
+    plan = classify_route(transcript)
+    if not plan.get("allowed"):
+        return plan, 2
+
+    if dry_run:
+        plan["status"] = "dry_run"
+        return plan, 0
+
+    if plan["action"] == "local_command":
+        cmd = plan["command"]
+        exe = shutil.which(cmd[0])
+        if not exe:
+            plan["status"] = "error"
+            plan["error"] = f"command_not_found: {cmd[0]}"
+            return plan, 1
+        try:
+            proc = subprocess.run(
+                [exe, *cmd[1:]],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            plan["status"] = "ok" if proc.returncode == 0 else "error"
+            plan["exit_code"] = proc.returncode
+            plan["output"] = (proc.stdout or proc.stderr).strip()[:4000]
+            return plan, proc.returncode
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            plan["status"] = "error"
+            plan["error"] = str(exc)
+            return plan, 1
+
+    # Read-only query to hybrid-coordinator
+    endpoint = plan["endpoint"]
+    data = json.dumps(plan["payload"]).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                response_body: Any = json.loads(raw)
+            except json.JSONDecodeError:
+                response_body = raw[:4000]
+            plan["status"] = "ok"
+            plan["http_status"] = resp.status
+            plan["response"] = response_body
+            return plan, 0
+    except Exception as exc:
+        plan["status"] = "error"
+        plan["error"] = str(exc)
+        return plan, 1
+
+
+def _print_human_status(data: dict[str, Any]) -> None:
+    print(f"aq-voice status: {data['status']}")
+    print(f"  STT endpoint:       {data['stt']['url']} ({'up' if data['stt']['reachable'] else 'down'})")
+    print(f"  TTS endpoint:       {data['tts']['url']} ({'up' if data['tts']['reachable'] else 'down'})")
+    print(f"  Hybrid coordinator: {data['hybrid_coordinator']['url']} ({'up' if data['hybrid_coordinator']['reachable'] else 'down'})")
+    audio = data["audio"]
+    print(f"  Audio ({audio['backend']}): {'ready' if audio['ready'] else 'not ready'}")
+    bins = ", ".join(k for k, v in data["binaries"].items() if v) or "none"
+    print(f"  Local binaries:     {bins}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="aq-voice",
+        description="Ambient Local Voice Cockpit CLI (whisper.cpp STT + safe read-only intent routing).",
+    )
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--status", action="store_true", help="Check STT/TTS endpoints, whisper binaries, audio stack, and hybrid-coordinator.")
+    mode.add_argument("--transcribe", metavar="AUDIO_PATH", help="Transcribe a local audio file via whisper-cli or STT endpoint.")
+    mode.add_argument("--route", metavar="TRANSCRIPT", help="Classify and safely route a voice transcript (read-only only).")
+    parser.add_argument("--dry-run", action="store_true", help="Validate and print planned action without executing.")
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output.")
+
+    args = parser.parse_args(argv)
+
+    if args.status:
+        result = cmd_status()
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            _print_human_status(result)
+        return 0
+
+    if args.transcribe is not None:
+        result, rc = cmd_transcribe(args.transcribe, dry_run=args.dry_run)
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            if result["status"] == "ok":
+                print(result.get("transcript", ""))
+            else:
+                print(json.dumps(result, indent=2))
+        return rc
+
+    if args.route is not None:
+        result, rc = cmd_route(args.route, dry_run=args.dry_run)
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            if result["status"] == "ok" and "output" in result:
+                print(result["output"])
+            else:
+                print(json.dumps(result, indent=2))
+        return rc
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
